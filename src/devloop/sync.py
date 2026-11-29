@@ -376,6 +376,7 @@ def _refuse_links(root: Path, config: Config, owned: set[str], adapters: set[str
     refused: dict[str, str] = {}
 
     def refuse(rel: str, below: str = "") -> None:
+        """Record the first link on the way to ``rel``, or ``rel`` itself, as refused."""
         link = _first_link(root, rel, below)
         if link is not None:
             # Named by where the link itself is, so one link seen through two targets
@@ -457,7 +458,9 @@ def _write(root: Path, rel: str, content: bytes) -> None:
     place, as it was before.
     """
     path = _link_target(root, rel) or root / rel
-    path.parent.mkdir(parents=True, exist_ok=True)
+    # The real folder: a target that is a link to one not made yet cannot be made
+    # through the link. Where it leads was judged by :func:`_refuse_links`.
+    path.parent.resolve().mkdir(parents=True, exist_ok=True)
     temporary = _temporary(root, rel)
     _temporary_folder(root)
     temporary.unlink(missing_ok=True)
@@ -574,7 +577,13 @@ def _apply(root: Path, config: Config) -> list[Change]:
 
 
 def _prune(folder: Path, root: Path) -> None:
-    """Remove ``folder`` and its empty parents, stopping at ``root``."""
-    while folder != root and folder.is_dir() and not any(folder.iterdir()):
+    """Remove ``folder`` and its empty parents, stopping at ``root`` and at any link.
+
+    A skills target that is a link to another target is the project's: when its last
+    skill is retired the folder it leads to is emptied, and the link stays.
+    """
+    while (
+        folder != root and not folder.is_symlink() and folder.is_dir() and not any(folder.iterdir())
+    ):
         folder.rmdir()
         folder = folder.parent

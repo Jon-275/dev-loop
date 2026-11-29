@@ -875,3 +875,25 @@ def test_a_path_that_is_not_at_its_own_place_is_refused_even_with_no_link_to_nam
     monkeypatch.setattr(sync_module, "_first_link", lambda root, rel, below="": None)
     with pytest.raises(SyncError, match="not at its own place in the project"):
         plan(root, config)
+
+
+@pytest.mark.parametrize(
+    ("link", "leads_to"),
+    [(".claude/skills", "../.agents/skills"), (".agents/skills", "../.claude/skills")],
+)
+def test_retiring_the_last_skill_leaves_a_linked_target_s_link_alone(
+    tmp_path: Path, link: str, leads_to: str
+) -> None:
+    """Sync removes the folders it emptied, never a link: the link is the project's.
+
+    Whichever of the two targets is the link, so whichever is emptied first.
+    """
+    codex = replace(CFG.agents, tools=("claude", "codex"), skills_targets=TARGETS[:2])
+    with_one = replace(CFG, agents=codex, skills=Skills(include=("pr-workflow",)))
+    (tmp_path / link).parent.mkdir(parents=True)
+    (tmp_path / link).symlink_to(leads_to)
+    apply(tmp_path, with_one)
+    with_none = replace(with_one, skills=Skills(include=()))
+    apply(tmp_path, with_none)
+    assert (tmp_path / link).is_symlink() and plan(tmp_path, with_none) == []
+    assert not any("pr-workflow" in path for path in _tree(tmp_path))
