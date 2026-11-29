@@ -108,7 +108,13 @@ when the council may no longer fit the project:
 - **A decision no role enforces:** a file in `docs/decisions/` that no card names under
   "Decisions enforced". Name it in a card if a review should check it.
 
-A project without role cards gets no warnings.
+- **A merge gate told to wait for `Council review`:** `gate.statuses` names it, or takes it
+  from `labels.wait_for`, while a tier in `council.require_status` needs the council. A
+  maintainer posts the verdict and the gate counts only the workflow account's statuses,
+  so that gate never passes such a pull request. Set `gate.statuses` without it and
+  require `Council review` as its own check.
+
+A project without role cards gets only the last of these.
 
 ## Building with the council
 
