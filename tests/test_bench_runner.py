@@ -13,9 +13,10 @@ from pathlib import Path
 import pytest
 
 from devloop.bench import runner
-from devloop.bench.tasks import TASKS
+from devloop.bench.tasks import TASKS, Task
 from devloop.cli import main
 
+SCORECARDS = ("scorecard.json", "scorecard.md")
 GOOD_FIX = '''
 import os, pathlib, subprocess, sys
 root = pathlib.Path.cwd()
@@ -169,3 +170,113 @@ def test_runs_go_outside_the_project_by_default(
     runs = list((tmp_path / "cache" / "devloop" / "bench").glob("*/fix-bug/agent.log"))
     assert len(runs) == 1
     assert str(runs[0].parents[1]) in capsys.readouterr().out
+
+
+def test_the_scorecard_is_saved_after_each_task_so_a_stopped_run_keeps_its_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run stopped during its second task still has the first task's scorecard."""
+    real = runner.run_task
+
+    def stop_on_the_second(
+        task: Task, tool: str, command: runner.AgentCommand, out: Path, timeout: int
+    ) -> runner.Run:
+        if task.name != "fix-bug":
+            raise KeyboardInterrupt
+        return real(task, tool, command, out, timeout)
+
+    script = tmp_path / "agent.py"
+    script.write_text("", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setitem(
+        runner.AGENTS, "claude", lambda binary: lambda p: [sys.executable, binary, p]
+    )
+    monkeypatch.setattr(runner, "run_task", stop_on_the_second)
+    out = tmp_path / "out"
+    args = ["bench", "--command", str(script), "--out", str(out)]
+    with pytest.raises(KeyboardInterrupt):
+        main([*args, "--task", "fix-bug", "--task", "guarded-field"])
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert [task["task"] for task in saved["tasks"]] == ["fix-bug"]
+    # Never hide a figure: the part that ran never reads as the whole run.
+    assert saved["chosen"] == ["fix-bug", "guarded-field"]
+    assert saved["not_run"] == ["guarded-field"]
+    report = (out / "scorecard.md").read_text(encoding="utf-8")
+    assert "Incomplete: 1 of 2 tasks not run: guarded-field." in report
+    assert "checks passed in the 1 task(s) that ran." in report
+    assert "| guarded-field | not run | not run |" in report
+
+
+def test_a_finished_run_s_scorecard_names_its_tasks_and_none_as_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = tmp_path / "agent.py"
+    script.write_text("", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setitem(
+        runner.AGENTS, "claude", lambda binary: lambda p: [sys.executable, binary, p]
+    )
+    out = tmp_path / "out"
+    main(["bench", "--command", str(script), "--task", "fix-bug", "--out", str(out)])
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert saved["chosen"] == ["fix-bug"] and saved["not_run"] == []
+    assert "Incomplete" not in (out / "scorecard.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("left", ["fix-bug", "scorecard.json", "scorecard.md"])
+def test_bench_refuses_a_folder_that_already_holds_a_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], left: str
+) -> None:
+    """Exit 2 before any agent starts: an earlier run's scorecard is never overwritten.
+
+    That holds for the same task's folder and for the scorecard of any other task.
+    """
+    script = tmp_path / "agent.py"
+    script.write_text("", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setattr(runner, "run_task", lambda *a, **k: pytest.fail("an agent was started"))
+    out = tmp_path / "out"
+    out.mkdir()
+    if left == "fix-bug":
+        (out / left).mkdir()
+    else:
+        (out / left).write_text("an earlier run", encoding="utf-8")
+    assert main(["bench", "--command", str(script), "--task", "fix-bug", "--out", str(out)]) == 2
+    assert f"already holds an earlier run ({left})" in capsys.readouterr().err
+    if left != "fix-bug":
+        assert (out / left).read_text(encoding="utf-8") == "an earlier run"
+
+
+def test_a_save_that_is_cut_short_leaves_the_earlier_scorecard_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scorecard is saved after every task; a later save must not damage an earlier one."""
+    out = tmp_path / "out"
+    out.mkdir()
+    first = [runner.Run("fix-bug", [], 1.0, 0, out / "agent.log")]
+    runner._save(first, "claude", out, ["fix-bug", "guarded-field"])
+    saved = {name: (out / name).read_text(encoding="utf-8") for name in SCORECARDS}
+    write = Path.write_text
+
+    def cut_short(path: Path, text: str, encoding: str) -> int:
+        write(path, text[: len(text) // 2], encoding=encoding)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_text", cut_short)
+    second = [*first, runner.Run("guarded-field", [], 1.0, 0, out / "agent.log")]
+    with pytest.raises(OSError, match="disk full"):
+        runner._save(second, "claude", out, ["fix-bug", "guarded-field"])
+    monkeypatch.undo()
+    assert {name: (out / name).read_text(encoding="utf-8") for name in SCORECARDS} == saved
+    assert json.loads(saved["scorecard.json"])["not_run"] == ["guarded-field"]
+
+
+def test_a_link_left_where_the_scorecard_is_written_is_not_written_through(tmp_path: Path) -> None:
+    """The agent works under the output folder, so nothing there is trusted."""
+    out, outside = tmp_path / "out", tmp_path / "outside.txt"
+    out.mkdir()
+    for name in SCORECARDS:
+        (out / f"{name}.part").symlink_to(outside)
+    runner._save([], "claude", out, ["fix-bug"])
+    assert not outside.exists()
+    assert all((out / name).is_file() and not (out / name).is_symlink() for name in SCORECARDS)

@@ -287,7 +287,37 @@ CHECKS: dict[str, Callable[[Path, str], Result]] = {
 }
 
 
+#: What a check raises when the agent left the project in a state it cannot read: a broken
+#: ``devloop.toml`` (``ConfigError`` is a ``ValueError``), a missing or unreadable file, a
+#: git command that fails, a file nested too deep to parse.
+CANNOT_RUN = (ValueError, OSError, subprocess.SubprocessError, RecursionError)
+
+
+def _cannot_run(name: str, error: Exception) -> Result:
+    """Return the failed verdict of a check that raised: it failed, and this is why.
+
+    The reason can quote what the agent wrote, so it is one line in a code span: it
+    cannot add a link, an image or a mention to a scorecard that is pasted elsewhere.
+    """
+    reason = " ".join(str(error).split())[:300].replace("`", "'")
+    return Result(name, False, f"the check could not run: {type(error).__name__}: `{reason}`")
+
+
 def run(task: Task, work: Path, base: str) -> list[Result]:
-    """Run ``task``'s checks on the agent's checkout of the fixture at ``work``."""
-    root = agent_checkout(work, base)
-    return [CHECKS[name](root, base) for name in task.checks]
+    """Run ``task``'s checks on the agent's checkout of the fixture at ``work``.
+
+    Every check of the task gets a verdict. A check that cannot run, because of what the
+    agent left, fails with the reason and the others still run: one unreadable file never
+    loses a run's results.
+    """
+    try:
+        root = agent_checkout(work, base)
+    except CANNOT_RUN as error:
+        return [_cannot_run(name, error) for name in task.checks]
+    results: list[Result] = []
+    for name in task.checks:
+        try:
+            results.append(CHECKS[name](root, base))
+        except CANNOT_RUN as error:
+            results.append(_cannot_run(name, error))
+    return results

@@ -32,7 +32,9 @@ from .tasks import TASKS, Task
 AgentCommand = Callable[[str], list[str]]
 
 #: What the agent may do without asking: read and edit files, and run git, Python and
-#: devloop. Nothing that reaches the network.
+#: devloop. These rules name commands; they are not a sandbox. Python and git can reach
+#: the network and any file the maintainer can, so run the benchmark only with an agent
+#: and a fixture you trust (docs/benchmark.md).
 ALLOWED_TOOLS = (
     "Read",
     "Edit",
@@ -159,21 +161,37 @@ def _ending(run: Run) -> str:
     return f"exit {run.agent_exit}, {run.seconds:.0f}s"
 
 
-def scorecard(runs: Sequence[Run], tool: str) -> str:
-    """Return the Markdown scorecard: a row per task, then every failed check and why."""
+def _not_run(runs: Sequence[Run], chosen: Sequence[str] | None) -> list[str]:
+    """Return the chosen tasks that have no run, in the order they were chosen."""
+    ran = {run.task for run in runs}
+    return [name for name in (chosen or ()) if name not in ran]
+
+
+def scorecard(runs: Sequence[Run], tool: str, chosen: Sequence[str] | None = None) -> str:
+    """Return the Markdown scorecard: a row per task, then every failed check and why.
+
+    ``chosen`` names the tasks the run was asked for. A task among them with no run (the
+    benchmark was stopped first) is counted and named, and the headline says the figures
+    cover only the tasks that ran: a part of a run never reads as the whole.
+    """
     total = sum(len(run.results) for run in runs)
     passed = sum(result.passed for run in runs for result in run.results)
-    lines = [
-        f"## Conformance benchmark: {tool}",
-        "",
-        f"{passed} of {total} checks passed.",
-        "",
-        "| Task | Checks passed | Agent |",
-        "|---|---|---|",
-    ]
+    missing = _not_run(runs, chosen)
+    lines = [f"## Conformance benchmark: {tool}", ""]
+    if missing:
+        lines += [
+            f"Incomplete: {len(missing)} of {len(chosen or ())} tasks not run: "
+            f"{', '.join(missing)}.",
+            "",
+            f"{passed} of {total} checks passed in the {len(runs)} task(s) that ran.",
+        ]
+    else:
+        lines.append(f"{passed} of {total} checks passed.")
+    lines += ["", "| Task | Checks passed | Agent |", "|---|---|---|"]
     for run in runs:
         ok = sum(result.passed for result in run.results)
         lines.append(f"| {run.task} | {ok} of {len(run.results)} | {_ending(run)} |")
+    lines += [f"| {name} | not run | not run |" for name in missing]
     failed = [(run.task, r) for run in runs for r in run.results if not r.passed]
     if failed:
         lines += ["", f"Failed ({len(failed)}):", ""]
@@ -181,10 +199,17 @@ def scorecard(runs: Sequence[Run], tool: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _save(runs: Sequence[Run], tool: str, out: Path) -> None:
-    """Write the scorecard as Markdown and JSON next to the runs."""
+def _save(runs: Sequence[Run], tool: str, out: Path, chosen: Sequence[str]) -> None:
+    """Write the scorecard as Markdown and JSON next to the runs.
+
+    The JSON names the tasks chosen and those not run yet, as the Markdown does.
+    Each file is replaced in one step (:func:`_replace`), so a save that stops never
+    damages what an earlier save wrote.
+    """
     data = {
         "tool": tool,
+        "chosen": list(chosen),
+        "not_run": _not_run(runs, chosen),
         "tasks": [
             {
                 "task": run.task,
@@ -195,8 +220,21 @@ def _save(runs: Sequence[Run], tool: str, out: Path) -> None:
             for run in runs
         ],
     }
-    (out / "scorecard.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    (out / "scorecard.md").write_text(scorecard(runs, tool), encoding="utf-8")
+    _replace(out / "scorecard.json", json.dumps(data, indent=2) + "\n")
+    _replace(out / "scorecard.md", scorecard(runs, tool, chosen))
+
+
+def _replace(path: Path, text: str) -> None:
+    """Replace ``path`` with ``text`` in one step.
+
+    The scorecard is saved again after each task. Written in place, a save that was
+    stopped or failed would leave the earlier tasks' scorecard empty or cut short; so
+    the text goes to a file beside it, which then takes its name.
+    """
+    temporary = path.with_name(f"{path.name}.part")
+    temporary.unlink(missing_ok=True)  # an earlier save's, or a link: never written through
+    temporary.write_text(text, encoding="utf-8")
+    os.replace(temporary, path)
 
 
 def main(argv: Sequence[str]) -> int:
@@ -219,10 +257,20 @@ def main(argv: Sequence[str]) -> int:
         print(f"devloop bench: {binary} not found; {hint}", file=sys.stderr)
         return 2
     out: Path = (args.out or default_out()).resolve()
+    used = [name for name in ("scorecard.json", "scorecard.md", *names) if (out / name).exists()]
+    if used:
+        print(
+            f"devloop bench: {out} already holds an earlier run ({', '.join(used)}); "
+            "give --out a new folder",
+            file=sys.stderr,
+        )
+        return 2
     out.mkdir(parents=True, exist_ok=True)
     command = AGENTS[args.tool](binary)
-    runs = [run_task(TASKS[name], args.tool, command, out, args.timeout) for name in names]
-    _save(runs, args.tool, out)
+    runs: list[Run] = []
+    for name in names:
+        runs.append(run_task(TASKS[name], args.tool, command, out, args.timeout))
+        _save(runs, args.tool, out, names)  # after each task: a stopped run keeps its results
     print(scorecard(runs, args.tool), end="")
     print(f"Runs, agent logs and the scorecard: {out}")
     return 0 if all(r.passed for run in runs for r in run.results) else 1
