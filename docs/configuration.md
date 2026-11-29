@@ -139,9 +139,12 @@ The gate reads this table from the default branch, never from the pull request.
 | `trusted_bots` | `["dependabot[bot]"]` | Bot accounts whose pull requests are judged as a member's are, when they come from a branch of the repository itself. |
 | `max_light_files` | `100` | The most files a light pull request may change; more is strict. |
 
-`statuses` and `light_blocks` cannot name `Council review`: a maintainer posts its verdict, and
-the gate counts only the workflow account's statuses, so require it as its own check
+Do not list `Council review` in `statuses` (or in `labels.wait_for`, which it defaults from): a
+maintainer posts the council's verdict and the gate counts only the workflow account's
+statuses, so the gate would never pass a pull request that needs the council. The configuration
+loads, and `devloop doctor` warns; require `Council review` as its own check
 ([the council](council.md#the-council-review-status)).
+
 `statuses` and `checks` cannot both be empty, a name can appear once across the two, and
 neither they nor `light_blocks` can name the gate's own status. `context` cannot be a status
 another devloop job posts: `Review labels`, `Council review`, a reviewer's

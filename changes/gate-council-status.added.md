@@ -1,0 +1,1 @@
+- **`devloop doctor` warns when the merge gate is told to wait for `Council review`.** A maintainer posts the council's verdict, and the gate counts only statuses the workflow account posted, so such a gate never passes a pull request that needs the council. The configuration still loads, as it did, and the warning says to require `Council review` as its own check.

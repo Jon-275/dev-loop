@@ -1,1 +1,0 @@
-- **`[gate]` refuses to wait for `Council review`.** A maintainer posts the council's verdict, and the gate counts only statuses the workflow account posted, so a gate told to wait for it could never pass on a real verdict. The configuration is now an error that says to require `Council review` as its own check.

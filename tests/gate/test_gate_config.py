@@ -142,17 +142,3 @@ def test_the_gate_must_be_a_table() -> None:
     """``gate = 1`` is not a section."""
     with pytest.raises(ConfigError, match=r"\[gate\] must be a table"):
         parse_config('gate = 1\n[framework]\nversion = "0.1"\n')
-
-
-@pytest.mark.parametrize("name", ["Council review", "council review"])
-def test_the_gate_cannot_wait_for_the_council_s_status(name: str) -> None:
-    """A maintainer posts the verdict, and the gate counts only the workflow account's.
-
-    So the gate could never pass on a real verdict: the configuration is refused, and
-    the message says where the status belongs.
-    """
-    text = BASE + f'[gate]\nstatuses = ["Review labels", "{name}"]\n'
-    with pytest.raises(ConfigError, match="gate.statuses cannot include 'Council review'"):
-        parse_config(text)
-    with pytest.raises(ConfigError, match="gate.light_blocks cannot include 'Council review'"):
-        parse_config(BASE + f'[gate]\nlight_blocks = ["{name}"]\n')

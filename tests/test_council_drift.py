@@ -162,3 +162,44 @@ def test_a_decision_named_with_a_leading_dot_slash_counts(tmp_path: Path) -> Non
         },
     )
     assert _warnings(root) == []
+
+
+GATE_BASE = '[framework]\nversion = "0.1"\n'
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '[gate]\nstatuses = ["Review labels", "Council review"]\n',
+        '[gate]\nstatuses = ["Review labels", "council review "]\n',
+        '[labels]\nwait_for = ["Gemini review", "Council review"]\n',  # the gate's default
+    ],
+    ids=["named", "another-spelling", "through-wait-for"],
+)
+def test_a_gate_told_to_wait_for_the_council_s_status_loads_and_is_warned_about(
+    tmp_path: Path, text: str
+) -> None:
+    """It worked for pull requests that need no council, so it still loads: no upgrade breaks.
+
+    The warning names both keys the name can come from, and needs no role card.
+    """
+    (tmp_path / "devloop.toml").write_text(GATE_BASE + text, encoding="utf-8")
+    config = load_config(tmp_path / "devloop.toml")
+    [warning] = warnings(tmp_path, config)
+    assert "gate.statuses names" in warning and "labels.wait_for" in warning
+    assert "never passes a pull request that needs the council" in warning
+    assert "tier 1" in warning
+
+
+def test_a_gate_that_does_not_wait_for_the_council_is_not_warned_about(tmp_path: Path) -> None:
+    """Nor is one that only lists it in ``light_blocks``, where it never held anything."""
+    text = GATE_BASE + '[gate]\nlight_blocks = ["Council review"]\n'
+    (tmp_path / "devloop.toml").write_text(text, encoding="utf-8")
+    assert warnings(tmp_path, load_config(tmp_path / "devloop.toml")) == []
+
+
+def test_the_warning_s_status_name_is_the_one_the_council_posts() -> None:
+    from devloop.council import COUNCIL_STATUS
+    from devloop.council_status import CONTEXT
+
+    assert CONTEXT.casefold() == COUNCIL_STATUS
