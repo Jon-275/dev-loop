@@ -278,6 +278,18 @@ def test_a_sync_stopped_at_any_step_is_finished_by_the_next_one(
     expected = _tree(reference)
     assert not any("old-skill" in path for path in expected if not path.startswith("devloop/"))
 
+    for half in (False, True):
+        _stop_at_each_step(tmp_path / f"half-{half}", expected, monkeypatch, half)
+
+
+def _stop_at_each_step(
+    tmp_path: Path, expected: dict[str, bytes], monkeypatch: pytest.MonkeyPatch, half: bool
+) -> None:
+    """Fail each step of a sync in turn; one more sync must give ``expected``.
+
+    With ``half``, a failing write first writes half its bytes, as a write cut short
+    does: a file written in place would be left broken, and its own text lost.
+    """
     replace_file, remove_file, write_file = os.replace, Path.unlink, Path.write_bytes
     step = 0
     while True:
@@ -289,6 +301,10 @@ def test_a_sync_stopped_at_any_step_is_finished_by_the_next_one(
             nonlocal done
             done += 1
             if done == step + 1:  # noqa: B023 - the loop variable is read within this pass
+                if half and real is write_file:
+                    path, data = args
+                    assert isinstance(path, Path) and isinstance(data, bytes)
+                    write_file(path, data[: len(data) // 2])
                 raise OSError("interrupted")
             real(*args, **kwargs)
 
@@ -308,3 +324,81 @@ def test_a_sync_stopped_at_any_step_is_finished_by_the_next_one(
         assert plan(root, config) == []
         step += 1
     assert step > 10  # every kind of step was failed, not none
+
+
+def _synced_with_a_project_skill(root: Path) -> None:
+    """Sync ``root`` with one project skill, ``our-flow``."""
+    _project_skill(root, "our-flow")
+    apply(root, CFG)
+
+
+def test_a_file_that_is_a_link_is_written_through_and_stays_a_link(tmp_path: Path) -> None:
+    """A project that keeps ``AGENTS.md`` as a link to its real file keeps both in step."""
+    _write(tmp_path, "docs/AGENTS.md", "# Ours\n")
+    (tmp_path / "AGENTS.md").symlink_to("docs/AGENTS.md")
+    apply(tmp_path, CFG)
+    apply(tmp_path, replace(CFG, pr=PR(max_lines=400)))
+    assert (tmp_path / "AGENTS.md").is_symlink()
+    assert "400 changed lines" in (tmp_path / "docs/AGENTS.md").read_text(encoding="utf-8")
+    assert plan(tmp_path, replace(CFG, pr=PR(max_lines=400))) == []
+
+
+def test_an_updated_file_keeps_its_permissions(tmp_path: Path) -> None:
+    """A rendered script a project made executable is still executable after an update."""
+    _synced_with_a_project_skill(tmp_path)
+    copy = tmp_path / ".claude/skills/our-flow/SKILL.md"
+    copy.chmod(0o755)
+    _project_skill(tmp_path, "our-flow", "New steps.\n")
+    apply(tmp_path, CFG)
+    assert copy.read_text(encoding="utf-8").endswith("New steps.\n")
+    assert copy.stat().st_mode & 0o777 == 0o755
+
+
+def test_a_link_that_leads_out_of_the_project_is_never_written_through(tmp_path: Path) -> None:
+    """Neither at a file sync owns, nor at the temporary name beside it."""
+    outside = tmp_path / "outside.txt"
+    root = tmp_path / "project"
+    _synced_with_a_project_skill(root)
+    _project_skill(root, "our-flow", "New steps.\n")
+    copy = root / ".claude/skills/our-flow/SKILL.md"
+    temporary = copy.with_name(".SKILL.md.devloop-tmp")
+    temporary.symlink_to(outside)
+    apply(root, CFG)
+    assert not outside.exists() and not temporary.is_symlink()
+    assert not copy.is_symlink() and copy.read_text(encoding="utf-8").endswith("New steps.\n")
+
+    before = _tree(root)
+    _project_skill(root, "our-flow", "Newer steps.\n")
+    copy.unlink()
+    copy.symlink_to(outside)
+    with pytest.raises(SyncError, match="is a link that leads out of the project"):
+        apply(root, CFG)
+    assert not outside.exists()
+    after = _tree(root)
+    changed = {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
+    assert changed <= {"devloop/skills/our-flow/SKILL.md", ".claude/skills/our-flow/SKILL.md"}
+
+
+def test_a_temporary_file_left_for_a_skill_that_was_then_retired_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next sync removes it even when it no longer writes the file it stood for."""
+    apply(tmp_path, CFG)
+    _project_skill(tmp_path, "new-skill")
+    replace_file = os.replace
+
+    def fail_for_the_new_skill(source: Path, target: Path) -> None:
+        if "new-skill" in str(target):
+            raise OSError("interrupted")
+        replace_file(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail_for_the_new_skill)
+        with pytest.raises(OSError, match="interrupted"):
+            apply(tmp_path, CFG)
+    assert any(path.endswith(".devloop-tmp") for path in _tree(tmp_path))
+    shutil.rmtree(tmp_path / "devloop/skills/new-skill")
+    assert any(change.path.endswith(".devloop-tmp") for change in plan(tmp_path, CFG))
+    apply(tmp_path, CFG)
+    assert not any(".devloop-tmp" in path or "new-skill" in path for path in _tree(tmp_path))
+    assert plan(tmp_path, CFG) == []

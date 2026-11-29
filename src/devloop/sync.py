@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -183,6 +184,8 @@ def desired(root: Path, config: Config) -> tuple[dict[str, bytes], set[str]]:
                 junk = any(is_junk(part) for part in found.relative_to(base).parts)
                 if not found.is_file() or rel in rendered or junk:
                     continue
+                if found.name.endswith(TEMPORARY):  # a stopped sync's; see _leftovers
+                    continue
                 if not managed:
                     raise SyncError(f"{rel} is in a skill folder devloop does not manage yet")
                 stale.add(rel)
@@ -190,7 +193,13 @@ def desired(root: Path, config: Config) -> tuple[dict[str, bytes], set[str]]:
     manifest = {"files": sorted(rendered)}
     files[MANIFEST] = (json.dumps(manifest, indent=2) + "\n").encode()
     files[IGNORE] = b"notes/\n"
-    return files, {p for p in stale if (root / p).is_file()}
+    for path in files:
+        if (root / path).is_symlink() and not (root / path).resolve().is_relative_to(
+            root.resolve()
+        ):
+            raise SyncError(f"{path} is a link that leads out of the project")
+    delete = {p for p in stale if (root / p).is_file()}
+    return files, delete | _leftovers(root, config, files)
 
 
 def plan(root: Path, config: Config) -> list[Change]:
@@ -207,16 +216,58 @@ def plan(root: Path, config: Config) -> list[Change]:
     return changes
 
 
-def _write(path: Path, content: bytes) -> None:
+def _temporary(path: Path) -> Path:
+    """Return the name of the temporary file :func:`_write` uses for ``path``."""
+    return path.with_name(f".{path.name}{TEMPORARY}")
+
+
+def _write(root: Path, path: Path, content: bytes) -> None:
     """Replace ``path`` with ``content`` in one step, so it is never left half written.
 
-    The bytes go to a temporary file beside it, which then takes its name. A sync that
-    stops in between leaves that temporary file, and the next sync writes over it.
+    The bytes go to a temporary file beside the file, which then takes its name. A sync
+    that stops in between leaves that temporary file; the next sync removes it
+    (:func:`_leftovers`). What the file was is kept:
+
+    - a file that is a link is written through to the file it names, so the link stays;
+      a link that leads out of the project is an error, never a write out there;
+    - an existing file keeps its permissions, so a script stays executable;
+    - whatever is at the temporary name, a link included, is removed first and never
+      written through.
     """
+    if path.is_symlink():
+        real = path.resolve()
+        if not real.is_relative_to(root.resolve()):
+            raise SyncError(f"{path.relative_to(root)} is a link that leads out of the project")
+        path = real
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}{TEMPORARY}")
+    temporary = _temporary(path)
+    temporary.unlink(missing_ok=True)
     temporary.write_bytes(content)
+    if path.is_file():
+        temporary.chmod(stat.S_IMODE(path.stat().st_mode))
     os.replace(temporary, path)
+
+
+def _leftovers(root: Path, config: Config, files: dict[str, bytes]) -> set[str]:
+    """Return the temporary files a stopped sync left: beside a file sync owns, or in a target.
+
+    Only sync writes a name ending in ``TEMPORARY``, so removing one never touches a
+    file the project wrote.
+    """
+    found = {
+        _temporary(root / rel).relative_to(root).as_posix()
+        for rel in files
+        if _temporary(root / rel).is_file() or _temporary(root / rel).is_symlink()
+    }
+    for target in config.agents.skills_targets:
+        base = root / target
+        if base.is_dir():
+            found.update(
+                p.relative_to(root).as_posix()
+                for p in base.rglob(f".*{TEMPORARY}")
+                if p.is_file() or p.is_symlink()
+            )
+    return found
 
 
 def apply(root: Path, config: Config) -> list[Change]:
@@ -239,16 +290,16 @@ def apply(root: Path, config: Config) -> list[Change]:
     final = files[MANIFEST]
     rendered = set(json.loads(final)["files"])
     both = sorted(rendered | _manifest(root, config.agents.skills_targets))
-    _write(root / MANIFEST, (json.dumps({"files": both}, indent=2) + "\n").encode())
+    _write(root, root / MANIFEST, (json.dumps({"files": both}, indent=2) + "\n").encode())
     for change in changes:
         if change.action != "delete" and change.path != MANIFEST:
-            _write(root / change.path, files[change.path])
+            _write(root, root / change.path, files[change.path])
     for change in changes:
         if change.action == "delete":
             path = root / change.path
             path.unlink(missing_ok=True)  # two targets may be one folder via a symlink
             _prune(path.parent, root)
-    _write(root / MANIFEST, final)
+    _write(root, root / MANIFEST, final)
     return changes
 
 
