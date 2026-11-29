@@ -13,7 +13,7 @@ import io
 import urllib.error
 import urllib.request
 import urllib.response
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from email.message import Message
 from http.client import IncompleteRead
 from pathlib import Path
@@ -24,7 +24,7 @@ from review_helpers import PROVIDER
 
 from devloop.review import command, feedback, parts
 from devloop.review import github as gh
-from devloop.review.model import JOB_OVERHEAD_SECONDS, ReviewError, Settings
+from devloop.review.model import JOB_OVERHEAD_SECONDS, Provider, ReviewError, Settings
 
 SETTINGS = Settings("k", "t", "o/r", "7", "c" * 40, "d" * 40)
 URL = "https://api.github.com/repos/o/r/pulls/7/reviews?per_page=100"
@@ -330,8 +330,12 @@ def test_every_github_call_of_a_review_goes_through_the_one_client(
     """The reads before the model, the reads after it and the post share one budget."""
     made: list[gh.Http] = []
     used: list[str] = []
+    budgets: list[gh.Budget] = []
+    posted_with: list[object] = []
 
-    def client() -> gh.Http:
+    def client(budget: gh.Budget) -> gh.Http:
+        budgets.append(budget)
+
         def send(method: str, url: str, token: str, body: object) -> gh.Reply:
             used.append(f"{method} {url.removeprefix(gh.GITHUB_API)}".split("?")[0])
             if url == gh.GITHUB_GRAPHQL:
@@ -356,7 +360,21 @@ def test_every_github_call_of_a_review_goes_through_the_one_client(
         return "done"
 
     (tmp_path / "devloop.toml").write_text('[framework]\nversion = "0.3"\n', encoding="utf-8")
+    real_post = gh.post_review
+
+    def post_review(
+        settings: Settings,
+        provider: Provider,
+        body: str,
+        comments: Sequence[Mapping[str, Any]],
+        send: gh.Http,
+        budget: gh.Budget,
+    ) -> None:
+        posted_with.append(budget)
+        real_post(settings, provider, body, comments, send, budget)
+
     monkeypatch.setattr(gh, "client", client)
+    monkeypatch.setattr(gh, "post_review", post_review)
     monkeypatch.setattr(command, "run_review", run_review)
     env = {
         "GEMINI_API_KEY": "k",
@@ -367,7 +385,7 @@ def test_every_github_call_of_a_review_goes_through_the_one_client(
         "HEAD_SHA": "d" * 40,
     }
     assert command.review("gemini", tmp_path, env=env) == 0
-    assert len(made) == 1
+    assert len(made) == 1 and len(budgets) == 1 and posted_with[0] is budgets[0]
     assert sorted(set(used)) == [
         "GET /repos/o/r/pulls/7/comments",
         "GET /repos/o/r/pulls/7/reviews",

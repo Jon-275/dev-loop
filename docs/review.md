@@ -79,9 +79,22 @@ A call that still fails after the third try fails its step as before.
 - Any other answer (a refusal such as 403, 404 or 422, a redirect, a URL outside the
   API) is final at once, and a read that still fails after its retries fails the
   check: a listing that could not be read is never taken for an empty one.
-- The review itself is posted once. GitHub may have made the review before a reply was
-  lost, so it is not sent again blind; a post that fails, or that GitHub does not confirm
-  with the review it made, fails the check, and a re-run asks the model again.
+- The review itself is never sent again blind: GitHub may have made it before a reply
+  was lost. Each post starts with a hidden marker of its own. After a 429, 500, 502,
+  503 or 504, or a lost reply, `devloop review` waits (15 seconds, then 30, inside the
+  same 180 seconds), lists the pull request's reviews, and sends the post again only if
+  the workflow account has no review with that marker on this commit. If the listing
+  fails too, the check fails and nothing is sent again.
+- A review with more than 50 findings is several posts. The one with the summary is
+  sent last, so a summary on the pull request means every finding of that review is
+  there, and a review that stopped part-way has no summary and is not counted as a
+  round.
+- A post that is refused, that keeps failing, or that GitHub does not confirm with the
+  review it made, fails the check, and a re-run asks the model again.
+- This rests on two things about GitHub that devloop cannot check: that a review and
+  its comments are made together or not at all, and that a review just made shows in
+  the listing. If the listing were late, the post would be sent twice: the same
+  findings in two threads and one round counted twice, never a finding missing.
 
 After a completed review, only the pull request's own changes since then are reviewed,
 and a push that only merges the base branch is not reviewed again.

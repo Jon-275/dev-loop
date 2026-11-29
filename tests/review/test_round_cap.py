@@ -425,7 +425,7 @@ def test_a_ci_run_applies_the_cap_from_the_trusted_config_and_the_workflows_vari
         return ask
 
     def post(
-        settings: Settings, provider: object, body: str, comments: object, send: object = None
+        settings: Settings, provider: object, body: str, comments: object, *rest: object
     ) -> None:
         """Record the review that would be posted."""
         posts.append(body)
