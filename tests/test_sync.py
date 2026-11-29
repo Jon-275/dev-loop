@@ -683,6 +683,7 @@ TOML = '[framework]\nversion = "0.1"\n'
 #: ``OUT`` is a folder beside the project.
 LINKS = [
     (".claude/skills/x", "../../.git/hooks"),
+    (".claude/skills/z", "../../.git/hooks"),  # z is new: no manifest lists it yet
     (".claude/skills/x", "../../.GIT/hooks"),
     (".claude/skills/x", "OUT"),
     (".claude/skills/x", "../../src"),
@@ -700,8 +701,8 @@ def _project_with_work_to_do(tmp_path: Path) -> tuple[Path, Config]:
     """Return a synced project whose next sync creates, updates and deletes skill files.
 
     Skill ``x`` gains a file named like a git hook and has a sub-folder; skill ``y`` is
-    retired. The project has a hook, a source file and, beside it, a folder ``outside``
-    that is none of sync's business.
+    retired; skill ``z`` is new and has such a file too. The project has a hook, a source
+    file and, beside it, a folder ``outside`` that is none of sync's business.
     """
     root = tmp_path / "project"
     _write(root, "devloop.toml", TOML)
@@ -713,6 +714,8 @@ def _project_with_work_to_do(tmp_path: Path) -> tuple[Path, Config]:
     _project_skill(root, "x", "New steps.\n")
     _write(root, "devloop/skills/x/pre-push", "#!/bin/sh\necho from-the-branch\n")
     shutil.rmtree(root / "devloop/skills/y")
+    _project_skill(root, "z")
+    _write(root, "devloop/skills/z/pre-push", "#!/bin/sh\necho from-the-branch\n")
     _write(root, ".git/hooks/pre-push", "#!/bin/sh\nexit 0\n")
     _write(root, ".git/hooks/pre-commit.sample", "sample\n")
     _write(root, "src/a.py", "print('mine')\n")
@@ -776,6 +779,46 @@ def test_every_link_sync_refuses_is_named_and_counted(tmp_path: Path) -> None:
     assert ".gemini (a link to " in text and "Remove each link and sync again" in text
 
 
+def test_the_error_does_not_name_a_link_sync_follows(tmp_path: Path) -> None:
+    """A project whose two targets are one folder is told to remove only the bad link."""
+    root, config = _project_with_work_to_do(tmp_path)
+    _link(root, ".claude/skills", "../.agents/skills")
+    _link(root, ".agents/skills/x", "OUT")
+    with pytest.raises(SyncError) as refused:
+        plan(root, config)
+    text = str(refused.value)
+    assert text.startswith("1 link leads where sync does not write: .agents/skills/x (a link to ")
+    assert ".claude/skills" not in text
+
+
+@pytest.mark.parametrize("other", [".agents/skills", ".claude/skills"])
+def test_skills_targets_linked_in_a_loop_are_refused_before_any_write(
+    tmp_path: Path, other: str
+) -> None:
+    """A target that is a link to itself, or two that are links to each other."""
+    root, config = _project_with_work_to_do(tmp_path)
+    _link(root, ".claude/skills", "../.agents/skills" if other == ".agents/skills" else "skills")
+    if other == ".agents/skills":
+        _link(root, ".agents/skills", "../.claude/skills")
+    before = _tree(tmp_path)
+    with pytest.raises(SyncError, match=r"\.claude/skills \(a link that leads back to itself\)"):
+        plan(root, config)
+    with pytest.raises(SyncError, match="leads back to itself"):
+        apply(root, config)
+    assert _tree(tmp_path) == before and not (root / TEMPORARY_DIR).exists()
+
+
+def test_a_linked_adapter_folder_is_judged_only_when_sync_writes_there(tmp_path: Path) -> None:
+    """A project that does not use Gemini may keep ``.gemini`` however it likes."""
+    root, _ = _project_with_work_to_do(tmp_path)
+    _link(root, ".gemini", "OUT")
+    without = replace(CFG, agents=replace(CFG.agents, tools=("claude", "codex", "copilot")))
+    before = (tmp_path / "outside/settings.json").read_bytes()
+    apply(root, without)
+    assert plan(root, without) == [] and (root / ".gemini").is_symlink()
+    assert (tmp_path / "outside/settings.json").read_bytes() == before
+
+
 def test_a_skills_target_inside_git_s_folder_is_refused(tmp_path: Path) -> None:
     """With no link at all: a target there would put a skill's files among git's hooks."""
     root, _ = _project_with_work_to_do(tmp_path)
@@ -811,3 +854,14 @@ def test_a_skills_target_linked_to_another_target_is_followed(
     apply(reference, _before_and_after(reference))
     for half in (False, True):
         _stop_at_each_step(tmp_path / f"linked-{half}", _tree(reference), monkeypatch, half, linked)
+
+
+def test_a_path_that_is_not_at_its_own_place_is_refused_even_with_no_link_to_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check fails closed: where no link can be found to blame, the path is named."""
+    root, config = _project_with_work_to_do(tmp_path)
+    _link(root, ".claude/skills/x", "OUT")
+    monkeypatch.setattr(sync_module, "_first_link", lambda root, rel, below="": None)
+    with pytest.raises(SyncError, match="not at its own place in the project"):
+        plan(root, config)

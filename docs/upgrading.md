@@ -16,15 +16,24 @@ Upgrade in its own pull request:
 
 ## From 0.13 to the next version
 
-One thing can stop `devloop sync` and `devloop doctor` until you act:
+`devloop sync` and `devloop doctor` now refuse some linked layouts they used to follow.
+Each is an error that names the link, and nothing is changed until you act:
 
 - **Linked folders.** Sync no longer writes or deletes through a linked folder
   ([where sync writes](security.md#where-sync-writes)). A skills target linked to another
-  folder in `agents.skills_targets` works as before. Any other link at a skills target,
-  below one, or at `.gemini` is an error that names each link: replace it with a real
-  folder, then sync. Files an earlier version wrote through the link are left where they
-  are; delete them by hand if they are not wanted.
-- **`.devloop/.gitignore`** gains `tmp/` and `sync.lock` on the first sync.
+  folder in `agents.skills_targets` works as before. Any other link at a skills target, on
+  the way to a file below one, or at `.gemini` in a project that uses Gemini, is refused:
+  make it a real folder, move the files you want to keep into it, then sync. Files an
+  earlier version wrote through the link are left where they are.
+- **Linked adapters.** `AGENTS.md`, `CLAUDE.md` or `.gemini/settings.json` that is a link
+  to a file outside the project, or inside `.git`, is refused; a link to a file inside the
+  project is still written through. A `CLAUDE.md` that is a link to `AGENTS.md` is left
+  alone. Two other adapters that are one file on disk are refused.
+- **`.devloop`.** `.devloop`, `.devloop/tmp` or `.devloop/sync.lock` reached through a link
+  is refused.
+
+And one change that needs nothing from you: `.devloop/.gitignore` gains `tmp/` and
+`sync.lock` on the first sync.
 
 ## From 0.12 to 0.13
 

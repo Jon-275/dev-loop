@@ -6,8 +6,9 @@ copies its manifest lists, and whatever else is in a rendered skill's folder, wh
 sync's. A skill the project keeps by hand in a target is never lost.
 
 A checked-out branch chooses the project's links and its manifest, so neither says where
-sync may write: every write and delete lands in the project's own skills targets and
-adapter folders, never through a link to somewhere else (:func:`_refuse_links`).
+sync may write: no write or delete goes through a linked folder to somewhere else
+(:func:`_refuse_links`), and an adapter that is itself a link is written through only to
+a file inside the project (:func:`_link_target`).
 
 Each file is replaced in one step, and the manifest lists every rendered file on disk at
 every moment, so a sync that is stopped part-way is finished by the next one.
@@ -181,8 +182,14 @@ def desired(root: Path, config: Config) -> tuple[dict[str, bytes], set[str]]:
             for rel, content in skill.files.items():
                 rendered[f"{target}/{name}/{rel}"] = content
     previous = _manifest(root, config.agents.skills_targets)
-    _refuse_links(root, config, set(rendered) | previous)
-    # Only now is anything read through the project's folders: the links are judged first.
+    tools = config.agents.tools
+    adapters = {AGENTS_FILE} | {
+        adapter
+        for tool, adapter in (("claude", CLAUDE_FILE), ("gemini", GEMINI_SETTINGS))
+        if tool in tools
+    }
+    _refuse_links(root, config, set(rendered) | previous, adapters)
+    # Only now is an adapter read or a skill folder walked: the links are judged first.
     files: dict[str, bytes] = {AGENTS_FILE: _agents_md(root, config)}
     if "claude" in config.agents.tools:
         files[CLAUDE_FILE] = _claude_md(_read(root, CLAUDE_FILE))
@@ -310,14 +317,27 @@ def _own_folder(root: Path, rel: str) -> None:
         raise SyncError(f"{rel} is reached through a link; remove the link and sync again")
 
 
-def _first_link(root: Path, rel: str) -> tuple[str, str] | None:
-    """Return the first part of the project path ``rel`` that is a link, and where it leads."""
-    place = PurePosixPath()
-    for part in PurePosixPath(rel).parts:
+def _first_link(root: Path, rel: str, below: str = "") -> tuple[str, str] | None:
+    """Return the first part of the project path ``rel`` that is a link, and where it leads.
+
+    With ``below``, a folder ``rel`` is inside, the search starts under that folder: a
+    link at or above it is not the one being looked for.
+    """
+    place = PurePosixPath(below)
+    for part in PurePosixPath(rel).relative_to(below).parts:
         place /= part
         if (root / place).is_symlink():
             return place.as_posix(), os.readlink(root / place)
     return None
+
+
+def _real(path: Path) -> Path | None:
+    """Return where ``path`` really is, or ``None`` when its links go round in a loop."""
+    try:
+        real = path.resolve()
+    except (OSError, RuntimeError):  # RuntimeError: a link loop, before Python 3.13
+        return None
+    return None if real.is_symlink() else real  # still a link: a loop, from Python 3.13
 
 
 def _in_git(parts: tuple[str, ...]) -> bool:
@@ -325,7 +345,7 @@ def _in_git(parts: tuple[str, ...]) -> bool:
     return ".git" in map(str.casefold, parts)  # folded: ".GIT" is git's folder too
 
 
-def _refuse_links(root: Path, config: Config, owned: set[str]) -> None:
+def _refuse_links(root: Path, config: Config, owned: set[str], adapters: set[str]) -> None:
     """Refuse every link that would take a write or a delete where sync does not write.
 
     A checked-out branch chooses the project's links and its manifest, so neither says
@@ -333,14 +353,17 @@ def _refuse_links(root: Path, config: Config, owned: set[str]) -> None:
 
     - a skills target may be reached through a link only when it leads to a folder that
       is itself one of ``agents.skills_targets`` (two targets may be one folder);
-    - below a target, no folder is a link;
-    - the folder of an adapter (``.gemini``) is not a link;
+    - below a target, no folder on the way to a file sync writes or deletes is a link;
+    - the folder of an adapter sync writes (``.gemini``) is not a link;
     - no target is inside ``.git``, with or without a link.
 
     ``owned`` is every file under a target that sync writes or deletes: the rendered
-    copies and what the previous manifest lists. This runs before the stray scan reads
-    any folder and before anything is written, and it names every such link in one
-    error. Sync never replaces or removes a link: it is the project's.
+    copies and what the previous manifest lists. ``adapters`` are the adapter files it
+    writes. This runs before the stray scan walks any folder, before an adapter is read
+    and before anything is written, and it names every such link in one error; a target
+    whose own link is allowed is not among them. Sync never replaces or removes a
+    linked folder: it is the project's. (A link at a file in a rendered skill's folder
+    is another matter: it is replaced or deleted like any file there.)
 
     Raises:
         SyncError: one or more links, or a target, lead where sync does not write.
@@ -351,16 +374,27 @@ def _refuse_links(root: Path, config: Config, owned: set[str]) -> None:
     allowed = {base / target for target in targets}
     refused: dict[str, str] = {}
 
-    def refuse(rel: str) -> None:
-        link = _first_link(root, rel)
+    def refuse(rel: str, below: str = "") -> None:
+        link = _first_link(root, rel, below)
         if link is not None:
-            refused[link[0]] = f"a link to {link[1]}"
+            # Named by where the link itself is, so one link seen through two targets
+            # that are one folder is counted once.
+            folder = _real((root / link[0]).parent)
+            name = PurePosixPath(link[0]).name
+            place = link[0]
+            if folder is not None and folder.is_relative_to(base):
+                place = (folder / name).relative_to(base).as_posix()
+            refused[place] = f"a link to {link[1]}"
+        else:  # no link to name, and still not where it should be: refuse the path itself
+            refused[rel] = "not at its own place in the project"
 
     real: dict[str, Path] = {}
     for target in targets:
-        place = (root / target).resolve()
+        place = _real(root / target)
         if _in_git(PurePosixPath(target).parts):
             refused[target] = "inside .git"
+        elif place is None:
+            refused[target] = "a link that leads back to itself"
         elif place not in allowed:
             refuse(target)
         else:
@@ -370,11 +404,11 @@ def _refuse_links(root: Path, config: Config, owned: set[str]) -> None:
         target = next(t for t in targets if PurePosixPath(t) in pure.parents)
         if target in real:
             below = pure.relative_to(target).parent
-            if (root / rel).parent.resolve() != real[target] / below:
-                refuse(rel)
-    for rel in ADAPTERS:
+            if _real((root / rel).parent) != real[target] / below:
+                refuse(rel, target)  # the target's own link is allowed: look below it
+    for rel in adapters:
         folder = PurePosixPath(rel).parent
-        if folder.parts and (root / folder).resolve() != base / folder:
+        if folder.parts and _real(root / folder) != base / folder:
             refuse(folder.as_posix())
     if refused:
         named = ", ".join(f"{place} ({why})" for place, why in sorted(refused.items()))
