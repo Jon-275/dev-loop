@@ -113,6 +113,28 @@ its own skills and the project's, from files in the repository, and every render
 checked by `devloop doctor --check`. Never install a community skill without reading it:
 malicious skills have been found in public registries.
 
+## Where sync writes
+
+`devloop sync` runs in a checkout, sometimes of a branch nobody has read yet, and that
+branch chooses the project's links and its manifest. So neither says where sync may write.
+Every write and delete lands in the project's own skills targets and adapter folders:
+
+- a skills target may be a link only to another folder in `agents.skills_targets`, so two
+  targets can be one folder (`.claude/skills` linked to `../.agents/skills`);
+- below a target, no folder is a link, and `.gemini` is not a link;
+- no target is inside `.git`;
+- `AGENTS.md`, `CLAUDE.md` or `.gemini/settings.json` that is itself a link is written
+  through only to a file inside the project and outside `.git`;
+- sync's own working files, `.devloop/tmp` and its lock, are never reached through a link.
+
+Anything else is an error from `sync` and a problem in `doctor`, raised before anything is
+read, written or deleted, and it names every link. Sync does not replace or remove a link:
+the link is the project's.
+
+Not covered: a skills target is any folder the project names in `devloop.toml`, so a
+branch that edits that file can point one elsewhere in the project; and a file in the
+project's skills folder that is a link is read and copied like any other.
+
 ## Hooks
 
 The git hooks devloop installs (`pre-push`, `commit-msg`) never replace another tool's

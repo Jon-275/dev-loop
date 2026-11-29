@@ -14,6 +14,18 @@ Upgrade in its own pull request:
 6. Run `devloop doctor --check` and the project's own gates, then commit everything
    together.
 
+## From 0.13 to the next version
+
+One thing can stop `devloop sync` and `devloop doctor` until you act:
+
+- **Linked folders.** Sync no longer writes or deletes through a linked folder
+  ([where sync writes](security.md#where-sync-writes)). A skills target linked to another
+  folder in `agents.skills_targets` works as before. Any other link at a skills target,
+  below one, or at `.gemini` is an error that names each link: replace it with a real
+  folder, then sync. Files an earlier version wrote through the link are left where they
+  are; delete them by hand if they are not wanted.
+- **`.devloop/.gitignore`** gains `tmp/` and `sync.lock` on the first sync.
+
 ## From 0.12 to 0.13
 
 Nothing breaks. Three things to know:
