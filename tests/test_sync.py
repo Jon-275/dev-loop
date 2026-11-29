@@ -14,7 +14,8 @@ from pathlib import Path
 import pytest
 
 from devloop import sync as sync_module
-from devloop.config import PR, Agents, Config, Skills
+from devloop.config import PR, Agents, Config, Skills, load_config
+from devloop.doctor import diagnose
 from devloop.sync import IGNORE, LOCK, MANIFEST, TEMPORARY_DIR, Change, SyncError, apply, plan
 
 CFG = Config.default(version="0.1")
@@ -286,9 +287,15 @@ def test_a_sync_stopped_at_any_step_is_finished_by_the_next_one(
 
 
 def _stop_at_each_step(
-    tmp_path: Path, expected: dict[str, bytes], monkeypatch: pytest.MonkeyPatch, half: bool
+    tmp_path: Path,
+    expected: dict[str, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    half: bool,
+    prepare: Callable[[Path], None] | None = None,
 ) -> None:
     """Fail each step of a sync in turn; one more sync must give ``expected``.
+
+    ``prepare`` lays the project out before its first sync (a linked skills folder).
 
     With ``half``, a failing write first writes half its bytes, as a write cut short
     does: a file written in place would be left broken, and its own text lost.
@@ -297,6 +304,8 @@ def _stop_at_each_step(
     step = 0
     while True:
         root = tmp_path / f"run{step}"
+        if prepare is not None:
+            prepare(root)
         config = _before_and_after(root)
         done = 0
 
@@ -667,3 +676,224 @@ def test_a_lock_file_that_cannot_be_opened_does_not_stop_the_sync(tmp_path: Path
     changed = replace(CFG, pr=PR(max_lines=400))
     assert [c.path for c in apply(tmp_path, changed)] == ["AGENTS.md"]
     assert plan(tmp_path, changed) == []
+
+
+TOML = '[framework]\nversion = "0.1"\n'
+#: Where a folder sync writes to is replaced by a link, and where the link leads.
+#: ``OUT`` is a folder beside the project.
+LINKS = [
+    (".claude/skills/x", "../../.git/hooks"),
+    (".claude/skills/z", "../../.git/hooks"),  # z is new: no manifest lists it yet
+    (".claude/skills/x", "../../.GIT/hooks"),
+    (".claude/skills/x", "OUT"),
+    (".claude/skills/x", "../../src"),
+    (".claude/skills/x", "nowhere"),
+    (".claude/skills/x/sub", "OUT"),
+    (".claude/skills/y", "OUT"),
+    (".claude/skills", "OUT"),
+    (".claude/skills", "../devloop/skills"),
+    (".claude", "OUT"),
+    (".gemini", "OUT"),
+]
+
+
+def _project_with_work_to_do(tmp_path: Path) -> tuple[Path, Config]:
+    """Return a synced project whose next sync creates, updates and deletes skill files.
+
+    Skill ``x`` gains a file named like a git hook and has a sub-folder; skill ``y`` is
+    retired; skill ``z`` is new and has such a file too. The project has a hook, a source
+    file and, beside it, a folder ``outside`` that is none of sync's business.
+    """
+    root = tmp_path / "project"
+    _write(root, "devloop.toml", TOML)
+    config = load_config(root / "devloop.toml")
+    _project_skill(root, "x")
+    _write(root, "devloop/skills/x/sub/notes.md", "notes\n")
+    _project_skill(root, "y")
+    apply(root, config)
+    _project_skill(root, "x", "New steps.\n")
+    _write(root, "devloop/skills/x/pre-push", "#!/bin/sh\necho from-the-branch\n")
+    shutil.rmtree(root / "devloop/skills/y")
+    _project_skill(root, "z")
+    _write(root, "devloop/skills/z/pre-push", "#!/bin/sh\necho from-the-branch\n")
+    _write(root, ".git/hooks/pre-push", "#!/bin/sh\nexit 0\n")
+    _write(root, ".git/hooks/pre-commit.sample", "sample\n")
+    _write(root, "src/a.py", "print('mine')\n")
+    for name in ("pre-push", "SKILL.md", "keep.txt", "settings.json"):
+        _write(tmp_path, f"outside/{name}", f"outside {name}\n")
+        _write(tmp_path, f"outside/sub/{name}", f"outside sub {name}\n")
+    for hook in (root / ".git/hooks/pre-push", tmp_path / "outside/pre-push"):
+        hook.chmod(0o755)
+    return root, config
+
+
+def _link(root: Path, rel: str, leads_to: str) -> None:
+    """Put a link at ``root/rel``, in place of whatever is there."""
+    place = root / rel
+    if place.is_dir():
+        shutil.rmtree(place)
+    place.parent.mkdir(parents=True, exist_ok=True)
+    place.symlink_to(str(root.parent / "outside") if leads_to == "OUT" else leads_to)
+
+
+def _modes(root: Path) -> dict[str, int]:
+    """Return the permissions of every file under ``root``."""
+    return {
+        p.relative_to(root).as_posix(): p.stat().st_mode for p in root.rglob("*") if p.is_file()
+    }
+
+
+@pytest.mark.parametrize(("place", "leads_to"), LINKS)
+def test_sync_writes_and_deletes_nothing_through_a_link_it_does_not_own(
+    tmp_path: Path, place: str, leads_to: str
+) -> None:
+    """End state: wherever the link is and wherever it leads, nothing at all is changed.
+
+    Not the hook, not the folder beside the project, not a source file, and not the
+    project's own copies: sync refuses before it reads, writes or deletes through the
+    link. ``plan``, ``apply`` and ``doctor`` say the same thing and name the link.
+    """
+    root, config = _project_with_work_to_do(tmp_path)
+    _link(root, place, leads_to)
+    before, modes = _tree(tmp_path), _modes(tmp_path)
+    with pytest.raises(SyncError, match="1 link leads where sync does not write") as refused:
+        plan(root, config)
+    assert f"{place} (a link to " in str(refused.value)
+    with pytest.raises(SyncError) as again:
+        apply(root, config)
+    assert str(again.value) == str(refused.value)
+    assert str(refused.value) in diagnose(root)
+    assert _tree(tmp_path) == before and _modes(tmp_path) == modes
+    assert not (root / TEMPORARY_DIR).exists()  # nothing was started
+
+
+def test_every_link_sync_refuses_is_named_and_counted(tmp_path: Path) -> None:
+    """One error for all of them, in order: fixing one never reveals the next."""
+    root, config = _project_with_work_to_do(tmp_path)
+    _link(root, ".gemini", "OUT")
+    _link(root, ".claude/skills/x", "../../.git/hooks")
+    with pytest.raises(SyncError) as refused:
+        plan(root, config)
+    text = str(refused.value)
+    assert text.startswith("2 links lead where sync does not write: .claude/skills/x (a link to ")
+    assert ".gemini (a link to " in text and "Remove each link and sync again" in text
+
+
+def test_the_error_does_not_name_a_link_sync_follows(tmp_path: Path) -> None:
+    """A project whose two targets are one folder is told to remove only the bad link."""
+    root, config = _project_with_work_to_do(tmp_path)
+    _link(root, ".claude/skills", "../.agents/skills")
+    _link(root, ".agents/skills/x", "OUT")
+    with pytest.raises(SyncError) as refused:
+        plan(root, config)
+    text = str(refused.value)
+    assert text.startswith("1 link leads where sync does not write: .agents/skills/x (a link to ")
+    assert ".claude/skills" not in text
+
+
+LOOPS = {
+    "a target to itself": {".claude/skills": "skills"},
+    "two targets to each other": {
+        ".claude/skills": "../.agents/skills",
+        ".agents/skills": "../.claude/skills",
+    },
+    "a folder above a target to itself": {".claude": ".claude"},
+    "two folders above targets to each other": {".claude": ".agents", ".agents": ".claude"},
+}
+
+
+@pytest.mark.parametrize("links", LOOPS.values(), ids=LOOPS.keys())
+def test_skills_targets_linked_in_a_loop_are_refused_before_any_write(
+    tmp_path: Path, links: dict[str, str]
+) -> None:
+    """Wherever the loop is, at a target or above it, on every Python version."""
+    root, config = _project_with_work_to_do(tmp_path)
+    for place, leads_to in links.items():
+        _link(root, place, leads_to)
+    before = _tree(tmp_path)
+    with pytest.raises(SyncError, match=r"\.claude/skills \(a link that leads back to itself\)"):
+        plan(root, config)
+    with pytest.raises(SyncError, match="leads back to itself"):
+        apply(root, config)
+    assert _tree(tmp_path) == before and not (root / TEMPORARY_DIR).exists()
+
+
+def test_a_linked_adapter_folder_is_judged_only_when_sync_writes_there(tmp_path: Path) -> None:
+    """A project that does not use Gemini may keep ``.gemini`` however it likes."""
+    root, _ = _project_with_work_to_do(tmp_path)
+    _link(root, ".gemini", "OUT")
+    without = replace(CFG, agents=replace(CFG.agents, tools=("claude", "codex", "copilot")))
+    before = (tmp_path / "outside/settings.json").read_bytes()
+    apply(root, without)
+    assert plan(root, without) == [] and (root / ".gemini").is_symlink()
+    assert (tmp_path / "outside/settings.json").read_bytes() == before
+
+
+def test_a_skills_target_inside_git_s_folder_is_refused(tmp_path: Path) -> None:
+    """With no link at all: a target there would put a skill's files among git's hooks."""
+    root, _ = _project_with_work_to_do(tmp_path)
+    inside = replace(CFG, agents=replace(CFG.agents, skills_targets=(*TARGETS, ".GIT")))
+    before = _tree(tmp_path)
+    with pytest.raises(SyncError, match=r"\.GIT \(inside \.git\)"):
+        apply(root, inside)
+    assert _tree(tmp_path) == before
+
+
+def test_a_skills_target_linked_to_another_target_is_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one linked layout sync supports: two targets that are one folder.
+
+    It syncs, updates and retires as two real folders do, and a sync stopped at any step
+    is finished by the next one.
+    """
+    root, config = _project_with_work_to_do(tmp_path)
+    shutil.rmtree(root / ".claude/skills")
+    (root / ".claude/skills").symlink_to("../.agents/skills")
+    apply(root, config)
+    assert plan(root, config) == [] and (root / ".claude/skills").is_symlink()
+    assert (root / ".agents/skills/x/pre-push").is_file()
+    assert not (root / ".agents/skills/y").exists()
+
+    def linked(project: Path) -> None:
+        (project / ".claude").mkdir(parents=True)
+        (project / ".claude/skills").symlink_to("../.agents/skills")
+
+    reference = tmp_path / "reference"
+    linked(reference)
+    apply(reference, _before_and_after(reference))
+    for half in (False, True):
+        _stop_at_each_step(tmp_path / f"linked-{half}", _tree(reference), monkeypatch, half, linked)
+
+
+def test_a_path_that_is_not_at_its_own_place_is_refused_even_with_no_link_to_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check fails closed: where no link can be found to blame, the path is named."""
+    root, config = _project_with_work_to_do(tmp_path)
+    _link(root, ".claude/skills/x", "OUT")
+    monkeypatch.setattr(sync_module, "_first_link", lambda root, rel, below="": None)
+    with pytest.raises(SyncError, match="not at its own place in the project"):
+        plan(root, config)
+
+
+@pytest.mark.parametrize(
+    ("link", "leads_to"),
+    [(".claude/skills", "../.agents/skills"), (".agents/skills", "../.claude/skills")],
+)
+def test_retiring_the_last_skill_leaves_a_linked_target_s_link_alone(
+    tmp_path: Path, link: str, leads_to: str
+) -> None:
+    """Sync removes the folders it emptied, never a link: the link is the project's.
+
+    Whichever of the two targets is the link, so whichever is emptied first.
+    """
+    codex = replace(CFG.agents, tools=("claude", "codex"), skills_targets=TARGETS[:2])
+    with_one = replace(CFG, agents=codex, skills=Skills(include=("pr-workflow",)))
+    (tmp_path / link).parent.mkdir(parents=True)
+    (tmp_path / link).symlink_to(leads_to)
+    apply(tmp_path, with_one)
+    with_none = replace(with_one, skills=Skills(include=()))
+    apply(tmp_path, with_none)
+    assert (tmp_path / link).is_symlink() and plan(tmp_path, with_none) == []
+    assert not any("pr-workflow" in path for path in _tree(tmp_path))

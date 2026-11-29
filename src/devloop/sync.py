@@ -1,8 +1,15 @@
 """``devloop sync``: render skills and adapters from one source into every tool's location.
 
-The desired state is computed in full before anything is written, so an error leaves the
-project untouched. Rendered skill files are listed in a manifest; only listed files are
-ever replaced or deleted, so a skill the project keeps by hand in a target is never lost.
+The desired state is computed in full before anything is written, so a refused sync
+changes nothing. Sync replaces and deletes only its own files: the adapters, the rendered
+copies its manifest lists, and whatever else is in a rendered skill's folder, which is
+sync's. A skill the project keeps by hand in a target is never lost.
+
+A checked-out branch chooses the project's links and its manifest, so neither says where
+sync may write: no write or delete goes through a linked folder to somewhere else
+(:func:`_refuse_links`), and an adapter that is itself a link is written through only to
+a file inside the project (:func:`_link_target`).
+
 Each file is replaced in one step, and the manifest lists every rendered file on disk at
 every moment, so a sync that is stopped part-way is finished by the next one.
 """
@@ -167,13 +174,6 @@ def _same(a: bytes, b: bytes) -> bool:
 
 def desired(root: Path, config: Config) -> tuple[dict[str, bytes], set[str]]:
     """Return every file sync owns with its content, and the paths to delete."""
-    files: dict[str, bytes] = {AGENTS_FILE: _agents_md(root, config)}
-    if "claude" in config.agents.tools:
-        files[CLAUDE_FILE] = _claude_md(_read(root, CLAUDE_FILE))
-    if "gemini" in config.agents.tools:
-        files[GEMINI_SETTINGS] = _gemini_settings(_read(root, GEMINI_SETTINGS))
-    if _links_to(root, CLAUDE_FILE, AGENTS_FILE):
-        files.pop(CLAUDE_FILE, None)  # a link to AGENTS.md: Claude Code reads the rules through it
     skills = _skills(root, config)
     skill_dirs = [f"{t}/{n}" for t in config.agents.skills_targets for n in skills]
     rendered: dict[str, bytes] = {}
@@ -182,6 +182,21 @@ def desired(root: Path, config: Config) -> tuple[dict[str, bytes], set[str]]:
             for rel, content in skill.files.items():
                 rendered[f"{target}/{name}/{rel}"] = content
     previous = _manifest(root, config.agents.skills_targets)
+    tools = config.agents.tools
+    adapters = {AGENTS_FILE} | {
+        adapter
+        for tool, adapter in (("claude", CLAUDE_FILE), ("gemini", GEMINI_SETTINGS))
+        if tool in tools
+    }
+    _refuse_links(root, config, set(rendered) | previous, adapters)
+    # Only now is an adapter read or a skill folder walked: the links are judged first.
+    files: dict[str, bytes] = {AGENTS_FILE: _agents_md(root, config)}
+    if "claude" in config.agents.tools:
+        files[CLAUDE_FILE] = _claude_md(_read(root, CLAUDE_FILE))
+    if "gemini" in config.agents.tools:
+        files[GEMINI_SETTINGS] = _gemini_settings(_read(root, GEMINI_SETTINGS))
+    if _links_to(root, CLAUDE_FILE, AGENTS_FILE):
+        files.pop(CLAUDE_FILE, None)  # a link to AGENTS.md: Claude Code reads the rules through it
     for path, content in rendered.items():
         on_disk = _read(root, path)
         if on_disk is not None and not _same(on_disk, content) and path not in previous:
@@ -254,8 +269,8 @@ def _link_target(root: Path, rel: str) -> Path | None:
     through a link: a project may keep one as a link to its real file. The file it names
     must be inside the project and outside ``.git``; anything else is an error, and that
     file is not written. Every other file sync owns is its own copy, and a link in its
-    place is replaced by the file. This judges the file itself, not the folders above
-    it: a folder that is a link is followed, as it always was.
+    place is replaced by the file. This judges the file itself; the folders above it
+    are judged by :func:`_refuse_links`.
 
     Raises:
         SyncError: the link leads out of the project or into ``.git``.
@@ -302,6 +317,111 @@ def _own_folder(root: Path, rel: str) -> None:
         raise SyncError(f"{rel} is reached through a link; remove the link and sync again")
 
 
+def _first_link(root: Path, rel: str, below: str = "") -> tuple[str, str] | None:
+    """Return the first part of the project path ``rel`` that is a link, and where it leads.
+
+    With ``below``, a folder ``rel`` is inside, the search starts under that folder: a
+    link at or above it is not the one being looked for.
+    """
+    place = PurePosixPath(below)
+    for part in PurePosixPath(rel).relative_to(below).parts:
+        place /= part
+        if (root / place).is_symlink():
+            return place.as_posix(), os.readlink(root / place)
+    return None
+
+
+def _real(path: Path) -> Path | None:
+    """Return where ``path`` really is, or ``None`` when its links go round in a loop."""
+    try:
+        real = path.resolve()
+    except (OSError, RuntimeError):  # RuntimeError: a link loop, before Python 3.13
+        return None
+    # From Python 3.13 a loop does not raise: the path comes back with a link still in it.
+    return None if any(part.is_symlink() for part in (real, *real.parents)) else real
+
+
+def _in_git(parts: tuple[str, ...]) -> bool:
+    """Return whether a path with these parts is in git's own folder, however it is spelt."""
+    return ".git" in map(str.casefold, parts)  # folded: ".GIT" is git's folder too
+
+
+def _refuse_links(root: Path, config: Config, owned: set[str], adapters: set[str]) -> None:
+    """Refuse every link that would take a write or a delete where sync does not write.
+
+    A checked-out branch chooses the project's links and its manifest, so neither says
+    where sync may write. The rule that does:
+
+    - a skills target may be reached through a link only when it leads to a folder that
+      is itself one of ``agents.skills_targets`` (two targets may be one folder);
+    - below a target, no folder on the way to a file sync writes or deletes is a link;
+    - the folder of an adapter sync writes (``.gemini``) is not a link;
+    - no target is inside ``.git``, with or without a link.
+
+    ``owned`` is every file under a target that sync writes or deletes: the rendered
+    copies and what the previous manifest lists. ``adapters`` are the adapter files it
+    writes. This runs before the stray scan walks any folder, before an adapter is read
+    and before anything is written, and it names every such link in one error; a target
+    whose own link is allowed is not among them. Sync never replaces or removes a
+    linked folder: it is the project's. (A link at a file in a rendered skill's folder
+    is another matter: it is replaced or deleted like any file there.)
+
+    Raises:
+        SyncError: one or more links, or a target, lead where sync does not write.
+
+    """
+    base = root.resolve()
+    targets = config.agents.skills_targets
+    allowed = {base / target for target in targets}
+    refused: dict[str, str] = {}
+
+    def refuse(rel: str, below: str = "") -> None:
+        """Record the first link on the way to ``rel``, or ``rel`` itself, as refused."""
+        link = _first_link(root, rel, below)
+        if link is not None:
+            # Named by where the link itself is, so one link seen through two targets
+            # that are one folder is counted once.
+            folder = _real((root / link[0]).parent)
+            name = PurePosixPath(link[0]).name
+            place = link[0]
+            if folder is not None and folder.is_relative_to(base):
+                place = (folder / name).relative_to(base).as_posix()
+            refused[place] = f"a link to {link[1]}"
+        else:  # no link to name, and still not where it should be: refuse the path itself
+            refused[rel] = "not at its own place in the project"
+
+    real: dict[str, Path] = {}
+    for target in targets:
+        place = _real(root / target)
+        if _in_git(PurePosixPath(target).parts):
+            refused[target] = "inside .git"
+        elif place is None:
+            refused[target] = "a link that leads back to itself"
+        elif place not in allowed:
+            refuse(target)
+        else:
+            real[target] = place
+    for rel in sorted(owned):
+        pure = PurePosixPath(rel)
+        target = next(t for t in targets if PurePosixPath(t) in pure.parents)
+        if target in real:
+            below = pure.relative_to(target).parent
+            if _real((root / rel).parent) != real[target] / below:
+                refuse(rel, target)  # the target's own link is allowed: look below it
+    for rel in adapters:
+        folder = PurePosixPath(rel).parent
+        if folder.parts and _real(root / folder) != base / folder:
+            refuse(folder.as_posix())
+    if refused:
+        named = ", ".join(f"{place} ({why})" for place, why in sorted(refused.items()))
+        count = "1 link leads" if len(refused) == 1 else f"{len(refused)} links lead"
+        raise SyncError(
+            f"{count} where sync does not write: {named}. A skills folder may be a link "
+            "only to another folder in agents.skills_targets; nothing else sync writes "
+            "may be reached through a link. Remove each link and sync again."
+        )
+
+
 def _check_targets(root: Path, files: dict[str, bytes]) -> None:
     """Refuse, before anything is written, a layout sync cannot write safely.
 
@@ -333,12 +453,14 @@ def _write(root: Path, rel: str, content: bytes) -> None:
     - an existing file keeps its permissions, so a script stays executable;
     - a file or link at the temporary name is removed first and never written through.
 
-    Where the file's folder is on another file system than the project (a skills folder
-    linked to another disk), a file cannot be moved into place in one step, and it is
-    written in place, as it was before.
+    Where the file's folder is on another file system than the project (a folder that
+    is a mount), a file cannot be moved into place in one step, and it is written in
+    place, as it was before.
     """
     path = _link_target(root, rel) or root / rel
-    path.parent.mkdir(parents=True, exist_ok=True)
+    # The real folder: a target that is a link to one not made yet cannot be made
+    # through the link. Where it leads was judged by :func:`_refuse_links`.
+    path.parent.resolve().mkdir(parents=True, exist_ok=True)
     temporary = _temporary(root, rel)
     _temporary_folder(root)
     temporary.unlink(missing_ok=True)
@@ -455,7 +577,13 @@ def _apply(root: Path, config: Config) -> list[Change]:
 
 
 def _prune(folder: Path, root: Path) -> None:
-    """Remove ``folder`` and its empty parents, stopping at ``root``."""
-    while folder != root and folder.is_dir() and not any(folder.iterdir()):
+    """Remove ``folder`` and its empty parents, stopping at ``root`` and at any link.
+
+    A skills target that is a link to another target is the project's: when its last
+    skill is retired the folder it leads to is emptied, and the link stays.
+    """
+    while (
+        folder != root and not folder.is_symlink() and folder.is_dir() and not any(folder.iterdir())
+    ):
         folder.rmdir()
         folder = folder.parent

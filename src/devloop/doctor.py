@@ -53,7 +53,11 @@ def _tool_problems(config: Config) -> list[str]:
 
 
 def _sync_problems(root: Path, config: Config) -> list[str]:
-    """Report every file whose rendered content differs from its source."""
+    """Report every file whose rendered content differs from its source.
+
+    A layout sync refuses (a link that leads where it does not write, a file it does not
+    manage) is reported in sync's own words, never as drift to be synced away.
+    """
     try:
         changes = plan(root, config)
     except SyncError as exc:
