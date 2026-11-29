@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from devloop.config import PR, Agents, Config, Skills
-from devloop.sync import IGNORE, MANIFEST, SyncError, apply, plan
+from devloop.sync import IGNORE, MANIFEST, Change, SyncError, apply, plan
 
 CFG = Config.default(version="0.1")
 TARGETS = (".claude/skills", ".agents/skills", ".github/skills")
@@ -354,29 +354,88 @@ def test_an_updated_file_keeps_its_permissions(tmp_path: Path) -> None:
     assert copy.stat().st_mode & 0o777 == 0o755
 
 
-def test_a_link_that_leads_out_of_the_project_is_never_written_through(tmp_path: Path) -> None:
-    """Neither at a file sync owns, nor at the temporary name beside it."""
+def test_a_link_is_never_written_through_to_a_file_outside_the_project(tmp_path: Path) -> None:
+    """Not at the temporary name, not at a rendered copy, and not at an adapter."""
     outside = tmp_path / "outside.txt"
     root = tmp_path / "project"
     _synced_with_a_project_skill(root)
-    _project_skill(root, "our-flow", "New steps.\n")
     copy = root / ".claude/skills/our-flow/SKILL.md"
+
+    # At the temporary name: the link is removed, and the copy is written.
+    _project_skill(root, "our-flow", "New steps.\n")
     temporary = copy.with_name(".SKILL.md.devloop-tmp")
     temporary.symlink_to(outside)
     apply(root, CFG)
     assert not outside.exists() and not temporary.is_symlink()
-    assert not copy.is_symlink() and copy.read_text(encoding="utf-8").endswith("New steps.\n")
+    assert copy.read_text(encoding="utf-8").endswith("New steps.\n")
 
-    before = _tree(root)
+    # At a rendered copy, which is sync's own file: the link is replaced by the file.
     _project_skill(root, "our-flow", "Newer steps.\n")
     copy.unlink()
     copy.symlink_to(outside)
-    with pytest.raises(SyncError, match="is a link that leads out of the project"):
-        apply(root, CFG)
+    apply(root, CFG)
+    assert not outside.exists() and not copy.is_symlink()
+    assert copy.read_text(encoding="utf-8").endswith("Newer steps.\n")
+
+    # At an adapter: an error before anything is written.
+    before = _tree(root)
+    (root / "AGENTS.md").unlink()
+    (root / "AGENTS.md").symlink_to(outside)
+    with pytest.raises(SyncError, match="AGENTS.md is a link that leads out of the project"):
+        apply(root, replace(CFG, pr=PR(max_lines=400)))
     assert not outside.exists()
-    after = _tree(root)
-    changed = {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
-    assert changed <= {"devloop/skills/our-flow/SKILL.md", ".claude/skills/our-flow/SKILL.md"}
+    before.pop("AGENTS.md")
+    assert _tree(root) == before
+
+
+def test_a_link_is_never_written_through_into_git_s_own_folder(tmp_path: Path) -> None:
+    """A branch cannot use a link to put its text into a hook that git runs."""
+    apply(tmp_path, CFG)
+    hook = tmp_path / ".git/hooks/pre-commit"
+    _write(tmp_path, ".git/hooks/pre-commit", "#!/bin/sh\nexit 0\n")
+    hook.chmod(0o755)
+    for rel in ("AGENTS.md", ".claude/skills/devloop-setup/SKILL.md"):
+        (tmp_path / rel).unlink()
+        (tmp_path / rel).symlink_to(hook)
+    with pytest.raises(SyncError, match=r"AGENTS.md is a link that leads .* into \.git"):
+        apply(tmp_path, CFG)
+    (tmp_path / "AGENTS.md").unlink()
+    apply(tmp_path, CFG)
+    assert hook.read_text(encoding="utf-8") == "#!/bin/sh\nexit 0\n"
+    assert not (tmp_path / ".claude/skills/devloop-setup/SKILL.md").is_symlink()
+
+
+def test_only_a_temporary_file_beside_a_file_sync_owns_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A project's own file is kept whatever its name; sync's leftovers are all found.
+
+    Sync's own: beside a rendered copy, beside the file a linked adapter names, and beside
+    the adapter of a tool that is no longer configured.
+    """
+    _write(tmp_path, "docs/AGENTS.md", "# Ours\n")
+    (tmp_path / "AGENTS.md").symlink_to("docs/AGENTS.md")
+    apply(tmp_path, CFG)
+    mine = [
+        ".claude/skills/my-own/.draft.devloop-tmp",
+        ".claude/skills/devloop-setup/x.devloop-tmp",
+    ]
+    left = [
+        ".claude/skills/devloop-setup/.SKILL.md.devloop-tmp",
+        "docs/.AGENTS.md.devloop-tmp",
+        ".gemini/.settings.json.devloop-tmp",
+    ]
+    _write(tmp_path, mine[0], "my draft\n")
+    for rel in left:
+        _write(tmp_path, rel, "half")
+    without_gemini = replace(CFG, agents=replace(CFG.agents, tools=("claude", "codex")))
+    assert {c.path for c in plan(tmp_path, without_gemini) if c.action == "delete"} >= set(left)
+    apply(tmp_path, without_gemini)
+    tree = _tree(tmp_path)
+    assert not any(rel in tree for rel in left) and mine[0] in tree
+    # A stray file in a rendered skill's folder is still drift, as before, whatever its name.
+    _write(tmp_path, mine[1], "stray\n")
+    assert Change(mine[1], "delete") in plan(tmp_path, without_gemini)
 
 
 def test_a_temporary_file_left_for_a_skill_that_was_then_retired_is_removed(

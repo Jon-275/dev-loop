@@ -29,6 +29,8 @@ TEMPORARY = ".devloop-tmp"
 CLAUDE_FILE = "CLAUDE.md"
 CLAUDE_IMPORT = "@AGENTS.md"
 GEMINI_SETTINGS = ".gemini/settings.json"
+#: The files a tool reads its instructions from. A project may keep one as a link.
+ADAPTERS = (AGENTS_FILE, CLAUDE_FILE, GEMINI_SETTINGS)
 
 Action = Literal["create", "update", "delete"]
 
@@ -175,6 +177,7 @@ def desired(root: Path, config: Config) -> tuple[dict[str, bytes], set[str]]:
                 "project skills folder (skills.project) and delete the copy"
             )
     stale = {p for p in previous if p not in rendered}
+    temporaries = {_temporary_rel(p) for p in previous | set(rendered)}
     for folder in skill_dirs:
         base = root / folder
         if base.is_dir():
@@ -184,7 +187,7 @@ def desired(root: Path, config: Config) -> tuple[dict[str, bytes], set[str]]:
                 junk = any(is_junk(part) for part in found.relative_to(base).parts)
                 if not found.is_file() or rel in rendered or junk:
                     continue
-                if found.name.endswith(TEMPORARY):  # a stopped sync's; see _leftovers
+                if rel in temporaries:  # a stopped sync's; see _leftovers
                     continue
                 if not managed:
                     raise SyncError(f"{rel} is in a skill folder devloop does not manage yet")
@@ -193,13 +196,8 @@ def desired(root: Path, config: Config) -> tuple[dict[str, bytes], set[str]]:
     manifest = {"files": sorted(rendered)}
     files[MANIFEST] = (json.dumps(manifest, indent=2) + "\n").encode()
     files[IGNORE] = b"notes/\n"
-    for path in files:
-        if (root / path).is_symlink() and not (root / path).resolve().is_relative_to(
-            root.resolve()
-        ):
-            raise SyncError(f"{path} is a link that leads out of the project")
     delete = {p for p in stale if (root / p).is_file()}
-    return files, delete | _leftovers(root, config, files)
+    return files, delete | _leftovers(root, set(files), previous)
 
 
 def plan(root: Path, config: Config) -> list[Change]:
@@ -216,58 +214,83 @@ def plan(root: Path, config: Config) -> list[Change]:
     return changes
 
 
+def _temporary_name(name: str) -> str:
+    """Return the name of the temporary file :func:`_write` uses for the file ``name``."""
+    return f".{name}{TEMPORARY}"
+
+
 def _temporary(path: Path) -> Path:
-    """Return the name of the temporary file :func:`_write` uses for ``path``."""
-    return path.with_name(f".{path.name}{TEMPORARY}")
+    """Return the temporary file :func:`_write` uses for ``path``, beside it."""
+    return path.with_name(_temporary_name(path.name))
 
 
-def _write(root: Path, path: Path, content: bytes) -> None:
-    """Replace ``path`` with ``content`` in one step, so it is never left half written.
+def _temporary_rel(rel: str) -> str:
+    """Return the temporary file's path for the project path ``rel``."""
+    pure = PurePosixPath(rel)
+    return pure.with_name(_temporary_name(pure.name)).as_posix()
+
+
+def _link_target(root: Path, rel: str) -> Path | None:
+    """Return the file an adapter that is a link names, or ``None`` when it is no link.
+
+    Only the adapters (``AGENTS.md``, ``CLAUDE.md``, the Gemini settings) are written
+    through a link: a project may keep one as a link to its real file. The file it names
+    must be inside the project and outside ``.git``; anything else is an error, never a
+    write out there. Every other file sync owns is its own copy, and a link in its place
+    is replaced by the file.
+
+    Raises:
+        SyncError: the link leads out of the project or into ``.git``.
+
+    """
+    path = root / rel
+    if rel not in ADAPTERS or not path.is_symlink():
+        return None
+    real, base = path.resolve(), root.resolve()
+    if not real.is_relative_to(base) or ".git" in real.relative_to(base).parts:
+        raise SyncError(f"{rel} is a link that leads out of the project or into .git")
+    return real
+
+
+def _write(root: Path, rel: str, content: bytes) -> None:
+    """Replace the file at ``rel`` with ``content`` in one step, so it is never half written.
 
     The bytes go to a temporary file beside the file, which then takes its name. A sync
     that stops in between leaves that temporary file; the next sync removes it
     (:func:`_leftovers`). What the file was is kept:
 
-    - a file that is a link is written through to the file it names, so the link stays;
-      a link that leads out of the project is an error, never a write out there;
+    - an adapter that is a link is written through to the file it names, so the link
+      stays (:func:`_link_target`); a link at any other file is replaced by the file;
     - an existing file keeps its permissions, so a script stays executable;
-    - whatever is at the temporary name, a link included, is removed first and never
-      written through.
+    - a file or link at the temporary name is removed first and never written through.
     """
-    if path.is_symlink():
-        real = path.resolve()
-        if not real.is_relative_to(root.resolve()):
-            raise SyncError(f"{path.relative_to(root)} is a link that leads out of the project")
-        path = real
+    path = _link_target(root, rel) or root / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = _temporary(path)
     temporary.unlink(missing_ok=True)
     temporary.write_bytes(content)
-    if path.is_file():
+    if path.is_file() and not path.is_symlink():
         temporary.chmod(stat.S_IMODE(path.stat().st_mode))
     os.replace(temporary, path)
 
 
-def _leftovers(root: Path, config: Config, files: dict[str, bytes]) -> set[str]:
-    """Return the temporary files a stopped sync left: beside a file sync owns, or in a target.
+def _leftovers(root: Path, written: set[str], before: set[str]) -> set[str]:
+    """Return the temporary files a stopped sync left beside a file sync owns.
 
-    Only sync writes a name ending in ``TEMPORARY``, so removing one never touches a
-    file the project wrote.
+    Sync owns the files it writes now (``written``), the rendered files of the previous
+    manifest (``before``) and the adapters, whether or not their tool is still
+    configured. For an adapter that is a link, the temporary file is beside the file it
+    names. Nothing else is looked at, so a file the project keeps is never removed,
+    whatever its name.
     """
-    found = {
-        _temporary(root / rel).relative_to(root).as_posix()
-        for rel in files
-        if _temporary(root / rel).is_file() or _temporary(root / rel).is_symlink()
-    }
-    for target in config.agents.skills_targets:
-        base = root / target
-        if base.is_dir():
-            found.update(
-                p.relative_to(root).as_posix()
-                for p in base.rglob(f".*{TEMPORARY}")
-                if p.is_file() or p.is_symlink()
-            )
-    return found
+    base = root.resolve()
+    names = {_temporary_rel(rel) for rel in written | before | set(ADAPTERS)}
+    for rel in written:
+        # Also where a link out of the project is refused: here, so before any write.
+        real = _link_target(root, rel)
+        if real is not None:
+            names.add(_temporary(real).relative_to(base).as_posix())
+    return {name for name in names if (root / name).is_file() or (root / name).is_symlink()}
 
 
 def apply(root: Path, config: Config) -> list[Change]:
@@ -290,16 +313,16 @@ def apply(root: Path, config: Config) -> list[Change]:
     final = files[MANIFEST]
     rendered = set(json.loads(final)["files"])
     both = sorted(rendered | _manifest(root, config.agents.skills_targets))
-    _write(root, root / MANIFEST, (json.dumps({"files": both}, indent=2) + "\n").encode())
+    _write(root, MANIFEST, (json.dumps({"files": both}, indent=2) + "\n").encode())
     for change in changes:
         if change.action != "delete" and change.path != MANIFEST:
-            _write(root, root / change.path, files[change.path])
+            _write(root, change.path, files[change.path])
     for change in changes:
         if change.action == "delete":
             path = root / change.path
             path.unlink(missing_ok=True)  # two targets may be one folder via a symlink
             _prune(path.parent, root)
-    _write(root, root / MANIFEST, final)
+    _write(root, MANIFEST, final)
     return changes
 
 
