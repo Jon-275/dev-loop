@@ -625,13 +625,15 @@ def test_a_refused_sync_and_one_with_nothing_to_do_create_nothing(tmp_path: Path
     assert sorted(_tree(tmp_path)) == ["AGENTS.md"]
     (tmp_path / "AGENTS.md").unlink()
     apply(tmp_path, CFG)
-    (tmp_path / LOCK).unlink()
+    (tmp_path / LOCK).unlink(missing_ok=True)  # no lock is taken on Windows
     assert apply(tmp_path, CFG) == [] and not (tmp_path / LOCK).exists()
 
 
 def test_a_lock_reached_through_a_link_is_refused_and_nothing_is_created_outside(
     tmp_path: Path,
 ) -> None:
+    if sys.platform == "win32":
+        pytest.skip("no process lock on this platform")
     outside = tmp_path / "outside.lock"
     root = tmp_path / "project"
     apply(root, CFG)
@@ -660,7 +662,7 @@ def test_a_file_system_without_locks_still_syncs(
 def test_a_lock_file_that_cannot_be_opened_does_not_stop_the_sync(tmp_path: Path) -> None:
     """No lock is better than no sync: it runs as it did before there was one."""
     apply(tmp_path, CFG)
-    (tmp_path / LOCK).unlink()
+    (tmp_path / LOCK).unlink(missing_ok=True)  # no lock is taken on Windows
     (tmp_path / LOCK).mkdir()
     changed = replace(CFG, pr=PR(max_lines=400))
     assert [c.path for c in apply(tmp_path, changed)] == ["AGENTS.md"]
