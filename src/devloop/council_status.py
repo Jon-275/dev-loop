@@ -3,13 +3,18 @@
 Two writers keep it current (decision 0003: not judged is never a pass):
 
 - **CI** (``council.yml``, on every push) posts without a report: pending while the
-  head's tier needs a council, or success where none is required. It never overwrites a
-  success or failure already on that exact head, which only a report can have posted.
+  head's tier needs a council, or success where none is required. Where a council is
+  needed, it leaves in place a success or failure already on that head that reads as a
+  verdict, and judges again a status that says it is not one: its own "not required"
+  pass, and a failure that says the head could not be checked.
 - **A maintainer** posts a council report's verdict (``--report``) after the
   ``council-review`` skill ran, whatever stands on the head.
 
-The head and the changed files are read from GitHub, never from a local checkout, so the
-verdict is for the pull request as GitHub will merge it. A read that fails posts nothing.
+The head and the changed files are read from GitHub, never from a local checkout. A
+change that cannot be read (a failed read, an empty or malformed list) is not judged,
+and the run fails. CI then writes a failure on the head that says so, unless it can read
+that a verdict stands there, which it leaves; a maintainer's post writes nothing. With no head there
+is no commit to write on, and nothing is posted.
 """
 
 from __future__ import annotations
@@ -35,13 +40,20 @@ from devloop.council_report import (
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
 from devloop.review.github import GITHUB_API, Http, Reply, http
+from devloop.review.labels import write_outputs
 from devloop.review.run import pr_tier
 
 CONTEXT = "Council review"
 #: GitHub lists at most 3000 files of a pull request; a longer list is cut short.
 MAX_FILES = 3000
-#: The states only a report posts; CI leaves them in place on the same head.
+#: The states a verdict has; CI leaves one in place on the same head.
 VERDICT_STATES = ("success", "failure")
+#: CI's failure for a head it could not check. Not a verdict: the next run judges again.
+COULD_NOT_CHECK = "Council review could not check this head; see the run"
+#: Words in a status that say it is not a council's verdict: CI's own pass, CI's own
+#: failure above, and the failure ``council.yml`` writes for a run that broke
+#: ("Council review could not run; re-run the job").
+NOT_A_VERDICT = (NOT_REQUIRED, "could not")
 
 
 @dataclass
@@ -62,7 +74,13 @@ class Api:
         return guard.read_head(self.repo, number, self.token, send=self.send, sleep=self.sleep)
 
     def files(self, number: int) -> list[str]:
-        """Return every file the pull request changes, over every page."""
+        """Return every file the pull request changes, over every page.
+
+        Raises:
+            FeedbackError: the list cannot be read, is cut short at GitHub's limit, is
+                empty, or has a record with no file name: the change is not judged.
+
+        """
         url: str | None = f"{GITHUB_API}/repos/{self.repo}/pulls/{number}/files?per_page=100"
         found: list[str] = []
         listed = 0  # GitHub's limit counts its entries, not the paths a rename adds
@@ -72,21 +90,42 @@ class Api:
                 raise fb.FeedbackError("GitHub's list of the pull request's files is not a list")
             listed += len(reply.data)
             for item in reply.data:
+                name = item.get("filename") if isinstance(item, dict) else None
+                if not isinstance(name, str) or not name:
+                    raise fb.FeedbackError(
+                        "GitHub's list of the pull request's files has a record with no file name"
+                    )
                 # A rename counts where it came from too, so moving code never lowers a tier.
-                found.append(str(item["filename"]))
+                found.append(name)
                 if item.get("previous_filename"):
                     found.append(str(item["previous_filename"]))
             url = reply.next_url
         if listed >= MAX_FILES:
             raise fb.FeedbackError(f"the pull request lists {listed} files, GitHub's limit")
+        if not found:  # no file is tier 2, which passes where only tier 1 needs a council
+            raise fb.FeedbackError("the pull request lists no changed file")
         return found
 
     def current(self, sha: str) -> Verdict | None:
-        """Return the head's newest Council review status, or None."""
+        """Return the head's newest Council review status, or None.
+
+        Raises:
+            FeedbackError: the statuses cannot be read, the reply is not a list of
+                them, or that status has no state.
+
+        """
         data = self._get(f"{GITHUB_API}/repos/{self.repo}/commits/{sha}/status?per_page=100").data
-        statuses = data.get("statuses", []) if isinstance(data, dict) else []
-        found = next((s for s in statuses if s.get("context") == CONTEXT), None)
-        return Verdict(str(found["state"]), str(found.get("description") or "")) if found else None
+        statuses = data.get("statuses") if isinstance(data, dict) else None
+        if not isinstance(statuses, list):  # read as "no status", a verdict would be lost
+            raise fb.FeedbackError("GitHub's reply for the head's statuses is not a list")
+        found = next(
+            (s for s in statuses if isinstance(s, dict) and s.get("context") == CONTEXT), None
+        )
+        if found is None:
+            return None
+        if not isinstance(found.get("state"), str):
+            raise fb.FeedbackError("GitHub's Council review status has no state")
+        return Verdict(found["state"], str(found.get("description") or ""))
 
     def post(self, sha: str, verdict: Verdict, url: str) -> None:
         """Post ``verdict`` as the Council review status on ``sha``."""
@@ -103,6 +142,26 @@ class Api:
         )
 
 
+def _is_verdict(standing: Verdict | None) -> bool:
+    """Return whether a status on the head reads as a verdict.
+
+    That is a success or failure that does not say it is CI's own (``NOT_A_VERDICT``).
+    """
+    return (
+        standing is not None
+        and standing.state in VERDICT_STATES
+        and not any(words in standing.description for words in NOT_A_VERDICT)
+    )
+
+
+def _stands(api: Api, head: str) -> bool:
+    """Return whether a verdict stands on ``head``; False when that cannot be read either."""
+    try:
+        return _is_verdict(api.current(head))
+    except fb.FeedbackError:
+        return False
+
+
 def publish(
     api: Api,
     number: int,
@@ -110,6 +169,7 @@ def publish(
     config: Config,
     report: Report | None,
     run_url: str = "",
+    outputs: str = "",
 ) -> Verdict | None:
     """Judge pull request ``number``'s head and post the Council review status on it.
 
@@ -117,28 +177,46 @@ def publish(
     of a branch in this repository (:mod:`devloop.review.status_guard`); that holds for a
     maintainer's report too. The head is read once: the commit judged is the one posted on.
 
-    With no ``report`` (CI), a council's success or failure already on the head is kept
-    and nothing is posted; CI's own "not required" success is judged again. A verdict
-    posted while CI runs can be overwritten with pending (never with a pass): post it
-    again. Raises FeedbackError when GitHub cannot be read; then nothing is posted.
+    With no ``report`` (CI), where the head's tier needs a council, a success or failure
+    already on the head that reads as a verdict is kept and nothing is posted; a status
+    that says it is not one (``NOT_A_VERDICT``) is judged again. Where the tier needs no
+    council, CI posts its "not required" pass whatever stands. A verdict posted while CI
+    runs can be overwritten with pending: post it again.
+
+    ``outputs`` is ``$GITHUB_OUTPUT``. The workflow is told the head (``sha``) as soon as
+    it is known, and then what was done (``result``): ``posted``, ``kept``, ``not-due``
+    or ``could-not-check``, so it can pass on that word rather than on an exit code.
+
+    Raises:
+        FeedbackError: GitHub could not be read or its reply could not be judged. Before
+            the head is known nothing is posted. After it, CI posts a failure that says
+            the head could not be checked, unless a verdict stands on the head, which is
+            left as it is; a maintainer's post writes nothing. The run fails either way.
+
     """
     pull = api.head(number)
-    if not pull.due:
-        print(guard.notice(CONTEXT, number, pull.sha))
-        return None
     head = pull.sha
-    paths = api.files(number)
-    chosen = plan(cards, paths, pr_tier(paths, config.tiers))
-    verdict = judge(report, head, chosen, config.council.require_status, pr=number)
-    if report is None and verdict.state == "pending":
-        standing = api.current(head)
-        if (
-            standing
-            and standing.state in VERDICT_STATES
-            and NOT_REQUIRED not in standing.description
-        ):
-            return Verdict(standing.state, "kept the council's verdict already on this head")
+    write_outputs(outputs, sha=head)
+    if not pull.due:
+        print(guard.notice(CONTEXT, number, head))
+        write_outputs(outputs, result="not-due")
+        return None
+    try:
+        paths = api.files(number)
+        chosen = plan(cards, paths, pr_tier(paths, config.tiers))
+        verdict = judge(report, head, chosen, config.council.require_status, pr=number)
+        standing = api.current(head) if report is None and verdict.state == "pending" else None
+    except fb.FeedbackError:
+        if report is None:  # CI's status must say something on every head it was asked about
+            if not _stands(api, head):  # a verdict is not replaced by "could not check"
+                api.post(head, Verdict("failure", COULD_NOT_CHECK), run_url)
+            write_outputs(outputs, result="could-not-check")
+        raise
+    if standing is not None and _is_verdict(standing):
+        write_outputs(outputs, result="kept")
+        return Verdict(standing.state, "kept the verdict already on this head")
     api.post(head, verdict, run_url)
+    write_outputs(outputs, result="posted")
     return verdict
 
 
@@ -152,11 +230,15 @@ def _gh(*args: str) -> str:
 
 
 def cli(args: argparse.Namespace, cards: Mapping[str, RoleCard], config: Config) -> int:
-    """Run ``devloop council report --post``: 0 success, 1 pending or failure, 2 no post.
+    """Run ``devloop council report --post``: 0 success, 1 pending or failure, 2 not judged.
 
-    2 covers every run that could not post: missing settings, an unreadable report, or a
-    GitHub read that failed. A status that is not due (a fork's pull request on a commit
-    a branch here heads) is 0 with a notice: nothing was posted, and nothing is wrong.
+    2 covers every run that could not judge: missing settings, an unreadable report, a
+    GitHub read that failed, or a status that could not be posted (after a failed read
+    CI leaves a failure on the head that says so, or the verdict that stood; a
+    maintainer's post leaves nothing). A status that is not due (a fork's pull request
+    on a commit a branch here heads) is 0 with a notice: nothing was posted, and nothing
+    is wrong. The code alone does not say a status was written: ``publish`` tells the
+    workflow that through ``$GITHUB_OUTPUT``.
     """
     if args.pr is None:
         print("devloop council report: --post needs --pr", file=sys.stderr)
@@ -176,12 +258,13 @@ def cli(args: argparse.Namespace, cards: Mapping[str, RoleCard], config: Config)
         return 2
     try:
         report = parse_report(args.report.read_text(encoding="utf-8")) if args.report else None
-        verdict = publish(Api(token, repo), args.pr, cards, config, report, args.run_url)
+        outputs = os.environ.get("GITHUB_OUTPUT", "")
+        verdict = publish(Api(token, repo), args.pr, cards, config, report, args.run_url, outputs)
     except (ReportError, OSError, UnicodeDecodeError) as error:
         print(f"devloop council report: {error}", file=sys.stderr)
         return 2
     except fb.FeedbackError as error:  # a failed read fails the run, so it is seen
-        print(f"devloop council report: could not read GitHub; nothing posted: {error}")
+        print(f"devloop council report: could not check: {error}")
         return 2
     if verdict is None:  # not due: publish said why
         return 0
