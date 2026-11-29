@@ -132,9 +132,9 @@ an adapter, in `.devloop`, or in the one file inside the project that an adapter
 A layout that breaks one of these is an error from `sync` and a problem in `doctor`, and
 nothing is written or deleted. The first three are judged together, before a skill folder
 is walked or an adapter is read, and one error names every such link. Sync does not
-replace or remove a linked folder: it is the project's. A link at a file inside a
-rendered skill's folder is different: that folder is sync's, so the link is replaced or
-deleted like any file there, and the file it named is left alone.
+replace or remove a linked folder: it is the project's. A link at the place of a
+file inside a rendered skill's folder is different: that folder is sync's, so the link is
+replaced or deleted like any file there, and what it named is left alone.
 
 Not covered:
 

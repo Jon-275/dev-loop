@@ -791,15 +791,25 @@ def test_the_error_does_not_name_a_link_sync_follows(tmp_path: Path) -> None:
     assert ".claude/skills" not in text
 
 
-@pytest.mark.parametrize("other", [".agents/skills", ".claude/skills"])
+LOOPS = {
+    "a target to itself": {".claude/skills": "skills"},
+    "two targets to each other": {
+        ".claude/skills": "../.agents/skills",
+        ".agents/skills": "../.claude/skills",
+    },
+    "a folder above a target to itself": {".claude": ".claude"},
+    "two folders above targets to each other": {".claude": ".agents", ".agents": ".claude"},
+}
+
+
+@pytest.mark.parametrize("links", LOOPS.values(), ids=LOOPS.keys())
 def test_skills_targets_linked_in_a_loop_are_refused_before_any_write(
-    tmp_path: Path, other: str
+    tmp_path: Path, links: dict[str, str]
 ) -> None:
-    """A target that is a link to itself, or two that are links to each other."""
+    """Wherever the loop is, at a target or above it, on every Python version."""
     root, config = _project_with_work_to_do(tmp_path)
-    _link(root, ".claude/skills", "../.agents/skills" if other == ".agents/skills" else "skills")
-    if other == ".agents/skills":
-        _link(root, ".agents/skills", "../.claude/skills")
+    for place, leads_to in links.items():
+        _link(root, place, leads_to)
     before = _tree(tmp_path)
     with pytest.raises(SyncError, match=r"\.claude/skills \(a link that leads back to itself\)"):
         plan(root, config)

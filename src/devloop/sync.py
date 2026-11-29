@@ -337,7 +337,8 @@ def _real(path: Path) -> Path | None:
         real = path.resolve()
     except (OSError, RuntimeError):  # RuntimeError: a link loop, before Python 3.13
         return None
-    return None if real.is_symlink() else real  # still a link: a loop, from Python 3.13
+    # From Python 3.13 a loop does not raise: the path comes back with a link still in it.
+    return None if any(part.is_symlink() for part in (real, *real.parents)) else real
 
 
 def _in_git(parts: tuple[str, ...]) -> bool:

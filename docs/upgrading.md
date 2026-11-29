@@ -28,9 +28,9 @@ Each is an error that names the link, and nothing is changed until you act:
 - **Linked adapters.** `AGENTS.md`, `CLAUDE.md` or `.gemini/settings.json` that is a link
   to a file outside the project, or inside `.git`, is refused; a link to a file inside the
   project is still written through. A `CLAUDE.md` that is a link to `AGENTS.md` is left
-  alone. Two other adapters that are one file on disk are refused.
-- **`.devloop`.** `.devloop`, `.devloop/tmp` or `.devloop/sync.lock` reached through a link
-  is refused.
+  alone. Two other adapters that are one file on disk with different contents are refused.
+- **`.devloop`.** `.devloop` or `.devloop/tmp` reached through a link is refused. A linked
+  `.devloop/sync.lock` is refused by a sync that has something to do.
 
 And one change that needs nothing from you: `.devloop/.gitignore` gains `tmp/` and
 `sync.lock` on the first sync.
