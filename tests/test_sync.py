@@ -1,8 +1,12 @@
 """Tests for ``devloop sync``: one source rendered into every tool's location."""
 
 import json
+import os
+import shutil
 import subprocess
+from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -228,3 +232,79 @@ def test_os_junk_in_a_rendered_skill_is_not_drift(tmp_path: Path) -> None:
     apply(tmp_path, CFG)
     _write(tmp_path, ".github/skills/devloop-setup/.DS_Store", "x")
     assert plan(tmp_path, CFG) == []
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    """Return every file under ``root`` with its bytes."""
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def _method(call: Callable[..., None]) -> Callable[..., None]:
+    """Return ``call`` as a plain function, so a class binds it as a method."""
+
+    def method(self: Path, *args: object, **kwargs: object) -> None:
+        call(self, *args, **kwargs)
+
+    return method
+
+
+def _before_and_after(root: Path) -> Config:
+    """Sync ``root`` with two project skills, then change the sources; return the new config.
+
+    The next sync has one of each kind of work: a framework skill to retire, a project
+    skill to retire, one to update and one to create, and ``AGENTS.md`` blocks to rewrite.
+    """
+    _project_skill(root, "old-skill")
+    _project_skill(root, "kept-skill")
+    apply(root, CFG)
+    shutil.rmtree(root / "devloop/skills/old-skill")
+    _project_skill(root, "kept-skill", "New steps.\n")
+    _project_skill(root, "new-skill")
+    return replace(CFG, skills=Skills(include=()), pr=PR(max_lines=400))
+
+
+def test_a_sync_stopped_at_any_step_is_finished_by_the_next_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End state: after any interruption, one more sync gives the uninterrupted result.
+
+    Every write and delete is failed in turn. Whatever the stopped sync left, the next
+    one must leave no rendered copy of a retired skill, no temporary file, and nothing
+    for ``plan`` to do.
+    """
+    reference = tmp_path / "reference"
+    after = _before_and_after(reference)
+    apply(reference, after)
+    expected = _tree(reference)
+    assert not any("old-skill" in path for path in expected if not path.startswith("devloop/"))
+
+    replace_file, remove_file, write_file = os.replace, Path.unlink, Path.write_bytes
+    step = 0
+    while True:
+        root = tmp_path / f"run{step}"
+        config = _before_and_after(root)
+        done = 0
+
+        def fail_at_step(real: Callable[..., object], *args: object, **kwargs: object) -> None:
+            nonlocal done
+            done += 1
+            if done == step + 1:  # noqa: B023 - the loop variable is read within this pass
+                raise OSError("interrupted")
+            real(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "replace", partial(fail_at_step, replace_file))
+            patch.setattr(Path, "unlink", _method(partial(fail_at_step, remove_file)))
+            patch.setattr(Path, "write_bytes", _method(partial(fail_at_step, write_file)))
+            try:
+                apply(root, config)
+                interrupted = False
+            except OSError:
+                interrupted = True
+        if not interrupted:
+            break
+        apply(root, config)
+        assert _tree(root) == expected, f"stopped at step {step + 1}"
+        assert plan(root, config) == []
+        step += 1
+    assert step > 10  # every kind of step was failed, not none

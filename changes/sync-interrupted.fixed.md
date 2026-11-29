@@ -1,0 +1,1 @@
+- **A sync that is stopped part-way is finished by the next one.** `devloop sync` wrote its manifest before deleting a retired skill's copies, so a sync stopped in between left copies that no later sync removed and `devloop doctor` called healthy. The manifest now lists every rendered file on disk at every moment, and each file is replaced in one step.

@@ -3,11 +3,14 @@
 The desired state is computed in full before anything is written, so an error leaves the
 project untouched. Rendered skill files are listed in a manifest; only listed files are
 ever replaced or deleted, so a skill the project keeps by hand in a target is never lost.
+Each file is replaced in one step, and the manifest lists every rendered file on disk at
+every moment, so a sync that is stopped part-way is finished by the next one.
 """
 
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -20,6 +23,8 @@ MANIFEST = ".devloop/manifest.json"
 #: Keeps agents' hand-off notes (``.devloop/notes/``, never committed) out of git, from a
 #: file devloop owns, so the project's own ``.gitignore`` is never edited.
 IGNORE = ".devloop/.gitignore"
+#: The end of the name of a file being written; :func:`_write` renames it into place.
+TEMPORARY = ".devloop-tmp"
 CLAUDE_FILE = "CLAUDE.md"
 CLAUDE_IMPORT = "@AGENTS.md"
 GEMINI_SETTINGS = ".gemini/settings.json"
@@ -202,18 +207,48 @@ def plan(root: Path, config: Config) -> list[Change]:
     return changes
 
 
+def _write(path: Path, content: bytes) -> None:
+    """Replace ``path`` with ``content`` in one step, so it is never left half written.
+
+    The bytes go to a temporary file beside it, which then takes its name. A sync that
+    stops in between leaves that temporary file, and the next sync writes over it.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}{TEMPORARY}")
+    temporary.write_bytes(content)
+    os.replace(temporary, path)
+
+
 def apply(root: Path, config: Config) -> list[Change]:
-    """Bring the project to the rendered state and return what changed."""
+    """Bring the project to the rendered state and return what changed.
+
+    Invariant: at every moment the manifest on disk lists every rendered skill file on
+    disk, so a sync that stops part-way (a crash, a full disk, a file that cannot be
+    removed) is finished by the next one and never leaves a copy nothing knows about.
+    The order that keeps it:
+
+    1. write a manifest listing the old files and the new ones together;
+    2. write the new and changed files;
+    3. delete the retired files;
+    4. write the final manifest, which lists only what is rendered now.
+    """
     files, _ = desired(root, config)
     changes = plan(root, config)
+    if not changes:
+        return changes
+    final = files[MANIFEST]
+    rendered = set(json.loads(final)["files"])
+    both = sorted(rendered | _manifest(root, config.agents.skills_targets))
+    _write(root / MANIFEST, (json.dumps({"files": both}, indent=2) + "\n").encode())
     for change in changes:
-        path = root / change.path
+        if change.action != "delete" and change.path != MANIFEST:
+            _write(root / change.path, files[change.path])
+    for change in changes:
         if change.action == "delete":
+            path = root / change.path
             path.unlink(missing_ok=True)  # two targets may be one folder via a symlink
             _prune(path.parent, root)
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(files[change.path])
+    _write(root / MANIFEST, final)
     return changes
 
 
