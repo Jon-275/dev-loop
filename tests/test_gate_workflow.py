@@ -216,7 +216,7 @@ def test_dev_loops_own_decision_records_are_control_files() -> None:
     assert rules.lane([other], expected=1, known=(), gate=gate).light is True
 
 
-def _find_head(tmp_path: Path, number: str, gh: str) -> tuple[int, str, str]:
+def _find_head(tmp_path: Path, number: str, gh: str, step: str = FIND_HEAD) -> tuple[int, str, str]:
     """Run the first step with a fake ``gh``; return its exit code, outputs and gh's arguments."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -228,7 +228,7 @@ def _find_head(tmp_path: Path, number: str, gh: str) -> tuple[int, str, str]:
     fake.chmod(0o755)
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "GITHUB_OUTPUT": str(output)}
     done = subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", FIND_HEAD],
+        ["bash", "-e", "-o", "pipefail", "-c", step],
         env={**env, "GITHUB_REPOSITORY": "o/r", "PR_NUMBER": number},
         capture_output=True,
         check=False,

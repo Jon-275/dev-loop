@@ -103,6 +103,15 @@ jobs:
     with: { devloop: "git+https://github.com/Jon-275/dev-loop@<tag>" }
 ```
 
+`council.yml` ends every run with a status on the head or a failed job, never a passed
+job with nothing said: it passes only when devloop reports that a status was posted or
+kept, or that none is due (a fork's pull request on a commit a branch here heads). If
+devloop itself broke, the workflow's last step writes "Council review could not run;
+re-run the job" on the head, over whatever stands there: if that was the council's
+verdict, post the report again. One run per pull request at a time, and a run that has
+started is never cancelled. The workflow and the `devloop` input must be the same
+release.
+
 The status is an attestation: anyone who can write statuses can post one, and CI keeps
 whichever success or failure stands on the head without knowing who posted it. Require
 it alongside branch protection that limits who can push.

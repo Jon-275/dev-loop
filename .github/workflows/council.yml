@@ -1,8 +1,10 @@
 # The "Council review" status, shared by every project that uses devloop: pending on a
 # pull request's head while its tier needs a council review (council.require_status) and
-# none has been reported for that head, success where none is required. A maintainer
-# posts the council's own verdict with `devloop council report --post --report <file>`;
-# this workflow never overwrites that verdict on the same head. See docs/council.md.
+# no verdict stands on that head, success where none is required. A maintainer posts the
+# council's own verdict with `devloop council report --post --report <file>`; where the
+# tier needs a council, this workflow leaves in place a success or failure on the same
+# head that reads as a verdict.
+# See docs/council.md.
 #
 # Call it on every push to a pull request, so a new head never keeps an old verdict:
 #
@@ -14,13 +16,27 @@
 #       permissions: { contents: read, pull-requests: read, statuses: write }
 #       with: { devloop: "git+https://github.com/Jon-275/dev-loop@<tag>" }
 #
-# devloop, devloop.toml and the role cards come from the default branch's checkout,
-# never the pull request's; the head and its changed files are read from GitHub. The job
-# holds no secret and writes one commit status. A read that fails posts nothing.
+# devloop.toml and the role cards come from the default branch's checkout, never the pull
+# request's, and devloop from the `devloop` input; the head and its changed files are read
+# from GitHub. The job holds no secret.
 #
-# A status belongs to a commit, not to a pull request: devloop posts nothing for a fork's
-# pull request whose head is also the head of a branch in this repository, so it cannot
-# replace that branch's status (docs/security.md). No shell step here posts a status.
+# A run that starts ends with a status on the head or a failed job, never a passed job
+# with nothing said (docs/status-checks.md, rule 3), except where no status is due (the
+# last paragraph). devloop says what it did (posted, kept, not due), and the job passes
+# on that, not on an exit code. A change that could not be read (a failed read, an
+# empty or malformed list) is not judged: devloop writes a failure on the head that says
+# so, unless a verdict stands there, which it leaves. If devloop itself broke, the last
+# step writes that failure, over whatever stands: post a lost verdict again. Neither
+# failure is a verdict: the next run judges again. One run per pull request at a time; a
+# run that has started is never cancelled.
+#
+# The `devloop` input and this workflow must be the same release: an older devloop does
+# not report what it did, and every run would fail.
+#
+# A status belongs to a commit, not to a pull request: devloop posts no pending and no
+# pass for a fork's pull request whose head is also the head of a branch in this
+# repository, so it cannot replace that branch's status (docs/security.md). The only
+# status a shell step here posts is the failure of a run that broke.
 name: Council review
 
 on:
@@ -43,15 +59,50 @@ jobs:
       contents: read
       pull-requests: read
       statuses: write
+    # One evaluation of a pull request at a time: devloop reads, then posts, so two runs
+    # at once could leave the older answer over the newer one. A run is never stopped
+    # part-way; while one runs, only the newest waiting run is kept, and it reads last.
     concurrency:
-      group: devloop-council-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
+      group: devloop-council-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     env:
       GITHUB_TOKEN: ${{ github.token }}
+      GH_TOKEN: ${{ github.token }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
-      - name: Check out the default branch (the code, settings and role cards that run)
+      - name: Find the head commit
+        id: head
+        run: |
+          gh_api() {  # gh api; tried again after 2 s, then 4 s, on HTTP 429, a 5xx or a lost connection
+            local try out err
+            err="$(mktemp)"
+            for try in 1 2 3; do
+              if out="$(gh api "$@" 2>"$err")"; then
+                if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+                return 0
+              fi
+              case "$(<"$err")" in
+                *"HTTP 429"* | *"HTTP 5"[0-9][0-9]* | *"error connecting to"* | *' "https://'*'": '*) ;;
+                *) break ;;
+              esac
+              if [ "$try" -lt 3 ]; then sleep "$((try * 2))"; fi
+            done
+            { printf '%s\n' "$out"; cat "$err"; } >&2
+            return 1
+          }
+          case "$PR_NUMBER" in
+            ''|*[!0-9]*) echo "::error title=Council review::PR_NUMBER must be a number"; exit 1 ;;
+          esac
+          # The head as it is now, not as the event saw it: a run that waited its turn
+          # judges the current head, and a failure must be reported on that commit.
+          sha="$(gh_api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .head.sha)"
+          case "$sha" in
+            *[!0-9a-f]*|'') echo "::error title=Council review::no head commit"; exit 1 ;;
+          esac
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the default branch (the settings and role cards that judge)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -69,13 +120,57 @@ jobs:
         run: uv tool install "$DEVLOOP"
 
       - name: Post the Council review status for the head
-        # Exit 1 (pending or a kept failure) is a status, not a broken run.
+        id: council
+        timeout-minutes: 5 # a hung step fails, so the step below still reports it
+        # devloop's exit code is not its word: 1 is pending or a failed verdict, and a
+        # crash exits 1 too. It writes what it did to its outputs (result), and only
+        # that passes this step.
         run: |
-          case "$PR_NUMBER" in
-            ''|*[!0-9]*) echo "::error title=Council review::PR_NUMBER must be a number"; exit 1 ;;
-          esac
           set +e
           devloop council report --post --pr "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
             --run-url "$RUN_URL"
           code=$?
-          [ "$code" -le 1 ] || exit "$code"
+          set -e
+          result="$(sed -n 's/^result=//p' "$GITHUB_OUTPUT" | tail -n 1)"
+          case "${code}:${result}" in
+            0:posted | 0:kept | 0:not-due | 1:posted | 1:kept) ;;
+            *)
+              echo "::error title=Council review::the status was not judged (exit ${code}, result '${result}')"
+              if [ -z "$result" ]; then
+                echo "::error title=Council review::devloop reported no result. A devloop older than this workflow reports none: the devloop input and the workflow must be the same release"
+              fi
+              exit 1
+              ;;
+          esac
+
+      - name: Report a run that could not check
+        # Not when devloop already wrote its own failure on the head (could-not-check).
+        # It reports on the head devloop judged (its sha output, written as soon as it
+        # knows the head), else on the head the first step found.
+        if: >-
+          failure() && steps.council.outputs.result != 'could-not-check'
+          && (steps.council.outputs.sha != '' || steps.head.outputs.sha != '')
+        env:
+          SHA: ${{ steps.council.outputs.sha || steps.head.outputs.sha }}
+        run: |
+          gh_api() {  # gh api; tried again after 2 s, then 4 s, on HTTP 429, a 5xx or a lost connection
+            local try out err
+            err="$(mktemp)"
+            for try in 1 2 3; do
+              if out="$(gh api "$@" 2>"$err")"; then
+                if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+                return 0
+              fi
+              case "$(<"$err")" in
+                *"HTTP 429"* | *"HTTP 5"[0-9][0-9]* | *"error connecting to"* | *' "https://'*'": '*) ;;
+                *) break ;;
+              esac
+              if [ "$try" -lt 3 ]; then sleep "$((try * 2))"; fi
+            done
+            { printf '%s\n' "$out"; cat "$err"; } >&2
+            return 1
+          }
+          gh_api "repos/${GITHUB_REPOSITORY}/statuses/${SHA}" -f state=failure \
+            -f "context=Council review" \
+            -f "description=Council review could not run; re-run the job" \
+            -f "target_url=${RUN_URL}"

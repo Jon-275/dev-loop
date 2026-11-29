@@ -185,7 +185,7 @@ def publish(
 
     ``outputs`` is ``$GITHUB_OUTPUT``. The workflow is told the head (``sha``) as soon as
     it is known, and then what was done (``result``): ``posted``, ``kept``, ``not-due``
-    or ``could-not-check``, so it can pass on that word rather than on an exit code.
+    or ``could-not-check``. It passes on that word, never on an exit code alone.
 
     Raises:
         FeedbackError: GitHub could not be read or its reply could not be judged. Before

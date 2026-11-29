@@ -24,6 +24,7 @@ SHARED = (
     "::notice title=Status guard::No status written: this pull request comes from a fork "
     "and its head is also the head of a branch in this repository, whose status it would replace"
 )
+BROKE = "Report a run that could not check"
 GUARD = {
     "name": "Check a status for this pull request may be written on its head",
     "id": "due",
@@ -197,7 +198,10 @@ def test_both_review_jobs_guard_with_the_same_step_before_they_post() -> None:
 @pytest.mark.parametrize("name", ["review.yml", "council.yml", "labels.yml"])
 def test_no_other_step_of_a_shared_workflow_writes_a_status(name: str) -> None:
     """Every shell step that names the statuses API is one pinned above."""
-    pinned = [WAITING, PENDING, REPORT, LABELS_STEPS[-1]]
+    # council.yml's one writer, the failure of a run that broke, is pinned with its
+    # whole job in tests/test_council_workflow.py.
+    council = [s for s in _jobs("council.yml")["council"]["steps"] if s.get("name") == BROKE]
+    pinned = [WAITING, PENDING, REPORT, LABELS_STEPS[-1], *council]
     for job in _jobs(name).values():
         for step in job["steps"]:
             run = step.get("run", "")
