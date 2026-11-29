@@ -210,3 +210,44 @@ def test_the_token_is_sent_only_in_an_unredirected_header(monkeypatch: pytest.Mo
     [request] = seen
     assert request.unredirected_hdrs["Authorization"] == "Bearer secret"
     assert "secret" not in request.full_url and "Authorization" not in request.headers
+
+
+NOISE = {"context": "Review labels", "state": "success", "creator": BOT}
+
+
+def _pages(*pages: list[Any]) -> list[gh.Reply]:
+    """Return status listings, newest first, each but the last naming a next page."""
+    more = "https://api.github.com/repos/o/r/commits/x/statuses?page=next"
+    return [
+        gh.Reply(200, page, more if n < len(pages) else None) for n, page in enumerate(pages, 1)
+    ]
+
+
+def test_a_head_with_more_than_a_page_of_statuses_is_still_read() -> None:
+    """Each reply on a thread adds statuses, so a busy head passes 100 of them."""
+    api = FakeApi(reviews=[gh.Reply(200, [_review(1)])], statuses=_pages([NOISE] * 100, [SUCCESS]))
+    assert gh.previous_review(SETTINGS, PROVIDER, api) == Baseline(HEAD, BASE)
+    assert len(api.sent) == 3
+
+
+def test_the_newest_status_of_the_reviewer_decides_and_older_pages_are_not_read() -> None:
+    """Statuses come newest first: a failure on page one outranks a success behind it."""
+    failed = {**SUCCESS, "state": "failure"}
+    api = FakeApi(reviews=[gh.Reply(200, [_review(1)])], statuses=_pages([failed], [SUCCESS]))
+    assert gh.previous_review(SETTINGS, PROVIDER, api) is None
+    assert len(api.sent) == 2
+
+
+def test_a_reviewer_status_not_found_within_the_page_limit_means_a_full_review() -> None:
+    pages = _pages(*([[NOISE]] * (gh.STATUS_PAGES + 1)))
+    api = FakeApi(reviews=[gh.Reply(200, [_review(1)])], statuses=pages)
+    assert gh.previous_review(SETTINGS, PROVIDER, api) is None
+    assert len(api.sent) == 1 + gh.STATUS_PAGES
+
+
+def test_a_refused_status_page_fails_the_check() -> None:
+    more = "https://api.github.com/repos/o/r/commits/x/statuses?page=next"
+    statuses = [gh.Reply(200, [NOISE], more), gh.Reply(502, {})]
+    api = FakeApi(reviews=[gh.Reply(200, [_review(1)])], statuses=statuses)
+    with pytest.raises(ReviewError, match=r"refused to list commit statuses \(502\)"):
+        gh.previous_review(SETTINGS, PROVIDER, api)

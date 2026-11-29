@@ -31,6 +31,8 @@ from devloop.review.threads import mark_for, retired_threads
 GITHUB_API = "https://api.github.com"
 GITHUB_GRAPHQL = f"{GITHUB_API}/graphql"
 TIMEOUT_SECONDS = 30
+#: The most pages of a commit's statuses read to find a reviewer's newest one (100 a page).
+STATUS_PAGES = 10
 _NEXT = re.compile(r'<([^>]+)>;\s*rel="next"')
 _SHA = re.compile(r"[0-9a-f]{40}")
 #: This reviewer's summary marker; ``base`` is the base branch tip it reviewed against.
@@ -270,6 +272,39 @@ class History:
         return previous_review(self._settings, self._provider, self._send, self.own())
 
 
+def _newest_status(
+    settings: Settings, head: str, context: str, send: Http = http
+) -> dict[str, Any] | None:
+    """Return the newest ``context`` status on ``head``, or ``None`` when none is found.
+
+    GitHub lists a commit's statuses newest first, so the first match is the newest and
+    no later page is read. A head collects statuses from every check that reports on it
+    (each reply on a review thread adds several), so the listing can pass one page; at
+    most ``STATUS_PAGES`` are read, and a status not found by then counts as none: the
+    caller then reviews in full, which is the safe answer.
+
+    Raises:
+        ReviewError: GitHub refused a page, or its shape is not a list.
+
+    """
+    url: str | None = (
+        f"{GITHUB_API}/repos/{settings.repository}/commits/{head}/statuses?per_page=100"
+    )
+    for _ in range(STATUS_PAGES):
+        if url is None:
+            break
+        reply = send("GET", url, settings.github_token, None)
+        if reply.status >= 400:
+            raise ReviewError(f"GitHub refused to list commit statuses ({reply.status})")
+        if not isinstance(reply.data, list):
+            raise ReviewError("GitHub's listing of commit statuses has an unexpected shape")
+        for status in reply.data:
+            if isinstance(status, dict) and status.get("context") == context:
+                return status
+        url = reply.next_url
+    return None
+
+
 def previous_review(
     settings: Settings,
     provider: Provider,
@@ -298,9 +333,7 @@ def previous_review(
         return None
     if found.group(2) != "0":  # the newest review was incomplete
         return None
-    url = f"{GITHUB_API}/repos/{settings.repository}/commits/{head}/statuses?per_page=100"
-    statuses = _get_all(settings, url, "commit statuses", send, pages=1)
-    latest = next((s for s in statuses if s.get("context") == provider.status_context), None)
+    latest = _newest_status(settings, head, provider.status_context, send)
     if latest is None or latest.get("state") != "success":
         return None
     if (latest.get("creator") or {}).get("login") != BOT_LOGIN:
