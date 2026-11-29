@@ -1,0 +1,1 @@
+- **A pull request with no reviewed file types no longer says "Reviewed".** Its reviewer status still passes, and now reads "Not reviewed: no reviewed file types changed".

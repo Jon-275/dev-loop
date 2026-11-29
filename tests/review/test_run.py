@@ -119,10 +119,16 @@ def test_blocking_severities_come_from_the_policy(repo: Path) -> None:
     assert len(comments) == 1
 
 
-def test_a_pull_request_with_no_reviewed_file_types_asks_nothing(repo: Path) -> None:
+def test_a_pull_request_with_no_reviewed_file_types_asks_nothing(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its status passes and says nothing was reviewed: not judged is never "Reviewed"."""
+    out = tmp_path / "out.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
     review = Run(repo, ["docs/guide.md"], lambda p, e: pytest.fail("asked"))
     assert review() == "No reviewed file types changed; nothing for Testbot to review."
     assert review.posted == []
+    assert out.read_text() == "status_description=Not reviewed: no reviewed file types changed\n"
 
 
 def test_workbook_macro_sources_reach_review_when_configured(repo: Path) -> None:

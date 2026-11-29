@@ -121,7 +121,8 @@ def run_review(
     """Review the pull request and post the result; return what the log should say.
 
     ``name`` is the reviewer's key in ``policy.routes``. A pull request whose tier routes
-    no review to it passes without a model request, and the status says why. Findings
+    no review to it, or that changes no reviewed file type, passes without a model
+    request, and the status says why. Findings
     whose severity is not in ``policy.blocking`` are listed in the summary and get no
     thread. ``is_open`` says whether an own thread is unresolved (asked only for a
     reworded title). ``rounds`` counts the reviews this reviewer has posted on the pull
@@ -151,6 +152,7 @@ def run_review(
         )
     changed = changed_files(settings.base_sha, settings.head_sha, policy.files)
     if not changed:
+        write_status("Not reviewed: no reviewed file types changed")
         return f"No reviewed file types changed; nothing for {provider.name} to review."
     span = f"{settings.base_sha}...{settings.head_sha}"
     full_diff = run_git_diff([span, "--", *policy.files])
