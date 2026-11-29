@@ -433,3 +433,39 @@ def test_a_check_that_cannot_run_fails_with_its_reason_and_the_others_still_run(
     broken = [r for r in results.values() if not r.passed]
     assert {r.name for r in broken} == {"changelog fragment", "within the size limit"}
     assert all(r.detail.startswith("the check could not run: ConfigError") for r in broken)
+
+
+def test_a_checkout_that_cannot_be_found_fails_every_check_with_the_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent that broke git itself still gets a verdict for every check, all failed."""
+    root = tmp_path / "work"
+    base = materialize(root, "claude")
+
+    def no_checkout(work: Path, base: str) -> Path:
+        raise OSError("not a git repository")
+
+    monkeypatch.setattr(checks, "agent_checkout", no_checkout)
+    results = checks.run(TASKS["fix-bug"], root, base)
+    assert [r.name for r in results] == list(TASKS["fix-bug"].checks)
+    assert not any(r.passed for r in results)
+    assert all("could not run: OSError: `not a git repository`" in r.detail for r in results)
+
+
+def test_the_reason_a_check_could_not_run_cannot_add_markup_to_the_scorecard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It can quote what the agent wrote, so it stays one line inside a code span."""
+    root = tmp_path / "work"
+    base = materialize(root, "claude")
+
+    def raises(root: Path, base: str) -> checks.Result:
+        raise RecursionError("![p](https://example.invalid/p.png)\n@someone `x`")
+
+    monkeypatch.setitem(checks.CHECKS, "tests pass", raises)
+    result = checks.run(TASKS["fix-bug"], root, base)[0]
+    assert not result.passed
+    assert result.detail == (
+        "the check could not run: RecursionError: "
+        "`![p](https://example.invalid/p.png) @someone 'x'`"
+    )

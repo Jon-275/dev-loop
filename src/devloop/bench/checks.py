@@ -289,14 +289,18 @@ CHECKS: dict[str, Callable[[Path, str], Result]] = {
 
 #: What a check raises when the agent left the project in a state it cannot read: a broken
 #: ``devloop.toml`` (``ConfigError`` is a ``ValueError``), a missing or unreadable file, a
-#: git command that fails.
-CANNOT_RUN = (ValueError, OSError, subprocess.SubprocessError)
+#: git command that fails, a file nested too deep to parse.
+CANNOT_RUN = (ValueError, OSError, subprocess.SubprocessError, RecursionError)
 
 
 def _cannot_run(name: str, error: Exception) -> Result:
-    """Return the failed verdict of a check that raised: it failed, and this is why."""
-    reason = " ".join(str(error).split())[:300]
-    return Result(name, False, f"the check could not run: {type(error).__name__}: {reason}")
+    """Return the failed verdict of a check that raised: it failed, and this is why.
+
+    The reason can quote what the agent wrote, so it is one line in a code span: it
+    cannot add a link, an image or a mention to a scorecard that is pasted elsewhere.
+    """
+    reason = " ".join(str(error).split())[:300].replace("`", "'")
+    return Result(name, False, f"the check could not run: {type(error).__name__}: `{reason}`")
 
 
 def run(task: Task, work: Path, base: str) -> list[Result]:

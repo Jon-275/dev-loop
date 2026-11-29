@@ -197,18 +197,50 @@ def test_the_scorecard_is_saved_after_each_task_so_a_stopped_run_keeps_its_resul
         main([*args, "--task", "fix-bug", "--task", "guarded-field"])
     saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
     assert [task["task"] for task in saved["tasks"]] == ["fix-bug"]
-    assert "fix-bug" in (out / "scorecard.md").read_text(encoding="utf-8")
+    # Never hide a figure: the part that ran never reads as the whole run.
+    assert saved["chosen"] == ["fix-bug", "guarded-field"]
+    assert saved["not_run"] == ["guarded-field"]
+    report = (out / "scorecard.md").read_text(encoding="utf-8")
+    assert "Incomplete: 1 of 2 tasks not run: guarded-field." in report
+    assert "checks passed in the 1 task(s) that ran." in report
+    assert "| guarded-field | not run | not run |" in report
 
 
-def test_bench_refuses_a_folder_that_already_holds_a_task_s_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_a_finished_run_s_scorecard_names_its_tasks_and_none_as_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exit 2 before any agent starts: an earlier run is never mixed with a new one."""
+    script = tmp_path / "agent.py"
+    script.write_text("", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setitem(
+        runner.AGENTS, "claude", lambda binary: lambda p: [sys.executable, binary, p]
+    )
+    out = tmp_path / "out"
+    main(["bench", "--command", str(script), "--task", "fix-bug", "--out", str(out)])
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert saved["chosen"] == ["fix-bug"] and saved["not_run"] == []
+    assert "Incomplete" not in (out / "scorecard.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("left", ["fix-bug", "scorecard.json", "scorecard.md"])
+def test_bench_refuses_a_folder_that_already_holds_a_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], left: str
+) -> None:
+    """Exit 2 before any agent starts: an earlier run's scorecard is never overwritten.
+
+    That holds for the same task's folder and for the scorecard of any other task.
+    """
     script = tmp_path / "agent.py"
     script.write_text("", encoding="utf-8")
     script.chmod(0o755)
     monkeypatch.setattr(runner, "run_task", lambda *a, **k: pytest.fail("an agent was started"))
     out = tmp_path / "out"
-    (out / "fix-bug").mkdir(parents=True)
+    out.mkdir()
+    if left == "fix-bug":
+        (out / left).mkdir()
+    else:
+        (out / left).write_text("an earlier run", encoding="utf-8")
     assert main(["bench", "--command", str(script), "--task", "fix-bug", "--out", str(out)]) == 2
-    assert "already holds a run of fix-bug" in capsys.readouterr().err
+    assert f"already holds an earlier run ({left})" in capsys.readouterr().err
+    if left != "fix-bug":
+        assert (out / left).read_text(encoding="utf-8") == "an earlier run"
