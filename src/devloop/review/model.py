@@ -50,7 +50,7 @@ REQUEST_TIMEOUT_SECONDS = 300
 #: What a review job needs besides the model: checkouts, the install, git and GitHub calls.
 JOB_OVERHEAD_SECONDS = 120
 #: The most time one run's retries of GitHub calls may take (``github.Budget``). The
-#: model's time budget leaves it free, so the job's limit holds whatever GitHub does.
+#: model's time budget leaves it free; requests that succeed are in the job's overhead.
 GITHUB_RETRY_SECONDS = 180
 
 Effort = Literal["high", "low"]

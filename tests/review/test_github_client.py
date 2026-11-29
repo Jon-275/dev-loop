@@ -1,14 +1,18 @@
 """The review's GitHub client: where the token goes, and which calls are tried again.
 
 Invariants. The token goes only to ``https://api.github.com/`` and no redirect is
-followed. A read (a GET, or a GraphQL query) is tried again after a 429, a 5xx or a lost
-connection; a write is sent once. One budget bounds the retries of a whole run, by count
-and by time. With no failure, no request is added.
+followed. A read (a GET, or a GraphQL query) is tried again after a 429, 500, 502, 503
+or 504, or a lost connection, and after nothing else; a write is sent once. One budget
+bounds the retries of a whole run, by count and by time. With no failure, no request is
+added.
 """
 
 from __future__ import annotations
 
+import io
 import urllib.error
+import urllib.request
+import urllib.response
 from collections.abc import Callable
 from email.message import Message
 from pathlib import Path
@@ -17,7 +21,7 @@ from typing import Any
 import pytest
 from review_helpers import PROVIDER
 
-from devloop.review import command, parts
+from devloop.review import command, feedback, parts
 from devloop.review import github as gh
 from devloop.review.model import JOB_OVERHEAD_SECONDS, ReviewError, Settings
 
@@ -86,7 +90,90 @@ def test_a_redirect_is_never_followed_and_never_read_as_a_reply(
         gh.http("POST", URL, "t", {})
 
 
-@pytest.mark.parametrize("fault", [gh.Reply(502, None), gh.Reply(429, None), ReviewError("lost")])
+class _Wire(urllib.request.BaseHandler):
+    """The network, faked below every other handler: canned replies, no socket."""
+
+    #: Before the real HTTPS handler, which is then never reached.
+    handler_order = 100
+
+    def __init__(self, replies: list[tuple[int, bytes, str]]) -> None:
+        """Take ``(status, body, Location)`` replies, given in order; the last repeats."""
+        self.replies, self.asked = replies, []  # type: list[tuple[int, bytes, str]], list[str]
+
+    def https_open(self, req: urllib.request.Request) -> urllib.response.addinfourl:
+        """Record the request and return the next canned reply."""
+        self.asked.append(f"{req.get_method()} {req.full_url}")
+        status, body, location = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        headers = Message()
+        if location:
+            headers["Location"] = location
+        reply = urllib.response.addinfourl(io.BytesIO(body), headers, req.full_url, status)
+        setattr(reply, "msg", "reply")  # noqa: B010 - what the real response carries
+        return reply
+
+
+def _wired(monkeypatch: pytest.MonkeyPatch, *replies: tuple[int, bytes, str]) -> _Wire:
+    """Put the client's own redirect rule over a fake network, and return the network."""
+    wire = _Wire(list(replies))
+    monkeypatch.setattr(gh, "_OPENER", urllib.request.build_opener(gh._NoRedirect, wire))
+    return wire
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_a_redirect_makes_one_request_whatever_it_points_at(
+    monkeypatch: pytest.MonkeyPatch, status: int, method: str
+) -> None:
+    """Through the real handlers: the place the redirect names is never asked."""
+    there = "https://api.github.com/elsewhere"
+    wire = _wired(monkeypatch, (status, b"", there), (200, b'{"id": 1}', ""))
+    with pytest.raises(ReviewError, match=f"redirect \\({status}\\)"):
+        gh.http(method, URL, "t", None if method == "GET" else {})
+    assert wire.asked == [f"{method} {URL}"]
+
+
+def test_the_real_client_retries_a_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``client()`` itself, over a fake network: a 502 page, then the listing."""
+    wire = _wired(monkeypatch, (502, b"<html>bad gateway</html>", ""), (200, b'[{"id": 1}]', ""))
+    clock = Clock()
+    send = gh.client(gh.Budget(clock=clock, sleep=clock.sleep))
+    assert send("GET", URL, "t", None) == OK
+    assert len(wire.asked) == 2 and clock.slept == [15.0]
+
+
+@pytest.mark.parametrize(
+    ("reply", "url", "asked", "error"),
+    [
+        ((302, b"", "https://api.github.com/x"), URL, 1, "redirect"),
+        ((200, b"<html>", ""), URL, 1, "not JSON"),
+        ((200, b"[]", ""), "https://evil.example/next", 0, "outside"),
+    ],
+    ids=["a-redirect", "a-200-that-is-not-json", "a-url-outside-the-api"],
+)
+def test_what_cannot_pass_is_not_tried_again(
+    monkeypatch: pytest.MonkeyPatch, reply: tuple[int, bytes, str], url: str, asked: int, error: str
+) -> None:
+    """Final at once: no wait, no retry used, and no "unavailable" line in the log."""
+    wire, clock, said = _wired(monkeypatch, reply), Clock(), []  # type: _Wire, Clock, list[str]
+    budget = gh.Budget(clock=clock, sleep=clock.sleep)
+    with pytest.raises(ReviewError, match=error) as caught:
+        gh.retrying(gh.http, budget, said.append)("GET", url, "t", None)
+    assert not isinstance(caught.value, gh.Unavailable)
+    assert len(wire.asked) == asked and clock.slept == [] and said == [] and budget.used == 0
+
+
+def test_the_gate_s_reads_do_not_retry_a_redirect_either(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``feedback.request`` shares the sender: a redirect is final there too."""
+    wire, slept = _wired(monkeypatch, (301, b"", "https://api.github.com/x")), []  # type: _Wire, list[float]
+    with pytest.raises(feedback.FeedbackError, match="redirect"):
+        feedback.request("GET", URL, "t", sleep=slept.append)
+    assert len(wire.asked) == 1 and slept == []
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [*(gh.Reply(status, None) for status in (429, 500, 502, 503, 504)), gh.Unavailable("lost")],
+)
 def test_a_read_that_fails_in_passing_is_tried_again(fault: gh.Reply | ReviewError) -> None:
     """Twice more, after 15 and 30 s, and the reply is the one a clean read gives."""
     send, clock, sent, said = _client([fault, fault, OK])
@@ -101,14 +188,14 @@ def test_a_graphql_query_is_a_read() -> None:
     assert send("POST", gh.GITHUB_GRAPHQL, "t", {"query": "q"}) == OK and len(sent) == 2
 
 
-@pytest.mark.parametrize("status", [401, 403, 404, 422])
+@pytest.mark.parametrize("status", [401, 403, 404, 422, 501, 505])
 def test_a_refusal_is_not_tried_again(status: int) -> None:
     send, clock, sent, _ = _client([gh.Reply(status, None)])
     assert send("GET", URL, "t", None).status == status
     assert len(sent) == 1 and clock.slept == []
 
 
-@pytest.mark.parametrize("fault", [gh.Reply(502, None), ReviewError("lost")])
+@pytest.mark.parametrize("fault", [gh.Reply(502, None), gh.Unavailable("lost")])
 def test_a_write_is_sent_once(fault: gh.Reply | ReviewError) -> None:
     """GitHub may have made the review before the reply was lost: never sent again blind."""
     send, clock, sent, _ = _client([fault])
@@ -123,7 +210,7 @@ def test_a_write_is_sent_once(fault: gh.Reply | ReviewError) -> None:
 def test_a_read_that_keeps_failing_fails_as_it_did() -> None:
     send, _, sent, _ = _client([gh.Reply(502, None)])
     assert send("GET", URL, "t", None).status == 502 and len(sent) == 3
-    lost, _, sent, _ = _client([ReviewError("GitHub could not be reached (URLError)")])
+    lost, _, sent, _ = _client([gh.Unavailable("GitHub could not be reached (URLError)")])
     with pytest.raises(ReviewError, match="could not be reached"):
         lost("GET", URL, "t", None)
     assert len(sent) == 3
@@ -138,12 +225,14 @@ def test_a_clean_run_sends_nothing_more() -> None:
 
 def test_one_budget_bounds_the_retries_of_a_whole_run() -> None:
     """Six retries, then a failing read fails at once: no sleep, no further request."""
-    send, clock, sent, _ = _client([gh.Reply(502, None)])
+    send, clock, sent, said = _client([gh.Reply(502, None)])
     for _ in range(3):
         send("GET", URL, "t", None)
     assert len(sent) == 9 and len(clock.slept) == gh.MAX_RETRIES == 6
+    assert said[-1].startswith("GitHub is unavailable (") and len(said) == 6
     assert send("GET", URL, "t", None).status == 502
     assert len(sent) == 10 and len(clock.slept) == 6
+    assert said[-1] == "GitHub is unavailable (502); this run's retries are used up"
 
 
 def test_the_budget_is_also_a_time() -> None:

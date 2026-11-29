@@ -3,11 +3,11 @@
 Only the standard library is used. The token goes only in the ``Authorization`` header,
 only to ``https://api.github.com/``, and no redirect is followed.
 
-A read (a GET, or a GraphQL query) that fails in passing (a 429, a 5xx, a lost
-connection) is tried again, within one budget for the whole run (:func:`retrying`); a
-write is sent once. A refusal, an unexpected reply or a failure that outlasts the
-retries fails the check (:class:`ReviewError`): a listing that could not be read is
-never taken for an empty one.
+A read (a GET, or a GraphQL query) that fails in passing (a 429, 500, 502, 503 or 504,
+or a lost connection) is tried again, within one budget for the whole run
+(:func:`retrying`); a write is sent once. A refusal, a redirect, an unexpected reply or
+a failure that outlasts the retries fails the check (:class:`ReviewError`): a listing
+that could not be read is never taken for an empty one.
 """
 
 from __future__ import annotations
@@ -44,8 +44,9 @@ RETRY_WAITS = (15.0, 30.0)
 #: The replies that say "try again": too many requests, or GitHub's own failure.
 TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
 #: The most retries one run makes over all its calls, and the most time they may take
-#: (waits and failed attempts). The model's time budget leaves this much free
-#: (``parts.MODEL_BUDGET_SECONDS``), so the job's limit holds whatever GitHub does.
+#: (waits and failed attempts, each taken to last ``TIMEOUT_SECONDS`` at most). The
+#: model's time budget leaves this much free (``parts.MODEL_BUDGET_SECONDS``). Requests
+#: that succeed, and the post, are not counted here: they are part of the job's overhead.
 MAX_RETRIES = 6
 RETRY_SECONDS = float(GITHUB_RETRY_SECONDS)
 #: The most pages of unresolved-thread listings read (100 threads a page).
@@ -75,6 +76,14 @@ class Reply:
 Http = Callable[[str, str, str, object], Reply]
 
 
+class Unavailable(ReviewError):
+    """GitHub gave no usable answer, and may give one if asked again.
+
+    It could not be reached, or it answered a 429, 500, 502, 503 or 504 with a body that
+    is not JSON (a gateway's error page).
+    """
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Follow no redirect: the token goes where it was sent and nowhere else."""
 
@@ -102,8 +111,10 @@ def http(method: str, url: str, token: str, body: object = None) -> Reply:
     become a GET whose reply says nothing about the write.
 
     Raises:
-        ReviewError: the URL is outside GitHub's API, GitHub could not be reached, it
-            answered with a redirect, or its reply is not JSON.
+        Unavailable: GitHub could not be reached, or its reply to a failure that may
+            pass is not JSON.
+        ReviewError: the URL is outside GitHub's API, GitHub answered with a redirect,
+            or any other reply is not JSON.
 
     """
     if not url.startswith(f"{GITHUB_API}/"):
@@ -127,11 +138,12 @@ def http(method: str, url: str, token: str, body: object = None) -> Reply:
             raise ReviewError(f"GitHub answered with a redirect ({error.code})") from None
         status, raw, link = error.code, error.read(), None
     except (urllib.error.URLError, OSError, HTTPException) as error:
-        raise ReviewError(f"GitHub could not be reached ({type(error).__name__})") from None
+        raise Unavailable(f"GitHub could not be reached ({type(error).__name__})") from None
     try:
         data = json.loads(raw) if raw else None
     except ValueError:
-        raise ReviewError(f"GitHub's reply ({status}) is not JSON") from None
+        kind = Unavailable if status in TRANSIENT_STATUS else ReviewError
+        raise kind(f"GitHub's reply ({status}) is not JSON") from None
     found = _NEXT.search(link or "")
     return Reply(status, data, found.group(1) if found else None)
 
@@ -161,9 +173,10 @@ def retrying(send: Http, budget: Budget, say: Callable[[str], None] = _to_stderr
     """Return ``send`` with reads tried again after a failure that may pass.
 
     A read is a GET, or a POST to the GraphQL endpoint (this module sends only queries
-    there). It is tried again after ``RETRY_WAITS`` on a 429, a 5xx or a lost
-    connection, while ``budget`` allows; then the last reply is returned, or the last
-    error raised, as with no retries at all. Any other reply is returned at once.
+    there). It is tried again after ``RETRY_WAITS`` on a reply in ``TRANSIENT_STATUS``
+    or on :class:`Unavailable`, while ``budget`` allows; then the last reply is returned,
+    or the last error raised, as with no retries at all. Any other reply is returned at
+    once, and any other error (a refused URL, a redirect) is raised at once.
 
     A write is sent once and its reply returned as it is: GitHub may have made the
     review before the reply was lost, so sending it again could post it twice.
@@ -178,17 +191,19 @@ def retrying(send: Http, budget: Budget, say: Callable[[str], None] = _to_stderr
             reply, lost = None, None
             try:
                 reply = send(method, url, token, body)
-            except ReviewError as error:
+            except Unavailable as error:
                 lost = error
             if reply is not None and reply.status not in TRANSIENT_STATUS:
                 return reply
             budget.spent += budget.clock() - started
+            what = "no reply" if reply is None else str(reply.status)
             if wait is None or not budget.allows(wait):
+                if wait is not None:
+                    say(f"GitHub is unavailable ({what}); this run's retries are used up")
                 if lost is not None:
                     raise lost
                 assert reply is not None
                 return reply
-            what = "no reply" if reply is None else str(reply.status)
             say(
                 f"GitHub is unavailable ({what}, attempt {attempt} of {tries}); "
                 f"retrying in {wait:.0f} s"
@@ -201,9 +216,9 @@ def retrying(send: Http, budget: Budget, say: Callable[[str], None] = _to_stderr
     return call
 
 
-def client() -> Http:
+def client(budget: Budget | None = None) -> Http:
     """Return the sender one review run uses for every GitHub call: one budget for all."""
-    return retrying(http, Budget())
+    return retrying(http, Budget() if budget is None else budget)
 
 
 def _get_all(

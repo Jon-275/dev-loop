@@ -68,12 +68,17 @@ A call that still fails after the third try fails its step as before.
 `devloop review`'s own GitHub calls are separate, and follow these rules:
 
 - The token is sent only to `https://api.github.com/`, and no redirect is followed.
+  The gate, the labels check and the council status send through the same code, so
+  this holds for them too; their retries are their own.
 - A read (a listing, or a GraphQL query) that fails in passing is tried up to three
-  times: again after 15 seconds, then 30, on HTTP 429, a 5xx or a lost connection. One
-  run makes at most 6 such retries and spends at most 180 seconds on them, and the
-  model's time budget leaves that much free. Each retry is a line in the job log.
-- Any other answer is final at once, and a read that still fails after its retries
-  fails the check: a listing that could not be read is never taken for an empty one.
+  times: again after 15 seconds, then 30, on HTTP 429, 500, 502, 503 or 504, or a lost
+  connection. One run makes at most 6 such retries, and starts one only while its wait
+  and a 30-second attempt still fit in 180 seconds; the model's time budget leaves
+  that much free. Each retry is a line in the job log, and so is a retry not made
+  because the run's retries are used up.
+- Any other answer (a refusal such as 403, 404 or 422, a redirect, a URL outside the
+  API) is final at once, and a read that still fails after its retries fails the
+  check: a listing that could not be read is never taken for an empty one.
 - The review itself is posted once. GitHub may have made the review before a reply was
   lost, so it is not sent again blind; a post that fails, or that GitHub does not confirm
   with the review it made, fails the check, and a re-run asks the model again.

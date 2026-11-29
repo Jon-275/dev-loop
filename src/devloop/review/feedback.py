@@ -31,7 +31,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from devloop.review.github import GITHUB_API, GITHUB_GRAPHQL, Http, Reply, http
+from devloop.review.github import GITHUB_API, GITHUB_GRAPHQL, Http, Reply, Unavailable, http
 from devloop.review.model import (
     BOT_LOGIN,
     OTHER_REVIEW_APPS,
@@ -117,9 +117,11 @@ def request(
         last = attempt == len(RETRY_WAITS)
         try:
             reply = send(method, url, token, body)
-        except ReviewError as error:  # GitHub unreachable, or a reply that is not JSON
+        except Unavailable as error:  # unreachable, or a gateway's page for a 5xx
             if last:
                 raise FeedbackError(f"GitHub could not be read: {error}") from None
+        except ReviewError as error:  # a refused URL, a redirect: asking again cannot help
+            raise FeedbackError(f"GitHub could not be read: {error}") from None
         else:
             if reply.status < 400:
                 return reply
