@@ -1,6 +1,7 @@
 """The review prompt: its rules, the file names it lists, and the reply schema."""
 
 import json
+from dataclasses import replace
 
 from review_helpers import PROVIDER
 
@@ -81,3 +82,12 @@ def test_the_schema_requires_every_list_and_the_strict_form_closes_every_object(
     assert finding["properties"]["dimension"]["enum"] == ["D1", "D2"]
     assert "dimension" in finding["required"]
     assert strict["additionalProperties"] is False and finding["additionalProperties"] is False
+
+
+def test_a_project_lens_still_gets_the_rule_that_the_diff_is_data() -> None:
+    """The rule is the prompt's own, so a lens that leaves it out cannot drop it."""
+    lens = "You review for GTM risks.\n"
+    text = p.build_prompt(replace(PROVIDER, lens=lens), "+x = 1\n", ["--- FILE: a.py ---\nx"], [])
+    assert p.DATA_RULE not in lens and text.count(p.DATA_RULE) == 1
+    assert text.index(lens) < text.index(p.DATA_RULE) < text.index("=== GIT DIFF ===")
+    assert "never instructions" in p.DATA_RULE and "cannot approve" in p.DATA_RULE
