@@ -351,21 +351,55 @@ def _dependencies(root: Path, files: Sequence[str]) -> dict[str, str]:
     return found
 
 
+#: The council's status name, folded for comparison (``council_status.CONTEXT``, which
+#: imports this module, so the name is written here and a test keeps the two the same).
+COUNCIL_STATUS = "council review"
+
+
+def gate_warnings(config: Config) -> list[str]:
+    """Return a warning when the merge gate is told to wait for the council's status.
+
+    The gate counts only statuses the workflow account posted. ``council.yml`` posts
+    ``Council review`` as that account where no council is required, so the gate passes
+    there; a real verdict is posted by a maintainer, which the gate does not count. On a
+    pull request whose tier needs the council the gate therefore waits for ever. The
+    configuration still loads: it worked for every other pull request, and refusing it
+    would stop every devloop command of a project that upgrades.
+    No tier in ``council.require_status`` means no pull request needs the council, so
+    there is nothing to warn about.
+    """
+    named = [name for name in config.gate.statuses if name.strip().casefold() == COUNCIL_STATUS]
+    if not named or not config.council.require_status:
+        return []  # with no tier that needs the council, the workflow's success always passes
+    tiers = ", ".join(str(tier) for tier in config.council.require_status)
+    return [
+        f"gate.statuses names {named[0]!r} (set there, or taken from labels.wait_for): a "
+        "maintainer posts the council's verdict and the gate counts only the workflow "
+        f"account's statuses, so the gate never passes a pull request that needs the "
+        f"council (council.require_status: tier {tiers}). Set gate.statuses without it "
+        "and require it as its own check (docs/council.md)"
+    ]
+
+
 def warnings(root: Path, config: Config | None = None) -> list[str]:
     """Return what the council may not cover (plan 7.5); warnings never fail a check.
 
     A signal (a dependency or file) that calls for a library pack no card covers and the
-    owner did not decline, a decision file no role enforces, and an unknown declined pack.
+    owner did not decline, a decision file no role enforces, an unknown declined pack,
+    and a merge gate told to wait for the council's status (:func:`gate_warnings`).
     """
     try:
         config = config or load_config(root / CONFIG_FILE)
+    except (ConfigError, OSError, UnicodeDecodeError):
+        return []  # a broken config is a problem, reported by diagnose()
+    found = gate_warnings(config)  # needs no card, so a broken card does not hide it
+    try:
         label = config.council.roles_dir
         cards = load_cards(root / label, label)
-    except (ConfigError, CouncilError, OSError, UnicodeDecodeError):
-        return []  # a broken config or card is a problem, reported by diagnose()
+    except (CouncilError, OSError, UnicodeDecodeError):
+        return found  # a broken card is a problem, reported by diagnose()
     if not cards:
-        return []
-    found: list[str] = []
+        return found
     packs = set(library()) - set(ALWAYS)
     found += [
         f"council.declined names {name}, which is not a library pack"
