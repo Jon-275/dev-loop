@@ -747,7 +747,9 @@ def _gate_checks(value: object) -> tuple[GateCheck, ...]:
 
 
 #: Statuses other devloop jobs post, whatever the configuration.
-OTHER_STATUSES = ("Review labels", "Council review")
+#: The council's status, posted by ``devloop council report --post`` with a maintainer's token.
+COUNCIL_STATUS = "Council review"
+OTHER_STATUSES = ("Review labels", COUNCIL_STATUS)
 
 
 def _gate(
@@ -764,6 +766,8 @@ def _gate(
     waits for its own status. Its status has a name no other devloop job posts (the
     labels check, the council, a reviewer or a ``labels.wait_for`` status): that job
     would write its own result under the gate's name.
+    It never waits for the council's status, which a maintainer posts: the gate counts
+    only the workflow account's statuses, so that wait would never end.
     """
     d = Gate()
     context = _str(table, "gate.context", "context", d.context)
@@ -780,6 +784,13 @@ def _gate(
         raise ConfigError("gate.statuses and gate.checks name a status or a check twice")
     if context in (*needed, *light_blocks):
         raise ConfigError(f"gate.context {context!r}: the gate cannot wait for its own status")
+    for key, names in (("statuses", statuses), ("light_blocks", light_blocks)):
+        if COUNCIL_STATUS.casefold() in {name.casefold() for name in names}:
+            raise ConfigError(
+                f"gate.{key} cannot include {COUNCIL_STATUS!r}: a maintainer posts its "
+                "verdict, and the gate counts only statuses the workflow account posted, "
+                "so it could never pass. Require it as its own check (docs/council.md)"
+            )
     reviews = [f"{name.capitalize()} review" for name in (*BUILT_IN_REVIEWERS, *reviewers)]
     if context.casefold() in {name.casefold() for name in (*OTHER_STATUSES, *wait_for, *reviews)}:
         raise ConfigError(f"gate.context {context!r} is a status another devloop job posts")
