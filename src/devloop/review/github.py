@@ -111,8 +111,8 @@ def http(method: str, url: str, token: str, body: object = None) -> Reply:
     become a GET whose reply says nothing about the write.
 
     Raises:
-        Unavailable: GitHub could not be reached, or its reply to a failure that may
-            pass is not JSON.
+        Unavailable: GitHub could not be reached, its reply was cut off, or its reply
+            to a failure that may pass is not JSON.
         ReviewError: the URL is outside GitHub's API, GitHub answered with a redirect,
             or any other reply is not JSON.
 
@@ -136,7 +136,12 @@ def http(method: str, url: str, token: str, body: object = None) -> Reply:
     except urllib.error.HTTPError as error:
         if 300 <= error.code < 400:
             raise ReviewError(f"GitHub answered with a redirect ({error.code})") from None
-        status, raw, link = error.code, error.read(), None
+        try:
+            status, raw, link = error.code, error.read(), None
+        except (OSError, HTTPException) as cut:
+            raise Unavailable(
+                f"GitHub's reply ({error.code}) was cut off ({type(cut).__name__})"
+            ) from None
     except (urllib.error.URLError, OSError, HTTPException) as error:
         raise Unavailable(f"GitHub could not be reached ({type(error).__name__})") from None
     try:

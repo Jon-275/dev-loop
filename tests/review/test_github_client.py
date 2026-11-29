@@ -15,6 +15,7 @@ import urllib.request
 import urllib.response
 from collections.abc import Callable
 from email.message import Message
+from http.client import IncompleteRead
 from pathlib import Path
 from typing import Any
 
@@ -96,9 +97,9 @@ class _Wire(urllib.request.BaseHandler):
     #: Before the real HTTPS handler, which is then never reached.
     handler_order = 100
 
-    def __init__(self, replies: list[tuple[int, bytes, str] | OSError]) -> None:
+    def __init__(self, replies: list[tuple[int, bytes | io.BytesIO, str] | OSError]) -> None:
         """Take ``(status, body, Location)`` replies or errors, in order; the last repeats."""
-        self.replies, self.asked = replies, []  # type: list[tuple[int, bytes, str] | OSError], list[str]
+        self.replies, self.asked = replies, []  # type: list[tuple[int, bytes | io.BytesIO, str] | OSError], list[str]
 
     def https_open(self, req: urllib.request.Request) -> urllib.response.addinfourl:
         """Record the request and return the next canned reply."""
@@ -110,12 +111,15 @@ class _Wire(urllib.request.BaseHandler):
         headers = Message()
         if location:
             headers["Location"] = location
-        answer = urllib.response.addinfourl(io.BytesIO(body), headers, req.full_url, status)
+        data = io.BytesIO(body) if isinstance(body, bytes) else body
+        answer = urllib.response.addinfourl(data, headers, req.full_url, status)
         setattr(answer, "msg", "reply")  # noqa: B010 - what the real response carries
         return answer
 
 
-def _wired(monkeypatch: pytest.MonkeyPatch, *replies: tuple[int, bytes, str] | OSError) -> _Wire:
+def _wired(
+    monkeypatch: pytest.MonkeyPatch, *replies: tuple[int, bytes | io.BytesIO, str] | OSError
+) -> _Wire:
     """Put the client's own redirect rule over a fake network, and return the network."""
     wire = _Wire(list(replies))
     monkeypatch.setattr(gh, "_OPENER", urllib.request.build_opener(gh._NoRedirect, wire))
@@ -135,13 +139,27 @@ def test_a_redirect_makes_one_request_whatever_it_points_at(
     assert wire.asked == [f"{method} {URL}"]
 
 
+class _CutOff(io.BytesIO):
+    """A reply whose body stops arriving: the headers came, the read fails."""
+
+    def read(self, size: int | None = -1) -> bytes:
+        """Fail as a dropped connection does part-way through a body."""
+        raise IncompleteRead(b"")
+
+
 @pytest.mark.parametrize(
     "fault",
-    [(502, b"<html>bad gateway</html>", ""), urllib.error.URLError("reset"), TimeoutError()],
-    ids=["a-gateway-page", "a-lost-connection", "a-timeout"],
+    [
+        (502, b"<html>bad gateway</html>", ""),
+        urllib.error.URLError("reset"),
+        TimeoutError(),
+        (502, _CutOff(), ""),
+        (200, _CutOff(), ""),
+    ],
+    ids=["a-gateway-page", "a-lost-connection", "a-timeout", "a-cut-off-502", "a-cut-off-200"],
 )
 def test_the_real_client_retries_a_read(
-    monkeypatch: pytest.MonkeyPatch, fault: tuple[int, bytes, str] | OSError
+    monkeypatch: pytest.MonkeyPatch, fault: tuple[int, bytes | io.BytesIO, str] | OSError
 ) -> None:
     """``client()`` itself, over a fake network: a failure that may pass, then the listing."""
     wire = _wired(monkeypatch, fault, (200, b'[{"id": 1}]', ""))
