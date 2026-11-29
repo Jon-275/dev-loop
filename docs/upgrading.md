@@ -6,7 +6,7 @@ Upgrade in its own pull request:
 2. Set `framework.version` in `devloop.toml` to its minor version: the first two
    numbers, so `"1.4"` for version 1.4.2.
    `devloop doctor` fails while the two differ.
-3. Point every shared workflow call at the new tag.
+3. Point every shared workflow call at the new tag, and its `devloop` input with it.
 4. Run `devloop sync`. It rewrites the managed blocks of `AGENTS.md`, every rendered skill
    and the adapters, and leaves the project's own text and skills untouched.
 5. Read the changelog's entries for each version you skip, especially "Breaking
@@ -31,6 +31,11 @@ Each is an error that names the link, and nothing is changed until you act:
   alone. Two other adapters that are one file on disk with different contents are refused.
 - **`.devloop`.** `.devloop` or `.devloop/tmp` reached through a link is refused. A linked
   `.devloop/sync.lock` is refused by a sync that has something to do.
+
+- **`council.yml`.** Move the workflow reference and its `devloop` input to the new
+  release in the same commit. The workflow now passes only when devloop reports what it
+  did, which an older devloop does not: the new workflow with an older devloop fails every
+  run and writes a failure on the head. The caller's triggers and permissions need no change.
 
 And one change that needs nothing from you: `.devloop/.gitignore` gains `tmp/` and
 `sync.lock` on the first sync.
