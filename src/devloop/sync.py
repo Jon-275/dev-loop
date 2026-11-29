@@ -9,9 +9,14 @@ every moment, so a sync that is stopped part-way is finished by the next one.
 
 from __future__ import annotations
 
+import errno
+import hashlib
 import json
 import os
 import stat
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -24,8 +29,14 @@ MANIFEST = ".devloop/manifest.json"
 #: Keeps agents' hand-off notes (``.devloop/notes/``, never committed) out of git, from a
 #: file devloop owns, so the project's own ``.gitignore`` is never edited.
 IGNORE = ".devloop/.gitignore"
-#: The end of the name of a file being written; :func:`_write` renames it into place.
-TEMPORARY = ".devloop-tmp"
+#: Where a file is written before it takes its place. The folder is devloop's own, so
+#: whatever is in it was left by a stopped sync and is removed by the next one, and no
+#: file of the project can be taken for a temporary one, whatever its name.
+TEMPORARY_DIR = ".devloop/tmp"
+#: Held while a sync changes the project, so two syncs never run over each other.
+LOCK = ".devloop/sync.lock"
+#: ``IGNORE``'s lines: the hand-off notes, and devloop's own working files.
+IGNORED = b"notes/\ntmp/\nsync.lock\n"
 CLAUDE_FILE = "CLAUDE.md"
 CLAUDE_IMPORT = "@AGENTS.md"
 GEMINI_SETTINGS = ".gemini/settings.json"
@@ -161,6 +172,8 @@ def desired(root: Path, config: Config) -> tuple[dict[str, bytes], set[str]]:
         files[CLAUDE_FILE] = _claude_md(_read(root, CLAUDE_FILE))
     if "gemini" in config.agents.tools:
         files[GEMINI_SETTINGS] = _gemini_settings(_read(root, GEMINI_SETTINGS))
+    if (root / CLAUDE_FILE).is_symlink() and _same_file(root, CLAUDE_FILE, AGENTS_FILE):
+        files.pop(CLAUDE_FILE, None)  # a link to AGENTS.md: Claude Code reads the rules through it
     skills = _skills(root, config)
     skill_dirs = [f"{t}/{n}" for t in config.agents.skills_targets for n in skills]
     rendered: dict[str, bytes] = {}
@@ -177,7 +190,6 @@ def desired(root: Path, config: Config) -> tuple[dict[str, bytes], set[str]]:
                 "project skills folder (skills.project) and delete the copy"
             )
     stale = {p for p in previous if p not in rendered}
-    temporaries = {_temporary_rel(p) for p in previous | set(rendered)}
     for folder in skill_dirs:
         base = root / folder
         if base.is_dir():
@@ -187,17 +199,16 @@ def desired(root: Path, config: Config) -> tuple[dict[str, bytes], set[str]]:
                 junk = any(is_junk(part) for part in found.relative_to(base).parts)
                 if not found.is_file() or rel in rendered or junk:
                     continue
-                if rel in temporaries:  # a stopped sync's; see _leftovers
-                    continue
                 if not managed:
                     raise SyncError(f"{rel} is in a skill folder devloop does not manage yet")
                 stale.add(rel)
     files.update(rendered)
     manifest = {"files": sorted(rendered)}
     files[MANIFEST] = (json.dumps(manifest, indent=2) + "\n").encode()
-    files[IGNORE] = b"notes/\n"
+    files[IGNORE] = IGNORED
+    _check_targets(root, files)
     delete = {p for p in stale if (root / p).is_file()}
-    return files, delete | _leftovers(root, set(files), previous)
+    return files, delete | _leftovers(root)
 
 
 def plan(root: Path, config: Config) -> list[Change]:
@@ -208,26 +219,20 @@ def plan(root: Path, config: Config) -> list[Change]:
         current = _read(root, path)
         if current is None:
             changes.append(Change(path, "create"))
-        elif not _same(current, content):
+        elif not _same(current, content) or _replaced_link(root, path):
             changes.append(Change(path, "update"))
     changes.extend(Change(p, "delete") for p in sorted(delete))
     return changes
 
 
-def _temporary_name(name: str) -> str:
-    """Return the name of the temporary file :func:`_write` uses for the file ``name``."""
-    return f".{name}{TEMPORARY}"
+def _temporary(root: Path, rel: str) -> Path:
+    """Return the temporary file :func:`_write` uses for the project path ``rel``.
 
-
-def _temporary(path: Path) -> Path:
-    """Return the temporary file :func:`_write` uses for ``path``, beside it."""
-    return path.with_name(_temporary_name(path.name))
-
-
-def _temporary_rel(rel: str) -> str:
-    """Return the temporary file's path for the project path ``rel``."""
-    pure = PurePosixPath(rel)
-    return pure.with_name(_temporary_name(pure.name)).as_posix()
+    It is in ``TEMPORARY_DIR``, named from the whole path, so two files with one name in
+    different folders never share it.
+    """
+    digest = hashlib.sha256(rel.encode()).hexdigest()[:16]
+    return root / TEMPORARY_DIR / f"{digest}-{PurePosixPath(rel).name}"
 
 
 def _link_target(root: Path, rel: str) -> Path | None:
@@ -254,49 +259,126 @@ def _link_target(root: Path, rel: str) -> Path | None:
     return real
 
 
+def _replaced_link(root: Path, rel: str) -> bool:
+    """Return whether ``rel`` is a link that sync replaces by its own copy of the file.
+
+    That is a link at any file sync owns except an adapter, even one whose target
+    already holds the right bytes: the copy must not depend on a file elsewhere.
+    """
+    return rel not in ADAPTERS and (root / rel).is_symlink()
+
+
+def _same_file(root: Path, one: str, other: str) -> bool:
+    """Return whether two project paths are one file on disk, through a link."""
+    a, b = root / one, root / other
+    return a.exists() and b.exists() and a.resolve() == b.resolve()
+
+
+def _check_targets(root: Path, files: dict[str, bytes]) -> None:
+    """Refuse, before anything is written, a layout sync cannot write safely.
+
+    Raises:
+        SyncError: an adapter links out of the project or into ``.git``
+            (:func:`_link_target`); two files sync writes with different contents are
+            one file on disk, so the second write would undo the first (two skills
+            targets that are one folder hold the same copies, which is fine);
+            ``TEMPORARY_DIR`` is a link.
+
+    """
+    if (root / TEMPORARY_DIR).is_symlink():
+        raise SyncError(f"{TEMPORARY_DIR} is a link; remove it and sync again")
+    seen: dict[Path, str] = {}
+    for rel in sorted(files):
+        real = (_link_target(root, rel) or root / rel).resolve()
+        if real in seen and files[seen[real]] != files[rel]:
+            raise SyncError(
+                f"{seen[real]} and {rel} are one file on disk; keep them as two files, "
+                f"or make {CLAUDE_FILE} a link to {AGENTS_FILE}"
+            )
+        seen[real] = rel
+
+
 def _write(root: Path, rel: str, content: bytes) -> None:
     """Replace the file at ``rel`` with ``content`` in one step, so it is never half written.
 
-    The bytes go to a temporary file beside the file, which then takes its name. A sync
-    that stops in between leaves that temporary file; the next sync removes it
-    (:func:`_leftovers`). What the file was is kept:
+    The bytes go to a temporary file in ``TEMPORARY_DIR``, which then takes the file's
+    place. A sync that stops in between leaves that temporary file; the next sync
+    removes it (:func:`_leftovers`). What the file was is kept:
 
     - an adapter that is a link is written through to the file it names, so the link
       stays (:func:`_link_target`); a link at any other file is replaced by the file;
     - an existing file keeps its permissions, so a script stays executable;
     - a file or link at the temporary name is removed first and never written through.
+
+    Where the file's folder is on another file system than the project (a skills folder
+    linked to another disk), a file cannot be moved into place in one step, and it is
+    written in place, as it was before.
     """
     path = _link_target(root, rel) or root / rel
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = _temporary(path)
+    temporary = _temporary(root, rel)
+    temporary.parent.mkdir(parents=True, exist_ok=True)
     temporary.unlink(missing_ok=True)
     temporary.write_bytes(content)
     if path.is_file() and not path.is_symlink():
         temporary.chmod(stat.S_IMODE(path.stat().st_mode))
-    os.replace(temporary, path)
+    try:
+        os.replace(temporary, path)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        if path.is_symlink():
+            path.unlink()
+        path.write_bytes(content)
+        temporary.unlink()
 
 
-def _leftovers(root: Path, written: set[str], before: set[str]) -> set[str]:
-    """Return the temporary files a stopped sync left beside a file sync owns.
+def _leftovers(root: Path) -> set[str]:
+    """Return the temporary files a stopped sync left, which the next sync removes.
 
-    Sync owns the files it writes now (``written``), the rendered files of the previous
-    manifest (``before``) and the adapters, whether or not their tool is still
-    configured. For an adapter that is a link, the temporary file is beside the file it
-    names. Nothing else is looked at, so a file the project keeps is never removed,
-    whatever its name.
+    They are whatever is in ``TEMPORARY_DIR``. Only sync writes there, so nothing of
+    the project's is ever among them.
     """
-    base = root.resolve()
-    names = {_temporary_rel(rel) for rel in written | before | set(ADAPTERS)}
-    for rel in written | set(ADAPTERS):
+    folder = root / TEMPORARY_DIR
+    if not folder.is_dir():
+        return set()
+    return {
+        found.relative_to(root).as_posix()
+        for found in folder.iterdir()
+        if found.is_file() or found.is_symlink()
+    }
+
+
+@contextmanager
+def _locked(root: Path) -> Iterator[None]:
+    """Hold the project's sync lock, so two syncs never change it at the same time.
+
+    The lock belongs to the running process and ends with it, so a sync that was killed
+    never blocks the next one. Where the platform has no such lock, none is taken.
+
+    Raises:
+        SyncError: another sync holds the lock.
+
+    """
+    if sys.platform == "win32":
+        yield
+        return
+    import fcntl
+
+    path = root / LOCK
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
         try:
-            real = _link_target(root, rel)
-        except SyncError:
-            if rel in written:  # refused here, so before any write
-                raise
-            continue  # not written, so never written through: nothing of sync's is there
-        if real is not None:
-            names.add(_temporary(real).relative_to(base).as_posix())
-    return {name for name in names if (root / name).is_file() or (root / name).is_symlink()}
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SyncError(
+                "another devloop sync is running in this project; run it again when "
+                "that one has finished"
+            ) from None
+        yield
+    finally:
+        os.close(handle)  # closing the file gives the lock up
 
 
 def apply(root: Path, config: Config) -> list[Change]:
@@ -312,6 +394,12 @@ def apply(root: Path, config: Config) -> list[Change]:
     3. delete the retired files;
     4. write the final manifest, which lists only what is rendered now.
     """
+    with _locked(root):
+        return _apply(root, config)
+
+
+def _apply(root: Path, config: Config) -> list[Change]:
+    """Do :func:`apply`'s work, under the lock."""
     files, _ = desired(root, config)
     changes = plan(root, config)
     if not changes:
@@ -329,6 +417,7 @@ def apply(root: Path, config: Config) -> list[Change]:
             path.unlink(missing_ok=True)  # two targets may be one folder via a symlink
             _prune(path.parent, root)
     _write(root, MANIFEST, final)
+    _prune(root / TEMPORARY_DIR, root)
     return changes
 
 

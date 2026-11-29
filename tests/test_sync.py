@@ -1,9 +1,11 @@
 """Tests for ``devloop sync``: one source rendered into every tool's location."""
 
+import errno
 import json
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
@@ -11,8 +13,9 @@ from pathlib import Path
 
 import pytest
 
+from devloop import sync as sync_module
 from devloop.config import PR, Agents, Config, Skills
-from devloop.sync import IGNORE, MANIFEST, Change, SyncError, apply, plan
+from devloop.sync import IGNORE, LOCK, MANIFEST, TEMPORARY_DIR, Change, SyncError, apply, plan
 
 CFG = Config.default(version="0.1")
 TARGETS = (".claude/skills", ".agents/skills", ".github/skills")
@@ -47,7 +50,7 @@ def test_agents_hand_off_notes_are_never_committed(tmp_path: Path) -> None:
     """AGENTS.md says notes go in .devloop/notes/ and are never committed; git agrees."""
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     apply(tmp_path, CFG)
-    assert (tmp_path / IGNORE).read_text(encoding="utf-8") == "notes/\n"
+    assert (tmp_path / IGNORE).read_text(encoding="utf-8") == "notes/\ntmp/\nsync.lock\n"
     note = tmp_path / ".devloop" / "notes" / "fix-x.md"
     note.parent.mkdir()
     note.write_text("hand-off\n", encoding="utf-8")
@@ -363,7 +366,8 @@ def test_a_link_is_never_written_through_to_a_file_outside_the_project(tmp_path:
 
     # At the temporary name: the link is removed, and the copy is written.
     _project_skill(root, "our-flow", "New steps.\n")
-    temporary = copy.with_name(".SKILL.md.devloop-tmp")
+    temporary = sync_module._temporary(root, ".claude/skills/our-flow/SKILL.md")
+    temporary.parent.mkdir(parents=True, exist_ok=True)
     temporary.symlink_to(outside)
     apply(root, CFG)
     assert not outside.exists() and not temporary.is_symlink()
@@ -418,62 +422,117 @@ def test_a_file_that_is_a_link_is_never_written_through_into_git_s_own_folder(
     assert hook.read_text(encoding="utf-8") == "#!/bin/sh\nexit 0\n"
 
 
-def test_only_a_temporary_file_beside_a_file_sync_owns_is_removed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_no_file_of_the_project_is_taken_for_a_temporary_one_whatever_its_name(
+    tmp_path: Path,
 ) -> None:
-    """A project's own file is kept whatever its name; sync's leftovers are all found.
+    """Sync's temporary files are in its own folder, so a name proves nothing elsewhere.
 
-    Sync's own: beside a rendered copy, beside the file a linked adapter names, and beside
-    the adapter of a tool that is no longer configured.
+    Whatever a stopped sync left in that folder is removed; a project's file with a
+    temporary-looking name, beside an adapter or in a skill folder of its own, is kept.
     """
-    _write(tmp_path, "docs/AGENTS.md", "# Ours\n")
-    (tmp_path / "AGENTS.md").symlink_to("docs/AGENTS.md")
     apply(tmp_path, CFG)
-    mine = [
-        ".claude/skills/my-own/.draft.devloop-tmp",
-        ".claude/skills/devloop-setup/x.devloop-tmp",
-    ]
-    (tmp_path / ".gemini/settings.json").rename(tmp_path / "docs/gemini.json")
-    (tmp_path / ".gemini/settings.json").symlink_to("../docs/gemini.json")
-    left = [
-        ".claude/skills/devloop-setup/.SKILL.md.devloop-tmp",
-        "docs/.AGENTS.md.devloop-tmp",
-        ".gemini/.settings.json.devloop-tmp",
-        "docs/.gemini.json.devloop-tmp",
-    ]
-    _write(tmp_path, mine[0], "my draft\n")
-    for rel in left:
-        _write(tmp_path, rel, "half")
-    without_gemini = replace(CFG, agents=replace(CFG.agents, tools=("claude", "codex")))
-    assert {c.path for c in plan(tmp_path, without_gemini) if c.action == "delete"} >= set(left)
-    apply(tmp_path, without_gemini)
+    mine = [".AGENTS.md.devloop-tmp", ".claude/skills/my-own/.SKILL.md.devloop-tmp"]
+    left = [f"{TEMPORARY_DIR}/0123456789abcdef-SKILL.md", f"{TEMPORARY_DIR}/anything"]
+    for rel in mine + left:
+        _write(tmp_path, rel, "text\n")
+    assert [c for c in plan(tmp_path, CFG)] == [Change(rel, "delete") for rel in sorted(left)]
+    apply(tmp_path, CFG)
     tree = _tree(tmp_path)
-    assert not any(rel in tree for rel in left) and mine[0] in tree
-    # A stray file in a rendered skill's folder is still drift, as before, whatever its name.
-    _write(tmp_path, mine[1], "stray\n")
-    assert Change(mine[1], "delete") in plan(tmp_path, without_gemini)
+    assert all(rel in tree for rel in mine) and not any(rel in tree for rel in left)
+    assert plan(tmp_path, CFG) == []
 
 
-def test_a_temporary_file_left_for_a_skill_that_was_then_retired_is_removed(
+def test_two_files_of_one_name_never_share_a_temporary_file(tmp_path: Path) -> None:
+    one = sync_module._temporary(tmp_path, ".claude/skills/a/SKILL.md")
+    other = sync_module._temporary(tmp_path, ".agents/skills/a/SKILL.md")
+    assert one != other and one.parent == other.parent == tmp_path / TEMPORARY_DIR
+
+
+def test_a_temporary_folder_that_is_a_link_is_refused_before_any_write(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = tmp_path / "project"
+    apply(root, CFG)
+    before = _tree(root)
+    (root / TEMPORARY_DIR).symlink_to(outside)
+    with pytest.raises(SyncError, match="tmp is a link"):
+        apply(root, replace(CFG, pr=PR(max_lines=400)))
+    assert _tree(root) == before and not any(outside.iterdir())
+
+
+def test_a_link_in_place_of_a_rendered_copy_is_replaced_even_when_its_bytes_match(
+    tmp_path: Path,
+) -> None:
+    """The copy must not depend on a file elsewhere, inside the project or out of it."""
+    apply(tmp_path, CFG)
+    copy = tmp_path / ".claude/skills/devloop-setup/SKILL.md"
+    elsewhere = tmp_path / "elsewhere.md"
+    elsewhere.write_bytes(copy.read_bytes())
+    copy.unlink()
+    copy.symlink_to(elsewhere)
+    assert plan(tmp_path, CFG) == [Change(".claude/skills/devloop-setup/SKILL.md", "update")]
+    apply(tmp_path, CFG)
+    assert not copy.is_symlink() and copy.read_bytes() == elsewhere.read_bytes()
+    assert plan(tmp_path, CFG) == []
+
+
+def test_claude_md_that_is_a_link_to_agents_md_is_left_alone(tmp_path: Path) -> None:
+    """Claude Code reads the rules through the link, so nothing is written through it.
+
+    Written through, the import line would land in ``AGENTS.md`` itself.
+    """
+    apply(tmp_path, CFG)
+    (tmp_path / "CLAUDE.md").unlink()
+    (tmp_path / "CLAUDE.md").symlink_to("AGENTS.md")
+    changed = replace(CFG, pr=PR(max_lines=400))
+    assert [c.path for c in plan(tmp_path, changed)] == ["AGENTS.md"]
+    apply(tmp_path, changed)
+    text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert "@AGENTS.md" not in text and "400 changed lines" in text
+    assert (tmp_path / "CLAUDE.md").is_symlink() and plan(tmp_path, changed) == []
+
+
+def test_two_different_files_that_are_one_file_on_disk_are_refused(tmp_path: Path) -> None:
+    """The second write would undo the first; nothing is written."""
+    apply(tmp_path, CFG)
+    (tmp_path / "AGENTS.md").unlink()
+    (tmp_path / "AGENTS.md").symlink_to("CLAUDE.md")
+    before = _tree(tmp_path)
+    with pytest.raises(SyncError, match="AGENTS.md and CLAUDE.md are one file on disk"):
+        apply(tmp_path, CFG)
+    assert _tree(tmp_path) == before
+
+
+def test_a_second_sync_is_refused_while_one_is_running(tmp_path: Path) -> None:
+    """Two syncs never change a project at the same time; the lock ends with its holder."""
+    if sys.platform == "win32":
+        pytest.skip("no process lock on this platform")
+    import fcntl
+
+    apply(tmp_path, CFG)
+    before = _tree(tmp_path)
+    holder = os.open(tmp_path / LOCK, os.O_RDWR)
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    try:
+        with pytest.raises(SyncError, match="another devloop sync is running"):
+            apply(tmp_path, replace(CFG, pr=PR(max_lines=400)))
+        assert _tree(tmp_path) == before
+    finally:
+        os.close(holder)
+    assert apply(tmp_path, replace(CFG, pr=PR(max_lines=400))) != []
+
+
+def test_a_file_on_another_file_system_is_written_in_place(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The next sync removes it even when it no longer writes the file it stood for."""
+    """A file cannot be moved across file systems in one step; it is still written."""
     apply(tmp_path, CFG)
-    _project_skill(tmp_path, "new-skill")
-    replace_file = os.replace
 
-    def fail_for_the_new_skill(source: Path, target: Path) -> None:
-        if "new-skill" in str(target):
-            raise OSError("interrupted")
-        replace_file(source, target)
+    def cannot_cross(source: Path, target: Path) -> None:
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
 
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "replace", fail_for_the_new_skill)
-        with pytest.raises(OSError, match="interrupted"):
-            apply(tmp_path, CFG)
-    assert any(path.endswith(".devloop-tmp") for path in _tree(tmp_path))
-    shutil.rmtree(tmp_path / "devloop/skills/new-skill")
-    assert any(change.path.endswith(".devloop-tmp") for change in plan(tmp_path, CFG))
-    apply(tmp_path, CFG)
-    assert not any(".devloop-tmp" in path or "new-skill" in path for path in _tree(tmp_path))
-    assert plan(tmp_path, CFG) == []
+    monkeypatch.setattr(os, "replace", cannot_cross)
+    changed = replace(CFG, pr=PR(max_lines=400))
+    apply(tmp_path, changed)
+    assert "400 changed lines" in (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert not (tmp_path / TEMPORARY_DIR).exists() and plan(tmp_path, changed) == []
