@@ -448,16 +448,29 @@ def test_two_files_of_one_name_never_share_a_temporary_file(tmp_path: Path) -> N
     assert one != other and one.parent == other.parent == tmp_path / TEMPORARY_DIR
 
 
-def test_a_temporary_folder_that_is_a_link_is_refused_before_any_write(tmp_path: Path) -> None:
+@pytest.mark.parametrize("linked", [TEMPORARY_DIR, ".devloop"])
+def test_a_temporary_folder_reached_through_a_link_is_refused_before_any_write(
+    tmp_path: Path, linked: str
+) -> None:
+    """Sync deletes what is in its temporary folder, so that folder must be the project's own.
+
+    Whether the folder itself is the link or ``.devloop`` above it, nothing out there is
+    removed and nothing is written.
+    """
     outside = tmp_path / "outside"
-    outside.mkdir()
     root = tmp_path / "project"
     apply(root, CFG)
+    shutil.copytree(root / ".devloop", outside)
+    _write(outside, "tmp/mine.txt", "not devloop's\n")
+    if linked == ".devloop":
+        shutil.rmtree(root / ".devloop")
+        (root / ".devloop").symlink_to(outside)
+    else:
+        (root / TEMPORARY_DIR).symlink_to(outside / "tmp")
     before = _tree(root)
-    (root / TEMPORARY_DIR).symlink_to(outside)
-    with pytest.raises(SyncError, match="tmp is a link"):
+    with pytest.raises(SyncError, match="tmp is reached through a link"):
         apply(root, replace(CFG, pr=PR(max_lines=400)))
-    assert _tree(root) == before and not any(outside.iterdir())
+    assert (outside / "tmp/mine.txt").is_file() and _tree(root) == before
 
 
 def test_a_link_in_place_of_a_rendered_copy_is_replaced_even_when_its_bytes_match(
@@ -490,6 +503,30 @@ def test_claude_md_that_is_a_link_to_agents_md_is_left_alone(tmp_path: Path) -> 
     text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
     assert "@AGENTS.md" not in text and "400 changed lines" in text
     assert (tmp_path / "CLAUDE.md").is_symlink() and plan(tmp_path, changed) == []
+
+
+def test_claude_md_linked_to_agents_md_before_the_first_sync_is_left_alone(tmp_path: Path) -> None:
+    (tmp_path / "CLAUDE.md").symlink_to("AGENTS.md")
+    apply(tmp_path, CFG)
+    assert (tmp_path / "CLAUDE.md").is_symlink()
+    assert "@AGENTS.md" not in (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert plan(tmp_path, CFG) == []
+
+
+def test_two_rendered_copies_linked_to_one_file_are_each_replaced_by_their_copy(
+    tmp_path: Path,
+) -> None:
+    """Only adapters are written through a link, so only they can be one file on disk."""
+    apply(tmp_path, CFG)
+    shared = tmp_path / "shared.md"
+    shared.write_text("shared\n", encoding="utf-8")
+    copies = [tmp_path / f".claude/skills/{name}/SKILL.md" for name in ("pr-workflow", "release")]
+    for copy in copies:
+        copy.unlink()
+        copy.symlink_to(shared)
+    apply(tmp_path, CFG)
+    assert not any(copy.is_symlink() for copy in copies) and plan(tmp_path, CFG) == []
+    assert shared.read_text(encoding="utf-8") == "shared\n"
 
 
 def test_two_different_files_that_are_one_file_on_disk_are_refused(tmp_path: Path) -> None:
@@ -531,8 +568,55 @@ def test_a_file_on_another_file_system_is_written_in_place(
     def cannot_cross(source: Path, target: Path) -> None:
         raise OSError(errno.EXDEV, "Invalid cross-device link")
 
+    # A link in place of a rendered copy is still replaced by the file, not written through.
+    elsewhere = tmp_path / "elsewhere.md"
+    elsewhere.write_text("elsewhere\n", encoding="utf-8")
+    copy = tmp_path / ".claude/skills/release/SKILL.md"
+    copy.unlink()
+    copy.symlink_to(elsewhere)
     monkeypatch.setattr(os, "replace", cannot_cross)
     changed = replace(CFG, pr=PR(max_lines=400))
     apply(tmp_path, changed)
     assert "400 changed lines" in (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert not copy.is_symlink() and elsewhere.read_text(encoding="utf-8") == "elsewhere\n"
     assert not (tmp_path / TEMPORARY_DIR).exists() and plan(tmp_path, changed) == []
+
+
+def test_a_refused_sync_and_one_with_nothing_to_do_create_nothing(tmp_path: Path) -> None:
+    """Not even the lock: an error leaves the project untouched."""
+    _write(tmp_path, "AGENTS.md", "<!-- devloop:begin rules -->\nnever closed\n")
+    with pytest.raises(SyncError):
+        apply(tmp_path, CFG)
+    assert sorted(_tree(tmp_path)) == ["AGENTS.md"]
+    (tmp_path / "AGENTS.md").unlink()
+    apply(tmp_path, CFG)
+    (tmp_path / LOCK).unlink()
+    assert apply(tmp_path, CFG) == [] and not (tmp_path / LOCK).exists()
+
+
+def test_a_lock_reached_through_a_link_is_refused_and_nothing_is_created_outside(
+    tmp_path: Path,
+) -> None:
+    outside = tmp_path / "outside.lock"
+    root = tmp_path / "project"
+    apply(root, CFG)
+    (root / LOCK).unlink()
+    (root / LOCK).symlink_to(outside)
+    with pytest.raises(SyncError, match="sync.lock is reached through a link"):
+        apply(root, replace(CFG, pr=PR(max_lines=400)))
+    assert not outside.exists()
+
+
+def test_a_file_system_without_locks_still_syncs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No lock is better than no sync: it runs as it did before there was one."""
+    if sys.platform == "win32":
+        pytest.skip("no process lock on this platform")
+    import fcntl
+
+    def no_locks(handle: int, operation: int) -> None:
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+    assert apply(tmp_path, CFG) != [] and plan(tmp_path, CFG) == []

@@ -172,7 +172,7 @@ def desired(root: Path, config: Config) -> tuple[dict[str, bytes], set[str]]:
         files[CLAUDE_FILE] = _claude_md(_read(root, CLAUDE_FILE))
     if "gemini" in config.agents.tools:
         files[GEMINI_SETTINGS] = _gemini_settings(_read(root, GEMINI_SETTINGS))
-    if (root / CLAUDE_FILE).is_symlink() and _same_file(root, CLAUDE_FILE, AGENTS_FILE):
+    if _links_to(root, CLAUDE_FILE, AGENTS_FILE):
         files.pop(CLAUDE_FILE, None)  # a link to AGENTS.md: Claude Code reads the rules through it
     skills = _skills(root, config)
     skill_dirs = [f"{t}/{n}" for t in config.agents.skills_targets for n in skills]
@@ -268,10 +268,26 @@ def _replaced_link(root: Path, rel: str) -> bool:
     return rel not in ADAPTERS and (root / rel).is_symlink()
 
 
-def _same_file(root: Path, one: str, other: str) -> bool:
-    """Return whether two project paths are one file on disk, through a link."""
-    a, b = root / one, root / other
-    return a.exists() and b.exists() and a.resolve() == b.resolve()
+def _links_to(root: Path, link: str, other: str) -> bool:
+    """Return whether ``link`` is a link that names the project file ``other``.
+
+    The file need not exist yet: on a new project the link can come first.
+    """
+    return (root / link).is_symlink() and (root / link).resolve() == (root / other).resolve()
+
+
+def _own_folder(root: Path, rel: str) -> None:
+    """Refuse a working file of devloop's (its temporary folder, its lock) reached by a link.
+
+    Sync deletes what is in its temporary folder and creates its lock, so both must be
+    the project's own: no part of the path may be a link, ``.devloop`` included.
+
+    Raises:
+        SyncError: ``rel``, or a folder above it, is a link.
+
+    """
+    if (root / rel).is_symlink() or (root / rel).resolve() != root.resolve() / rel:
+        raise SyncError(f"{rel} is reached through a link; remove the link and sync again")
 
 
 def _check_targets(root: Path, files: dict[str, bytes]) -> None:
@@ -279,22 +295,17 @@ def _check_targets(root: Path, files: dict[str, bytes]) -> None:
 
     Raises:
         SyncError: an adapter links out of the project or into ``.git``
-            (:func:`_link_target`); two files sync writes with different contents are
-            one file on disk, so the second write would undo the first (two skills
-            targets that are one folder hold the same copies, which is fine);
-            ``TEMPORARY_DIR`` is a link.
+            (:func:`_link_target`); two adapters with different contents are one file
+            on disk, so the second write would undo the first; the temporary folder is
+            reached through a link (:func:`_own_folder`).
 
     """
-    if (root / TEMPORARY_DIR).is_symlink():
-        raise SyncError(f"{TEMPORARY_DIR} is a link; remove it and sync again")
+    _own_folder(root, TEMPORARY_DIR)
     seen: dict[Path, str] = {}
-    for rel in sorted(files):
+    for rel in sorted(set(files) & set(ADAPTERS)):
         real = (_link_target(root, rel) or root / rel).resolve()
         if real in seen and files[seen[real]] != files[rel]:
-            raise SyncError(
-                f"{seen[real]} and {rel} are one file on disk; keep them as two files, "
-                f"or make {CLAUDE_FILE} a link to {AGENTS_FILE}"
-            )
+            raise SyncError(f"{seen[real]} and {rel} are one file on disk; keep them as two files")
         seen[real] = rel
 
 
@@ -354,10 +365,12 @@ def _locked(root: Path) -> Iterator[None]:
     """Hold the project's sync lock, so two syncs never change it at the same time.
 
     The lock belongs to the running process and ends with it, so a sync that was killed
-    never blocks the next one. Where the platform has no such lock, none is taken.
+    never blocks the next one. Where no such lock can be taken (Windows, a file system
+    without locks, a lock file that cannot be opened), the sync runs without one, as it
+    always did.
 
     Raises:
-        SyncError: another sync holds the lock.
+        SyncError: another sync holds the lock, or the lock file is reached through a link.
 
     """
     if sys.platform == "win32":
@@ -365,9 +378,13 @@ def _locked(root: Path) -> Iterator[None]:
         return
     import fcntl
 
-    path = root / LOCK
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
+    _own_folder(root, LOCK)
+    try:
+        (root / LOCK).parent.mkdir(parents=True, exist_ok=True)
+        handle = os.open(root / LOCK, os.O_CREAT | os.O_RDWR, 0o644)
+    except OSError:
+        yield
+        return
     try:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -376,6 +393,8 @@ def _locked(root: Path) -> Iterator[None]:
                 "another devloop sync is running in this project; run it again when "
                 "that one has finished"
             ) from None
+        except OSError:
+            pass  # this file system has no locks
         yield
     finally:
         os.close(handle)  # closing the file gives the lock up
@@ -394,12 +413,14 @@ def apply(root: Path, config: Config) -> list[Change]:
     3. delete the retired files;
     4. write the final manifest, which lists only what is rendered now.
     """
+    if not plan(root, config):  # refused or nothing to do: nothing is created, not the lock
+        return []
     with _locked(root):
         return _apply(root, config)
 
 
 def _apply(root: Path, config: Config) -> list[Change]:
-    """Do :func:`apply`'s work, under the lock."""
+    """Do :func:`apply`'s work, under the lock: plan again, since another sync may have run."""
     files, _ = desired(root, config)
     changes = plan(root, config)
     if not changes:
