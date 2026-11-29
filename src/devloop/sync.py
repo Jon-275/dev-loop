@@ -235,9 +235,10 @@ def _link_target(root: Path, rel: str) -> Path | None:
 
     Only the adapters (``AGENTS.md``, ``CLAUDE.md``, the Gemini settings) are written
     through a link: a project may keep one as a link to its real file. The file it names
-    must be inside the project and outside ``.git``; anything else is an error, never a
-    write out there. Every other file sync owns is its own copy, and a link in its place
-    is replaced by the file.
+    must be inside the project and outside ``.git``; anything else is an error, and that
+    file is not written. Every other file sync owns is its own copy, and a link in its
+    place is replaced by the file. This judges the file itself, not the folders above
+    it: a folder that is a link is followed, as it always was.
 
     Raises:
         SyncError: the link leads out of the project or into ``.git``.
@@ -247,7 +248,8 @@ def _link_target(root: Path, rel: str) -> Path | None:
     if rel not in ADAPTERS or not path.is_symlink():
         return None
     real, base = path.resolve(), root.resolve()
-    if not real.is_relative_to(base) or ".git" in real.relative_to(base).parts:
+    # Folded: on a file system that ignores case, ".GIT" is git's folder too.
+    if not real.is_relative_to(base) or ".git" in map(str.casefold, real.relative_to(base).parts):
         raise SyncError(f"{rel} is a link that leads out of the project or into .git")
     return real
 
@@ -285,9 +287,13 @@ def _leftovers(root: Path, written: set[str], before: set[str]) -> set[str]:
     """
     base = root.resolve()
     names = {_temporary_rel(rel) for rel in written | before | set(ADAPTERS)}
-    for rel in written:
-        # Also where a link out of the project is refused: here, so before any write.
-        real = _link_target(root, rel)
+    for rel in written | set(ADAPTERS):
+        try:
+            real = _link_target(root, rel)
+        except SyncError:
+            if rel in written:  # refused here, so before any write
+                raise
+            continue  # not written, so never written through: nothing of sync's is there
         if real is not None:
             names.add(_temporary(real).relative_to(base).as_posix())
     return {name for name in names if (root / name).is_file() or (root / name).is_symlink()}

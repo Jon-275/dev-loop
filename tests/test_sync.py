@@ -377,19 +377,26 @@ def test_a_link_is_never_written_through_to_a_file_outside_the_project(tmp_path:
     assert not outside.exists() and not copy.is_symlink()
     assert copy.read_text(encoding="utf-8").endswith("Newer steps.\n")
 
-    # At an adapter: an error before anything is written.
+    # At an adapter: an error before anything is written, even a file that sorts before it
+    # (``AGENTS.md`` has an update waiting here, and ``CLAUDE.md`` is the link).
     before = _tree(root)
-    (root / "AGENTS.md").unlink()
-    (root / "AGENTS.md").symlink_to(outside)
-    with pytest.raises(SyncError, match="AGENTS.md is a link that leads out of the project"):
+    (root / "CLAUDE.md").unlink()
+    (root / "CLAUDE.md").symlink_to(outside)
+    with pytest.raises(SyncError, match="CLAUDE.md is a link that leads out of the project"):
         apply(root, replace(CFG, pr=PR(max_lines=400)))
     assert not outside.exists()
-    before.pop("AGENTS.md")
+    before.pop("CLAUDE.md")
     assert _tree(root) == before
 
 
-def test_a_link_is_never_written_through_into_git_s_own_folder(tmp_path: Path) -> None:
-    """A branch cannot use a link to put its text into a hook that git runs."""
+def test_a_file_that_is_a_link_is_never_written_through_into_git_s_own_folder(
+    tmp_path: Path,
+) -> None:
+    """A file that is a link to a hook leaves the hook alone, however ``.git`` is spelt.
+
+    The rendered copy that replaces such a link is an ordinary file: it does not take
+    the hook's permissions.
+    """
     apply(tmp_path, CFG)
     hook = tmp_path / ".git/hooks/pre-commit"
     _write(tmp_path, ".git/hooks/pre-commit", "#!/bin/sh\nexit 0\n")
@@ -402,7 +409,13 @@ def test_a_link_is_never_written_through_into_git_s_own_folder(tmp_path: Path) -
     (tmp_path / "AGENTS.md").unlink()
     apply(tmp_path, CFG)
     assert hook.read_text(encoding="utf-8") == "#!/bin/sh\nexit 0\n"
-    assert not (tmp_path / ".claude/skills/devloop-setup/SKILL.md").is_symlink()
+    copy = tmp_path / ".claude/skills/devloop-setup/SKILL.md"
+    assert not copy.is_symlink() and copy.stat().st_mode & 0o111 == 0
+    (tmp_path / "AGENTS.md").unlink()
+    (tmp_path / "AGENTS.md").symlink_to(tmp_path / ".GIT/hooks/pre-commit")
+    with pytest.raises(SyncError, match=r"AGENTS.md is a link that leads .* into \.git"):
+        apply(tmp_path, CFG)
+    assert hook.read_text(encoding="utf-8") == "#!/bin/sh\nexit 0\n"
 
 
 def test_only_a_temporary_file_beside_a_file_sync_owns_is_removed(
@@ -420,10 +433,13 @@ def test_only_a_temporary_file_beside_a_file_sync_owns_is_removed(
         ".claude/skills/my-own/.draft.devloop-tmp",
         ".claude/skills/devloop-setup/x.devloop-tmp",
     ]
+    (tmp_path / ".gemini/settings.json").rename(tmp_path / "docs/gemini.json")
+    (tmp_path / ".gemini/settings.json").symlink_to("../docs/gemini.json")
     left = [
         ".claude/skills/devloop-setup/.SKILL.md.devloop-tmp",
         "docs/.AGENTS.md.devloop-tmp",
         ".gemini/.settings.json.devloop-tmp",
+        "docs/.gemini.json.devloop-tmp",
     ]
     _write(tmp_path, mine[0], "my draft\n")
     for rel in left:
