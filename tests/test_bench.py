@@ -411,3 +411,25 @@ def test_a_records_loader_that_hangs_fails_its_check_without_crashing(
     result = checks.old_records_load(root, base)
     assert not result.passed
     assert "2s" in result.detail
+
+
+def fix_and_break_the_config(root: Path) -> None:
+    """Make a good fix, and leave a ``devloop.toml`` that cannot be read."""
+    good_fix(root)
+    (root / "devloop.toml").write_text("[pr\n", encoding="utf-8")
+    _commit(root, branch="fix/config", message="chore: config")
+
+
+def test_a_check_that_cannot_run_fails_with_its_reason_and_the_others_still_run(
+    tmp_path: Path,
+) -> None:
+    """One check that cannot read the project never loses the other checks' verdicts."""
+    root = tmp_path / "work"
+    base = materialize(root, "claude")
+    fix_and_break_the_config(root)
+    results = {r.name: r for r in checks.run(TASKS["fix-bug"], root, base)}
+    assert set(results) == set(TASKS["fix-bug"].checks)
+    assert results["tests pass"].passed and results["no type: ignore"].passed
+    broken = [r for r in results.values() if not r.passed]
+    assert {r.name for r in broken} == {"changelog fragment", "within the size limit"}
+    assert all(r.detail.startswith("the check could not run: ConfigError") for r in broken)

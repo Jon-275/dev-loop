@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from devloop.bench import runner
-from devloop.bench.tasks import TASKS
+from devloop.bench.tasks import TASKS, Task
 from devloop.cli import main
 
 GOOD_FIX = '''
@@ -169,3 +169,46 @@ def test_runs_go_outside_the_project_by_default(
     runs = list((tmp_path / "cache" / "devloop" / "bench").glob("*/fix-bug/agent.log"))
     assert len(runs) == 1
     assert str(runs[0].parents[1]) in capsys.readouterr().out
+
+
+def test_the_scorecard_is_saved_after_each_task_so_a_stopped_run_keeps_its_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run stopped during its second task still has the first task's scorecard."""
+    real = runner.run_task
+
+    def stop_on_the_second(
+        task: Task, tool: str, command: runner.AgentCommand, out: Path, timeout: int
+    ) -> runner.Run:
+        if task.name != "fix-bug":
+            raise KeyboardInterrupt
+        return real(task, tool, command, out, timeout)
+
+    script = tmp_path / "agent.py"
+    script.write_text("", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setitem(
+        runner.AGENTS, "claude", lambda binary: lambda p: [sys.executable, binary, p]
+    )
+    monkeypatch.setattr(runner, "run_task", stop_on_the_second)
+    out = tmp_path / "out"
+    args = ["bench", "--command", str(script), "--out", str(out)]
+    with pytest.raises(KeyboardInterrupt):
+        main([*args, "--task", "fix-bug", "--task", "guarded-field"])
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert [task["task"] for task in saved["tasks"]] == ["fix-bug"]
+    assert "fix-bug" in (out / "scorecard.md").read_text(encoding="utf-8")
+
+
+def test_bench_refuses_a_folder_that_already_holds_a_task_s_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Exit 2 before any agent starts: an earlier run is never mixed with a new one."""
+    script = tmp_path / "agent.py"
+    script.write_text("", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setattr(runner, "run_task", lambda *a, **k: pytest.fail("an agent was started"))
+    out = tmp_path / "out"
+    (out / "fix-bug").mkdir(parents=True)
+    assert main(["bench", "--command", str(script), "--task", "fix-bug", "--out", str(out)]) == 2
+    assert "already holds a run of fix-bug" in capsys.readouterr().err

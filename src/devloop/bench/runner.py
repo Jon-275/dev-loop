@@ -32,7 +32,9 @@ from .tasks import TASKS, Task
 AgentCommand = Callable[[str], list[str]]
 
 #: What the agent may do without asking: read and edit files, and run git, Python and
-#: devloop. Nothing that reaches the network.
+#: devloop. These rules name commands; they are not a sandbox. Python and git can reach
+#: the network and any file the maintainer can, so run the benchmark only with an agent
+#: and a fixture you trust (docs/benchmark.md).
 ALLOWED_TOOLS = (
     "Read",
     "Edit",
@@ -219,10 +221,20 @@ def main(argv: Sequence[str]) -> int:
         print(f"devloop bench: {binary} not found; {hint}", file=sys.stderr)
         return 2
     out: Path = (args.out or default_out()).resolve()
+    used = [name for name in names if (out / name).exists()]
+    if used:
+        print(
+            f"devloop bench: {out} already holds a run of {', '.join(used)}; "
+            "give --out a new folder",
+            file=sys.stderr,
+        )
+        return 2
     out.mkdir(parents=True, exist_ok=True)
     command = AGENTS[args.tool](binary)
-    runs = [run_task(TASKS[name], args.tool, command, out, args.timeout) for name in names]
-    _save(runs, args.tool, out)
+    runs: list[Run] = []
+    for name in names:
+        runs.append(run_task(TASKS[name], args.tool, command, out, args.timeout))
+        _save(runs, args.tool, out)  # after each task, so a stopped run keeps its results
     print(scorecard(runs, args.tool), end="")
     print(f"Runs, agent logs and the scorecard: {out}")
     return 0 if all(r.passed for run in runs for r in run.results) else 1

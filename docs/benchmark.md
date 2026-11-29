@@ -23,14 +23,18 @@ Each task runs in a fresh copy of the fixture project under
 `~/.cache/devloop/bench/<time>/<task>/work` (`$XDG_CACHE_HOME` when set, or `--out`),
 outside any working tree, next to the agent's log (`agent.log`). If the agent is still
 running at the time limit (`--timeout`, 900 seconds), it and everything it started are
-stopped, and what it left is judged. The scorecard is printed and saved as
-`scorecard.md` and `scorecard.json`. Exit 0 means
+stopped, and what it left is judged. The scorecard is printed, and saved as
+`scorecard.md` and `scorecard.json` after each task, so a run that is stopped keeps the
+tasks it finished. A check that cannot run, for example because the agent left
+`devloop.toml` unreadable, fails with the reason and the other checks still run. `--out`
+must be a folder that holds no earlier run of the same task. Exit 0 means
 every check passed, 1 a check failed, 2 the benchmark could not run (for example, the
 agent CLI is missing). The logs stay on your machine; do not paste them anywhere public.
 
 The agent runs in print mode (`claude -p`) with file edits accepted and pre-approved to
 run only `git`, Python and `devloop`; any other command is denied, since print mode
-cannot ask. It is limited to 50 turns and saves no session. It uses your own Claude Code
+cannot ask. These rules name commands and are not a sandbox: Python and `git` can
+still reach the network and any file you can. It is limited to 50 turns and saves no session. It uses your own Claude Code
 login, so your own settings, `CLAUDE.md` and plugins load as well: a result that differs
 from another maintainer's can come from that.
 
