@@ -232,6 +232,7 @@ def _replace(path: Path, text: str) -> None:
     the text goes to a file beside it, which then takes its name.
     """
     temporary = path.with_name(f"{path.name}.part")
+    temporary.unlink(missing_ok=True)  # an earlier save's, or a link: never written through
     temporary.write_text(text, encoding="utf-8")
     os.replace(temporary, path)
 

@@ -269,3 +269,14 @@ def test_a_save_that_is_cut_short_leaves_the_earlier_scorecard_whole(
     monkeypatch.undo()
     assert {name: (out / name).read_text(encoding="utf-8") for name in SCORECARDS} == saved
     assert json.loads(saved["scorecard.json"])["not_run"] == ["guarded-field"]
+
+
+def test_a_link_left_where_the_scorecard_is_written_is_not_written_through(tmp_path: Path) -> None:
+    """The agent works under the output folder, so nothing there is trusted."""
+    out, outside = tmp_path / "out", tmp_path / "outside.txt"
+    out.mkdir()
+    for name in SCORECARDS:
+        (out / f"{name}.part").symlink_to(outside)
+    runner._save([], "claude", out, ["fix-bug"])
+    assert not outside.exists()
+    assert all((out / name).is_file() and not (out / name).is_symlink() for name in SCORECARDS)
