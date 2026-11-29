@@ -365,17 +365,19 @@ def gate_warnings(config: Config) -> list[str]:
     pull request whose tier needs the council the gate therefore waits for ever. The
     configuration still loads: it worked for every other pull request, and refusing it
     would stop every devloop command of a project that upgrades.
+    No tier in ``council.require_status`` means no pull request needs the council, so
+    there is nothing to warn about.
     """
     named = [name for name in config.gate.statuses if name.strip().casefold() == COUNCIL_STATUS]
-    if not named:
-        return []
-    tiers = ", ".join(str(tier) for tier in config.council.require_status) or "no"
+    if not named or not config.council.require_status:
+        return []  # with no tier that needs the council, the workflow's success always passes
+    tiers = ", ".join(str(tier) for tier in config.council.require_status)
     return [
-        f"gate.statuses names {named[0]!r} (set there, or through labels.wait_for): a "
+        f"gate.statuses names {named[0]!r} (set there, or taken from labels.wait_for): a "
         "maintainer posts the council's verdict and the gate counts only the workflow "
         f"account's statuses, so the gate never passes a pull request that needs the "
-        f"council (council.require_status: tier {tiers}). Take it out of both lists and "
-        "require it as its own check (docs/council.md)"
+        f"council (council.require_status: tier {tiers}). Set gate.statuses without it "
+        "and require it as its own check (docs/council.md)"
     ]
 
 
@@ -388,11 +390,14 @@ def warnings(root: Path, config: Config | None = None) -> list[str]:
     """
     try:
         config = config or load_config(root / CONFIG_FILE)
+    except (ConfigError, OSError, UnicodeDecodeError):
+        return []  # a broken config is a problem, reported by diagnose()
+    found = gate_warnings(config)  # needs no card, so a broken card does not hide it
+    try:
         label = config.council.roles_dir
         cards = load_cards(root / label, label)
-    except (ConfigError, CouncilError, OSError, UnicodeDecodeError):
-        return []  # a broken config or card is a problem, reported by diagnose()
-    found = gate_warnings(config)
+    except (CouncilError, OSError, UnicodeDecodeError):
+        return found  # a broken card is a problem, reported by diagnose()
     if not cards:
         return found
     packs = set(library()) - set(ALWAYS)

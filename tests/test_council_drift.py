@@ -187,6 +187,11 @@ def test_a_gate_told_to_wait_for_the_council_s_status_loads_and_is_warned_about(
     config = load_config(tmp_path / "devloop.toml")
     [warning] = warnings(tmp_path, config)
     assert "gate.statuses names" in warning and "labels.wait_for" in warning
+    assert "Set gate.statuses without it" in warning
+    # A role card that cannot be read is its own problem; it does not hide this warning.
+    (tmp_path / "devloop/council").mkdir(parents=True)
+    (tmp_path / "devloop/council/broken.md").write_text("no frontmatter\n", encoding="utf-8")
+    assert warnings(tmp_path, config) == [warning]
     assert "never passes a pull request that needs the council" in warning
     assert "tier 1" in warning
 
@@ -195,6 +200,21 @@ def test_a_gate_that_does_not_wait_for_the_council_is_not_warned_about(tmp_path:
     """Nor is one that only lists it in ``light_blocks``, where it never held anything."""
     text = GATE_BASE + '[gate]\nlight_blocks = ["Council review"]\n'
     (tmp_path / "devloop.toml").write_text(text, encoding="utf-8")
+    assert warnings(tmp_path, load_config(tmp_path / "devloop.toml")) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '[gate]\nstatuses = ["Review labels", "Council review"]\n[council]\nrequire_status = []\n',
+        '[labels]\nwait_for = ["Council review"]\n[gate]\nstatuses = ["Review labels"]\n',
+    ],
+    ids=["no-tier-needs-the-council", "only-the-labels-check-waits-for-it"],
+)
+def test_a_gate_the_council_s_status_can_never_hold_is_not_warned_about(
+    tmp_path: Path, text: str
+) -> None:
+    (tmp_path / "devloop.toml").write_text(GATE_BASE + text, encoding="utf-8")
     assert warnings(tmp_path, load_config(tmp_path / "devloop.toml")) == []
 
 
