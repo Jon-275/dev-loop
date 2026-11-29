@@ -9,7 +9,22 @@ exclude = ["uv.lock"]
 large_label = "large-pr-approved"
 
 [tiers]                # riskiest matching file sets a PR's tier; everything else is tier 2
+# Tier 1: what decides whether a change may merge, what holds a key, what every adopter
+# reads or calls, and what an agent is told or allowed (docs/decisions/0007-council.md).
+1 = [
+    ".github/workflows/*", ".github/CODEOWNERS", "devloop.toml",
+    "src/devloop/review/*", "src/devloop/gate/*", "src/devloop/council*",
+    "src/devloop/sync.py", "src/devloop/config.py", "src/devloop/rules.py", "src/devloop/cli.py",
+    "src/devloop/repo_*", "src/devloop/tools.py", "src/devloop/agents_md.py", "src/devloop/agent.py",
+    "src/devloop/bench/*", "src/devloop/templates/*", "src/devloop/skills/*",
+    "devloop/council/*", "docs/decisions/*",
+]
 3 = ["docs/**", "*.md"]
+
+[council]
+roles_dir = "devloop/council"
+max_reviewers = { 1 = 5, 2 = 2 }
+require_status = [1]
 
 [agents]
 tools = ["claude", "codex", "gemini", "antigravity", "cursor", "copilot"]

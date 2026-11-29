@@ -30,3 +30,4 @@ nav:
       - Label every finding: decisions/0004-label-every-finding.md
       - Never hide a figure: decisions/0005-never-hide-a-figure.md
       - Local benchmark: decisions/0006-local-benchmark.md
+      - dev-loop's council: decisions/0007-council.md
