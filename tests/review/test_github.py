@@ -117,7 +117,7 @@ def test_every_finding_is_posted_in_batches() -> None:
     comments = [
         {"path": "a.py", "line": n, "body": "b"} for n in range(MAX_COMMENTS_PER_REVIEW + 1)
     ]
-    api = FakeApi(reviews=[gh.Reply(200, {}), gh.Reply(200, {})])
+    api = FakeApi(reviews=[gh.Reply(200, {"id": 1}), gh.Reply(201, {"id": 2})])
     gh.post_review(SETTINGS, PROVIDER, "Summary", comments, api)
     first, second = api.bodies()
     assert first["body"] == "Summary" and len(first["comments"]) == MAX_COMMENTS_PER_REVIEW
@@ -200,7 +200,7 @@ def test_the_token_is_sent_only_in_an_unredirected_header(monkeypatch: pytest.Mo
         seen.append(request)
         return _Response()
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(gh._OPENER, "open", urlopen)
     reply = gh.http("GET", "https://api.github.com/x", "secret")
     assert (reply.status, reply.data, reply.next_url) == (
         200,

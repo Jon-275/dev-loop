@@ -127,7 +127,7 @@ def test_a_dropped_github_read_is_a_review_error(monkeypatch: pytest.MonkeyPatch
         """Drop the connection mid-body."""
         raise http.client.IncompleteRead(b"")
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(gh._OPENER, "open", urlopen)
     with pytest.raises(ReviewError, match="IncompleteRead"):
         gh.http("GET", "https://api.github.com/x", "t")
 
