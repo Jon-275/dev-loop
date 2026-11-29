@@ -1,14 +1,21 @@
 """Tests for ``devloop sync``: one source rendered into every tool's location."""
 
+import errno
 import json
+import os
+import shutil
 import subprocess
+import sys
+from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import pytest
 
+from devloop import sync as sync_module
 from devloop.config import PR, Agents, Config, Skills
-from devloop.sync import IGNORE, MANIFEST, SyncError, apply, plan
+from devloop.sync import IGNORE, LOCK, MANIFEST, TEMPORARY_DIR, Change, SyncError, apply, plan
 
 CFG = Config.default(version="0.1")
 TARGETS = (".claude/skills", ".agents/skills", ".github/skills")
@@ -43,7 +50,7 @@ def test_agents_hand_off_notes_are_never_committed(tmp_path: Path) -> None:
     """AGENTS.md says notes go in .devloop/notes/ and are never committed; git agrees."""
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     apply(tmp_path, CFG)
-    assert (tmp_path / IGNORE).read_text(encoding="utf-8") == "notes/\n"
+    assert (tmp_path / IGNORE).read_text(encoding="utf-8") == "notes/\ntmp/\nsync.lock\n"
     note = tmp_path / ".devloop" / "notes" / "fix-x.md"
     note.parent.mkdir()
     note.write_text("hand-off\n", encoding="utf-8")
@@ -228,3 +235,435 @@ def test_os_junk_in_a_rendered_skill_is_not_drift(tmp_path: Path) -> None:
     apply(tmp_path, CFG)
     _write(tmp_path, ".github/skills/devloop-setup/.DS_Store", "x")
     assert plan(tmp_path, CFG) == []
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    """Return every file under ``root`` with its bytes."""
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def _method(call: Callable[..., None]) -> Callable[..., None]:
+    """Return ``call`` as a plain function, so a class binds it as a method."""
+
+    def method(self: Path, *args: object, **kwargs: object) -> None:
+        call(self, *args, **kwargs)
+
+    return method
+
+
+def _before_and_after(root: Path) -> Config:
+    """Sync ``root`` with two project skills, then change the sources; return the new config.
+
+    The next sync has one of each kind of work: a framework skill to retire, a project
+    skill to retire, one to update and one to create, and ``AGENTS.md`` blocks to rewrite.
+    """
+    _project_skill(root, "old-skill")
+    _project_skill(root, "kept-skill")
+    apply(root, CFG)
+    shutil.rmtree(root / "devloop/skills/old-skill")
+    _project_skill(root, "kept-skill", "New steps.\n")
+    _project_skill(root, "new-skill")
+    return replace(CFG, skills=Skills(include=()), pr=PR(max_lines=400))
+
+
+def test_a_sync_stopped_at_any_step_is_finished_by_the_next_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End state: after any interruption, one more sync gives the uninterrupted result.
+
+    Every write and delete is failed in turn. Whatever the stopped sync left, the next
+    one must leave no rendered copy of a retired skill, no temporary file, and nothing
+    for ``plan`` to do.
+    """
+    reference = tmp_path / "reference"
+    after = _before_and_after(reference)
+    apply(reference, after)
+    expected = _tree(reference)
+    assert not any("old-skill" in path for path in expected if not path.startswith("devloop/"))
+
+    for half in (False, True):
+        _stop_at_each_step(tmp_path / f"half-{half}", expected, monkeypatch, half)
+
+
+def _stop_at_each_step(
+    tmp_path: Path, expected: dict[str, bytes], monkeypatch: pytest.MonkeyPatch, half: bool
+) -> None:
+    """Fail each step of a sync in turn; one more sync must give ``expected``.
+
+    With ``half``, a failing write first writes half its bytes, as a write cut short
+    does: a file written in place would be left broken, and its own text lost.
+    """
+    replace_file, remove_file, write_file = os.replace, Path.unlink, Path.write_bytes
+    step = 0
+    while True:
+        root = tmp_path / f"run{step}"
+        config = _before_and_after(root)
+        done = 0
+
+        def fail_at_step(real: Callable[..., object], *args: object, **kwargs: object) -> None:
+            nonlocal done
+            done += 1
+            if done == step + 1:  # noqa: B023 - the loop variable is read within this pass
+                if half and real is write_file:
+                    path, data = args
+                    assert isinstance(path, Path) and isinstance(data, bytes)
+                    write_file(path, data[: len(data) // 2])
+                raise OSError("interrupted")
+            real(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "replace", partial(fail_at_step, replace_file))
+            patch.setattr(Path, "unlink", _method(partial(fail_at_step, remove_file)))
+            patch.setattr(Path, "write_bytes", _method(partial(fail_at_step, write_file)))
+            try:
+                apply(root, config)
+                interrupted = False
+            except OSError:
+                interrupted = True
+        if not interrupted:
+            break
+        apply(root, config)
+        assert _tree(root) == expected, f"stopped at step {step + 1}"
+        assert plan(root, config) == []
+        step += 1
+    assert step > 10  # every kind of step was failed, not none
+
+
+def _synced_with_a_project_skill(root: Path) -> None:
+    """Sync ``root`` with one project skill, ``our-flow``."""
+    _project_skill(root, "our-flow")
+    apply(root, CFG)
+
+
+def test_a_file_that_is_a_link_is_written_through_and_stays_a_link(tmp_path: Path) -> None:
+    """A project that keeps ``AGENTS.md`` as a link to its real file keeps both in step."""
+    _write(tmp_path, "docs/AGENTS.md", "# Ours\n")
+    (tmp_path / "AGENTS.md").symlink_to("docs/AGENTS.md")
+    apply(tmp_path, CFG)
+    apply(tmp_path, replace(CFG, pr=PR(max_lines=400)))
+    assert (tmp_path / "AGENTS.md").is_symlink()
+    assert "400 changed lines" in (tmp_path / "docs/AGENTS.md").read_text(encoding="utf-8")
+    assert plan(tmp_path, replace(CFG, pr=PR(max_lines=400))) == []
+
+
+def test_an_updated_file_keeps_its_permissions(tmp_path: Path) -> None:
+    """A rendered script a project made executable is still executable after an update."""
+    _synced_with_a_project_skill(tmp_path)
+    copy = tmp_path / ".claude/skills/our-flow/SKILL.md"
+    copy.chmod(0o755)
+    _project_skill(tmp_path, "our-flow", "New steps.\n")
+    apply(tmp_path, CFG)
+    assert copy.read_text(encoding="utf-8").endswith("New steps.\n")
+    assert copy.stat().st_mode & 0o777 == 0o755
+
+
+def test_a_link_is_never_written_through_to_a_file_outside_the_project(tmp_path: Path) -> None:
+    """Not at the temporary name, not at a rendered copy, and not at an adapter."""
+    outside = tmp_path / "outside.txt"
+    root = tmp_path / "project"
+    _synced_with_a_project_skill(root)
+    copy = root / ".claude/skills/our-flow/SKILL.md"
+
+    # At the temporary name: the link is removed, and the copy is written.
+    _project_skill(root, "our-flow", "New steps.\n")
+    temporary = sync_module._temporary(root, ".claude/skills/our-flow/SKILL.md")
+    temporary.parent.mkdir(parents=True, exist_ok=True)
+    temporary.symlink_to(outside)
+    apply(root, CFG)
+    assert not outside.exists() and not temporary.is_symlink()
+    assert copy.read_text(encoding="utf-8").endswith("New steps.\n")
+
+    # At a rendered copy, which is sync's own file: the link is replaced by the file.
+    _project_skill(root, "our-flow", "Newer steps.\n")
+    copy.unlink()
+    copy.symlink_to(outside)
+    apply(root, CFG)
+    assert not outside.exists() and not copy.is_symlink()
+    assert copy.read_text(encoding="utf-8").endswith("Newer steps.\n")
+
+    # At an adapter: an error before anything is written, even a file that sorts before it
+    # (``AGENTS.md`` has an update waiting here, and ``CLAUDE.md`` is the link).
+    before = _tree(root)
+    (root / "CLAUDE.md").unlink()
+    (root / "CLAUDE.md").symlink_to(outside)
+    with pytest.raises(SyncError, match="CLAUDE.md is a link that leads out of the project"):
+        apply(root, replace(CFG, pr=PR(max_lines=400)))
+    assert not outside.exists()
+    before.pop("CLAUDE.md")
+    assert _tree(root) == before
+
+
+def test_a_file_that_is_a_link_is_never_written_through_into_git_s_own_folder(
+    tmp_path: Path,
+) -> None:
+    """A file that is a link to a hook leaves the hook alone, however ``.git`` is spelt.
+
+    The rendered copy that replaces such a link is an ordinary file: it does not take
+    the hook's permissions.
+    """
+    apply(tmp_path, CFG)
+    hook = tmp_path / ".git/hooks/pre-commit"
+    _write(tmp_path, ".git/hooks/pre-commit", "#!/bin/sh\nexit 0\n")
+    hook.chmod(0o755)
+    for rel in ("AGENTS.md", ".claude/skills/devloop-setup/SKILL.md"):
+        (tmp_path / rel).unlink()
+        (tmp_path / rel).symlink_to(hook)
+    with pytest.raises(SyncError, match=r"AGENTS.md is a link that leads .* into \.git"):
+        apply(tmp_path, CFG)
+    (tmp_path / "AGENTS.md").unlink()
+    apply(tmp_path, CFG)
+    assert hook.read_text(encoding="utf-8") == "#!/bin/sh\nexit 0\n"
+    copy = tmp_path / ".claude/skills/devloop-setup/SKILL.md"
+    assert not copy.is_symlink() and copy.stat().st_mode & 0o111 == 0
+    (tmp_path / "AGENTS.md").unlink()
+    (tmp_path / "AGENTS.md").symlink_to(tmp_path / ".GIT/hooks/pre-commit")
+    with pytest.raises(SyncError, match=r"AGENTS.md is a link that leads .* into \.git"):
+        apply(tmp_path, CFG)
+    assert hook.read_text(encoding="utf-8") == "#!/bin/sh\nexit 0\n"
+
+
+def test_no_file_of_the_project_is_taken_for_a_temporary_one_whatever_its_name(
+    tmp_path: Path,
+) -> None:
+    """Sync's temporary files are in its own folder, so a name proves nothing elsewhere.
+
+    Whatever a stopped sync left in that folder is removed; a project's file with a
+    temporary-looking name, beside an adapter or in a skill folder of its own, is kept.
+    """
+    apply(tmp_path, CFG)
+    mine = [".AGENTS.md.devloop-tmp", ".claude/skills/my-own/.SKILL.md.devloop-tmp"]
+    left = [f"{TEMPORARY_DIR}/0123456789abcdef-SKILL.md", f"{TEMPORARY_DIR}/anything"]
+    for rel in mine + left:
+        _write(tmp_path, rel, "text\n")
+    assert [c for c in plan(tmp_path, CFG)] == [Change(rel, "delete") for rel in sorted(left)]
+    apply(tmp_path, CFG)
+    tree = _tree(tmp_path)
+    assert all(rel in tree for rel in mine) and not any(rel in tree for rel in left)
+    assert plan(tmp_path, CFG) == []
+
+
+def test_a_file_with_the_longest_name_the_file_system_allows_is_still_synced(
+    tmp_path: Path,
+) -> None:
+    """The temporary name does not grow with the file's name."""
+    name = "a" * 250 + ".md"
+    _project_skill(tmp_path, "our-flow")
+    _write(tmp_path, f"devloop/skills/our-flow/{name}", "an asset\n")
+    apply(tmp_path, CFG)
+    assert (tmp_path / ".claude/skills/our-flow" / name).read_text(encoding="utf-8") == "an asset\n"
+    assert len(sync_module._temporary(tmp_path, f".claude/skills/our-flow/{name}").name) == 32
+
+
+def test_the_temporary_folder_is_open_to_its_owner_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file from a private folder is not readable by others on its way into place.
+
+    Also when the folder was left by an earlier sync with wider permissions.
+    """
+    if sys.platform == "win32":
+        pytest.skip("no permission bits on this platform")
+    apply(tmp_path, CFG)
+    (tmp_path / TEMPORARY_DIR).mkdir(mode=0o755)
+    seen: list[int] = []
+    replace_file = os.replace
+
+    def look(source: Path, target: Path) -> None:
+        seen.append(Path(source).parent.stat().st_mode & 0o777)
+        replace_file(source, target)
+
+    monkeypatch.setattr(os, "replace", look)
+    apply(tmp_path, replace(CFG, pr=PR(max_lines=400)))
+    assert seen and set(seen) == {0o700}
+
+
+def test_two_files_of_one_name_never_share_a_temporary_file(tmp_path: Path) -> None:
+    one = sync_module._temporary(tmp_path, ".claude/skills/a/SKILL.md")
+    other = sync_module._temporary(tmp_path, ".agents/skills/a/SKILL.md")
+    assert one != other and one.parent == other.parent == tmp_path / TEMPORARY_DIR
+
+
+@pytest.mark.parametrize("linked", [TEMPORARY_DIR, ".devloop"])
+def test_a_temporary_folder_reached_through_a_link_is_refused_before_any_write(
+    tmp_path: Path, linked: str
+) -> None:
+    """Sync deletes what is in its temporary folder, so that folder must be the project's own.
+
+    Whether the folder itself is the link or ``.devloop`` above it, nothing out there is
+    removed and nothing is written.
+    """
+    outside = tmp_path / "outside"
+    root = tmp_path / "project"
+    apply(root, CFG)
+    shutil.copytree(root / ".devloop", outside)
+    _write(outside, "tmp/mine.txt", "not devloop's\n")
+    if linked == ".devloop":
+        shutil.rmtree(root / ".devloop")
+        (root / ".devloop").symlink_to(outside)
+    else:
+        (root / TEMPORARY_DIR).symlink_to(outside / "tmp")
+    before = _tree(root)
+    with pytest.raises(SyncError, match="tmp is reached through a link"):
+        apply(root, replace(CFG, pr=PR(max_lines=400)))
+    assert (outside / "tmp/mine.txt").is_file() and _tree(root) == before
+
+
+def test_a_link_in_place_of_a_rendered_copy_is_replaced_even_when_its_bytes_match(
+    tmp_path: Path,
+) -> None:
+    """The copy must not depend on a file elsewhere, inside the project or out of it."""
+    apply(tmp_path, CFG)
+    copy = tmp_path / ".claude/skills/devloop-setup/SKILL.md"
+    elsewhere = tmp_path / "elsewhere.md"
+    elsewhere.write_bytes(copy.read_bytes())
+    copy.unlink()
+    copy.symlink_to(elsewhere)
+    assert plan(tmp_path, CFG) == [Change(".claude/skills/devloop-setup/SKILL.md", "update")]
+    apply(tmp_path, CFG)
+    assert not copy.is_symlink() and copy.read_bytes() == elsewhere.read_bytes()
+    assert plan(tmp_path, CFG) == []
+
+
+def test_claude_md_that_is_a_link_to_agents_md_is_left_alone(tmp_path: Path) -> None:
+    """Claude Code reads the rules through the link, so nothing is written through it.
+
+    Written through, the import line would land in ``AGENTS.md`` itself.
+    """
+    apply(tmp_path, CFG)
+    (tmp_path / "CLAUDE.md").unlink()
+    (tmp_path / "CLAUDE.md").symlink_to("AGENTS.md")
+    changed = replace(CFG, pr=PR(max_lines=400))
+    assert [c.path for c in plan(tmp_path, changed)] == ["AGENTS.md"]
+    apply(tmp_path, changed)
+    text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert "@AGENTS.md" not in text and "400 changed lines" in text
+    assert (tmp_path / "CLAUDE.md").is_symlink() and plan(tmp_path, changed) == []
+
+
+def test_claude_md_linked_to_agents_md_before_the_first_sync_is_left_alone(tmp_path: Path) -> None:
+    (tmp_path / "CLAUDE.md").symlink_to("AGENTS.md")
+    apply(tmp_path, CFG)
+    assert (tmp_path / "CLAUDE.md").is_symlink()
+    assert "@AGENTS.md" not in (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert plan(tmp_path, CFG) == []
+
+
+def test_two_rendered_copies_linked_to_one_file_are_each_replaced_by_their_copy(
+    tmp_path: Path,
+) -> None:
+    """Only adapters are written through a link, so only they can be one file on disk."""
+    apply(tmp_path, CFG)
+    shared = tmp_path / "shared.md"
+    shared.write_text("shared\n", encoding="utf-8")
+    copies = [tmp_path / f".claude/skills/{name}/SKILL.md" for name in ("pr-workflow", "release")]
+    for copy in copies:
+        copy.unlink()
+        copy.symlink_to(shared)
+    apply(tmp_path, CFG)
+    assert not any(copy.is_symlink() for copy in copies) and plan(tmp_path, CFG) == []
+    assert shared.read_text(encoding="utf-8") == "shared\n"
+
+
+def test_two_different_files_that_are_one_file_on_disk_are_refused(tmp_path: Path) -> None:
+    """The second write would undo the first; nothing is written."""
+    apply(tmp_path, CFG)
+    (tmp_path / "AGENTS.md").unlink()
+    (tmp_path / "AGENTS.md").symlink_to("CLAUDE.md")
+    before = _tree(tmp_path)
+    with pytest.raises(SyncError, match="AGENTS.md and CLAUDE.md are one file on disk"):
+        apply(tmp_path, CFG)
+    assert _tree(tmp_path) == before
+
+
+def test_a_second_sync_is_refused_while_one_is_running(tmp_path: Path) -> None:
+    """Two syncs never change a project at the same time; the lock ends with its holder."""
+    if sys.platform == "win32":
+        pytest.skip("no process lock on this platform")
+    import fcntl
+
+    apply(tmp_path, CFG)
+    before = _tree(tmp_path)
+    holder = os.open(tmp_path / LOCK, os.O_RDWR)
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    try:
+        with pytest.raises(SyncError, match="another devloop sync is running"):
+            apply(tmp_path, replace(CFG, pr=PR(max_lines=400)))
+        assert _tree(tmp_path) == before
+    finally:
+        os.close(holder)
+    assert apply(tmp_path, replace(CFG, pr=PR(max_lines=400))) != []
+
+
+def test_a_file_on_another_file_system_is_written_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file cannot be moved across file systems in one step; it is still written."""
+    apply(tmp_path, CFG)
+
+    def cannot_cross(source: Path, target: Path) -> None:
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    # A link in place of a rendered copy is still replaced by the file, not written through.
+    elsewhere = tmp_path / "elsewhere.md"
+    elsewhere.write_text("elsewhere\n", encoding="utf-8")
+    copy = tmp_path / ".claude/skills/release/SKILL.md"
+    copy.unlink()
+    copy.symlink_to(elsewhere)
+    monkeypatch.setattr(os, "replace", cannot_cross)
+    changed = replace(CFG, pr=PR(max_lines=400))
+    apply(tmp_path, changed)
+    assert "400 changed lines" in (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert not copy.is_symlink() and elsewhere.read_text(encoding="utf-8") == "elsewhere\n"
+    assert not (tmp_path / TEMPORARY_DIR).exists() and plan(tmp_path, changed) == []
+
+
+def test_a_refused_sync_and_one_with_nothing_to_do_create_nothing(tmp_path: Path) -> None:
+    """Not even the lock: an error leaves the project untouched."""
+    _write(tmp_path, "AGENTS.md", "<!-- devloop:begin rules -->\nnever closed\n")
+    with pytest.raises(SyncError):
+        apply(tmp_path, CFG)
+    assert sorted(_tree(tmp_path)) == ["AGENTS.md"]
+    (tmp_path / "AGENTS.md").unlink()
+    apply(tmp_path, CFG)
+    (tmp_path / LOCK).unlink(missing_ok=True)  # no lock is taken on Windows
+    assert apply(tmp_path, CFG) == [] and not (tmp_path / LOCK).exists()
+
+
+def test_a_lock_reached_through_a_link_is_refused_and_nothing_is_created_outside(
+    tmp_path: Path,
+) -> None:
+    if sys.platform == "win32":
+        pytest.skip("no process lock on this platform")
+    outside = tmp_path / "outside.lock"
+    root = tmp_path / "project"
+    apply(root, CFG)
+    (root / LOCK).unlink()
+    (root / LOCK).symlink_to(outside)
+    with pytest.raises(SyncError, match="sync.lock is reached through a link"):
+        apply(root, replace(CFG, pr=PR(max_lines=400)))
+    assert not outside.exists()
+
+
+def test_a_file_system_without_locks_still_syncs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No lock is better than no sync: it runs as it did before there was one."""
+    if sys.platform == "win32":
+        pytest.skip("no process lock on this platform")
+    import fcntl
+
+    def no_locks(handle: int, operation: int) -> None:
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+    assert apply(tmp_path, CFG) != [] and plan(tmp_path, CFG) == []
+
+
+def test_a_lock_file_that_cannot_be_opened_does_not_stop_the_sync(tmp_path: Path) -> None:
+    """No lock is better than no sync: it runs as it did before there was one."""
+    apply(tmp_path, CFG)
+    (tmp_path / LOCK).unlink(missing_ok=True)  # no lock is taken on Windows
+    (tmp_path / LOCK).mkdir()
+    changed = replace(CFG, pr=PR(max_lines=400))
+    assert [c.path for c in apply(tmp_path, changed)] == ["AGENTS.md"]
+    assert plan(tmp_path, changed) == []
