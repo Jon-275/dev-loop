@@ -16,6 +16,7 @@ from devloop.bench import runner
 from devloop.bench.tasks import TASKS, Task
 from devloop.cli import main
 
+SCORECARDS = ("scorecard.json", "scorecard.md")
 GOOD_FIX = '''
 import os, pathlib, subprocess, sys
 root = pathlib.Path.cwd()
@@ -244,3 +245,27 @@ def test_bench_refuses_a_folder_that_already_holds_a_run(
     assert f"already holds an earlier run ({left})" in capsys.readouterr().err
     if left != "fix-bug":
         assert (out / left).read_text(encoding="utf-8") == "an earlier run"
+
+
+def test_a_save_that_is_cut_short_leaves_the_earlier_scorecard_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scorecard is saved after every task; a later save must not damage an earlier one."""
+    out = tmp_path / "out"
+    out.mkdir()
+    first = [runner.Run("fix-bug", [], 1.0, 0, out / "agent.log")]
+    runner._save(first, "claude", out, ["fix-bug", "guarded-field"])
+    saved = {name: (out / name).read_text(encoding="utf-8") for name in SCORECARDS}
+    write = Path.write_text
+
+    def cut_short(path: Path, text: str, encoding: str) -> int:
+        write(path, text[: len(text) // 2], encoding=encoding)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_text", cut_short)
+    second = [*first, runner.Run("guarded-field", [], 1.0, 0, out / "agent.log")]
+    with pytest.raises(OSError, match="disk full"):
+        runner._save(second, "claude", out, ["fix-bug", "guarded-field"])
+    monkeypatch.undo()
+    assert {name: (out / name).read_text(encoding="utf-8") for name in SCORECARDS} == saved
+    assert json.loads(saved["scorecard.json"])["not_run"] == ["guarded-field"]

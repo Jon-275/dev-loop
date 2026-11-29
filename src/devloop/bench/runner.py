@@ -203,6 +203,8 @@ def _save(runs: Sequence[Run], tool: str, out: Path, chosen: Sequence[str]) -> N
     """Write the scorecard as Markdown and JSON next to the runs.
 
     The JSON names the tasks chosen and those not run yet, as the Markdown does.
+    Each file is replaced in one step (:func:`_replace`), so a save that stops never
+    damages what an earlier save wrote.
     """
     data = {
         "tool": tool,
@@ -218,8 +220,20 @@ def _save(runs: Sequence[Run], tool: str, out: Path, chosen: Sequence[str]) -> N
             for run in runs
         ],
     }
-    (out / "scorecard.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    (out / "scorecard.md").write_text(scorecard(runs, tool, chosen), encoding="utf-8")
+    _replace(out / "scorecard.json", json.dumps(data, indent=2) + "\n")
+    _replace(out / "scorecard.md", scorecard(runs, tool, chosen))
+
+
+def _replace(path: Path, text: str) -> None:
+    """Replace ``path`` with ``text`` in one step.
+
+    The scorecard is saved again after each task. Written in place, a save that was
+    stopped or failed would leave the earlier tasks' scorecard empty or cut short; so
+    the text goes to a file beside it, which then takes its name.
+    """
+    temporary = path.with_name(f"{path.name}.part")
+    temporary.write_text(text, encoding="utf-8")
+    os.replace(temporary, path)
 
 
 def main(argv: Sequence[str]) -> int:
