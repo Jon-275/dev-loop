@@ -2,8 +2,9 @@
 
 The invariant: the status on a pull request's head is the verdict of a report on that
 head, or pending while a required tier has none, or success where no council is needed.
-CI never overwrites a verdict a maintainer posted on the same head, and a read that
-failed posts nothing.
+Where a council is needed, CI leaves a verdict already on the head. A change that cannot
+be read is not judged: the run fails, CI says so on the head unless a verdict stands
+there, and a maintainer's post writes nothing. With no head, nothing is posted.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from review_helpers import pull
 from devloop.config import Config
 from devloop.council import parse_card
 from devloop.council_report import parse_report
-from devloop.council_status import CONTEXT, Api, publish
+from devloop.council_status import CONTEXT, COULD_NOT_CHECK, Api, publish
 from devloop.review import feedback as fb
 from devloop.review.github import Reply
 
@@ -62,6 +63,11 @@ class Fake:
         self.pulls: list[dict[str, object]] = [pull(HEAD)]
         self.shared: list[dict[str, str]] = []
         self.gets: list[str] = []
+        #: When set, the files listing answered as it is, and the head's status as it is.
+        self.listing: list[object] | None = None
+        self.raw_status: dict[str, object] | None = None
+        #: When set, the whole reply to the read of the head's statuses.
+        self.raw_reply: object | None = None
 
     def __call__(self, method: str, url: str, token: str, body: object) -> Reply:
         """Answer one request."""
@@ -81,6 +87,8 @@ class Fake:
             page = int(asked.group(1)) if asked else 1
             share = [f for i, f in enumerate(self.files) if i % self.pages == page - 1]
             more = f"https://api.github.com/repos/o/r/pulls/7/files?page={page + 1}"
+            if self.listing is not None:
+                return Reply(200, self.listing)
             listed = [
                 {
                     "filename": f,
@@ -90,7 +98,13 @@ class Fake:
             ]
             return Reply(200, listed, more if page < self.pages else None)
         if f"/commits/{HEAD}/status" in url:
-            status = {"context": CONTEXT, "state": self.current, "description": self.said}
+            if self.raw_reply is not None:
+                return Reply(200, self.raw_reply)
+            status = self.raw_status or {
+                "context": CONTEXT,
+                "state": self.current,
+                "description": self.said,
+            }
             found = [status] if self.current else []
             return Reply(200, {"statuses": found})
         raise AssertionError(f"unexpected {method} {url}")
@@ -151,13 +165,183 @@ def test_the_change_is_read_from_every_page_of_its_files() -> None:
     assert _publish(Fake(files, pages=3), None) == "pending"
 
 
-@pytest.mark.parametrize("part", ["/pulls/7/files", "/commits/", "/pulls/7"])
-def test_a_failed_read_posts_nothing(part: str) -> None:
-    """Not judged stays not judged: nothing is posted from a read that failed."""
+def _outputs(tmp_path: Path) -> tuple[str, Any]:
+    """Return a ``$GITHUB_OUTPUT`` path, and a function that reads what was written to it."""
+    path = tmp_path / "output"
+    path.write_text("", encoding="utf-8")
+    return str(path), lambda: dict(line.split("=", 1) for line in path.read_text().splitlines())
+
+
+def _run(fake: Fake, text: str | None, outputs: str = "", config: Config = TIERED) -> str:
+    """Publish for #7 with ``$GITHUB_OUTPUT`` at ``outputs``; return the state decided."""
+    api = Api("t", "o/r", send=fake, sleep=lambda _: None)
+    report = parse_report(text) if text is not None else None
+    verdict = publish(api, 7, CARDS, config, report, "run", outputs)
+    return verdict.state if verdict is not None else ""
+
+
+def test_a_head_that_cannot_be_read_gets_no_status(tmp_path: Path) -> None:
+    """With no head there is no commit to report on: the run fails and writes nothing."""
+    fake = Fake(["src/app.py"], fail="/pulls/7")
+    outputs, read = _outputs(tmp_path)
+    with pytest.raises(fb.FeedbackError):
+        _run(fake, None, outputs)
+    assert fake.posted == [] and read() == {}
+
+
+@pytest.mark.parametrize("part", ["/pulls/7/files", "/commits/"])
+def test_ci_that_cannot_check_a_head_says_so_on_it(tmp_path: Path, part: str) -> None:
+    """Not judged is never a pass and never silence: the head gets a failure that says why.
+
+    The run still fails, and the workflow is told a status was written.
+    """
     fake = Fake(["src/app.py"], fail=part)
+    outputs, read = _outputs(tmp_path)
+    with pytest.raises(fb.FeedbackError):
+        _run(fake, None, outputs)
+    assert [(p["state"], p["description"]) for p in fake.posted] == [("failure", COULD_NOT_CHECK)]
+    assert read() == {"sha": HEAD, "result": "could-not-check"}
+
+
+@pytest.mark.parametrize(
+    "files",
+    [[], [{"status": "modified"}], [{"filename": ""}], [{"filename": 7}], ["src/app.py"], [None]],
+    ids=["none", "no-name", "empty-name", "not-text", "not-a-record", "null"],
+)
+def test_a_file_list_that_is_empty_or_malformed_is_not_judged(files: list[object]) -> None:
+    """An empty list is tier 2 by default, which would pass where only tier 1 is required."""
+    fake = Fake(["src/app.py"])
+    fake.listing = files
+    with pytest.raises(fb.FeedbackError, match="no changed file|no file name"):
+        _publish(fake, None, replace(TIERED, council=replace(TIERED.council, require_status=(1,))))
+    assert [(p["state"], p["description"]) for p in fake.posted] == [("failure", COULD_NOT_CHECK)]
+
+
+def test_a_status_with_no_state_is_not_judged() -> None:
+    fake = Fake(["src/app.py"], current="success")
+    fake.raw_status = {"context": CONTEXT, "description": "safe"}
+    with pytest.raises(fb.FeedbackError, match="no state"):
+        _publish(fake, None)
+    assert [p["state"] for p in fake.posted] == ["failure"]
+
+
+@pytest.mark.parametrize("said", [COULD_NOT_CHECK, "Council review could not run; re-run the job"])
+def test_ci_judges_again_a_head_it_could_not_check_before(said: str) -> None:
+    """Its own failure is not a council's verdict: kept, it would stay for ever."""
+    fake = Fake(["src/app.py"], current="failure", said=said)
+    assert _publish(fake, None) == "pending"
+    assert [p["state"] for p in fake.posted] == ["pending"]
+    docs = Fake(["docs/a.md"], current="failure", said=said)
+    assert _publish(docs, None) == "success"
+
+
+@pytest.mark.parametrize("reply", [{"statuses": None}, {"statuses": "x"}, {}, [], "no"])
+def test_a_reply_that_is_not_a_list_of_statuses_is_not_judged(reply: object) -> None:
+    """Read as "no status", a verdict standing on the head would be replaced by pending."""
+    fake = Fake(["src/app.py"], current="success")
+    fake.raw_reply = reply
+    with pytest.raises(fb.FeedbackError, match="statuses is not a list"):
+        _publish(fake, None)
+    assert [p["state"] for p in fake.posted] == ["failure"]
+
+
+@pytest.mark.parametrize("state", ["success", "failure"])
+def test_ci_that_cannot_check_leaves_a_verdict_that_stands_on_the_head(
+    tmp_path: Path, state: str
+) -> None:
+    """One failed read must not cost a head its council verdict: the run fails, no more."""
+    fake = Fake(["src/app.py"], current=state, fail="/pulls/7/files")
+    outputs, read = _outputs(tmp_path)
+    with pytest.raises(fb.FeedbackError):
+        _run(fake, None, outputs)
+    assert fake.posted == []
+    assert read() == {"sha": HEAD, "result": "could-not-check"}
+
+
+@pytest.mark.parametrize(
+    ("state", "said"),
+    [
+        ("success", "tier 2: council review not required"),
+        ("failure", "Council review could not run; re-run the job"),
+        ("failure", COULD_NOT_CHECK),
+        ("pending", "no council report for aaaaaaa (tier 1)"),
+    ],
+    ids=["ci-pass", "could-not-run", "could-not-check", "pending"],
+)
+def test_ci_that_cannot_check_replaces_a_status_that_is_not_a_verdict(
+    state: str, said: str
+) -> None:
+    """Only a verdict is left standing: CI's own stale pass must not outlive a failed read."""
+    fake = Fake(["src/app.py"], current=state, said=said, fail="/pulls/7/files")
     with pytest.raises(fb.FeedbackError):
         _publish(fake, None)
+    assert [(p["state"], p["description"]) for p in fake.posted] == [("failure", COULD_NOT_CHECK)]
+
+
+def test_ci_s_failure_links_to_its_run() -> None:
+    fake = Fake(["src/app.py"], fail="/pulls/7/files")
+    with pytest.raises(fb.FeedbackError):
+        _publish(fake, None)
+    assert fake.posted[0]["target_url"] == "run"
+
+
+@pytest.mark.parametrize("text", [None, "report"])
+def test_a_status_that_could_not_be_posted_is_not_reported_as_posted(
+    tmp_path: Path, text: str | None
+) -> None:
+    """The workflow hears "posted" only after the post: its last step reports the rest."""
+    fake = Fake(["src/app.py"], fail="/statuses/")
+    outputs, read = _outputs(tmp_path)
+    with pytest.raises(fb.FeedbackError):
+        _run(fake, _report() if text else None, outputs)
+    assert read() == {"sha": HEAD}
+
+
+def test_the_command_tells_the_workflow_through_github_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``devloop council report --post`` hands ``$GITHUB_OUTPUT`` to ``publish``."""
+    from devloop import council_status
+    from devloop.council import main
+    from devloop.council_report import Verdict
+
+    seen: list[str] = []
+
+    def publish_spy(*args: object) -> Verdict:
+        seen.append(str(args[-1]))
+        return Verdict("pending", "no report")
+
+    root = tmp_path / "repo"
+    (root / "devloop" / "council").mkdir(parents=True)
+    (root / "devloop.toml").write_text('[framework]\nversion = "0.6"\n', encoding="utf-8")
+    (root / "devloop" / "council" / "architect.md").write_text(CARD, encoding="utf-8")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setattr(council_status, "publish", publish_spy)
+    assert main(["report", "--root", str(root), "--post", "--pr", "7", "--repo", "o/r"]) == 1
+    assert seen == [str(tmp_path / "out")]
+
+
+def test_a_maintainer_s_post_that_cannot_check_posts_nothing() -> None:
+    """The status on the head stays as it was: never a new pass, and no CI failure in its name."""
+    fake = Fake(["src/app.py"], fail="/pulls/7/files")
+    with pytest.raises(fb.FeedbackError):
+        _publish(fake, _report())
     assert fake.posted == []
+
+
+def test_the_workflow_is_told_what_was_done(tmp_path: Path) -> None:
+    """The head as soon as it is known, then one result: the job passes on that, not on a code."""
+    outputs, read = _outputs(tmp_path)
+    assert _run(Fake(["src/app.py"]), None, outputs) == "pending"
+    assert read() == {"sha": HEAD, "result": "posted"}
+    outputs, read = _outputs(tmp_path)
+    kept = Fake(["src/app.py"], current="success")
+    assert _run(kept, None, outputs) == "success" and kept.posted == []
+    assert read() == {"sha": HEAD, "result": "kept"}
+    outputs, read = _outputs(tmp_path)
+    assert _run(_fork(shared=1), None, outputs) == ""
+    assert read() == {"sha": HEAD, "result": "not-due"}
 
 
 def test_posting_needs_the_pull_request_and_a_token(

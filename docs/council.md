@@ -71,12 +71,24 @@ needs a delta check and a new report. A report that cannot be read is an error (
 `devloop council report --post --pr <N> --report <file>` posts the verdict above as the
 `Council review` commit status on the pull request's head, read from GitHub with
 `GITHUB_TOKEN` (or `gh auth token`). Without `--report`, it posts what CI knows: pending
-while the head's tier needs a council, success where none is required, and it never
-overwrites a council's verdict already posted on that exact head (a verdict posted
-while CI is running can be set back to pending; post it again). Exit 0 is success, 1
-pending or failure (posted, or a verdict kept), 2 the command could not run: missing
-settings, an unreadable report, or a failed GitHub read, and then nothing is posted. A
-renamed file counts at both its old and new path, so moving code never lowers a tier.
+while the head's tier needs a council, success where none is required. Where a council
+is needed, CI leaves in place a success or failure already on that head that reads as a
+verdict (a verdict posted while CI is running can be set back to pending; post it again). A renamed file counts at both
+its old and new path, so moving code never lowers a tier.
+
+A change that cannot be read is not judged, and not judged is never a pass: a GitHub
+read that fails, a file list that is empty or cut short, or a record with no file name.
+The job fails, and CI writes a failure on the head, "Council review could not check this
+head; see the run", unless it can read that a verdict stands there, which it leaves. That
+failure is not a verdict, so the next run judges again: re-run the job after a passing
+fault. A pull request that really changes no file, or more files than GitHub lists,
+stays that way until it changes. A maintainer's post (`--report`) that cannot read the
+change writes nothing. If the head itself cannot be read there is no commit to write
+on, and the job fails.
+
+Exit 0 is success, 1 pending or failure, 2 not judged: missing settings, an unreadable
+report, or a change that could not be read. A fork's pull request whose status is not
+due (see [the security model](security.md)) is exit 0 with nothing written.
 
 Call the shared `council.yml` on every push to a pull request, so a new head never keeps
 an old verdict, then make `Council review` a required check:
@@ -91,8 +103,9 @@ jobs:
     with: { devloop: "git+https://github.com/Jon-275/dev-loop@<tag>" }
 ```
 
-The status is an attestation: anyone who can write statuses can post one, so require it
-alongside branch protection that limits who can push.
+The status is an attestation: anyone who can write statuses can post one, and CI keeps
+whichever success or failure stands on the head without knowing who posted it. Require
+it alongside branch protection that limits who can push.
 
 ## Drift warnings
 
