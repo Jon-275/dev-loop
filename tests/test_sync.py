@@ -442,6 +442,41 @@ def test_no_file_of_the_project_is_taken_for_a_temporary_one_whatever_its_name(
     assert plan(tmp_path, CFG) == []
 
 
+def test_a_file_with_the_longest_name_the_file_system_allows_is_still_synced(
+    tmp_path: Path,
+) -> None:
+    """The temporary name does not grow with the file's name."""
+    name = "a" * 250 + ".md"
+    _project_skill(tmp_path, "our-flow")
+    _write(tmp_path, f"devloop/skills/our-flow/{name}", "an asset\n")
+    apply(tmp_path, CFG)
+    assert (tmp_path / ".claude/skills/our-flow" / name).read_text(encoding="utf-8") == "an asset\n"
+    assert len(sync_module._temporary(tmp_path, f".claude/skills/our-flow/{name}").name) == 32
+
+
+def test_the_temporary_folder_is_open_to_its_owner_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file from a private folder is not readable by others on its way into place.
+
+    Also when the folder was left by an earlier sync with wider permissions.
+    """
+    if sys.platform == "win32":
+        pytest.skip("no permission bits on this platform")
+    apply(tmp_path, CFG)
+    (tmp_path / TEMPORARY_DIR).mkdir(mode=0o755)
+    seen: list[int] = []
+    replace_file = os.replace
+
+    def look(source: Path, target: Path) -> None:
+        seen.append(Path(source).parent.stat().st_mode & 0o777)
+        replace_file(source, target)
+
+    monkeypatch.setattr(os, "replace", look)
+    apply(tmp_path, replace(CFG, pr=PR(max_lines=400)))
+    assert seen and set(seen) == {0o700}
+
+
 def test_two_files_of_one_name_never_share_a_temporary_file(tmp_path: Path) -> None:
     one = sync_module._temporary(tmp_path, ".claude/skills/a/SKILL.md")
     other = sync_module._temporary(tmp_path, ".agents/skills/a/SKILL.md")
@@ -620,3 +655,13 @@ def test_a_file_system_without_locks_still_syncs(
 
     monkeypatch.setattr(fcntl, "flock", no_locks)
     assert apply(tmp_path, CFG) != [] and plan(tmp_path, CFG) == []
+
+
+def test_a_lock_file_that_cannot_be_opened_does_not_stop_the_sync(tmp_path: Path) -> None:
+    """No lock is better than no sync: it runs as it did before there was one."""
+    apply(tmp_path, CFG)
+    (tmp_path / LOCK).unlink()
+    (tmp_path / LOCK).mkdir()
+    changed = replace(CFG, pr=PR(max_lines=400))
+    assert [c.path for c in apply(tmp_path, changed)] == ["AGENTS.md"]
+    assert plan(tmp_path, changed) == []

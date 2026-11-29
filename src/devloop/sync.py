@@ -228,11 +228,23 @@ def plan(root: Path, config: Config) -> list[Change]:
 def _temporary(root: Path, rel: str) -> Path:
     """Return the temporary file :func:`_write` uses for the project path ``rel``.
 
-    It is in ``TEMPORARY_DIR``, named from the whole path, so two files with one name in
-    different folders never share it.
+    It is in ``TEMPORARY_DIR``, named by a hash of the whole path and nothing else: two
+    files with one name in different folders never share it, and a file whose own name
+    is as long as the file system allows still has a temporary name that fits.
     """
-    digest = hashlib.sha256(rel.encode()).hexdigest()[:16]
-    return root / TEMPORARY_DIR / f"{digest}-{PurePosixPath(rel).name}"
+    return root / TEMPORARY_DIR / hashlib.sha256(rel.encode()).hexdigest()[:32]
+
+
+def _temporary_folder(root: Path) -> None:
+    """Make ``TEMPORARY_DIR``, open to its owner only.
+
+    A file is written there before it takes its place, so the folder must not show its
+    contents to anyone the file's own folder would not: a settings file kept in a
+    private folder is not readable on its way there.
+    """
+    folder = root / TEMPORARY_DIR
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder.chmod(0o700)
 
 
 def _link_target(root: Path, rel: str) -> Path | None:
@@ -328,7 +340,7 @@ def _write(root: Path, rel: str, content: bytes) -> None:
     path = _link_target(root, rel) or root / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = _temporary(root, rel)
-    temporary.parent.mkdir(parents=True, exist_ok=True)
+    _temporary_folder(root)
     temporary.unlink(missing_ok=True)
     temporary.write_bytes(content)
     if path.is_file() and not path.is_symlink():
