@@ -1,7 +1,7 @@
 ---
 name: operability
 title: Operability and SRE
-summoned_by: ["src/devloop/*", ".github/workflows/*"]
+summoned_by: ["**"]
 tiers: [1]
 reviewer: operations
 ---

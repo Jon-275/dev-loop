@@ -1,7 +1,7 @@
 ---
 name: test-quality
 title: Test and Quality
-summoned_by: ["src/devloop/*", "tests/*", ".github/workflows/*"]
+summoned_by: ["**"]
 tiers: [1, 2]
 reviewer: core
 ---

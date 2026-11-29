@@ -1,7 +1,7 @@
 ---
 name: security
 title: Security and Compliance
-summoned_by: ["src/devloop/*", ".github/*", "devloop.toml", "pyproject.toml", "uv.lock"]
+summoned_by: ["**"]
 tiers: [1, 2]
 reviewer: security
 ---

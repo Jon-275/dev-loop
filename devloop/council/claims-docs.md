@@ -1,7 +1,7 @@
 ---
 name: claims-docs
 title: Claims and Docs (Investigative Journalist)
-summoned_by: ["docs/*", "*.md", "src/devloop/*"]
+summoned_by: ["**"]
 tiers: [1]
 reviewer: claims
 ---

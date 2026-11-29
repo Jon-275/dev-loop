@@ -1,7 +1,7 @@
 ---
 name: architect
 title: Principal Architect
-summoned_by: ["src/devloop/*", ".github/workflows/*"]
+summoned_by: ["**"]
 tiers: [1, 2]
 reviewer: core
 ---
