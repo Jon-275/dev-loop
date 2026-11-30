@@ -31,7 +31,8 @@ SUMMARY = (
     f"Summary\n\n<!-- {PROVIDER.summary_marker} findings=3 posted=3 not_posted=0 "
     f"unreviewed=0 base={'c' * 40} -->"
 )
-MARKER = re.compile(rf"<!-- {re.escape(PROVIDER.summary_marker)} batch=([0-9a-f]+)\.(\d+) -->")
+NAME = PROVIDER.summary_marker.removesuffix("-review")
+MARKER = re.compile(rf"<!-- {re.escape(NAME)}-batch ([0-9a-f]+)\.(\d+) -->")
 #: What can happen to one POST: stored or not, and the reply the client sees.
 POSTS = ("ok", "lost", "dropped", "502-stored", "502", "429", "422")
 #: What can happen to one listing of the reviews.
@@ -283,7 +284,7 @@ def test_a_marker_quoted_inside_another_review_is_not_this_batch(
 ) -> None:
     """Only a review that starts with the marker is the batch: a quote of it is not."""
     monkeypatch.setattr(secrets, "token_hex", lambda size: "ab" * size)
-    marker = f"<!-- {PROVIDER.summary_marker} batch={'ab' * 8}.1 -->"
+    marker = f"<!-- {NAME}-batch {'ab' * 8}.1 -->"
     hub = Hub(["dropped"])
     hub.stored.append(
         {"id": 9, "user": {"login": BOT_LOGIN}, "commit_id": HEAD, "body": f"quoted: {marker}\n"}
@@ -298,3 +299,27 @@ def test_the_log_names_the_part() -> None:
     comments = _comments(MAX_COMMENTS_PER_REVIEW + 1)
     gh.post_review(SETTINGS, PROVIDER, SUMMARY, comments, Hub(["lost"]), budget, said.append)
     assert said[-1] == "The review, part 2 of 2, was made; it is not sent again"
+
+
+def test_no_reader_released_or_current_takes_a_batch_marker_for_another_marker() -> None:
+    """Releases v0.4.0 to v0.13.0 read a review holding ``<!-- <name>-review `` as a summary.
+
+    A project whose metrics run one of those, with reviews from this devloop, must not
+    read each comment batch as one: the batch marker does not start that way.
+    """
+    from devloop import metrics
+    from devloop.review import feedback, threads
+
+    marker = gh._batch_marker(PROVIDER, "ab" * 8, 2)
+    released_summary = re.compile(r"<!-- ([a-z][a-z0-9-]*)-review ")
+    readers = [
+        released_summary,
+        metrics.SUMMARY_RE,
+        metrics.USAGE_RE,
+        gh._ANY_SUMMARY,
+        gh._SUMMARY,
+        feedback.MARKER_RE,
+        threads._ANY_BOT_MARKER,
+    ]
+    assert [reader.pattern for reader in readers if reader.search(marker)] == []
+    assert MARKER.fullmatch(marker) is not None

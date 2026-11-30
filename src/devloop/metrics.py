@@ -32,7 +32,7 @@ USAGE_RE = re.compile(
 UNFINISHED_STATES = frozenset({"FAILURE", "ERROR", "PENDING"})
 RUN_URL_RE = re.compile(r"/actions/runs/(\d+)")
 #: A reviewer's summary marker, as ``review.github`` reads it: a review's other batches
-#: carry a ``batch=`` marker, which is not a summary.
+#: carry a ``<name>-batch`` marker, which is not a summary.
 SUMMARY_RE = re.compile(r"<!-- ([a-z][a-z0-9-]*)-review findings=")
 _EMPTY = {"pageInfo": {"hasNextPage": False}, "nodes": []}
 
