@@ -386,6 +386,7 @@ def test_a_review_s_other_batches_are_not_read_as_summaries() -> None:
 
 
 def test_a_review_that_stopped_before_its_summary_is_not_a_round() -> None:
+    """Two posts and no summary: no round, and nothing read as an unmeasured summary."""
     reviews = _posted(summary_fails=True)
     assert len(reviews) == 2
     pr = metrics.pull_request_from(_node(2, reviews=reviews), NAMES)

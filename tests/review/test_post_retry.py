@@ -221,7 +221,7 @@ def test_a_refused_post_is_final_at_once(status: int) -> None:
 
 def test_without_a_budget_a_post_is_sent_once() -> None:
     hub = Hub(["dropped"])
-    with pytest.raises(ReviewError):
+    with pytest.raises(ReviewError, match="may have been posted"):
         gh.post_review(SETTINGS, PROVIDER, SUMMARY, [], hub)
     assert hub.calls == ["POST"]
 
@@ -290,3 +290,11 @@ def test_a_marker_quoted_inside_another_review_is_not_this_batch(
     )
     _post(hub)
     assert hub.calls == ["POST", "GET", "POST"] and len(hub.parts()) == 2
+
+
+def test_the_log_names_the_part() -> None:
+    said: list[str] = []
+    budget, _ = _budget()
+    comments = _comments(MAX_COMMENTS_PER_REVIEW + 1)
+    gh.post_review(SETTINGS, PROVIDER, SUMMARY, comments, Hub(["lost"]), budget, said.append)
+    assert said[-1] == "The review, part 2 of 2, was made; it is not sent again"

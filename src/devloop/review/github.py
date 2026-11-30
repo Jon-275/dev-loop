@@ -351,7 +351,7 @@ def _was_made(settings: Settings, marker: str, send: Http) -> bool:
     return any(
         (review.get("user") or {}).get("login") == BOT_LOGIN
         and review.get("commit_id") == settings.head_sha
-        and str(review.get("body") or "").startswith(f"{marker}\n")
+        and str(review.get("body") or "").startswith(marker)
         for review in reviews
     )
 

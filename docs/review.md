@@ -85,7 +85,7 @@ A call that still fails after the third try fails its step as before.
   same 180 seconds), lists the pull request's reviews, and sends the post again only if
   the workflow account has no review that starts with that marker on this commit. If
   the listing fails too, the check fails and nothing is sent again. The job log says
-  which of these happened.
+  whether the review was found or sent again.
 - A review with more than 50 inline comments is several posts. The one with the summary is
   sent last, so a summary on the pull request means every finding of that review is
   there, and a review that stopped part-way has no summary and is not counted as a
