@@ -423,8 +423,13 @@ def known_threads(
 
 
 def _batch_marker(provider: Provider, nonce: str, part: int) -> str:
-    """Return the hidden line that names one batch of one post."""
-    return f"<!-- {provider.summary_marker} batch={nonce}.{part} -->"
+    """Return the hidden line that names one batch of one post.
+
+    It does not start as a summary marker does (``<!-- <name>-review ``): released
+    metrics read every review that holds that text as a summary.
+    """
+    name = provider.summary_marker.removesuffix("-review")
+    return f"<!-- {name}-batch {nonce}.{part} -->"
 
 
 def _was_made(settings: Settings, marker: str, send: Http) -> bool:
@@ -570,7 +575,7 @@ def own_summaries(settings: Settings, provider: Provider, send: Http = http) -> 
     """Return every review the workflows' bot posted here with this reviewer's summary marker.
 
     Each is one review this reviewer completed and posted: a review's further comment
-    batches carry only a ``batch=`` marker, which is not a summary, and a review by any
+    batches carry only a ``<name>-batch`` marker, which is not a summary, and a review by any
     other account is left out whatever its
     text says, so nobody but the workflow account can add to this list. Nothing an author
     can do takes one away: they cannot delete or edit the bot's review, and a force push
