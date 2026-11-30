@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from devloop.review import markers
 from devloop.review.markdown import code_place, safe_markdown
 from devloop.review.model import (
     SEVERITIES,
@@ -193,9 +194,14 @@ def review_body(
         lines += ["", f"_{usage.line()}_", usage.marker()]
     lines += [
         "",
-        f"<!-- {provider.summary_marker} findings={len(review.findings)} posted={posted} "
-        f"not_posted={len(review.not_posted)} unreviewed={len(review.unreviewed)} base={base}"
-        + (f" since={increment.since}" if increment else "")
-        + " -->",
+        markers.summary(
+            provider.summary_marker,
+            findings=len(review.findings),
+            posted=posted,
+            not_posted=len(review.not_posted),
+            unreviewed=len(review.unreviewed),
+            base=base,
+            since=increment.since if increment else None,
+        ),
     ]
     return "\n".join(lines)

@@ -1,0 +1,241 @@
+"""The writers and parsers of the hidden markers in review comments (``review/markers.py``).
+
+Invariants (``design-one-markers-module.md``): the text each writer returns is the pinned
+text (the pinned tests hold the functions that call them); every form on pull requests parses to
+the values the seven patterns took from it; no parser takes another marker's text; and a
+parser never normalises what it reads. The module knows nothing of accounts: a caller
+keeps its own check of who wrote the comment beside the parse.
+
+The readers still use their own patterns until they move over. Until then this file holds
+the parsers to those patterns, over every pinned form and a generated corpus, so that
+the move can change nothing.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import itertools
+import random
+from dataclasses import FrozenInstanceError
+from pathlib import Path
+
+import pytest
+from review_helpers import PROVIDER
+
+from devloop import metrics
+from devloop.review import feedback, markers, threads
+from devloop.review import github as gh
+
+# The forms pinned before this module existed, read from that file as it stands: the
+# same texts, never a second copy that could drift from them.
+_SPEC = importlib.util.spec_from_file_location(
+    "markers_pinned", Path(__file__).with_name("test_markers_pinned.py")
+)
+assert _SPEC is not None and _SPEC.loader is not None
+_PINNED = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_PINNED)
+TEXTS: dict[str, str] = _PINNED.TEXTS
+NEARLY: list[str] = _PINNED.NEARLY
+BASELINE_TAILS: list[str] = _PINNED.BASELINE_TAILS
+BASE: str = _PINNED.BASE
+SINCE: str = _PINNED.SINCE
+KEY: str = _PINNED.KEY
+
+
+def test_each_writer_returns_the_pinned_text() -> None:
+    assert markers.finding("testbot-finding", KEY, 3) == TEXTS["finding"]
+    assert (
+        markers.summary(
+            "testbot-review", findings=2, posted=1, not_posted=1, unreviewed=0, base=BASE
+        )
+        == TEXTS["summary-4"]
+    )
+    assert (
+        markers.summary(
+            "testbot-review",
+            findings=2,
+            posted=1,
+            not_posted=1,
+            unreviewed=3,
+            base=BASE,
+            since=SINCE,
+        )
+        == TEXTS["summary-5"]
+    )
+    assert markers.usage(2, 10, 5, 1, 4, "77") == TEXTS["usage-3"]
+    assert markers.usage(2, 10, 5, 1, 4, "") == TEXTS["usage-2"]
+    assert markers.usage(2, 10, 5, 1, 4, "7x") == TEXTS["usage-2"]  # a run that is not digits
+    assert markers.usage(2, 10, 5, 1, 4, "٧٧") == TEXTS["usage-2"]  # nor ASCII ones
+    assert markers.batch("testbot-review", "ab" * 8, 2) == TEXTS["batch"]
+    # A reviewer named "code-review" has the summary name "code-review-review".
+    assert markers.batch("code-review-review", "ab" * 8, 1) == (
+        "<!-- code-review-batch abababababababab.1 -->"
+    )
+
+
+FOUND = markers.FindingMark
+READS = {
+    "finding": [FOUND("testbot-finding", KEY, 3, 15)],  # after "A line before.\n"
+    "finding-no-line": [FOUND("testbot-finding", KEY, None, 15)],
+    "finding-other": [FOUND("gemini-finding", KEY, 12, 15)],
+    "finding-digit-name": [FOUND("gpt-5-finding", KEY, 3, 15)],
+}
+
+
+@pytest.mark.parametrize("text", TEXTS)
+def test_each_parser_reads_every_form_and_no_other_marker_s(text: str) -> None:
+    body = f"A line before.\n{TEXTS[text]}\n"
+    assert markers.findings(body) == READS.get(text, [])
+    is_summary = text.startswith("summary")
+    assert markers.summary_name(body) == (
+        None if not is_summary else "gpt-5-review" if "digit" in text else "testbot-review"
+    )
+    full = {
+        "summary-4": markers.FullSummary("testbot-review", True, BASE),
+        "summary-5": markers.FullSummary("testbot-review", False, BASE),
+        "summary-since": markers.FullSummary("testbot-review", True, BASE),
+    }
+    assert markers.full_summary(body) == full.get(text)
+    used = {
+        "usage-1": markers.UsageMark(2, 10, 5, 1, 0, ""),  # no ``failed``: 0, no ``run``: ""
+        "usage-2": markers.UsageMark(2, 10, 5, 1, 4, ""),
+        "usage-3": markers.UsageMark(2, 10, 5, 1, 4, "77"),
+    }
+    assert markers.usage_of(body) == used.get(text)
+
+
+@pytest.mark.parametrize("text", NEARLY)
+def test_a_marker_that_is_nearly_one_parses_as_nothing(text: str) -> None:
+    assert markers.findings(text) == [] and markers.summary_name(text) is None
+    assert markers.full_summary(text) is None and markers.usage_of(text) is None
+
+
+@pytest.mark.parametrize("tail", BASELINE_TAILS)
+def test_a_summary_that_is_nearly_the_full_form_has_a_name_and_no_baseline(tail: str) -> None:
+    text = f"<!-- testbot-review findings=2 posted=1 not_posted=1 {tail}"
+    assert markers.summary_name(text) == "testbot-review" and markers.full_summary(text) is None
+
+
+def test_a_baseline_is_the_last_thing_in_the_comment_and_findings_come_in_order() -> None:
+    full = TEXTS["summary-4"]
+    assert markers.full_summary(f"text\n{full}\n\n") is not None
+    assert markers.full_summary(f"{full}\ntext after") is None
+    three = f"{TEXTS['finding-other']}\n{TEXTS['finding']} mid-line {TEXTS['finding-no-line']}"
+    assert [(m.prefix, m.line) for m in markers.findings(three)] == [
+        ("gemini-finding", 12),
+        ("testbot-finding", 3),
+        ("testbot-finding", None),
+    ]
+
+
+def test_a_parser_takes_the_text_as_it_is_and_guesses_nothing() -> None:
+    """Today's behaviour, kept: any digit the regex takes, and "0" alone means complete."""
+    arabic = f"<!-- testbot-finding:{KEY} line=\u0663 -->"
+    assert markers.findings(arabic) == [markers.FindingMark("testbot-finding", KEY, 3, 0)]
+    zero = markers.findings(f"<!-- testbot-finding:{KEY} line=0 -->")
+    assert [mark.line for mark in zero] == [0]  # a line of 0 is a line, not "no line"
+    spaced = f"<\u200b!-- testbot-finding:{KEY} line=3 --\u200b>"
+    assert markers.findings(spaced) == []  # read as posted: never with the spaces taken out
+    assert markers.usage_of(
+        "<!-- model-usage: requests=1 input=2 output=3 unreported=0 failed=0 run=007 -->"
+    ) == markers.UsageMark(1, 2, 3, 0, 0, "007")
+    opening = "<!-- testbot-review findings=2 posted=1 not_posted=1"
+    for count, complete in (("0", True), ("00", False), ("\u0660", False), ("1", False)):
+        read = markers.full_summary(f"{opening} unreviewed={count} base={BASE} -->")
+        assert read == markers.FullSummary("testbot-review", complete, BASE), count
+    written = markers.summary(
+        "testbot-review", findings=2, posted=1, not_posted=1, unreviewed=0, base=BASE, since=""
+    )
+    assert written.endswith(f"base={BASE} since= -->")  # an increment is said, even an empty one
+
+
+def test_what_a_parser_returns_cannot_be_changed() -> None:
+    mark = markers.findings(TEXTS["finding"])[0]
+    with pytest.raises(FrozenInstanceError):
+        mark.__setattr__("line", 9)
+
+
+_FULL = f"<!-- testbot-review findings=2 posted=1 not_posted=1 unreviewed=0 base={BASE} -->"
+_USED = "<!-- model-usage: requests=2 input=10 output=5 unreported=1"
+#: Where a looser or tighter pattern would differ from the readers' and the pinned
+#: forms would not show it: one-letter and double-hyphen names, spacing, digits from
+#: other scripts in each field, what may follow a whole summary, a run id's zeros.
+_EDGES = [
+    f"<!-- a-finding:{KEY} -->",
+    f"<!-- a--b-finding:{KEY} line=0 -->",
+    f"<\u200b!-- testbot-finding:{KEY} line=3 -->",
+    f"<!-- testbot-finding:{KEY} line=3\r -->",
+    f"<!--  testbot-finding:{KEY} line=3 -->",
+    f"<!-- testbot-finding:{KEY} line=3  -->",
+    f"<!--\ttestbot-finding:{KEY} line=3\n-->",
+    "<!-- testbot-review findings 1 -->",
+    "<!--  testbot-review findings=1 -->",
+    _FULL.replace("findings=2", "findings=\u0663"),
+    _FULL.replace("posted=1", "posted=\u0661"),
+    _FULL.replace("not_posted=1", "not_posted=\u0661"),
+    _FULL.replace(" not_posted=1", ""),
+    _FULL.replace(" -->", f" since={'C' * 40} -->"),
+    _FULL.replace(" -->", "  -->"),
+    *(f"{_FULL}{after}" for after in ("\r\n", "\t", "\u00a0", "\u2028", "\x1c", "\u200b", ".")),
+    f"{_USED} failed=4 run=007 -->",
+    f"{_USED} failed=4 run=\u0667\u0667 -->",
+    f"{_USED} run=77 -->",
+    f"{_USED}  -->",
+    *(
+        _USED.replace(f"{field}=", f"{field}=\u0662") + " -->"
+        for field in ("requests", "input", "output", "unreported")
+    ),
+    f"{_USED} failed=\u0664 -->",
+    _USED.replace("model-usage: ", "model-usage:  ") + " -->",
+    f"<!-- testbot-finding:{KEY} line=\u0663 -->",
+    _FULL.replace("unreviewed=0", "unreviewed=\u0660"),
+]
+
+
+def _corpus() -> list[str]:
+    """Return comment bodies built from every pinned form, near-miss and tail, in pairs."""
+    rng = random.Random(20261130)
+    pieces = [*TEXTS.values(), *NEARLY, "text", "", "\n", " ", "\u0663", *_EDGES]
+    pieces += [
+        f"<!-- testbot-review findings=2 posted=1 not_posted=1 {tail}" for tail in BASELINE_TAILS
+    ]
+    pairs = ["\n".join(pair) for pair in itertools.product(pieces, repeat=2)]
+    return pairs + ["".join(rng.choices(pieces, k=rng.randint(3, 6))) for _ in range(3000)]
+
+
+def test_the_parsers_agree_with_the_readers_own_patterns() -> None:
+    """Over the corpus: the same markers, the same values, in the same order."""
+    own = threads._marker_pattern(PROVIDER.marker_prefix)
+    for body in _corpus():
+        found = markers.findings(body)
+        assert [
+            (m.prefix.removesuffix("-finding"), m.key, m.line is not None, m.start) for m in found
+        ] == [
+            (m.group(1), m.group(2), bool(m.group(3)), m.start())
+            for m in feedback.MARKER_RE.finditer(body)
+        ], body
+        assert [m.prefix for m in found] == threads._ANY_BOT_MARKER.findall(body), body
+        mine = [(m.key, m.line) for m in found if m.prefix == PROVIDER.marker_prefix]
+        assert mine == [(key, int(line) if line else None) for key, line in own.findall(body)], body
+        any_summary = gh._ANY_SUMMARY.search(body)
+        assert markers.summary_name(body) == (any_summary.group(1) if any_summary else None), body
+        counted = metrics.SUMMARY_RE.search(body)
+        named = markers.summary_name(body)
+        assert (named.removesuffix("-review") if named else None) == (
+            counted.group(1) if counted else None
+        ), body
+        last = gh._SUMMARY.search(body)
+        assert markers.full_summary(body) == (
+            markers.FullSummary(last.group(1), last.group(2) == "0", last.group(3))
+            if last
+            else None
+        ), body
+        usage = metrics.USAGE_RE.search(body)
+        if usage is None:
+            assert markers.usage_of(body) is None, body
+            continue
+        counts = [int(n) for n in usage.groups()[:4]]
+        failed, run = int(usage.group(5) or 0), usage.group(6) or ""
+        assert markers.usage_of(body) == markers.UsageMark(
+            counts[0], counts[1], counts[2], counts[3], failed, run
+        ), body

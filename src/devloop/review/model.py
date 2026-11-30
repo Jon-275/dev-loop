@@ -12,6 +12,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal, Self
 
+from devloop.review import markers
+
 MAX_FILES = 15
 MAX_DIFF_CHARS = 120_000
 MAX_CONTEXT_CHARS = 250_000
@@ -138,11 +140,13 @@ class Usage:
 
     def marker(self) -> str:
         """Return a hidden marker with the same counts, for scripts that read the summary."""
-        return (
-            f"<!-- model-usage: requests={self.requests} input={self.input_tokens} "
-            f"output={self.output_tokens} unreported={self.unreported} failed={self.failed}"
-            + (f" run={self.run}" if self.run.isascii() and self.run.isdigit() else "")
-            + " -->"
+        return markers.usage(
+            self.requests,
+            self.input_tokens,
+            self.output_tokens,
+            self.unreported,
+            self.failed,
+            self.run,
         )
 
 

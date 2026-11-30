@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from devloop.review import markers
 from devloop.review.markdown import (
     clean_title,
     code_place,
@@ -63,7 +64,7 @@ def legacy_fingerprint(finding: Finding) -> str:
 
 def fingerprint_marker(provider: Provider, finding: Finding) -> str:
     """Return the hidden marker that tags a thread with its finding's key and reported line."""
-    return f"<!-- {provider.marker_prefix}:{fingerprint(finding)} line={finding.line} -->"
+    return markers.finding(provider.marker_prefix, fingerprint(finding), finding.line)
 
 
 def _marker_pattern(prefix: str) -> re.Pattern[str]:
