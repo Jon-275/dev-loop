@@ -301,15 +301,18 @@ def test_dev_loops_own_council_caller_is_exactly_this() -> None:
 
 
 def test_only_one_workflow_calls_the_council_and_only_the_reviews_hold_keys() -> None:
+    """However the call is written: by path or by ``owner/repo@ref``, in either suffix."""
     callers, keyed = [], []
-    for path in sorted(WORKFLOWS.glob("*.yml")):
-        for name, job in _flow(path.name)["jobs"].items():
-            if str(job.get("uses", "")).endswith("/council.yml"):
+    for path in sorted(WORKFLOWS.glob("*.y*ml")):
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for name, job in loaded["jobs"].items():
+            if "/council.y" in str(job.get("uses", "")):
                 callers.append(path.name)
             if "secrets" in job:
                 keyed.append(f"{path.name}:{name}")
     assert callers == ["council-trusted.yml"]
     assert keyed == ["review-trusted.yml:gemini", "review-trusted.yml:reflection"]
+    assert "/council.y" in "Jon-275/dev-loop/.github/workflows/council.yml@main"
 
 
 def test_nothing_in_dev_loop_waits_for_the_council_status() -> None:
@@ -322,7 +325,26 @@ def test_nothing_in_dev_loop_waits_for_the_council_status() -> None:
 
 
 def test_the_docs_say_what_a_pending_council_status_does_not_mean() -> None:
-    text = (WORKFLOWS.parents[1] / "docs" / "council.md").read_text(encoding="utf-8")
-    section = text.split("## In dev-loop itself", 1)[1].split("\n## ", 1)[0]
-    for words in ["not a required check", "does not block", "base changes", "whoever posted"]:
-        assert words in " ".join(section.split()), words
+    """Whole sentences, so none can be turned round with its words still there."""
+    root = WORKFLOWS.parents[1]
+    text = (root / "docs" / "council.md").read_text(encoding="utf-8")
+    section = " ".join(text.split("## In dev-loop itself", 1)[1].split("\n## ", 1)[0].split())
+    for sentence in [
+        "A pending `Council review` means a council review is owed on this head and none is "
+        "recorded.",
+        "It does not block the merge: the status is not a required check here, and `Merge "
+        "gate` does not count it.",
+        'The job named "Council review run" passing means the status was written, not that a '
+        "council reviewed anything.",
+        "Whoever merges checks this by hand.",
+        "Not fixed: the status is not judged again when a pull request's base changes, only "
+        "on its next push; a success or failure on the head is kept whoever posted it; two "
+        "pull requests on one commit share it; a run that times out or is cancelled writes "
+        "nothing;",
+    ]:
+        assert sentence in section, sentence
+    contributing = " ".join((root / "CONTRIBUTING.md").read_text(encoding="utf-8").split())
+    assert "merged when the required checks pass and every comment is settled." in contributing
+    assert "`Council review` is not one of them" in contributing
+    note = (root / "changes" / "council-own-caller.changed.md").read_text(encoding="utf-8")
+    assert "so it does not block a merge" in note
