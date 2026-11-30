@@ -11,7 +11,13 @@ import re
 import sys
 from collections.abc import Sequence
 
+from devloop.review.markdown import TITLE_MAX, UNTITLED, has_words, one_line
 from devloop.review.model import SEVERITIES, Finding, NotPosted, Provider, Review, ReviewError
+
+#: The most characters of a body's opening that stand in for a missing title, before the "…".
+TITLE_FROM_BODY = 80
+#: The most characters of a long title that are moved into the body; the count dropped is logged.
+MOVED_MAX = 2_000
 
 _STOPWORDS = frozenset(
     "a an and are as at be by for from in is it of on or the to with without after not no".split()
@@ -42,6 +48,44 @@ def title_similarity(one: str, other: str) -> float:
     """Word overlap of two titles (Jaccard), 0 to 1."""
     a, b = _words(one), _words(other)
     return len(a & b) / len(a | b) if a and b else 0.0
+
+
+def _titled(title: str, body: str) -> tuple[str, str, str]:
+    """Return a finding's title as one clean line, its body, and what was repaired ("" if nothing).
+
+    The title is what every reader of the posted comment gets back, and the key a rejected
+    finding is suppressed by, so it is settled here, once, and always has a word in it. A
+    title with none is taken from the body's opening, in the model's own words: one fixed
+    phrase would give every untitled finding of a severity in a file the same suppression
+    key. A long title is cut and the rest, up to ``MOVED_MAX`` characters, moved to the body.
+    """
+    untitled = f'titled "{UNTITLED}"'
+    line = one_line(title)
+    if not has_words(line):
+        opening = one_line(body)
+        if len(opening) > TITLE_FROM_BODY:
+            cut = opening[:TITLE_FROM_BODY]
+            words = cut.rsplit(" ", 1)[0]  # at a word, unless that leaves only a list mark
+            opening = f"{words if has_words(words) else cut}…"
+        if not has_words(opening):
+            return UNTITLED, body, f"no title; {untitled}"
+        return opening, body, "no title; titled from its body"
+    if len(line) <= TITLE_MAX:
+        return line, body, ""
+    said = f"a title of {len(line)} characters; "
+    head = line[: TITLE_MAX - 1].rstrip()
+    if not has_words(head):  # a rule of dashes, then the words: all of it goes to the body
+        head, rest, said = UNTITLED, line, f"{said}{untitled}, the title"
+    else:
+        head, rest = f"{head}…", line[len(head) :]
+        said += f"cut to {TITLE_MAX}, the rest"
+    if len(rest) > MOVED_MAX:  # said with its count: what is dropped is never unsaid
+        dropped = len(rest) - MOVED_MAX
+        said = said.rsplit(", ", 1)[0] + f", the next {MOVED_MAX} characters"
+        rest, said = f"{rest[:MOVED_MAX]}…", f"{said} moved to the body, {dropped} dropped"
+    else:
+        said += " moved to the body"
+    return head, f"…{rest}\n\n{body}", said
 
 
 def parse_review(provider: Provider, text: str) -> Review:
@@ -82,6 +126,10 @@ def parse_review(provider: Provider, text: str) -> Review:
             line = 1
         if not isinstance(title, str) or not isinstance(body, str):
             raise ReviewError(f"finding {index} needs a string title and body")
+        # A string title is repaired, never refused: a refused reply loses a review paid for.
+        title, body, repaired = _titled(title, body)
+        if repaired:
+            print(f"{name}: finding {index} gave {repaired}", file=sys.stderr)
         dimension: str | None = None
         if provider.dimensions is not None:
             tag = item.get("dimension")
