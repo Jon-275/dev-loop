@@ -17,7 +17,7 @@ from typing import Any
 
 from devloop.review.http import is_network_error
 from devloop.review.model import (
-    TRANSIENT_STATUS,
+    MODEL_TRANSIENT_STATUS,
     Effort,
     Provider,
     ReplyCutOff,
@@ -57,7 +57,7 @@ def is_transient(error: BaseException) -> bool:
             return False
         if error.status_code < 400:  # an error event inside a stream: judge it by its type
             return _error_type(error) in STREAM_RETRY_TYPES
-        return error.status_code in TRANSIENT_STATUS | {OVERLOADED}
+        return error.status_code in MODEL_TRANSIENT_STATUS | {OVERLOADED}
     if isinstance(error, httpx2.TransportError):  # the connection failed while reading
         return True
     return is_network_error(error)

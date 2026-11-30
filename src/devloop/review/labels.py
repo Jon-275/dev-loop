@@ -186,14 +186,8 @@ class Github:
     def post(self, sha: str, state: str, description: str, url: str) -> None:
         """Post the ``Review labels`` status on ``sha``."""
         body = {"state": state, "context": CONTEXT, "description": description[:140]}
-        fb.request(
-            "POST",
-            f"{GITHUB_API}/repos/{self.repo}/statuses/{sha}",
-            self.token,
-            {**body, "target_url": url},
-            send=self.send,
-            sleep=self.sleep,
-        )
+        status = {**body, "target_url": url}
+        fb.post_status(self.repo, sha, status, self.token, send=self.send, sleep=self.sleep)
 
 
 def run(

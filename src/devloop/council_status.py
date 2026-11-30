@@ -139,14 +139,7 @@ class Api:
         body = {"state": verdict.state, "context": CONTEXT, "description": verdict.description}
         if url:
             body["target_url"] = url
-        fb.request(
-            "POST",
-            f"{GITHUB_API}/repos/{self.repo}/statuses/{sha}",
-            self.token,
-            body,
-            send=self.send,
-            sleep=self.sleep,
-        )
+        fb.post_status(self.repo, sha, body, self.token, send=self.send, sleep=self.sleep)
 
 
 def _is_verdict(standing: Verdict | None) -> bool:

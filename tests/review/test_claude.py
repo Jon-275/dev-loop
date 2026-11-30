@@ -121,6 +121,9 @@ def test_an_overload_or_timeout_is_retried_and_counted_as_failed() -> None:
         (_status(529, "overloaded_error"), True),
         (_status(429, "rate_limit_error"), True),
         (_status(500), True),
+        (_status(408), True),  # the model APIs' list, not GitHub's: a timeout may pass
+        (_status(502), True),
+        (_status(504), True),
         (_status(503, **{"x-should-retry": "false"}), False),
         (_status(400, "invalid_request_error"), False),
         (_status(401, "authentication_error"), False),

@@ -22,7 +22,7 @@ import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from http.client import HTTPException, HTTPMessage
+from http.client import HTTPException, HTTPMessage, InvalidURL
 from typing import IO, Any
 
 from devloop.review.model import (
@@ -78,6 +78,11 @@ class Reply:
 Http = Callable[[str, str, str, object], Reply]
 
 
+#: A URL, method or header that cannot be put on the wire (a space, a control or
+#: non-ASCII character). Not a failure that may pass: it is as unsendable the next time.
+_UNSENDABLE = "this request cannot be sent to GitHub as written"
+
+
 class Unavailable(ReviewError):
     """GitHub gave no usable answer, and may give one if asked again.
 
@@ -123,8 +128,9 @@ def http(method: str, url: str, token: str, body: object = None) -> Reply:
         Unavailable: GitHub could not be reached, or its reply to a request that may
             yet succeed (a 2xx cut off, or a 429, 500, 502, 503 or 504) was cut off or
             is not JSON.
-        ReviewError: the URL is outside GitHub's API, GitHub answered with a redirect,
-            or any other reply was cut off or is not JSON.
+        ReviewError: the URL is outside GitHub's API or cannot be sent as written,
+            GitHub answered with a redirect, or any other reply was cut off or is not
+            JSON.
 
     """
     if not url.startswith(f"{GITHUB_API}/"):
@@ -154,8 +160,13 @@ def http(method: str, url: str, token: str, body: object = None) -> Reply:
             raise kind(
                 f"GitHub's reply ({error.code}) was cut off ({type(cut).__name__})"
             ) from None
+    except InvalidURL:
+        raise ReviewError(_UNSENDABLE) from None
     except (urllib.error.URLError, OSError, HTTPException) as error:
+        # Before ValueError: a certificate failure is both, and may pass.
         raise Unavailable(f"GitHub could not be reached ({type(error).__name__})") from None
+    except ValueError:
+        raise ReviewError(_UNSENDABLE) from None
     try:
         data = json.loads(raw) if raw else None
     except ValueError:
@@ -192,11 +203,63 @@ def _to_stderr(line: str) -> None:
     print(line, file=sys.stderr)
 
 
+#: How a GraphQL document that is one query starts: ``query`` with an optional name and
+#: variables, or the bare ``{`` shorthand.
+_QUERY_START = re.compile(r"\s*(query\b[^{]*)?\{")
+#: What makes a document not plainly one query: a write, or a ``#`` comment, which
+#: could hide a brace from the count below.
+_WRITES = re.compile(r"\b(mutation|subscription)\b|#")
+
+
+def _ends_with_its_first_operation(text: str, start: int) -> bool:
+    """Return whether nothing follows the block that opens just before ``start``.
+
+    Braces inside a quoted string are not counted. A document that never closes its
+    block, or has anything after it (a second operation, a fragment), is not one query.
+    """
+    depth, quoted, skip = 1, False, False
+    for index in range(start, len(text)):
+        char = text[index]
+        if skip:
+            skip = False
+        elif quoted:
+            skip, quoted = char == "\\", char != '"'
+        elif char == '"':
+            quoted = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if not depth:
+                return not text[index + 1 :].strip()
+    return False
+
+
+def _is_query(body: object) -> bool:
+    """Return whether a GraphQL request body is plainly one query, which only reads.
+
+    Anything else is treated as a write, which is sent once: a body that is not a
+    record, one that names an operation to run (``operationName``), a text that does
+    not start with a query or has anything after its first operation, or one that has
+    a comment or the word ``mutation`` or ``subscription`` anywhere in it. These rules can call a
+    harmless query a write; the cost is a retry not made. GitHub may have done a write
+    before its reply was lost.
+    """
+    if not isinstance(body, dict) or body.get("operationName") is not None:
+        return False
+    text = body.get("query")
+    if not isinstance(text, str) or _WRITES.search(text):
+        return False
+    opened = _QUERY_START.match(text)
+    return opened is not None and _ends_with_its_first_operation(text, opened.end())
+
+
 def retrying(send: Http, budget: Budget, say: Callable[[str], None] = _to_stderr) -> Http:
     """Return ``send`` with reads tried again after a failure that may pass.
 
-    A read is a GET, or a POST to the GraphQL endpoint (this module sends only queries
-    there). It is tried again after ``RETRY_WAITS`` on a reply in ``TRANSIENT_STATUS``
+    A read is a GET, or a POST to the GraphQL endpoint whose body is a query
+    (:func:`_is_query`); a mutation is a write. A read is tried again after
+    ``RETRY_WAITS`` on a reply in ``TRANSIENT_STATUS``
     or on :class:`Unavailable`, while ``budget`` allows; then the last reply is returned,
     or the last error raised, as with no retries at all. Any other reply is returned at
     once, and any other error (a refused URL, a redirect) is raised at once.
@@ -207,7 +270,7 @@ def retrying(send: Http, budget: Budget, say: Callable[[str], None] = _to_stderr
 
     def call(method: str, url: str, token: str, body: object) -> Reply:
         """Send a write once; try a read again within the shared budget."""
-        if method != "GET" and url != GITHUB_GRAPHQL:
+        if method != "GET" and not (url == GITHUB_GRAPHQL and _is_query(body)):
             return send(method, url, token, body)
         tries = len(RETRY_WAITS) + 1
         for attempt, wait in enumerate((*RETRY_WAITS, None), start=1):

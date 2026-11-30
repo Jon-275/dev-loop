@@ -31,7 +31,16 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from devloop.review.github import GITHUB_API, GITHUB_GRAPHQL, Http, Reply, Unavailable, http
+from devloop.review.github import (
+    GITHUB_API,
+    GITHUB_GRAPHQL,
+    RETRY_WAITS,
+    TRANSIENT_STATUS,
+    Http,
+    Reply,
+    Unavailable,
+    http,
+)
 from devloop.review.model import (
     BOT_LOGIN,
     OTHER_REVIEW_APPS,
@@ -59,9 +68,10 @@ MAX_PRS = 50
 REJECTION_THRESHOLD = 3
 #: The most records the store keeps, newest last.
 MAX_RECORDS = 5000
-#: Waits before each retry of a GitHub call that failed transiently.
-RETRY_WAITS = (15.0, 30.0)
-TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
+#: A repository's ``owner/name`` and a full commit (SHA-1 or SHA-256), as a status's
+#: URL takes them. Neither part of the name may be ``.`` or ``..``.
+_REPO = re.compile(r"(?!\.{1,2}/)[A-Za-z0-9_.-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+")
+_COMMIT = re.compile(r"[0-9a-f]{40,64}")
 EMPTY_STORE: dict[str, Any] = {"version": 2, "records": [], "suppressed": []}
 
 _COMMENT_FIELDS = "body url createdAt authorAssociation author { login }"
@@ -107,7 +117,12 @@ class FeedbackError(RuntimeError):
 def request(
     method: str, url: str, token: str, body: object = None, *, send: Http = http, sleep: Sleep
 ) -> Reply:
-    """Return a GitHub reply, retried after 15 and 30 s on a 429, a 5xx or a lost connection.
+    """Return a GitHub reply, retried after 15 and 30 s on a failure that may pass.
+
+    That is a 429, 500, 502, 503 or 504, or a lost connection
+    (``github.TRANSIENT_STATUS``, ``github.RETRY_WAITS``). Every method is tried again
+    here, a POST included, so the only write that may come through is one that is safe
+    to send again without checking: a commit status (:func:`post_status`).
 
     Raises:
         FeedbackError: the last attempt still failed.
@@ -129,6 +144,27 @@ def request(
                 raise FeedbackError(f"GitHub refused {method} {url.split('?')[0]} ({reply.status})")
         sleep(RETRY_WAITS[attempt])
     raise AssertionError("unreachable: the last attempt returns or raises")
+
+
+def post_status(
+    repo: str, sha: str, body: Mapping[str, object], token: str, *, send: Http = http, sleep: Sleep
+) -> None:
+    """Post a commit status on ``sha``: the one write sent again without checking first.
+
+    A status posted twice is two equal records and the newest decides, so a lost reply
+    is answered by posting again. No other write has that property: a review, a comment
+    or an issue would be made twice (the model review checks that its post was not made
+    before it sends it again).
+
+    Raises:
+        FeedbackError: ``repo`` or ``sha`` is not a repository's name or a full commit,
+            GitHub refused the status, or it still failed after the retries.
+
+    """
+    if not _REPO.fullmatch(repo) or not _COMMIT.fullmatch(sha):
+        raise FeedbackError("a status needs a repository (owner/name) and a full commit")
+    url = f"{GITHUB_API}/repos/{repo}/statuses/{sha}"
+    request("POST", url, token, dict(body), send=send, sleep=sleep)
 
 
 def graphql(
