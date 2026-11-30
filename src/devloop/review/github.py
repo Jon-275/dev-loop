@@ -34,6 +34,7 @@ from devloop.review.model import (
     ReviewError,
     Settings,
     ThreadMark,
+    Unconfirmed,
 )
 from devloop.review.threads import mark_for, retired_threads
 
@@ -372,8 +373,9 @@ def _post_batch(
     failed.
 
     Raises:
-        ReviewError: GitHub refused the batch, did not confirm it, kept failing, or
-            could not say whether it was made.
+        Unconfirmed: the batch kept failing, or GitHub could not say whether it was
+            made: the review may be on the pull request.
+        ReviewError: GitHub refused the batch or answered without the review it made.
 
     """
     unknown = "the review may have been posted all the same"
@@ -394,13 +396,13 @@ def _post_batch(
             failure = ReviewError(f"GitHub failed to post the review ({reply.status})")
             what = str(reply.status)
         if budget is None:
-            raise ReviewError(f"{failure}; {unknown}")
+            raise Unconfirmed(f"{failure}; {unknown}")
         budget.spent += budget.clock() - started
         # Room for the wait, the listing and one more post.
         if wait is None or not budget.allows(wait + TIMEOUT_SECONDS):
             if wait is not None:
                 say(f"GitHub did not confirm the review, {part} ({what}); no retry is left")
-            raise ReviewError(f"{failure}; {unknown}")
+            raise Unconfirmed(f"{failure}; {unknown}")
         say(
             f"GitHub did not confirm the review, {part} ({what}); "
             f"checking in {wait:.0f} s whether it was made"
@@ -411,7 +413,7 @@ def _post_batch(
         try:
             made = _was_made(settings, marker, send)
         except ReviewError as error:
-            raise ReviewError(f"{error}; {unknown}") from None
+            raise Unconfirmed(f"{error}; {unknown}") from None
         if made:
             say(f"The review, {part}, was made; it is not sent again")
             return

@@ -7,6 +7,7 @@ passed in, so a CI run, a local run and the tests share everything else.
 from __future__ import annotations
 
 import os
+import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -35,9 +36,11 @@ from devloop.review.model import (
     NotSent,
     Provider,
     ReviewError,
+    ReviewNotPosted,
     RoundCapReached,
     Settings,
     ThreadMark,
+    Unconfirmed,
     Usage,
 )
 from devloop.review.parts import review_in_parts
@@ -135,6 +138,8 @@ def run_review(
             was sent and the check must fail.
         IncompleteReview: some changed files could not be reviewed; the partial review,
             naming them, was posted, and the check must still fail.
+        ReviewNotPosted: the review was written but GitHub did not take it, or did not
+            confirm it; it carries what would have been posted, and the check must fail.
         ReviewError: the review could not be completed; the check must fail.
 
     """
@@ -224,7 +229,19 @@ def run_review(
         usage=usage,
         summary_only=summary_only,
     )
-    post(body, placed)
+    try:
+        post(body, placed)
+    except ReviewNotPosted:
+        raise
+    except ReviewError as error:
+        confirmed = not isinstance(error, Unconfirmed)
+        status = (
+            "Not posted: GitHub did not take the review; see the run"
+            if confirmed
+            else "Not confirmed: the review may have been posted; see the run"
+        )
+        kept = unposted(provider, settings.head_sha, body, placed, confirmed=confirmed)
+        raise ReviewNotPosted(str(error), status, kept) from None
     if review.unreviewed:
         count = len(review.unreviewed)
         raise IncompleteReview(
@@ -366,17 +383,99 @@ def write_status(description: str, env: Mapping[str, str] | None = None) -> None
         handle.write(f"status_description={line}\n")
 
 
+#: The most bytes of an unposted review written to the step summary (GitHub takes 1 MiB
+#: a step; the rest is left for whatever else the step writes).
+SUMMARY_BYTES = 900_000
+
+
+def unposted(
+    provider: Provider,
+    head: str,
+    body: str,
+    comments: Sequence[Mapping[str, Any]],
+    *,
+    confirmed: bool,
+) -> str:
+    """Return what would have been posted, as Markdown for the run's step summary.
+
+    ``body`` and the comments are the text devloop built to post (model text already
+    made safe for a comment), never the model's raw reply. ``confirmed`` says GitHub is
+    known not to hold the summary; otherwise it may. Comments that do not fit in
+    :data:`SUMMARY_BYTES` are counted, not dropped in silence.
+    """
+    if confirmed:
+        title = f"{provider.name} review: not posted"
+        where = (
+            f"GitHub did not take this review of `{head}`, so its summary is not on the "
+            "pull request. In a review of more than 50 inline comments, some of its "
+            "threads may be."
+        )
+    else:
+        title = f"{provider.name} review: not confirmed"
+        where = (
+            f"GitHub did not confirm this review of `{head}`: it, or part of it, may be on "
+            "the pull request."
+        )
+    parts = [
+        f"## {title}\n\n{where} Below is what was built to post: the summary and "
+        f"{len(comments)} inline comment(s). A re-run asks the model again.\n\n"
+        f"### Summary\n\n{body}\n"
+    ]
+    if comments:
+        parts.append("\n### Inline comments\n")
+    size = sum(len(part.encode()) for part in parts)
+    room = SUMMARY_BYTES - 200  # for the line that counts what was left out
+    shown = 0
+    for comment in comments:
+        path = str(comment.get("path", "")).replace("`", "'")
+        place = f"{path}:{comment.get('line')}"
+        entry = f"\n#### `{place}` ({comment.get('side', 'RIGHT')})\n\n{comment.get('body', '')}\n"
+        if size + len(entry.encode()) > room:
+            break
+        parts.append(entry)
+        size += len(entry.encode())
+        shown += 1
+    if shown < len(comments):
+        parts.append(f"\n{len(comments) - shown} more inline comment(s) are left out for size.\n")
+    return "".join(parts).rstrip("\n")
+
+
+def write_summary(text: str, env: Mapping[str, str] | None = None) -> None:
+    """Append ``text`` to the run's step summary (``$GITHUB_STEP_SUMMARY``), if there is one.
+
+    The step summary is a file, so nothing in ``text`` is read as a workflow command. A
+    summary that cannot be written is said on standard error and changes nothing else:
+    the check has already failed.
+    """
+    target = (os.environ if env is None else env).get("GITHUB_STEP_SUMMARY")
+    if not target:
+        return
+    try:
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write(f"{text}\n")
+    except OSError as error:
+        print(
+            "devloop review: the unposted review could not be written to the step summary "
+            f"({type(error).__name__})",
+            file=sys.stderr,
+        )
+
+
 def outcome(provider: Provider, review: Callable[[], str]) -> int:
     """Run ``review`` and return 0 when it was posted, 1 when the check must fail.
 
     A failure is one ``::error`` annotation, never a traceback; an incomplete review
-    also hands the workflow its status description (:func:`write_status`).
+    also hands the workflow its status description (:func:`write_status`). A review
+    that could not be posted does too, and what would have been posted goes to the
+    run's step summary (:func:`write_summary`), never to standard output.
     """
     try:
         print(review())
     except ReviewError as error:
         print(annotation(provider, str(error)))
-        if isinstance(error, IncompleteReview | NotSent):
+        if isinstance(error, IncompleteReview | NotSent | ReviewNotPosted):
             write_status(error.status)
+        if isinstance(error, ReviewNotPosted):
+            write_summary(error.kept)
         return 1
     return 0
