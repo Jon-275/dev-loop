@@ -220,7 +220,7 @@ def recent_merged_prs(
         reply = request("GET", url, token, send=send, sleep=sleep)
         page = reply.data if isinstance(reply.data, list) else []
         if not page:
-            break
+            return numbers  # the listing ended: not the same as running out of pages
         for pr in page:
             if str(pr.get("updated_at", "")) < since:
                 return numbers

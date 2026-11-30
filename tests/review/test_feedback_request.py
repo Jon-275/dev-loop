@@ -26,6 +26,8 @@ def _sender(*replies: gh.Reply | Exception) -> tuple[gh.Http, list[str]]:
 
     def send(method: str, url: str, token: str, body: object) -> gh.Reply:
         sent.append(method)
+        # A listing with no limit would ask for ever: fail the test instead of hanging.
+        assert len(sent) <= 2000, "asked 2,000 times: nothing stops this listing"
         reply = left.pop(0) if len(left) > 1 else left[0]
         if isinstance(reply, Exception):
             raise reply
@@ -210,3 +212,32 @@ def test_the_listing_of_closed_pull_requests_has_an_end() -> None:
     )
     assert fb.recent_merged_prs("t", "o/r", send=send, sleep=lambda seconds: None) == []
     assert len(sent) == 50
+
+
+@pytest.mark.parametrize(
+    ("pages", "found", "asked"),
+    [
+        ([gh.Reply(200, [])], [], 1),
+        ([gh.Reply(200, {"message": "not a list"})], [], 1),
+        (
+            [
+                gh.Reply(
+                    200,
+                    [{"number": 3, "merged_at": "x", "updated_at": "9999-01-01T00:00:00Z"}],
+                    "https://api.github.com/next",
+                ),
+                gh.Reply(200, [], "https://api.github.com/next"),
+            ],
+            [3],
+            2,
+        ),
+    ],
+    ids=["no-closed-pull-request", "a-reply-that-is-no-list", "an-empty-second-page"],
+)
+def test_a_listing_of_closed_pull_requests_that_ends_is_not_too_long(
+    pages: list[gh.Reply], found: list[int], asked: int
+) -> None:
+    """An empty page is the end of the list, whatever next page it names."""
+    send, sent = _sender(*pages)
+    assert fb.recent_merged_prs("t", "o/r", send=send, sleep=lambda seconds: None) == found
+    assert len(sent) == asked
