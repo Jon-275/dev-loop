@@ -31,7 +31,16 @@ Known false positives: "missing retry" where the queue already retries.
 - `Out of scope` and `Known false positives` come from the role's rejected findings, and
   cut repeat noise.
 
-`devloop council plan` shows which roles and reviewers a change summons.
+`devloop council plan` shows which roles and reviewers a change summons. Its last
+line, and the first line of `devloop council report`, says how many paths were counted
+and where the list came from: the branch's committed change since `--base`, or the
+paths given with `--paths`. A moved file counts where it came from and where it went,
+in `plan`, `report` and `report --post` alike, so moving code out of a tier-1 folder
+does not lower a tier; so does a submodule's pointer, whatever `.gitmodules` says.
+`--paths` takes files relative to the project root, and knows nothing about moves:
+name each file, and for a file the change will move, its old path too. The tier globs
+and the role cards are read from `--root`, the checkout the command is pointed at.
+Listing a branch's change needs git 2.40 or later.
 
 ## The role library
 
@@ -73,11 +82,13 @@ needs a delta check and a new report. A report that cannot be read is an error (
 `GITHUB_TOKEN` (or `gh auth token`). Without `--report`, it posts what CI knows: pending
 while the head's tier needs a council, success where none is required. Where a council
 is needed, CI leaves in place a success or failure already on that head that reads as a
-verdict (a verdict posted while CI is running can be set back to pending; post it again). A renamed file counts at both
-its old and new path, so moving code never lowers a tier.
+verdict (a verdict posted while CI is running can be set back to pending; post it again).
+The files are GitHub's list for the pull request, a renamed file counted at both its
+old and new path.
 
 A change that cannot be read is not judged, and not judged is never a pass: a GitHub
-read that fails, a file list that is empty or cut short, or a record with no file name.
+read that fails, a file list that is empty or cut short, or a record with no file name
+or with an earlier name that is not text.
 The job fails, and CI writes a failure on the head, "Council review could not check this
 head; see the run", unless it can read that a verdict stands there, which it leaves. That
 failure is not a verdict, so the next run judges again: re-run the job after a passing

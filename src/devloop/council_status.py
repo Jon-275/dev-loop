@@ -78,7 +78,8 @@ class Api:
 
         Raises:
             FeedbackError: the list cannot be read, is cut short at GitHub's limit, is
-                empty, or has a record with no file name: the change is not judged.
+                empty, or has a record with no file name or with an earlier name that is
+                not text: the change is not judged.
 
         """
         url: str | None = f"{GITHUB_API}/repos/{self.repo}/pulls/{number}/files?per_page=100"
@@ -97,8 +98,14 @@ class Api:
                     )
                 # A rename counts where it came from too, so moving code never lowers a tier.
                 found.append(name)
-                if item.get("previous_filename"):
-                    found.append(str(item["previous_filename"]))
+                previous = item.get("previous_filename")  # absent, null or "" : not moved
+                if previous not in (None, "") and not isinstance(previous, str):
+                    raise fb.FeedbackError(
+                        "GitHub's list of the pull request's files has a record whose "
+                        "earlier name is not text"
+                    )
+                if previous:
+                    found.append(previous)
             url = reply.next_url
         if listed >= MAX_FILES:
             raise fb.FeedbackError(f"the pull request lists {listed} files, GitHub's limit")
