@@ -111,10 +111,11 @@ def http(method: str, url: str, token: str, body: object = None) -> Reply:
     become a GET whose reply says nothing about the write.
 
     Raises:
-        Unavailable: GitHub could not be reached, its reply was cut off, or its reply
-            to a failure that may pass is not JSON.
+        Unavailable: GitHub could not be reached, or its reply to a request that may
+            yet succeed (a 2xx cut off, or a 429, 500, 502, 503 or 504) was cut off or
+            is not JSON.
         ReviewError: the URL is outside GitHub's API, GitHub answered with a redirect,
-            or any other reply is not JSON.
+            or any other reply was cut off or is not JSON.
 
     """
     if not url.startswith(f"{GITHUB_API}/"):
@@ -139,7 +140,9 @@ def http(method: str, url: str, token: str, body: object = None) -> Reply:
         try:
             status, raw, link = error.code, error.read(), None
         except (OSError, HTTPException) as cut:
-            raise Unavailable(
+            # The status arrived: only one that may pass is worth asking again.
+            kind = Unavailable if error.code in TRANSIENT_STATUS else ReviewError
+            raise kind(
                 f"GitHub's reply ({error.code}) was cut off ({type(cut).__name__})"
             ) from None
     except (urllib.error.URLError, OSError, HTTPException) as error:
@@ -188,6 +191,7 @@ def retrying(send: Http, budget: Budget, say: Callable[[str], None] = _to_stderr
     """
 
     def call(method: str, url: str, token: str, body: object) -> Reply:
+        """Send a write once; try a read again within the shared budget."""
         if method != "GET" and url != GITHUB_GRAPHQL:
             return send(method, url, token, body)
         tries = len(RETRY_WAITS) + 1

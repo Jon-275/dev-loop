@@ -175,11 +175,16 @@ def test_the_real_client_retries_a_read(
         ((302, b"", "https://api.github.com/x"), URL, 1, "redirect"),
         ((200, b"<html>", ""), URL, 1, "not JSON"),
         ((200, b"[]", ""), "https://evil.example/next", 0, "outside"),
+        ((404, _CutOff(), ""), URL, 1, "cut off"),
     ],
-    ids=["a-redirect", "a-200-that-is-not-json", "a-url-outside-the-api"],
+    ids=["a-redirect", "a-200-that-is-not-json", "a-url-outside-the-api", "a-cut-off-refusal"],
 )
 def test_what_cannot_pass_is_not_tried_again(
-    monkeypatch: pytest.MonkeyPatch, reply: tuple[int, bytes, str], url: str, asked: int, error: str
+    monkeypatch: pytest.MonkeyPatch,
+    reply: tuple[int, bytes | io.BytesIO, str],
+    url: str,
+    asked: int,
+    error: str,
 ) -> None:
     """Final at once: no wait, no retry used, and no "unavailable" line in the log."""
     wire, clock, said = _wired(monkeypatch, reply), Clock(), []  # type: _Wire, Clock, list[str]
