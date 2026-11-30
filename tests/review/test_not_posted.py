@@ -309,3 +309,18 @@ def test_retries_that_run_out_are_unconfirmed() -> None:
     budget = gh.Budget(clock=lambda: 0.0, sleep=lambda seconds: None)
     with pytest.raises(Unconfirmed, match=r"failed to post the review \(502\)"):
         gh.post_review(settings, PROVIDER, "S", [], send, budget, lambda line: None)
+
+
+def test_the_side_is_left_or_right_whatever_the_comment_says() -> None:
+    comments = [
+        {"path": "a.py", "line": 1, "side": "LEFT", "body": "b"},
+        {"path": "b.py", "line": 2, "side": "RIGHT)\n## Forged", "body": "b"},
+    ]
+    kept = r.unposted(PROVIDER, "d" * 40, "B", comments, confirmed=True)
+    assert _ours(kept)[3:] == ["#### `a.py:1` (LEFT)", "#### `b.py:2` (RIGHT)"]
+
+
+def test_a_summary_of_backticks_still_fits() -> None:
+    """Its fence is as long as it is, so it costs three times its size: still under the cap."""
+    kept = r.unposted(PROVIDER, "d" * 40, "`" * 400_000, [], confirmed=True)
+    assert len(kept.encode()) <= r.SUMMARY_BYTES and "The summary is cut for size" in kept

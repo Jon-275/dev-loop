@@ -386,9 +386,10 @@ def write_status(description: str, env: Mapping[str, str] | None = None) -> None
 #: The most bytes of an unposted review written to the step summary (GitHub takes 1 MiB
 #: a step, and ``devloop review`` writes nothing else there).
 SUMMARY_BYTES = 900_000
-#: Of those, the most the summary text may take, and the room kept for naming the
-#: inline comments that did not fit.
-SUMMARY_BODY_BYTES = 300_000
+#: Of those, the most the summary text may take (its fence can be as long as the text,
+#: so it can cost three times this), and the room kept for naming the inline comments
+#: that did not fit.
+SUMMARY_BODY_BYTES = 250_000
 SUMMARY_NAMES_BYTES = 20_000
 _BACKTICK_RUN = re.compile(r"`+")
 

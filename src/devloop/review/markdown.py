@@ -39,8 +39,11 @@ def code_place(path: str, line: int | None = None) -> str:
     let the rest of the name act as markdown. Every path in a posted comment
     goes through here.
     """
-    # prompt_path cuts the name first, so its encoding is bounded and never cut here.
-    text = safe_markdown(prompt_path(path), 6 * len(path) + 10)
+    # prompt_path cuts the name first, so its encoding is bounded. It must never be cut
+    # again here: a cut adds a line break, and a break ends the span. Making it safe can
+    # only add one character per ``@``, so twice its length is never reached.
+    encoded = prompt_path(path)
+    text = safe_markdown(encoded, 2 * len(encoded) + 1)
     if line is not None:
         text += f":{line}"
     fence = "`" * (max((len(run) for run in _BACKTICKS.findall(text)), default=0) + 1)
