@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import posixpath
 import re
 import subprocess
 import sys
@@ -317,7 +316,7 @@ def rules_at(root: Path, base: str) -> Rules:
         raise CouncilError("--base has an unprintable character in it")
     cannot = f"the rules cannot be read at {base}"
     try:
-        below = git(root, "rev-parse", "--show-prefix").strip()
+        below = git(root, "rev-parse", "--show-prefix").removesuffix("\n")
     except subprocess.CalledProcessError:
         raise CouncilError(
             f"{cannot} ({root} is not a git repository): "
@@ -735,13 +734,15 @@ def main(argv: Sequence[str]) -> int:
                 f"{args.head or 'HEAD'}^{{commit}}",
             ).strip()
         if args.paths is not None:
-            paths = _given(root, args.paths)
+            own = paths = _given(root, args.paths)
             listed = f"Files: {len(paths)} path(s) given with --paths."
         else:
             # Git lists a change from the top of the repository; the globs, the cards and
-            # --paths are from the project, so a nested project's list is made the same.
-            paths = _changed(root, args.base, head)
-            paths = [posixpath.relpath(p, below) for p in paths] if below else paths
+            # --paths are from the project. A nested project's own files are named from its
+            # folder; a file outside it keeps git's path, so a glob can still raise the tier.
+            listing = _changed(root, args.base, head)
+            own = [p[len(below) :] for p in listing if p.startswith(below)]
+            paths = own + [p for p in listing if not p.startswith(below)]
             shown = "HEAD" if args.action == "plan" else head[:12]
             listed = (
                 f"Files: {len(paths)} path(s) from git diff {args.base}...{shown}, "
@@ -756,7 +757,7 @@ def main(argv: Sequence[str]) -> int:
     ) as error:
         print(f"devloop council: {error}", file=sys.stderr)
         return 2
-    if args.rules == "base" and any(_is_rule(p, _roles_folder(config)) for p in paths):
+    if args.rules == "base" and any(_is_rule(p, _roles_folder(config)) for p in own):
         ruled.append(EDITS_RULES)
     chosen = plan(cards, paths, pr_tier(paths, config.tiers))
     if args.action == "report":

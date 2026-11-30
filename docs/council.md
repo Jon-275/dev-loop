@@ -48,7 +48,8 @@ commit, and a further line says when the change's paths include `devloop.toml` o
 role card. The base is the local copy, so the rules are as fresh as the last `git fetch`.
 For a project kept in a folder of its repository, the files are read from that folder
 at the base, the `Rules:` line names them with it, and the branch's changed paths are
-matched from that folder, as `--paths` are. `--rules worktree` and `report --post` do
+matched from that folder, as `--paths` are; a changed file outside the folder keeps its
+path from the top of the repository. `--rules worktree` and `report --post` do
 not do that yet: they match such a project's globs against paths from the top of the
 repository.
 

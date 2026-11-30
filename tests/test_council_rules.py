@@ -409,14 +409,14 @@ def test_a_nested_project_s_change_gets_the_same_tier_from_git_as_from_paths(
 def test_a_change_outside_a_nested_project_is_not_taken_for_its_own(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The top's ``devloop.toml`` and ``src/app.py`` are not the nested project's."""
+    """Not its rules; but it keeps git's path, so a glob (a workflow's) still raises the tier."""
     root, nested = _nested(tmp_path)
     (root / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
     (root / "devloop.toml").write_text(UNREQUIRED, encoding="utf-8")
     _commit(root)
     assert main(["plan", "--root", str(nested), "--base", "main"]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0].startswith("Tier 2:")
+    assert out[0].startswith("Tier 1:")
     assert out[-1].startswith("Rules: pkg/devloop.toml and 0 role card(s) at main (")
     # A path given by hand is from the project: this one is pkg/pkg/devloop.toml.
     assert main(["plan", "--root", str(nested), "--base", "main", "--paths", "pkg/x.py"]) == 0
