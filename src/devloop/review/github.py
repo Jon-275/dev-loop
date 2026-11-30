@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 from http.client import HTTPException, HTTPMessage, InvalidURL
 from typing import IO, Any
 
+from devloop.review import markers
 from devloop.review.model import (
     BOT_LOGIN,
     GITHUB_RETRY_SECONDS,
@@ -428,8 +429,7 @@ def _batch_marker(provider: Provider, nonce: str, part: int) -> str:
     It does not start as a summary marker does (``<!-- <name>-review ``): released
     metrics read every review that holds that text as a summary.
     """
-    name = provider.summary_marker.removesuffix("-review")
-    return f"<!-- {name}-batch {nonce}.{part} -->"
+    return markers.batch(provider.summary_marker, nonce, part)
 
 
 def _was_made(settings: Settings, marker: str, send: Http) -> bool:
