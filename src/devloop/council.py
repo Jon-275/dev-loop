@@ -209,12 +209,14 @@ _REGULAR = ("100644", "100755")
 def _entries(root: Path, commit: str, path: str) -> list[tuple[str, str, str, str]]:
     """Return git's (mode, type, object, name) for ``path`` at ``commit``.
 
-    A path ending in ``/`` lists the folder's children. Nothing there is an empty list;
-    a git failure raises, so a read that failed is never taken for "nothing there".
+    A path ending in ``/`` lists the folder's children, and ``""`` lists the top. The
+    path is taken as written, never as a pattern. Nothing there is an empty list; a git
+    failure raises, so a read that failed is never taken for "nothing there".
     """
-    out = git(root, "--no-replace-objects", "ls-tree", "-z", commit, "--", path)
+    where = ["--", path] if path else []
+    listing = ("--no-replace-objects", "--literal-pathspecs", "ls-tree", "-z", commit)
     found = []
-    for record in filter(None, out.split("\0")):
+    for record in filter(None, git(root, *listing, *where).split("\0")):
         meta, name = record.split("\t", 1)
         mode, kind, obj = meta.split(" ")
         found.append((mode, kind, obj, name))
@@ -225,57 +227,121 @@ def _file_at(root: Path, base: str, entry: tuple[str, str, str, str]) -> str:
     """Return the text of one regular file listed at the base.
 
     Raises:
-        CouncilError: the entry is a link, a folder or a submodule: not judged by it.
+        CouncilError: the entry is a link, a folder or a submodule, or is not UTF-8
+            text: the change is not judged by it.
 
     """
     mode, kind, obj, name = entry
     if kind != "blob" or mode not in _REGULAR:
         raise CouncilError(f"{name} at {base} is not a regular file")
-    return git(root, "--no-replace-objects", "cat-file", "blob", obj)
+    try:
+        return git(root, "--no-replace-objects", "cat-file", "blob", obj)
+    except UnicodeDecodeError:
+        raise CouncilError(f"{name} at {base} is not UTF-8 text") from None
+
+
+def _cards_at(root: Path, base: str, commit: str, folder: str) -> dict[str, RoleCard]:
+    """Return the role cards in ``folder`` at the base, as ``load_cards`` would load them.
+
+    Raises:
+        CouncilError: the folder, or a folder above it, is there but is not a folder (a
+            link, say), or a card is not a regular, valid file. A folder that is not
+            there at all has no cards.
+
+    """
+    parts = PurePosixPath(folder).parts
+    for depth in range(1, len(parts) + 1):
+        step = "/".join(parts[:depth])
+        found = _entries(root, commit, step)
+        if not found:
+            return {}
+        if found[0][1] != "tree":
+            raise CouncilError(f"{step} at {base} is not a folder")
+    cards: dict[str, RoleCard] = {}
+    for entry in _entries(root, commit, f"{folder}/" if parts else ""):
+        name = PurePosixPath(entry[3]).name
+        if not name.endswith(".md") or name == "README.md":
+            continue
+        try:
+            cards[name[:-3]] = parse_card(_file_at(root, base, entry), name[:-3])
+        except CouncilError as error:
+            said = str(error)
+            raise CouncilError(
+                said if said.startswith(entry[3]) else f"{entry[3]}: {said}"
+            ) from None
+    return cards
+
+
+def _git_said(error: subprocess.CalledProcessError) -> str:
+    """Return the first line git printed about a failure, without its ``fatal:``."""
+    lines = str(error.stderr or "").strip().splitlines()
+    return lines[0].removeprefix("fatal: ").strip() if lines else "git failed"
+
+
+def _roles_folder(config: Config) -> str:
+    """Return the settings' roles folder as git names it: no ``./``, ``//`` or end slash."""
+    return PurePosixPath(config.council.roles_dir).as_posix()
+
+
+def _is_rule(path: str, folder: str) -> bool:
+    """Return whether ``path`` is the settings file or a role card in ``folder``."""
+    file = PurePosixPath(path)
+    card = file.name.endswith(".md") and file.name != "README.md"
+    return path == CONFIG_FILE or (card and file.parent.as_posix() == folder)
 
 
 def rules_at(root: Path, base: str) -> Rules:
     """Return the rules as they are at ``base``, read as git objects, never working files.
 
     A branch can commit, or leave uncommitted, any ``devloop.toml`` and any role cards;
-    none of it is read here, so a change cannot choose the rules it is judged by. The
-    cards come from the folder the base's own settings name.
+    none of it is read here: the rules are those of the commit ``base`` names. The cards
+    come from the folder the base's own settings name.
 
     Raises:
         CouncilError: the base, its settings or a card cannot be read, or one of them is
             not a regular file or not valid. Never answered with the working tree's.
 
     """
+    if any(ord(char) < 32 or ord(char) == 127 for char in base):
+        raise CouncilError("--base has a control character in it")
+    cannot = f"the rules cannot be read at {base}"
+    try:
+        below = git(root, "rev-parse", "--show-prefix").strip()
+    except subprocess.CalledProcessError:
+        raise CouncilError(
+            f"{cannot} ({root} is not a git repository): "
+            "--rules worktree previews the working tree's rules"
+        ) from None
+    if below:
+        raise CouncilError(
+            f"{cannot}: --root must be the top of the repository, and it is {below} below it"
+        )
     try:
         commit = git(root, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}")
-        commit = commit.strip()
+    except subprocess.CalledProcessError as error:
+        raise CouncilError(
+            f"{cannot} (it is not a commit here: {_git_said(error)}): fetch it (git fetch), "
+            "or pass --base if the default branch has another name"
+        ) from None
+    commit = commit.strip()
+    try:
         settings = _entries(root, commit, CONFIG_FILE)
         if not settings:
             raise CouncilError(f"{CONFIG_FILE} is not there")
         config = parse_config(_file_at(root, base, settings[0]))
-        folder = config.council.roles_dir.strip("/")
-        cards: dict[str, RoleCard] = {}
-        for entry in _entries(root, commit, f"{folder}/"):
-            name = PurePosixPath(entry[3]).name
-            if entry[1] == "tree" or not name.endswith(".md") or name == "README.md":
-                continue
-            try:
-                cards[name[:-3]] = parse_card(_file_at(root, base, entry), name[:-3])
-            except CouncilError as error:
-                raise CouncilError(
-                    f"{error}" if str(error).startswith(entry[3]) else f"{entry[3]}: {error}"
-                ) from None
-    except (subprocess.CalledProcessError, ConfigError, CouncilError, UnicodeDecodeError) as error:
-        why = str(error) if isinstance(error, ConfigError | CouncilError) else type(error).__name__
+        cards = _cards_at(root, base, commit, _roles_folder(config))
+    except (subprocess.CalledProcessError, ConfigError, CouncilError) as error:
+        why = _git_said(error) if isinstance(error, subprocess.CalledProcessError) else str(error)
         raise CouncilError(
-            f"the rules cannot be read at {base} ({why}): fetch it (git fetch) or name "
-            "another with --base; --rules worktree previews the working tree's rules"
+            f"{cannot} ({commit[:12]}): {why}. "
+            "Fix them on the base; --rules worktree previews this change's own rules, "
+            "which is not a verdict"
         ) from None
-    source = f"Rules: {CONFIG_FILE} and {len(cards)} role card(s) at {base} ({commit[:7]})."
+    source = f"Rules: {CONFIG_FILE} and {len(cards)} role card(s) at {base} ({commit[:12]})."
     return Rules(config, cards, source)
 
 
-#: Said under the rules line when the working tree's own rules were used.
+#: The rules line when the working tree's own rules were used.
 PREVIEW = "Rules: the working tree's devloop.toml and role cards: a preview, not what CI judges by."
 #: Said when the change itself edits the rules it is not judged by.
 EDITS_RULES = (
@@ -559,7 +625,11 @@ def _given(root: Path, paths: Sequence[str]) -> list[str]:
 
 
 def _report(args: argparse.Namespace, head: str, chosen: Plan, required: Sequence[int]) -> int:
-    """Judge ``args.report`` for ``head``: 0 success, 1 failure or pending, 2 unreadable."""
+    """Judge ``args.report`` for ``head``: 0 success, 1 failure or pending, 2 unreadable.
+
+    By the working tree's rules the line says it is a preview, so it cannot pass for the
+    verdict where only the last line is read.
+    """
     from devloop.council_report import ReportError, judge, parse_report
 
     try:
@@ -568,7 +638,8 @@ def _report(args: argparse.Namespace, head: str, chosen: Plan, required: Sequenc
         print(f"devloop council report: {error}", file=sys.stderr)
         return 2
     verdict = judge(report, head, chosen, required, args.pr)
-    print(f"Council review: {verdict.state}: {verdict.description}")
+    label = " (a preview, not the verdict)" if args.rules == "worktree" else ""
+    print(f"Council review{label}: {verdict.state}: {verdict.description}")
     return 0 if verdict.state == "success" else 1
 
 
@@ -595,7 +666,8 @@ def main(argv: Sequence[str]) -> int:
                 choices=("base", "worktree"),
                 default="base",
                 help="whose devloop.toml and role cards judge the change: the base's "
-                "(default), or the working tree's as a preview that cannot be posted",
+                "(default), or the working tree's as a preview that cannot be posted; "
+                "report --post reads the checkout it runs in",
             )
         if action == "add":
             sub.add_argument("roles", nargs="+", help="library role names")
@@ -646,7 +718,13 @@ def main(argv: Sequence[str]) -> int:
             config, cards, ruled = rules.config, rules.cards, [rules.source]
         head = "HEAD"
         if args.action == "report":  # the commit judged, resolved to the report's full form
-            head = git(root, "rev-parse", "--verify", f"{args.head or 'HEAD'}^{{commit}}").strip()
+            head = git(
+                root,
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                f"{args.head or 'HEAD'}^{{commit}}",
+            ).strip()
         if args.paths is not None:
             paths = _given(root, args.paths)
             listed = f"Files: {len(paths)} path(s) given with --paths."
@@ -666,8 +744,7 @@ def main(argv: Sequence[str]) -> int:
     ) as error:
         print(f"devloop council: {error}", file=sys.stderr)
         return 2
-    folder = config.council.roles_dir.strip("/")
-    if args.rules == "base" and any(p == CONFIG_FILE or p.startswith(f"{folder}/") for p in paths):
+    if args.rules == "base" and any(_is_rule(p, _roles_folder(config)) for p in paths):
         ruled.append(EDITS_RULES)
     chosen = plan(cards, paths, pr_tier(paths, config.tiers))
     if args.action == "report":

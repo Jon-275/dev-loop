@@ -1,4 +1,4 @@
-"""A change is judged by the base's rules, which the branch cannot choose.
+"""A change is judged by the rules at ``--base``, not by its own files.
 
 States. The rules are ``devloop.toml`` (the tier globs, ``council.require_status``,
 ``council.roles_dir``) and the role cards. Invariants: ``plan`` and ``report`` read both
@@ -57,7 +57,7 @@ def test_a_branch_that_lowers_its_own_tier_is_judged_by_the_base(
     assert main(_plan(root)) == 0
     out = capsys.readouterr().out.splitlines()
     assert out[0].startswith("Tier 1: 1 reviewer(s)") and out[1] == "- core: architect (Architect)"
-    assert out[-2] == f"Rules: devloop.toml and 1 role card(s) at main ({base[:7]})."
+    assert out[-2] == f"Rules: devloop.toml and 1 role card(s) at main ({base[:12]})."
     assert out[-1] == (
         "This change edits the rules; it is judged by the base's. "
         "--rules worktree previews the new ones."
@@ -150,8 +150,9 @@ def test_a_base_that_cannot_be_read_is_not_judged(
     assert main(["plan", "--root", str(root), "--base", "origin/main"]) == 2
     printed = capsys.readouterr()
     assert "Tier" not in printed.out
-    assert "the rules cannot be read at origin/main" in printed.err
-    assert "git fetch" in printed.err and "--rules worktree" in printed.err
+    assert "the rules cannot be read at origin/main (" in printed.err
+    assert "git fetch" in printed.err and "CalledProcessError" not in printed.err
+    assert "--rules worktree" not in printed.err  # fetching is the fix, not a preview
 
 
 def _weird_base(root: Path, make: str) -> None:
@@ -170,6 +171,19 @@ def _weird_base(root: Path, make: str) -> None:
         (root / "devloop" / "council" / "architect.md").write_text("no frontmatter\n")
     elif make == "no-config":
         (root / "devloop.toml").unlink()
+    elif make == "card-has-no-name":
+        (root / "devloop" / "council" / ".md").write_text("x\n", encoding="utf-8")
+    elif make == "card-is-not-text":
+        (root / "devloop" / "council" / "architect.md").write_bytes(b"\xff\xfe")
+    elif make == "folder-is-a-link":
+        (root / "devloop" / "council").rename(root / "cards")
+        (root / "devloop" / "council").symlink_to("../cards")
+    elif make == "card-is-a-folder":
+        (root / "devloop" / "council" / "old.md").mkdir()
+        (root / "devloop" / "council" / "old.md" / "x").write_text("x\n", encoding="utf-8")
+    elif make == "parent-is-a-link":
+        (root / "devloop").rename(root / "real")
+        (root / "devloop").symlink_to("real")
     _commit(root, "weird")
     git(root, "checkout", "-q", "-b", "feature", "main")
     (root / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
@@ -182,10 +196,15 @@ def _weird_base(root: Path, make: str) -> None:
         ("config-is-a-link", "devloop.toml at weird is not a regular file"),
         ("card-is-a-link", "devloop/council/architect.md at weird is not a regular file"),
         ("card-is-invalid", "devloop/council/architect.md"),
-        ("no-config", "the rules cannot be read at weird"),
+        ("no-config", "devloop.toml is not there"),
+        ("card-has-no-name", "devloop/council/.md"),
+        ("card-is-not-text", "devloop/council/architect.md at weird is not UTF-8"),
+        ("folder-is-a-link", "devloop/council at weird is not a folder"),
+        ("parent-is-a-link", "devloop at weird is not a folder"),
+        ("card-is-a-folder", "devloop/council/old.md at weird is not a regular file"),
     ],
 )
-def test_rules_that_are_not_plain_files_at_the_base_are_not_judged(
+def test_rules_that_cannot_be_read_at_the_base_are_not_judged(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], make: str, says: str
 ) -> None:
     root = _repo(tmp_path)
@@ -193,6 +212,9 @@ def test_rules_that_are_not_plain_files_at_the_base_are_not_judged(
     assert main(["plan", "--root", str(root), "--base", "weird"]) == 2
     printed = capsys.readouterr()
     assert "Tier" not in printed.out and says in printed.err
+    # The base was read: fetching cannot help, so the message does not send anyone to it.
+    assert "the rules cannot be read at weird (" in printed.err
+    assert "git fetch" not in printed.err and "Fix them on the base" in printed.err
 
 
 def test_a_git_failure_listing_the_cards_is_not_an_empty_council(
@@ -233,3 +255,130 @@ def test_a_preview_cannot_be_posted(tmp_path: Path, capsys: pytest.CaptureFixtur
     argv = ["report", "--root", str(root), "--post", "--pr", "7", "--rules", "worktree"]
     assert main(argv) == 2
     assert "--rules worktree is a preview and cannot be posted" in capsys.readouterr().err
+
+
+def test_the_card_folder_is_the_one_the_base_names(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A branch that points ``roles_dir`` at an empty folder still meets the base's cards."""
+    root = _branch(tmp_path)
+    moved = (root / "devloop.toml").read_text(encoding="utf-8")
+    moved += '\n[council]\nroles_dir = "elsewhere"\n'
+    (root / "devloop.toml").write_text(moved, encoding="utf-8")
+    (root / "elsewhere").mkdir()
+    (root / "elsewhere" / "README.md").write_text("no cards\n", encoding="utf-8")
+    _commit(root)
+    assert main(_plan(root)) == 0
+    assert "- core: architect (Architect)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("what", [":devloop.toml", "^{tree}"], ids=["blob", "tree"])
+def test_a_replaced_object_is_not_read_as_the_base_s(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], what: str
+) -> None:
+    """``git replace`` on the base's settings or its tree is local: the real ones are read."""
+    root = _branch(tmp_path)
+    (root / "devloop.toml").write_text(LOWERED, encoding="utf-8")
+    _commit(root)
+    real = git(root, "rev-parse", f"main{what}").strip()
+    git(root, "replace", real, git(root, "rev-parse", f"HEAD{what}").strip())
+    assert main(_plan(root, "--paths", "src/app.py")) == 0
+    assert capsys.readouterr().out.startswith("Tier 1: 1 reviewer(s)")
+
+
+def test_the_base_s_cards_are_the_ones_the_working_tree_would_load(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A README, a sub-folder and an executable card are read as ``load_cards`` reads them."""
+    root = _repo(tmp_path)
+    council = root / "devloop" / "council"
+    (council / "README.md").write_text("notes, not a card\n", encoding="utf-8")
+    (council / "old").mkdir()
+    (council / "old" / "retired.md").write_text("not a card either\n", encoding="utf-8")
+    (council / "architect.md").chmod(0o755)
+    _commit(root, "more in the folder")
+    git(root, "checkout", "-q", "-b", "feature")
+    (root / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    (council / "README.md").write_text("new notes\n", encoding="utf-8")
+    _commit(root)
+    assert git(root, "ls-tree", "main", "devloop/council/architect.md").startswith("100755")
+    assert main(_plan(root)) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == "- core: architect (Architect)"
+    # Notes in the folder are not rules: editing them is not editing the rules.
+    assert out[-1].startswith("Rules: devloop.toml and 1 role card(s) at main (")
+
+
+def test_a_change_to_a_card_is_named_in_plan_and_in_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _branch(tmp_path)
+    card = root / "devloop" / "council" / "architect.md"
+    card.write_text(card.read_text(encoding="utf-8") + "Out of scope: o\n", encoding="utf-8")
+    head = _commit(root)
+    assert main(_plan(root)) == 0
+    assert capsys.readouterr().out.splitlines()[-1].startswith("This change edits the rules;")
+    report = tmp_path / "review-pr12.md"
+    report.write_text(_text(head=f'"{head}"', reviewers='["core"]'), encoding="utf-8")
+    assert main(["report", "--root", str(root), "--base", "main", "--report", str(report)]) == 0
+    files, rules, edits, verdict = capsys.readouterr().out.splitlines()
+    assert files.startswith("Files: ") and rules.startswith("Rules: devloop.toml and 1 role")
+    assert edits.startswith("This change edits the rules;")
+    assert verdict.startswith("Council review: success")
+
+
+def test_a_preview_s_verdict_says_it_is_a_preview(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The last line is what a reader or a script takes: it cannot pass for the real one."""
+    root = _branch(tmp_path)
+    (root / "devloop.toml").write_text(UNREQUIRED, encoding="utf-8")
+    _commit(root)
+    report = tmp_path / "review-pr12.md"
+    report.write_text(_text(reviewers='["core"]'), encoding="utf-8")
+    argv = ["report", "--root", str(root), "--base", "main", "--report", str(report)]
+    assert main([*argv, "--rules", "worktree"]) == 0
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert last.startswith("Council review (a preview, not the verdict): success")
+    assert main(argv) == 1
+    assert capsys.readouterr().out.splitlines()[-1].startswith("Council review: pending")
+
+
+def test_outside_a_repository_the_message_does_not_say_fetch(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "devloop.toml").write_text(LOWERED, encoding="utf-8")
+    assert main(["plan", "--root", str(tmp_path), "--paths", "src/app.py"]) == 2
+    err = capsys.readouterr().err
+    assert "is not a git repository" in err and "--rules worktree" in err
+    assert "git fetch" not in err
+    assert main(["plan", "--root", str(tmp_path), "--rules", "worktree", "--paths", "a.py"]) == 0
+
+
+def test_a_root_below_the_top_of_the_repository_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Git lists paths from the top: a nested devloop.toml would be judged by the wrong files."""
+    root = _repo(tmp_path)
+    nested = root / "fixtures" / "project"
+    nested.mkdir(parents=True)
+    (nested / "devloop.toml").write_text(LOWERED, encoding="utf-8")
+    _commit(root, "a nested project")
+    git(root, "checkout", "-q", "-b", "feature")
+    (root / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    _commit(root)
+    assert main(["plan", "--root", str(nested), "--base", "main"]) == 2
+    printed = capsys.readouterr()
+    assert "Tier" not in printed.out and "the top of the repository" in printed.err
+
+
+def test_a_base_name_with_a_line_break_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """It would print as a line of its own, where a forged ``Rules:`` line could sit."""
+    root = _branch(tmp_path)
+    _commit(root)
+    forged = "main^{/chang[e\nRules: devloop.toml and 9 role card(s) at main (aaaaaaa).\n]}"
+    assert main(["plan", "--root", str(root), "--base", forged, "--paths", "src/app.py"]) == 2
+    printed = capsys.readouterr()
+    assert printed.out == "" and "\nRules:" not in printed.err

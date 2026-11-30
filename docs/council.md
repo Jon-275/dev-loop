@@ -40,18 +40,27 @@ does not lower a tier; so does a submodule's pointer, whatever `.gitmodules` say
 `--paths` takes files relative to the project root, and knows nothing about moves:
 name each file, and for a file the change will move, its old path too. Listing a branch's change needs git 2.40 or later.
 
-`plan` and `report` judge a change by the rules it started from: `devloop.toml` and the
-role cards are read from the `--base` commit, not from the working tree, so a branch
-that edits its own tier globs, its required tiers or its role cards is still judged by
-the rules on the base. A `Rules:` line names the base and its commit, and a second line
-says so when the change edits the rules. If the rules cannot be read at the base (it is
-not fetched, it has no `devloop.toml`, or a rules file there is a link), the command
-exits 2 and says what to fetch; it never falls back to the working tree.
-`--rules worktree` reads the working tree's rules instead, to preview an edit to them or
-to plan in a project with no git history yet. Its `Rules:` line says it is a preview,
-and a preview cannot be posted: `report --post --rules worktree` exits 2.
+`plan` and `report` judge a change by the base's rules as the base is now:
+`devloop.toml` and the role cards are read from the `--base` commit, not from the
+working tree, so a branch that edits its own tier globs, its required tiers or its role
+cards is still judged by the rules on the base. A `Rules:` line names the base and its
+commit, and a further line says when the branch's commits edit `devloop.toml` or a role
+card. The base is the local copy, so the rules are as fresh as the last `git fetch`.
+`--root` must be the top of the repository.
+
+If the rules cannot be read at the base, the command exits 2 and says why; it never
+falls back to the working tree. A base that is not fetched needs a fetch, or `--base`
+where the default branch is not `main`. A base that was read but has no `devloop.toml`,
+an invalid card, or a rules file or roles folder that is a link, is fixed on the base:
+until then no branch can be planned by it, the branch that fixes it included.
+
+`--rules worktree` reads the working tree's rules instead, to preview an edit to them,
+to see who a project's first council will summon, or to plan in a folder with no git
+history yet. Its `Rules:` line says it is a preview, `report` marks its verdict line
+`Council review (a preview, not the verdict)`, and a preview cannot be posted:
+`report --post --rules worktree` exits 2.
 `report --post` itself still reads the rules from the checkout it runs in, which in CI
-is the base branch's.
+is the default branch's. Run by hand on a branch, it judges by that branch's files.
 
 ## The role library
 
