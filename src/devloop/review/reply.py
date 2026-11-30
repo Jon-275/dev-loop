@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from collections.abc import Sequence
 
 from devloop.review.model import SEVERITIES, Finding, NotPosted, Provider, Review, ReviewError
@@ -73,6 +74,12 @@ def parse_review(provider: Provider, text: str) -> Review:
             raise ReviewError(f"finding {index} has no path")
         if isinstance(line, bool) or not isinstance(line, int):
             raise ReviewError(f"finding {index} has no integer line")
+        if line < 1:
+            # No file has a line below 1. A negative one, written into the hidden marker
+            # as it came, made a thread no reader recognises, posted again on every run.
+            # The change is said, never silent: the comment will name line 1.
+            print(f"{name}: finding {index} gave line {line}; read as line 1", file=sys.stderr)
+            line = 1
         if not isinstance(title, str) or not isinstance(body, str):
             raise ReviewError(f"finding {index} needs a string title and body")
         dimension: str | None = None

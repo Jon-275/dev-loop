@@ -432,3 +432,26 @@ def test_a_long_hostile_summary_is_read_in_linear_time(summary: str) -> None:
     started = time.perf_counter()
     reply.summary_concerns(summary)
     assert time.perf_counter() - started < 1.0
+
+
+@pytest.mark.parametrize("line", [0, -3])
+def test_a_line_below_one_is_read_as_the_first_line(
+    line: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No file has a line 0 or -3. The finding is kept, at line 1, and the run says so.
+
+    A negative line, written into the hidden marker as it came, made a thread no reader
+    recognised: posted again on every run and never counted. (Line 0 was recognised.)
+    """
+    from devloop.review.feedback import MARKER_RE
+    from devloop.review.model import DiffLines
+    from devloop.review.threads import _marker_pattern, anchor
+
+    review = reply.parse_review(PROVIDER, _reply({**_finding(), "line": line}))
+    (found,) = review.findings
+    assert found.line == 1
+    assert f"finding 0 gave line {line}; read as line 1" in capsys.readouterr().err
+    comment = anchor(PROVIDER, found, {"app.py": DiffLines(right={2})})
+    assert comment is not None and " line=1 -->" in comment["body"]
+    assert _marker_pattern(PROVIDER.marker_prefix).search(comment["body"]) is not None
+    assert MARKER_RE.search(comment["body"]) is not None
