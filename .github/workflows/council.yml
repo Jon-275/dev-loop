@@ -16,8 +16,8 @@
 #       permissions: { contents: read, pull-requests: read, statuses: write }
 #       with: { devloop: "git+https://github.com/Jon-275/dev-loop@<tag>" }
 #
-# devloop.toml and the role cards come from the default branch's checkout, never the pull
-# request's, and devloop from the `devloop` input; the head and its changed files are read
+# devloop.toml and the role cards are read at the default branch's tip as GitHub names it,
+# from this clone's git objects, never the pull request's; devloop from the `devloop` input; the head and its changed files are read
 # from GitHub. The job holds no secret.
 #
 # A run that starts ends with a status on the head or a failed job, never a passed job

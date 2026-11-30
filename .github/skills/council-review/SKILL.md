@@ -74,9 +74,12 @@ in step with it. `findings` gives a count for every severity, zero included; `re
 lists every reviewer that ran. A report
 passes only for that exact head, so after a new push run a delta check and write a new
 report. Run `devloop council report --report <file>` to see the verdict, and add
-`--post --pr <N>` to post it as the `Council review` status. `--post` reads the rules
-from the checkout it runs in: when `plan` said the change edits the rules, post from a
-checkout of the default branch, not from the branch. Then each
+`--post --pr <N>` to post it as the `Council review` status. `--post` judges by the
+default branch's rules at its tip on GitHub, from any checkout: if it says the tip is
+not in this clone, run `git fetch` and post again. If it answers "reviewed as tier…"
+or "not reviewed by…", the rules moved: run `devloop council plan` again after the
+fetch, run the reviewers it adds and write a new report; never edit the frontmatter to
+match. Then each
 finding: location (`file:line`), proof (command and output), impact, expected fix; in
 severity order. Then what was checked and held, so the next delta check knows what to
 re-run. Write the full notes to `review-pr<number>.md` in the notes folder, where
