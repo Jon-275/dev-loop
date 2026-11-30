@@ -44,9 +44,10 @@ name each file, and for a file the change will move, its old path too. Listing a
 `devloop.toml` and the role cards are read from the `--base` commit, not from the
 working tree, so a branch that edits its own tier globs, its required tiers or its role
 cards is still judged by the rules on the base. A `Rules:` line names the base and its
-commit, and a further line says when the branch's commits edit `devloop.toml` or a role
-card. The base is the local copy, so the rules are as fresh as the last `git fetch`.
-`--root` must be the top of the repository.
+commit, and a further line says when the change's paths include `devloop.toml` or a
+role card. The base is the local copy, so the rules are as fresh as the last `git fetch`.
+For a project kept in a folder of its repository, the files are read from that folder
+at the base and the `Rules:` line names them with it.
 
 If the rules cannot be read at the base, the command exits 2 and says why; it never
 falls back to the working tree. A base that is not fetched needs a fetch, or `--base`

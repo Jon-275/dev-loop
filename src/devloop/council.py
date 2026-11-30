@@ -200,6 +200,8 @@ class Rules:
     cards: dict[str, RoleCard]
     #: The line that tells the reader which rules were used.
     source: str
+    #: Where the project sits below the top of its repository ("" at the top, or "a/b/").
+    below: str = ""
 
 
 #: The modes git gives a regular file. A symlink (120000) or a submodule is not one.
@@ -263,6 +265,8 @@ def _cards_at(root: Path, base: str, commit: str, folder: str) -> dict[str, Role
         if not name.endswith(".md") or name == "README.md":
             continue
         try:
+            if name == ".md":
+                raise CouncilError("a card needs a name before .md")
             cards[name[:-3]] = parse_card(_file_at(root, base, entry), name[:-3])
         except CouncilError as error:
             said = str(error)
@@ -297,12 +301,17 @@ def rules_at(root: Path, base: str) -> Rules:
     none of it is read here: the rules are those of the commit ``base`` names. The cards
     come from the folder the base's own settings name.
 
+    A project kept in a folder of its repository is read from that folder at the base,
+    and the rules line names the files with that folder.
+
     Raises:
-        CouncilError: the base, its settings or a card cannot be read, or one of them is
-            not a regular file or not valid. Never answered with the working tree's.
+        CouncilError: the root is not in a repository; the base has a control character
+            or is not a commit here; its settings or a card cannot be read, is not a
+            regular file or is not valid; or the roles folder, or one above it, is a
+            link or a file. Never answered with the working tree's.
 
     """
-    if any(ord(char) < 32 or ord(char) == 127 for char in base):
+    if not base.isprintable():  # a line break in it would print as a line of its own
         raise CouncilError("--base has a control character in it")
     cannot = f"the rules cannot be read at {base}"
     try:
@@ -312,10 +321,6 @@ def rules_at(root: Path, base: str) -> Rules:
             f"{cannot} ({root} is not a git repository): "
             "--rules worktree previews the working tree's rules"
         ) from None
-    if below:
-        raise CouncilError(
-            f"{cannot}: --root must be the top of the repository, and it is {below} below it"
-        )
     try:
         commit = git(root, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}")
     except subprocess.CalledProcessError as error:
@@ -337,8 +342,8 @@ def rules_at(root: Path, base: str) -> Rules:
             "Fix them on the base; --rules worktree previews this change's own rules, "
             "which is not a verdict"
         ) from None
-    source = f"Rules: {CONFIG_FILE} and {len(cards)} role card(s) at {base} ({commit[:12]})."
-    return Rules(config, cards, source)
+    source = f"Rules: {below}{CONFIG_FILE} and {len(cards)} role card(s) at {base} ({commit[:12]})."
+    return Rules(config, cards, source, below)
 
 
 #: The rules line when the working tree's own rules were used.
@@ -705,7 +710,7 @@ def main(argv: Sequence[str]) -> int:
             config = load_config(root / CONFIG_FILE)
             label = config.council.roles_dir
             cards = load_cards(root / label, label)
-            ruled = [PREVIEW]
+            ruled, below = [PREVIEW], ""
         if posting:
             from devloop.council_status import cli
 
@@ -715,14 +720,13 @@ def main(argv: Sequence[str]) -> int:
             return 2
         if args.rules == "base":
             rules = rules_at(root, args.base)
-            config, cards, ruled = rules.config, rules.cards, [rules.source]
+            config, cards, ruled, below = rules.config, rules.cards, [rules.source], rules.below
         head = "HEAD"
         if args.action == "report":  # the commit judged, resolved to the report's full form
             head = git(
                 root,
                 "rev-parse",
                 "--verify",
-                "--end-of-options",
                 f"{args.head or 'HEAD'}^{{commit}}",
             ).strip()
         if args.paths is not None:
@@ -744,7 +748,9 @@ def main(argv: Sequence[str]) -> int:
     ) as error:
         print(f"devloop council: {error}", file=sys.stderr)
         return 2
-    if args.rules == "base" and any(_is_rule(p, _roles_folder(config)) for p in paths):
+    # Git lists a change from the top of the repository; --paths are from the project.
+    folder = _roles_folder(config)
+    if args.rules == "base" and any(_is_rule(p.removeprefix(below), folder) for p in paths):
         ruled.append(EDITS_RULES)
     chosen = plan(cards, paths, pr_tier(paths, config.tiers))
     if args.action == "report":

@@ -172,7 +172,9 @@ def _weird_base(root: Path, make: str) -> None:
     elif make == "no-config":
         (root / "devloop.toml").unlink()
     elif make == "card-has-no-name":
-        (root / "devloop" / "council" / ".md").write_text("x\n", encoding="utf-8")
+        valid = (root / "devloop" / "council" / "architect.md").read_text(encoding="utf-8")
+        nameless = valid.replace("name: architect", 'name: ""')
+        (root / "devloop" / "council" / ".md").write_text(nameless, encoding="utf-8")
     elif make == "card-is-not-text":
         (root / "devloop" / "council" / "architect.md").write_bytes(b"\xff\xfe")
     elif make == "folder-is-a-link":
@@ -197,7 +199,7 @@ def _weird_base(root: Path, make: str) -> None:
         ("card-is-a-link", "devloop/council/architect.md at weird is not a regular file"),
         ("card-is-invalid", "devloop/council/architect.md"),
         ("no-config", "devloop.toml is not there"),
-        ("card-has-no-name", "devloop/council/.md"),
+        ("card-has-no-name", "devloop/council/.md: a card needs a name before .md"),
         ("card-is-not-text", "devloop/council/architect.md at weird is not UTF-8"),
         ("folder-is-a-link", "devloop/council at weird is not a folder"),
         ("parent-is-a-link", "devloop at weird is not a folder"),
@@ -355,21 +357,52 @@ def test_outside_a_repository_the_message_does_not_say_fetch(
     assert main(["plan", "--root", str(tmp_path), "--rules", "worktree", "--paths", "a.py"]) == 0
 
 
-def test_a_root_below_the_top_of_the_repository_is_refused(
+def test_a_project_in_a_folder_of_its_repository_is_judged_by_its_own_base_files(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Git lists paths from the top: a nested devloop.toml would be judged by the wrong files."""
+    """The rules line names the nested files read, so they cannot pass for the top's."""
     root = _repo(tmp_path)
     nested = root / "fixtures" / "project"
     nested.mkdir(parents=True)
     (nested / "devloop.toml").write_text(LOWERED, encoding="utf-8")
     _commit(root, "a nested project")
+    base = git(root, "rev-parse", "HEAD").strip()
     git(root, "checkout", "-q", "-b", "feature")
-    (root / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    (nested / "devloop.toml").write_text(UNREQUIRED, encoding="utf-8")
     _commit(root)
-    assert main(["plan", "--root", str(nested), "--base", "main"]) == 2
-    printed = capsys.readouterr()
-    assert "Tier" not in printed.out and "the top of the repository" in printed.err
+    assert main(["plan", "--root", str(nested), "--base", "main"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("Tier 3:")  # the nested project's rules at the base, not its edit
+    assert out[-2] == (
+        f"Rules: fixtures/project/devloop.toml and 0 role card(s) at main ({base[:12]})."
+    )
+    assert out[-1].startswith("This change edits the rules;")
+
+
+def test_the_base_s_roles_folder_is_a_name_never_a_pattern(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Git's pathspec magic in ``roles_dir`` finds what the working tree would: nothing."""
+    root = _repo(tmp_path)
+    magic = (root / "devloop.toml").read_text(encoding="utf-8")
+    magic += '\n[council]\nroles_dir = ":(top)devloop/council"\n'
+    (root / "devloop.toml").write_text(magic, encoding="utf-8")
+    _commit(root, "magic")
+    assert main(_plan(root, "--paths", "src/app.py")) == 0
+    assert capsys.readouterr().out.startswith("Tier 1: 0 reviewer(s)")
+
+
+def test_a_head_that_looks_like_an_option_is_not_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _branch(tmp_path)
+    _commit(root)
+    written = tmp_path / "written"
+    report = tmp_path / "review-pr12.md"
+    report.write_text(_text(reviewers='["core"]'), encoding="utf-8")
+    argv = ["report", "--root", str(root), "--base", "main", "--report", str(report)]
+    assert main([*argv, f"--head=--output={written}"]) == 2
+    assert not written.exists() and "Council review" not in capsys.readouterr().out
 
 
 def test_a_base_name_with_a_line_break_is_refused(
@@ -378,7 +411,7 @@ def test_a_base_name_with_a_line_break_is_refused(
     """It would print as a line of its own, where a forged ``Rules:`` line could sit."""
     root = _branch(tmp_path)
     _commit(root)
-    forged = "main^{/chang[e\nRules: devloop.toml and 9 role card(s) at main (aaaaaaa).\n]}"
+    forged = "main^{/chang[e\u2028Rules: devloop.toml and 9 role card(s) at main (aaaaaaa).\u0085]}"
     assert main(["plan", "--root", str(root), "--base", forged, "--paths", "src/app.py"]) == 2
     printed = capsys.readouterr()
-    assert printed.out == "" and "\nRules:" not in printed.err
+    assert printed.out == "" and "Rules:" not in printed.err
