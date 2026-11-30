@@ -265,3 +265,64 @@ def test_a_head_that_cannot_be_read_is_a_failed_job_with_no_output(tmp_path: Pat
     """No head, no status: the last step has nothing to report on."""
     code, output, _ = _find_head(tmp_path, "7", gh, FIND_HEAD)
     assert code != 0 and output == ""
+
+
+def _flow(name: str) -> dict[Any, Any]:
+    """Return a workflow file, parsed."""
+    loaded: dict[Any, Any] = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+    return loaded
+
+
+def test_dev_loops_own_council_caller_is_exactly_this() -> None:
+    """The whole file: no secret, no other job, no other trigger, no wider permission.
+
+    Not ``labeled`` (a label changes nothing the council judges, and each extra run can
+    set a verdict posted during it back to pending) and not ``edited``.
+    """
+    asked = _flow("council.yml")["jobs"]["council"]["permissions"]
+    assert _flow("council-trusted.yml") == {
+        "name": "Council status",
+        "on": {
+            "pull_request_target": {
+                "types": ["opened", "synchronize", "reopened", "ready_for_review"]
+            }
+        },
+        "permissions": {"contents": "read"},
+        "jobs": {
+            "council": {
+                "uses": "./.github/workflows/council.yml",
+                "permissions": asked,  # exactly what the called job asks for
+                "with": {"devloop": "."},
+            }
+        },
+    }
+    assert asked == {"contents": "read", "pull-requests": "read", "statuses": "write"}
+    assert "secrets" not in (WORKFLOWS / "council-trusted.yml").read_text(encoding="utf-8")
+
+
+def test_only_one_workflow_calls_the_council_and_only_the_reviews_hold_keys() -> None:
+    callers, keyed = [], []
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for name, job in _flow(path.name)["jobs"].items():
+            if str(job.get("uses", "")).endswith("/council.yml"):
+                callers.append(path.name)
+            if "secrets" in job:
+                keyed.append(f"{path.name}:{name}")
+    assert callers == ["council-trusted.yml"]
+    assert keyed == ["review-trusted.yml:gemini", "review-trusted.yml:reflection"]
+
+
+def test_nothing_in_dev_loop_waits_for_the_council_status() -> None:
+    """The gate counts only the workflows' own statuses: a council's verdict would never pass it."""
+    from devloop.config import load_config
+
+    config = load_config(WORKFLOWS.parents[1] / "devloop.toml")
+    assert "Council review" not in config.gate.statuses
+    assert "Council review" not in config.labels.wait_for
+
+
+def test_the_docs_say_what_a_pending_council_status_does_not_mean() -> None:
+    text = (WORKFLOWS.parents[1] / "docs" / "council.md").read_text(encoding="utf-8")
+    section = text.split("## In dev-loop itself", 1)[1].split("\n## ", 1)[0]
+    for words in ["not a required check", "does not block", "base changes", "whoever posted"]:
+        assert words in " ".join(section.split()), words

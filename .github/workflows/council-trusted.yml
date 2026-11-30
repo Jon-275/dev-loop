@@ -1,0 +1,30 @@
+# dev-loop's own Council review status, through its shared council.yml: pending on a
+# pull request's head while its tier needs a council review and no verdict stands
+# there, success where none is required. pull_request_target runs the base branch's
+# copy of this file and of council.yml, and devloop is installed from the base branch's
+# checkout (devloop: "."). The job holds no secret.
+#
+# A file of its own, not a job beside the model reviews: a label there starts a run,
+# and a label changes nothing the council judges.
+#
+# The status is not a required check here. Pending means a council review is owed on
+# this head; the job passing means the status was written, not that a council reviewed
+# anything. See docs/council.md, "In dev-loop itself".
+name: Council status
+
+'on':
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  council:
+    uses: ./.github/workflows/council.yml
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    with:
+      devloop: "."

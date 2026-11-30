@@ -99,7 +99,8 @@ Shared workflows run the checks, so every project's CI calls the same code:
   schedule.
 
 See the callers for [CI](.github/workflows/ci.yml), [drift](.github/workflows/repository-drift.yml),
-[reviews](.github/workflows/review-trusted.yml), [review replies](.github/workflows/labels-replies.yml)
+[reviews](.github/workflows/review-trusted.yml), [review replies](.github/workflows/labels-replies.yml),
+[the council status](.github/workflows/council-trusted.yml)
 and [metrics](.github/workflows/metrics-weekly.yml).
 
 ## What `init` writes
