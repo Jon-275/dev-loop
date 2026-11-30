@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import posixpath
 import re
 import subprocess
 import sys
@@ -305,14 +306,15 @@ def rules_at(root: Path, base: str) -> Rules:
     and the rules line names the files with that folder.
 
     Raises:
-        CouncilError: the root is not in a repository; the base has a control character
-            or is not a commit here; its settings or a card cannot be read, is not a
+        CouncilError: the root is not in a repository; the base or the project's folder
+            has an unprintable character; the base is not a commit here; its settings
+            or a card cannot be read, is not a
             regular file or is not valid; or the roles folder, or one above it, is a
             link or a file. Never answered with the working tree's.
 
     """
     if not base.isprintable():  # a line break in it would print as a line of its own
-        raise CouncilError("--base has a control character in it")
+        raise CouncilError("--base has an unprintable character in it")
     cannot = f"the rules cannot be read at {base}"
     try:
         below = git(root, "rev-parse", "--show-prefix").strip()
@@ -321,6 +323,8 @@ def rules_at(root: Path, base: str) -> Rules:
             f"{cannot} ({root} is not a git repository): "
             "--rules worktree previews the working tree's rules"
         ) from None
+    if not below.isprintable():  # it is printed in the rules line
+        raise CouncilError(f"{cannot}: the project's folder has an unprintable character in it")
     try:
         commit = git(root, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}")
     except subprocess.CalledProcessError as error:
@@ -332,7 +336,7 @@ def rules_at(root: Path, base: str) -> Rules:
     try:
         settings = _entries(root, commit, CONFIG_FILE)
         if not settings:
-            raise CouncilError(f"{CONFIG_FILE} is not there")
+            raise CouncilError(f"{below}{CONFIG_FILE} is not there")
         config = parse_config(_file_at(root, base, settings[0]))
         cards = _cards_at(root, base, commit, _roles_folder(config))
     except (subprocess.CalledProcessError, ConfigError, CouncilError) as error:
@@ -727,13 +731,17 @@ def main(argv: Sequence[str]) -> int:
                 root,
                 "rev-parse",
                 "--verify",
+                "--end-of-options",  # a head is a revision, never an option of git's
                 f"{args.head or 'HEAD'}^{{commit}}",
             ).strip()
         if args.paths is not None:
             paths = _given(root, args.paths)
             listed = f"Files: {len(paths)} path(s) given with --paths."
         else:
+            # Git lists a change from the top of the repository; the globs, the cards and
+            # --paths are from the project, so a nested project's list is made the same.
             paths = _changed(root, args.base, head)
+            paths = [posixpath.relpath(p, below) for p in paths] if below else paths
             shown = "HEAD" if args.action == "plan" else head[:12]
             listed = (
                 f"Files: {len(paths)} path(s) from git diff {args.base}...{shown}, "
@@ -748,9 +756,7 @@ def main(argv: Sequence[str]) -> int:
     ) as error:
         print(f"devloop council: {error}", file=sys.stderr)
         return 2
-    # Git lists a change from the top of the repository; --paths are from the project.
-    folder = _roles_folder(config)
-    if args.rules == "base" and any(_is_rule(p.removeprefix(below), folder) for p in paths):
+    if args.rules == "base" and any(_is_rule(p, _roles_folder(config)) for p in paths):
         ruled.append(EDITS_RULES)
     chosen = plan(cards, paths, pr_tier(paths, config.tiers))
     if args.action == "report":

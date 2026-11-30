@@ -379,6 +379,59 @@ def test_a_project_in_a_folder_of_its_repository_is_judged_by_its_own_base_files
     assert out[-1].startswith("This change edits the rules;")
 
 
+def _nested(tmp_path: Path) -> tuple[Path, Path]:
+    """Return a repository and the project kept in its ``pkg`` folder, on a new branch."""
+    root = _repo(tmp_path)
+    nested = root / "pkg"
+    (nested / "src").mkdir(parents=True)
+    (nested / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (nested / "devloop.toml").write_text(
+        (root / "devloop.toml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    _commit(root, "a nested project")
+    git(root, "checkout", "-q", "-b", "feature")
+    return root, nested
+
+
+def test_a_nested_project_s_change_gets_the_same_tier_from_git_as_from_paths(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Git lists from the top of the repository; the globs are the project's."""
+    root, nested = _nested(tmp_path)
+    (nested / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    _commit(root)
+    assert main(["plan", "--root", str(nested), "--base", "main"]) == 0
+    assert capsys.readouterr().out.startswith("Tier 1:")
+    assert main(["plan", "--root", str(nested), "--base", "main", "--paths", "src/app.py"]) == 0
+    assert capsys.readouterr().out.startswith("Tier 1:")
+
+
+def test_a_change_outside_a_nested_project_is_not_taken_for_its_own(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The top's ``devloop.toml`` and ``src/app.py`` are not the nested project's."""
+    root, nested = _nested(tmp_path)
+    (root / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    (root / "devloop.toml").write_text(UNREQUIRED, encoding="utf-8")
+    _commit(root)
+    assert main(["plan", "--root", str(nested), "--base", "main"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("Tier 2:")
+    assert out[-1].startswith("Rules: pkg/devloop.toml and 0 role card(s) at main (")
+    # A path given by hand is from the project: this one is pkg/pkg/devloop.toml.
+    assert main(["plan", "--root", str(nested), "--base", "main", "--paths", "pkg/x.py"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1].startswith("Rules: ")
+
+
+def test_a_folder_with_no_settings_at_the_base_is_named(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _branch(tmp_path)
+    _commit(root)
+    assert main(["plan", "--root", str(root / "src"), "--base", "main"]) == 2
+    assert "src/devloop.toml is not there" in capsys.readouterr().err
+
+
 def test_the_base_s_roles_folder_is_a_name_never_a_pattern(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -415,3 +468,18 @@ def test_a_base_name_with_a_line_break_is_refused(
     assert main(["plan", "--root", str(root), "--base", forged, "--paths", "src/app.py"]) == 2
     printed = capsys.readouterr()
     assert printed.out == "" and "Rules:" not in printed.err
+
+
+def test_a_project_folder_that_would_forge_a_line_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The folder is printed in the rules line, so it cannot hold a line break or an escape."""
+    root = _repo(tmp_path)
+    nested = root / "od\x1b[1A"
+    nested.mkdir()
+    (nested / "devloop.toml").write_text(LOWERED, encoding="utf-8")
+    _commit(root, "an odd folder")
+    assert main(["plan", "--root", str(nested), "--base", "main", "--paths", "a.py"]) == 2
+    printed = capsys.readouterr()
+    assert printed.out == "" and "unprintable character" in printed.err
+    assert "\x1b" not in printed.err

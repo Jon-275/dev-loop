@@ -47,7 +47,10 @@ cards is still judged by the rules on the base. A `Rules:` line names the base a
 commit, and a further line says when the change's paths include `devloop.toml` or a
 role card. The base is the local copy, so the rules are as fresh as the last `git fetch`.
 For a project kept in a folder of its repository, the files are read from that folder
-at the base and the `Rules:` line names them with it.
+at the base, the `Rules:` line names them with it, and the branch's changed paths are
+matched from that folder, as `--paths` are. `--rules worktree` and `report --post` do
+not do that yet: they match such a project's globs against paths from the top of the
+repository.
 
 If the rules cannot be read at the base, the command exits 2 and says why; it never
 falls back to the working tree. A base that is not fetched needs a fetch, or `--base`
