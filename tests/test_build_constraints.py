@@ -146,6 +146,10 @@ def test_no_workflow_sets_a_variable_that_steers_the_installer() -> None:
         names = {name for env in envs for name in env}
         assert not {n for n in names if n.startswith(("UV_", "PIP_"))}, path.name
         assert "GITHUB_ENV" not in "".join(run for _, run in _build_steps())
+    for name, step in _steps():
+        # Not through $GITHUB_ENV from another step either, and no installer as a shell.
+        assert not re.search(r"\b(UV|PIP)_[A-Z]", str(step.get("run", ""))), name
+        assert not _installs(str(step.get("shell", ""))), name
 
 
 def test_no_job_that_installs_devloop_reuses_a_cache() -> None:
