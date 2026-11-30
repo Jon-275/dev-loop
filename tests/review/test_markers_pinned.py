@@ -24,7 +24,6 @@ from typing import Any
 
 import pytest
 from review_helpers import PROVIDER
-from test_metrics import _node
 
 from devloop import metrics
 from devloop.review import feedback, threads
@@ -57,6 +56,10 @@ TEXTS = {
     ),
     "summary-5": (
         f"<!-- testbot-review findings=2 posted=1 not_posted=1 unreviewed=3 "
+        f"base={BASE} since={SINCE} -->"
+    ),
+    "summary-since": (
+        f"<!-- testbot-review findings=2 posted=1 not_posted=1 unreviewed=0 "
         f"base={BASE} since={SINCE} -->"
     ),
     "usage-1": "<!-- model-usage: requests=2 input=10 output=5 unreported=1 -->",
@@ -104,6 +107,9 @@ READS: dict[tuple[str, str], tuple[str | None, ...]] = {
     ("finding-digit-name", "threads.any"): ("gpt-5-finding",),
     ("summary-digit-name", "github._ANY_SUMMARY"): ("gpt-5-review",),
     ("summary-digit-name", "metrics.SUMMARY_RE"): ("gpt-5",),
+    ("summary-since", "github._SUMMARY"): ("testbot-review", "0", BASE),
+    ("summary-since", "github._ANY_SUMMARY"): ("testbot-review",),
+    ("summary-since", "metrics.SUMMARY_RE"): ("testbot",),
     ("usage-1", "metrics.USAGE_RE"): ("2", "10", "5", "1", None, None),
     ("usage-2", "metrics.USAGE_RE"): ("2", "10", "5", "1", "4", None),
     ("usage-3", "metrics.USAGE_RE"): ("2", "10", "5", "1", "4", "77"),
@@ -159,6 +165,7 @@ def test_a_usage_marker_is_written_exactly_so() -> None:
         "<!-- model-usage: requests=2 input=10 output=5 unreported=1 failed=4 -->"
     )
     assert replace(usage, run="7x").marker().endswith("failed=4 -->")  # a run that is not digits
+    assert replace(usage, run="\u0667\u0667").marker().endswith("failed=4 -->")  # nor ASCII ones
 
 
 def test_a_batch_s_marker_is_written_exactly_so() -> None:
@@ -222,23 +229,10 @@ def test_a_marker_that_is_nearly_one_is_read_by_nobody(text: str) -> None:
     assert [name for name, reader in READERS.items() if reader.search(text)] == []
 
 
-@pytest.mark.parametrize(
-    "tail",
-    [
-        f"unreviewed=0 base={BASE[:39]} -->",  # a short base
-        f"unreviewed=0 base={BASE}b -->",  # a long base
-        f"unreviewed=0 base={BASE.upper()} -->",
-        f"unreviewed=0 base={'g' * 40} -->",  # not hex
-        f"unreviewed=0 base={BASE} since={SINCE[:39]} -->",
-        f"unreviewed=0 base={BASE} since=main -->",
-        f"unreviewed=-1 base={BASE} -->",
-        f"unreviewed=0 base={BASE}-->",
-        f"base={BASE} -->",  # no unreviewed count
-    ],
-)
-def test_a_summary_that_is_nearly_the_full_form_is_a_round_but_no_baseline(tail: str) -> None:
+@pytest.mark.parametrize("tail", range(9))
+def test_a_summary_that_is_nearly_the_full_form_is_a_round_but_no_baseline(tail: int) -> None:
     """The base it names goes to git: forty lower-case hex digits, or it is not read."""
-    text = f"<!-- testbot-review findings=2 posted=1 not_posted=1 {tail}"
+    text = f"<!-- testbot-review findings=2 posted=1 not_posted=1 {BASELINE_TAILS[tail]}"
     assert gh._SUMMARY.search(text) is None
     assert gh._ANY_SUMMARY.search(text) is not None and metrics.SUMMARY_RE.search(text) is not None
 
@@ -264,6 +258,7 @@ def test_digits_from_other_scripts_are_read_as_digits_today() -> None:
     assert metrics.USAGE_RE.search(
         "<!-- model-usage: requests=\u0662 input=10 output=5 unreported=1 -->"
     )
+    assert threads._ANY_BOT_MARKER.search(f"<!-- testbot-finding:{KEY} line=\u0663 -->")
     assert gh._SUMMARY.search(
         f"<!-- testbot-review findings=\u0663 posted=1 not_posted=1 unreviewed=0 base={BASE} -->"
     )
@@ -291,6 +286,35 @@ def _api(reviews: list[dict[str, Any]]) -> gh.Http:
         )
 
     return send
+
+
+BASELINE_TAILS = [
+    f"unreviewed=0 base={BASE[:39]} -->",  # a short base
+    f"unreviewed=0 base={BASE}b -->",  # a long base
+    f"unreviewed=0 base={BASE.upper()} -->",
+    f"unreviewed=0 base={'g' * 40} -->",  # not hex
+    f"unreviewed=0 base={BASE} since={SINCE[:39]} -->",
+    f"unreviewed=0 base={BASE} since=main -->",
+    f"unreviewed=-1 base={BASE} -->",
+    f"unreviewed=0 base={BASE}-->",
+    f"base={BASE} -->",  # no unreviewed count
+]
+
+
+def _node(reviews: list[dict[str, Any]]) -> dict[str, Any]:
+    """Return a merged pull request as the metrics query gives it, with ``reviews``."""
+    page = {"hasNextPage": False}
+    return {
+        "number": 2,
+        "title": "feat: change",
+        "createdAt": "2026-11-17T10:00:00Z",
+        "mergedAt": "2026-11-17T12:00:00Z",
+        "additions": 100,
+        "deletions": 0,
+        "commits": {"totalCount": 3, "nodes": []},
+        "reviews": {"pageInfo": page, "nodes": reviews},
+        "reviewThreads": {"pageInfo": page, "nodes": []},
+    }
 
 
 def _thread(*markers: str) -> dict[str, Any]:
@@ -353,6 +377,7 @@ def test_the_review_reads_all_of_its_own_markers_and_one_of_another_s() -> None:
         ("summary-3", 1, False),
         ("summary-4", 1, True),
         ("summary-5", 1, False),  # its review left files unreviewed
+        ("summary-since", 1, True),  # an incremental review that covered everything
         ("batch", 0, False),
         ("batch-unreleased", 0, False),
     ],
@@ -385,8 +410,37 @@ def test_metrics_read_each_summary_and_usage_as_today(
 ) -> None:
     body = TEXTS[summary] + (f"\n{TEXTS[usage]}" if usage else "")
     review = {"author": BOT, "body": body, "commit": {"oid": "a" * 40}}
-    read = metrics.pull_request_from(_node(2, reviews=[review]), NAMES)
+    read = metrics.pull_request_from(_node([review]), NAMES)
     assert (read.tokens, read.unmeasured_summaries) == (tokens, unmeasured)
+    assert read.rounds == (1 if tokens or unmeasured else 0)
     by_someone = {**review, "author": {"login": "someone"}}
-    other = metrics.pull_request_from(_node(2, reviews=[by_someone]), NAMES)
-    assert (other.tokens, other.unmeasured_summaries) == ({}, {})
+    other = metrics.pull_request_from(_node([by_someone]), NAMES)
+    assert (other.tokens, other.unmeasured_summaries, other.rounds) == ({}, {}, 0)
+
+
+@pytest.mark.parametrize("tail", [*BASELINE_TAILS, f"unreviewed=0 base={BASE} -->\ntext after"])
+def test_a_summary_that_is_not_the_full_form_last_is_a_round_and_no_baseline(tail: str) -> None:
+    """Through the review's own history: counted, and never what the next review builds on."""
+    body = f"### R\n\n<!-- testbot-review findings=2 posted=1 not_posted=1 {tail}"
+    history = gh.History(
+        SETTINGS, PROVIDER, _api([{"id": 1, "user": API_BOT, "commit_id": "a" * 40, "body": body}])
+    )
+    assert history.rounds() == 1 and history.previous() is None
+
+
+@pytest.mark.parametrize("usage", NEARLY[14:])
+def test_a_usage_marker_that_is_nearly_one_leaves_the_summary_unmeasured(usage: str) -> None:
+    review = {"author": BOT, "body": f"{TEXTS['summary-4']}\n{usage}", "commit": {"oid": "a" * 40}}
+    read = metrics.pull_request_from(_node([review]), NAMES)
+    assert (read.tokens, read.unmeasured_summaries) == ({}, {"Testbot": 1})
+
+
+@pytest.mark.parametrize("nearly", NEARLY[:11])
+def test_another_reviewer_s_marker_that_is_nearly_one_is_no_mark(nearly: str) -> None:
+    other = nearly.replace("testbot", "gemini").replace("Testbot", "Gemini")
+    assert threads.mark_for(PROVIDER, _comment(other), REVIEWERS) == []
+
+
+def test_another_reviewer_s_marker_counts_only_on_a_thread_s_first_comment() -> None:
+    reply = {**_comment(TEXTS["finding-other"]), "in_reply_to_id": 1}
+    assert threads.mark_for(PROVIDER, reply, REVIEWERS) == []
