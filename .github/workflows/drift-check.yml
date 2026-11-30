@@ -24,6 +24,7 @@ jobs:
         with:
           version: "0.13.7"
           python-version: "3.12.14"
+          enable-cache: false
       - name: Check generated repository files
         env:
           DEVLOOP: ${{ inputs.devloop }}

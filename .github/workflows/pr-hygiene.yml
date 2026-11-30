@@ -56,6 +56,7 @@ jobs:
         with:
           version: "0.13.7"
           python-version: "3.12.14"
+          enable-cache: false
       - name: Install devloop
         env:
           DEVLOOP: ${{ inputs.devloop }}
@@ -89,6 +90,7 @@ jobs:
         with:
           version: "0.13.7"
           python-version: "3.12.14"
+          enable-cache: false
       - name: Install devloop
         env:
           DEVLOOP: ${{ inputs.devloop }}
@@ -124,6 +126,7 @@ jobs:
         with:
           version: "0.13.7"
           python-version: "3.12.14"
+          enable-cache: false
       - name: Install devloop
         env:
           DEVLOOP: ${{ inputs.devloop }}
@@ -160,6 +163,7 @@ jobs:
         with:
           version: "0.13.7"
           python-version: "3.12.14"
+          enable-cache: false
       - name: Install devloop
         env:
           DEVLOOP: ${{ inputs.devloop }}

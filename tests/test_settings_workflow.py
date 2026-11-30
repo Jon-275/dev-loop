@@ -118,7 +118,7 @@ JOB: dict[str, Any] = {
         },
         {
             "uses": "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d",
-            "with": {"version": "0.13.7", "python-version": "3.12.14"},
+            "with": {"version": "0.13.7", "python-version": "3.12.14", "enable-cache": False},
         },
         {
             "name": "Install devloop",
