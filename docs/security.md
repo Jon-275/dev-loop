@@ -45,6 +45,13 @@ copy of the calling workflow. So protect `.github/workflows/` as described under
 [Statuses any workflow can post](#statuses-any-workflow-can-post), and pin the shared
 workflow and devloop to a release.
 
+`devloop council report --post` reads those rules as git objects at the commit GitHub
+names as the default branch's tip. Two limits: it trusts that GitHub resolves `HEAD` to
+that branch, and it trusts the clone's object store. Git checks a commit against its id
+but not every file or folder it reads from it, so someone who can write into the clone
+where a maintainer posts could plant other rules. That access already lets them run
+code as the maintainer (hooks, git configuration); CI's fresh checkout is not exposed.
+
 ## What each model vendor receives
 
 For each pull request a reviewer reviews, its vendor receives:

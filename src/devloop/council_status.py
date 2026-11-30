@@ -14,7 +14,8 @@ The head and the changed files are read from GitHub, never from a local checkout
 rules (``devloop.toml`` and the role cards) are read as git objects at the default
 branch's tip as GitHub names it, never from working files; CI's own status may use its
 checkout when GitHub says that is behind the tip with no rule file changed between them.
-A change or rules that cannot be read (a failed read, an empty or malformed list) is not judged,
+A change that cannot be read (a failed read, an empty or malformed list), or rules that
+cannot be read, are not judged,
 and the run fails. CI then writes a failure on the head that says so, unless it can read
 that a verdict stands there, which it leaves; a maintainer's post writes nothing. With no head there
 is no commit to write on, and nothing is posted.
@@ -248,7 +249,12 @@ def default_rules(api: Api, root: Path, *, fallback: bool) -> Rules:
 
     """
     tip = api.default_tip()
+    again = "re-run the job, or fetch the default branch (git fetch) and run it again"
     try:
+        try:
+            git(root, "rev-parse", "--git-dir")
+        except subprocess.CalledProcessError:
+            raise CouncilError(f"{root} is not a git repository: {POST_HINTS.no_repo}") from None
         try:
             git(root, "--no-replace-objects", "cat-file", "-e", f"{tip}^{{commit}}")
             here = ""
@@ -256,23 +262,25 @@ def default_rules(api: Api, root: Path, *, fallback: bool) -> Rules:
             if not fallback:
                 raise CouncilError(
                     f"the default branch's tip ({tip[:12]}) is not in this clone: "
-                    "git fetch, then post again"
+                    "git fetch, then run it again"
                 ) from None
             here = git(root, "rev-parse", "--verify", "HEAD^{commit}").strip()
+        if not here:
+            return rules_at(
+                root, tip, name="the default branch's tip", hints=POST_HINTS, exact=True
+            )
+        changed = api.behind(here, tip) if FULL_ID.fullmatch(here) else None
+        if changed is None:
+            raise CouncilError(
+                f"this checkout ({here[:12]}) is not behind the default branch's tip "
+                f"({tip[:12]}): {again}"
+            )
+        name = f"this checkout, behind the default branch's tip ({tip[:12]}) with the same rules"
+        rules = rules_at(root, here, name=name, hints=POST_HINTS, exact=True)
     except (subprocess.CalledProcessError, OSError) as error:
-        raise CouncilError(f"git could not read this checkout ({type(error).__name__})") from None
-    if not here:
-        return rules_at(root, tip, name="the default branch's tip", hints=POST_HINTS)
-    changed = api.behind(here, tip) if FULL_ID.fullmatch(here) else None
-    if changed is None:
-        raise CouncilError(
-            f"this checkout ({here[:12]}) is not behind the default branch's tip "
-            f"({tip[:12]}): re-run the job"
-        )
-    name = f"this checkout, behind the default branch's tip ({tip[:12]}) with the same rules"
-    rules = rules_at(root, here, name=name, hints=POST_HINTS)
+        raise CouncilError(f"git could not read this clone ({type(error).__name__})") from None
     if rules.edited_by(project_paths(changed, rules.below)[0]):
-        raise CouncilError("the default branch's rules changed during this run: re-run the job")
+        raise CouncilError(f"the default branch's rules changed during this run: {again}")
     return rules
 
 

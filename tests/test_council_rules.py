@@ -514,3 +514,16 @@ def test_a_project_folder_that_starts_with_a_space_keeps_its_name(
     assert main(["plan", "--root", str(nested), "--base", "main"]) == 0
     out = capsys.readouterr().out.splitlines()
     assert out[0].startswith("Tier 1:") and out[-1].startswith("Rules:  pkg/devloop.toml and")
+
+
+def test_a_tag_s_own_id_is_still_a_base_for_plan(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Only a post needs the id to be the commit's own: here the reader chose the base."""
+    root = _branch(tmp_path)
+    _commit(root)
+    git(root, "tag", "-a", "-m", "t", "v1", "main")
+    tag = git(root, "rev-parse", "v1").strip()
+    assert tag != git(root, "rev-parse", "main").strip()
+    assert main(["plan", "--root", str(root), "--base", tag]) == 0
+    assert capsys.readouterr().out.startswith("Tier 1:")

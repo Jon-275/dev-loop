@@ -63,7 +63,7 @@ to see who a project's first council will summon, or to plan in a folder with no
 history yet. Its `Rules:` line says it is a preview, `report` marks its verdict line
 `Council review (a preview, not the verdict)`, and a preview cannot be posted:
 `report --post --rules worktree` exits 2.
-`report --post` takes no `--base`: it judges by the default branch's rules (below).
+`report --post` ignores `--base`: it judges by the default branch's rules (below).
 
 ## The role library
 
@@ -112,11 +112,18 @@ old and new path.
 The rules that judge a post are the default branch's: `devloop.toml` and the role cards
 are read, as git objects, at the commit GitHub names as that branch's tip, wherever the
 command runs and whatever is checked out or edited there (one request, for the commit
-GitHub resolves `HEAD` to). The `Rules:` line names the commit. A clone that does not hold it posts nothing and exits 2: run `git fetch` and post
-again. Rules that cannot be read at the tip are fixed on the default branch. In CI only,
-and only for CI's own status, a checkout that lacks the tip is used when GitHub says it
-is behind the tip and no rule file changed between them, so a default branch that moves
-during a run costs a re-run only when its rules changed.
+GitHub resolves `HEAD` to). The `Rules:` line names the commit. A clone that does not
+hold it judges nothing and exits 2: with `--report` nothing is posted; without one the
+head gets the "could not check" failure below, unless a verdict stands. Run `git fetch`
+and run it again. Rules that cannot be read at the tip are fixed on the default branch.
+In CI only, and only for CI's own status, a checkout that lacks the tip is used when
+GitHub says it is behind the tip and no rule file changed between them. So a default
+branch that moves during a run costs a re-run only when its rules changed, or when
+GitHub cannot show that they did not (a comparison of 300 files or more, a rewritten
+branch, a failed read). Post with the devloop release the project pins: an older one
+still judges by the checkout's files. Run from a nested project's folder, a post judges
+the whole pull request by that project's rules at the tip: post from the project that
+owns the change.
 
 A change that cannot be read is not judged, and not judged is never a pass: a GitHub
 read that fails, a file list that is empty or cut short, a record with no file name
@@ -130,7 +137,7 @@ change writes nothing. If the head itself cannot be read there is no commit to w
 on, and the job fails.
 
 Exit 0 is success, 1 pending or failure, 2 not judged: missing settings, an unreadable
-report, or a change that could not be read. A fork's pull request whose status is not
+report, or a change or rules that could not be read. A fork's pull request whose status is not
 due (see [the security model](security.md)) is exit 0 with nothing written.
 
 Call the shared `council.yml` on every push to a pull request, so a new head never keeps

@@ -21,9 +21,10 @@ from test_council_rules import LOWERED
 from test_council_status import CARD, Fake, _fork, _report
 
 from devloop import council_status
-from devloop.council import main
+from devloop.council import CouncilError, main
 from devloop.council_report import NOT_REQUIRED
-from devloop.council_status import COULD_NOT_CHECK, Api
+from devloop.council_status import COULD_NOT_CHECK, Api, default_rules
+from devloop.git import git as real_git
 
 STRONG = '[framework]\nversion = "0.6"\n\n[tiers]\n1 = ["src/*"]\n'
 
@@ -306,6 +307,51 @@ def test_git_failing_is_could_not_check_with_a_result(
     assert _post(world.plain, fake, monkeypatch, tmp_path, ci=True, outputs=out) == 2
     assert "result=could-not-check" in out.read_text(encoding="utf-8")
     assert [body["description"] for body in fake.posted] == [COULD_NOT_CHECK]
+
+
+def test_a_file_name_git_cannot_decode_is_could_not_check_with_a_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import devloop.council
+
+    world = _world(tmp_path)
+
+    def odd(where: Path, *args: str) -> str:
+        if "ls-tree" in args and any("council" in arg for arg in args):
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+        return real_git(where, *args)
+
+    monkeypatch.setattr(devloop.council, "git", odd)
+    out = tmp_path / "out"
+    out.write_text("", encoding="utf-8")
+    standing = _fake(world, current="success")
+    assert _post(world.branch, standing, monkeypatch, tmp_path, ci=True, outputs=out) == 2
+    assert "result=could-not-check" in out.read_text(encoding="utf-8") and standing.posted == []
+
+
+def test_outside_a_repository_a_post_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = _world(tmp_path)
+    fake = _fake(world)
+    assert _post(world.plain, fake, monkeypatch, tmp_path, report=True) == 2
+    said = capsys.readouterr().out
+    assert "is not a git repository" in said and "git fetch" not in said and fake.posted == []
+
+
+def test_a_nested_project_s_own_rule_change_stops_ci_using_its_checkout(tmp_path: Path) -> None:
+    """Between the checkout and the tip, the rule files that count are the project's own."""
+    world = _world(tmp_path)
+    nested = world.old_same / "pkg"
+    nested.mkdir()
+    (nested / "devloop.toml").write_text(STRONG, encoding="utf-8")
+    here = _commit(world.old_same, "a nested project")
+    fake = _fake(world, tip={"sha": "d" * 40}, compare=_ahead(here, ["devloop.toml"]))
+    api = Api("t", "o/r", send=fake, sleep=lambda _: None)
+    assert default_rules(api, nested, fallback=True).below == "pkg/"
+    fake.compare = _ahead(here, ["pkg/devloop.toml"])
+    with pytest.raises(CouncilError, match="rules changed during this run"):
+        default_rules(api, nested, fallback=True)
 
 
 def test_a_status_that_is_not_due_reads_no_rules(

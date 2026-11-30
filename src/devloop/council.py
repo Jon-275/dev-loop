@@ -336,7 +336,9 @@ def _is_rule(path: str, folder: str) -> bool:
     return path == CONFIG_FILE or (card and file.parent.as_posix() == folder)
 
 
-def rules_at(root: Path, base: str, *, name: str = "", hints: Hints = BASE_HINTS) -> Rules:
+def rules_at(
+    root: Path, base: str, *, name: str = "", hints: Hints = BASE_HINTS, exact: bool = False
+) -> Rules:
     """Return the rules as they are at ``base``, read as git objects, never working files.
 
     A branch can commit, or leave uncommitted, any ``devloop.toml`` and any role cards;
@@ -346,8 +348,8 @@ def rules_at(root: Path, base: str, *, name: str = "", hints: Hints = BASE_HINTS
     A project kept in a folder of its repository is read from that folder at the base,
     and the rules line names the files with that folder. ``name`` is what the reader is
     told the commit is, where ``base`` is an id they did not choose; ``hints`` is what
-    they are told to do next. A ``base`` that is a commit's full name must be that commit:
-    a branch or a tag named like one is refused.
+    they are told to do next. With ``exact``, ``base`` is a commit's full name and must
+    resolve to itself: a branch named like one, or a tag's own id, is refused.
 
     Raises:
         CouncilError: the root is not in a repository; the base or the project's folder
@@ -373,7 +375,7 @@ def rules_at(root: Path, base: str, *, name: str = "", hints: Hints = BASE_HINTS
             f"{cannot} (it is not a commit here: {_git_said(error)}): {hints.no_commit}"
         ) from None
     commit = commit.strip()
-    if FULL_ID.fullmatch(base) and commit != base:
+    if exact and commit != base:
         raise CouncilError(f"{cannot}: {base[:12]} does not name that commit here")
     try:
         settings = _entries(root, commit, CONFIG_FILE)
@@ -381,6 +383,10 @@ def rules_at(root: Path, base: str, *, name: str = "", hints: Hints = BASE_HINTS
             raise CouncilError(f"{below}{CONFIG_FILE} is not there")
         config = parse_config(_file_at(root, base, settings[0]))
         cards = _cards_at(root, base, commit, _roles_folder(config))
+    except UnicodeDecodeError:  # git's listing: a file name there is not UTF-8
+        raise CouncilError(
+            f"{cannot} ({commit[:12]}): a file name is not UTF-8. {hints.unreadable}"
+        ) from None
     except (subprocess.CalledProcessError, ConfigError, CouncilError) as error:
         why = _git_said(error) if isinstance(error, subprocess.CalledProcessError) else str(error)
         raise CouncilError(f"{cannot} ({commit[:12]}): {why}. {hints.unreadable}") from None
