@@ -45,7 +45,9 @@ decisions the code must follow, so read the relevant one before you change that 
    receives. If you do not want your change sent to them, say so in the pull request
    before it is reviewed.
 3. Each review comment gets an answer that starts with `accepted:` or `rejected:`, and
-   the pull request is merged when the checks pass and every comment is settled.
+   the pull request is merged when the required checks pass and every comment is
+   settled. `Council review` is not one of them: for a change to a tier-1 file the
+   maintainer checks the council's verdict by hand.
 
 There is one maintainer, so an answer can take several days.
 

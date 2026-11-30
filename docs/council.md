@@ -116,6 +116,25 @@ The status is an attestation: anyone who can write statuses can post one, and CI
 whichever success or failure stands on the head without knowing who posted it. Require
 it alongside branch protection that limits who can push.
 
+## In dev-loop itself
+
+dev-loop calls `council.yml` on its own pull requests, on each push
+([`council-trusted.yml`](https://github.com/Jon-275/dev-loop/blob/main/.github/workflows/council-trusted.yml)).
+A pending `Council review` means a council review is owed on this head and none is
+recorded. It does not block the merge: the status is not a required check here, and
+`Merge gate` does not count it. The job named "Council review run" passing means the
+status was written, not that a council reviewed anything. Only a success whose
+description starts "safe:" is a council's verdict; "council review not required" says
+only that the change's tier needs none. Whoever merges checks this by hand.
+
+Not fixed: the status is not judged again when a pull request's base changes, only on
+its next push; a success or failure on the head is kept whoever posted it; two pull
+requests on one commit share it; a run that times out or is cancelled writes nothing;
+and where the tier needs no council the status is a pass whatever a posted report
+says, a "not safe" one included. No status is written for a pull request that was open
+before the workflow existed, until its next push; for one whose base branch does not
+have the workflow; or for a fork's pull request on a commit that a branch here heads.
+
 ## Drift warnings
 
 `devloop doctor` and `devloop council check` print warnings, which never fail a check,

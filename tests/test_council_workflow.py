@@ -265,3 +265,88 @@ def test_a_head_that_cannot_be_read_is_a_failed_job_with_no_output(tmp_path: Pat
     """No head, no status: the last step has nothing to report on."""
     code, output, _ = _find_head(tmp_path, "7", gh, FIND_HEAD)
     assert code != 0 and output == ""
+
+
+def _flow(name: str) -> dict[Any, Any]:
+    """Return a workflow file, parsed."""
+    loaded: dict[Any, Any] = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+    return loaded
+
+
+def test_dev_loops_own_council_caller_is_exactly_this() -> None:
+    """The whole file: no secret, no other job, no other trigger, no wider permission.
+
+    Not ``labeled`` (a label changes nothing the council judges, and each extra run can
+    set a verdict posted during it back to pending) and not ``edited``.
+    """
+    asked = _flow("council.yml")["jobs"]["council"]["permissions"]
+    assert _flow("council-trusted.yml") == {
+        "name": "Council status",
+        "on": {
+            "pull_request_target": {
+                "types": ["opened", "synchronize", "reopened", "ready_for_review"]
+            }
+        },
+        "permissions": {"contents": "read"},
+        "jobs": {
+            "council": {
+                "uses": "./.github/workflows/council.yml",
+                "permissions": asked,  # exactly what the called job asks for
+                "with": {"devloop": "."},
+            }
+        },
+    }
+    assert asked == {"contents": "read", "pull-requests": "read", "statuses": "write"}
+    assert "secrets" not in (WORKFLOWS / "council-trusted.yml").read_text(encoding="utf-8")
+
+
+def test_only_one_workflow_calls_the_council_and_only_the_reviews_hold_keys() -> None:
+    """However the call is written: by path or by ``owner/repo@ref``, in either suffix."""
+    callers, keyed = [], []
+    for path in sorted(WORKFLOWS.glob("*.y*ml")):
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for name, job in loaded["jobs"].items():
+            if "/council.y" in str(job.get("uses", "")):
+                callers.append(path.name)
+            if "secrets" in job:
+                keyed.append(f"{path.name}:{name}")
+    assert callers == ["council-trusted.yml"]
+    assert keyed == ["review-trusted.yml:gemini", "review-trusted.yml:reflection"]
+    assert "/council.y" in "Jon-275/dev-loop/.github/workflows/council.yml@main"
+
+
+def test_nothing_in_dev_loop_waits_for_the_council_status() -> None:
+    """The gate counts only the workflows' own statuses: a council's verdict would never pass it."""
+    from devloop.config import load_config
+
+    config = load_config(WORKFLOWS.parents[1] / "devloop.toml")
+    assert "Council review" not in config.gate.statuses
+    assert "Council review" not in config.labels.wait_for
+
+
+def test_the_docs_say_what_a_pending_council_status_does_not_mean() -> None:
+    """Whole sentences, so none can be turned round with its words still there."""
+    root = WORKFLOWS.parents[1]
+    text = (root / "docs" / "council.md").read_text(encoding="utf-8")
+    section = " ".join(text.split("## In dev-loop itself", 1)[1].split("\n## ", 1)[0].split())
+    for sentence in [
+        "A pending `Council review` means a council review is owed on this head and none is "
+        "recorded.",
+        "It does not block the merge: the status is not a required check here, and `Merge "
+        "gate` does not count it.",
+        'The job named "Council review run" passing means the status was written, not that a '
+        "council reviewed anything.",
+        "Whoever merges checks this by hand.",
+        "Not fixed: the status is not judged again when a pull request's base changes, only "
+        "on its next push; a success or failure on the head is kept whoever posted it; two "
+        "pull requests on one commit share it; a run that times out or is cancelled writes "
+        "nothing; and where the tier needs no council the status is a pass whatever a posted "
+        'report says, a "not safe" one included.',
+        "No status is written for a pull request that was open before the workflow existed, "
+        "until its next push; for one whose base branch does not have the workflow; or for a "
+        "fork's pull request on a commit that a branch here heads.",
+    ]:
+        assert sentence in section, sentence
+    contributing = " ".join((root / "CONTRIBUTING.md").read_text(encoding="utf-8").split())
+    assert "merged when the required checks pass and every comment is settled." in contributing
+    assert "`Council review` is not one of them" in contributing
