@@ -172,6 +172,26 @@ class NotSent(ReviewError):
         self.status = status
 
 
+class Unconfirmed(ReviewError):
+    """A post failed in a way that leaves it unknown whether GitHub made the review."""
+
+
+class ReviewNotPosted(ReviewError):
+    """The review was written but could not be posted; the check fails and says so.
+
+    ``status`` is the commit status description: fixed words, no paths and no model
+    text, so it is safe for ``$GITHUB_OUTPUT``. ``kept`` is what would have been posted
+    (the text devloop built, never the model's raw reply), for the run's step summary
+    and nowhere else.
+    """
+
+    def __init__(self, message: str, status: str, kept: str) -> None:
+        """Keep the log ``message``, the short ``status`` and the ``kept`` review text."""
+        super().__init__(message)
+        self.status = status
+        self.kept = kept
+
+
 class RoundCapReached(NotSent):
     """The pull request has had ``review.max_rounds`` reviews by this reviewer already.
 

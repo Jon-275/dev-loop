@@ -411,7 +411,8 @@ jobs:
           PROVIDER: ${{ inputs.provider }}
           DUE: ${{ steps.due.outputs.due }}
           OUTCOME: ${{ steps.review.outcome }}
-          # Counts and SHAs only, no paths: routed out, incomplete, incremental, nothing new.
+          # Counts, SHAs and fixed words only, no paths: routed out, incomplete,
+          # incremental, nothing new, not posted, not confirmed.
           DESCRIPTION: ${{ steps.review.outputs.status_description }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |

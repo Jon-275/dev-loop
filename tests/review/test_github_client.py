@@ -195,6 +195,17 @@ def test_what_cannot_pass_is_not_tried_again(
     assert len(wire.asked) == asked and clock.slept == [] and said == [] and budget.used == 0
 
 
+def test_a_success_that_is_not_json_has_its_own_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For a write it leaves unknown what GitHub did, so the post can say so."""
+    _wired(monkeypatch, (201, b"<html>", ""))
+    with pytest.raises(gh.Unreadable, match=r"reply \(201\) is not JSON"):
+        gh.http("POST", URL, "t", {})
+    _wired(monkeypatch, (404, b"<html>", ""))
+    with pytest.raises(ReviewError) as caught:
+        gh.http("GET", URL, "t")
+    assert type(caught.value) is ReviewError
+
+
 def test_the_gate_s_reads_do_not_retry_a_redirect_either(monkeypatch: pytest.MonkeyPatch) -> None:
     """``feedback.request`` shares the sender: a redirect is final there too."""
     wire, slept = _wired(monkeypatch, (301, b"", "https://api.github.com/x")), []  # type: _Wire, list[float]

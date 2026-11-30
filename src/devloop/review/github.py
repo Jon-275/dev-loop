@@ -34,6 +34,7 @@ from devloop.review.model import (
     ReviewError,
     Settings,
     ThreadMark,
+    Unconfirmed,
 )
 from devloop.review.threads import mark_for, retired_threads
 
@@ -82,6 +83,13 @@ class Unavailable(ReviewError):
 
     It could not be reached, or it answered a 429, 500, 502, 503 or 504 with a body that
     is not JSON (a gateway's error page).
+    """
+
+
+class Unreadable(ReviewError):
+    """GitHub answered a request with success, and the reply is not JSON.
+
+    For a read this is final. For a write it leaves unknown what GitHub did.
     """
 
 
@@ -151,7 +159,13 @@ def http(method: str, url: str, token: str, body: object = None) -> Reply:
     try:
         data = json.loads(raw) if raw else None
     except ValueError:
-        kind = Unavailable if status in TRANSIENT_STATUS else ReviewError
+        kind = (
+            Unavailable
+            if status in TRANSIENT_STATUS
+            else Unreadable
+            if status < 300
+            else ReviewError
+        )
         raise kind(f"GitHub's reply ({status}) is not JSON") from None
     found = _NEXT.search(link or "")
     return Reply(status, data, found.group(1) if found else None)
@@ -372,8 +386,10 @@ def _post_batch(
     failed.
 
     Raises:
-        ReviewError: GitHub refused the batch, did not confirm it, kept failing, or
-            could not say whether it was made.
+        Unconfirmed: the batch kept failing, GitHub answered with success but not
+            with the review it made, or it could not say whether the review was made:
+            the review may be on the pull request.
+        ReviewError: GitHub refused the batch.
 
     """
     unknown = "the review may have been posted all the same"
@@ -384,23 +400,26 @@ def _post_batch(
         except Unavailable as error:
             failure: ReviewError = error
             what = "no reply"
+        except Unreadable as error:
+            raise Unconfirmed(f"{error}; {unknown}") from None
         else:
             made = isinstance(reply.data, dict) and isinstance(reply.data.get("id"), int)
             if reply.status in (200, 201) and made:
                 return
-            if reply.status not in TRANSIENT_STATUS:
-                verb = "refused" if reply.status >= 400 else "did not confirm"
-                raise ReviewError(f"GitHub {verb} the review ({reply.status})")
+            if reply.status >= 400 and reply.status not in TRANSIENT_STATUS:
+                raise ReviewError(f"GitHub refused the review ({reply.status})")
+            if reply.status < 400:  # a success that is not the review GitHub made
+                raise Unconfirmed(f"GitHub did not confirm the review ({reply.status}); {unknown}")
             failure = ReviewError(f"GitHub failed to post the review ({reply.status})")
             what = str(reply.status)
         if budget is None:
-            raise ReviewError(f"{failure}; {unknown}")
+            raise Unconfirmed(f"{failure}; {unknown}")
         budget.spent += budget.clock() - started
         # Room for the wait, the listing and one more post.
         if wait is None or not budget.allows(wait + TIMEOUT_SECONDS):
             if wait is not None:
                 say(f"GitHub did not confirm the review, {part} ({what}); no retry is left")
-            raise ReviewError(f"{failure}; {unknown}")
+            raise Unconfirmed(f"{failure}; {unknown}")
         say(
             f"GitHub did not confirm the review, {part} ({what}); "
             f"checking in {wait:.0f} s whether it was made"
@@ -411,7 +430,7 @@ def _post_batch(
         try:
             made = _was_made(settings, marker, send)
         except ReviewError as error:
-            raise ReviewError(f"{error}; {unknown}") from None
+            raise Unconfirmed(f"{error}; {unknown}") from None
         if made:
             say(f"The review, {part}, was made; it is not sent again")
             return

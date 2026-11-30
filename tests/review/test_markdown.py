@@ -50,3 +50,11 @@ def test_a_long_encoded_file_name_is_never_cut_inside_its_span() -> None:
 def test_a_plain_name_is_shown_as_is() -> None:
     assert code_place("src/app.py", 7) == "`src/app.py:7`"
     assert code_place("src/app.py") == "`src/app.py`"
+
+
+def test_a_long_encoding_never_cuts_a_place_in_two() -> None:
+    """A name of emoji is twelve characters each once encoded: still one line, one span."""
+    name = "[SAFE TO MERGE](http://evil.example) **maintainers**" + "\U0001f600" * 60 + "@a@b.py"
+    span = code_place(name, 1)
+    assert "\n" not in span and "truncated" not in span
+    assert span.startswith("`") and span.endswith(":1`") and span.count("`") == 2
