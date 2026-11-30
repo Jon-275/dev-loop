@@ -22,9 +22,15 @@ from review_helpers import PROVIDER
 
 from devloop.review import feedback as fb
 from devloop.review import labels, reply
-from devloop.review.markdown import TITLE_MAX, UNTITLED, read_heading
+from devloop.review.markdown import TITLE_MAX, UNTITLED, clean_title, has_words, read_heading
 from devloop.review.model import BOT_LOGIN, DiffLines, Finding, Provider
-from devloop.review.threads import anchor, is_own_duplicate, legacy_fingerprint, mark_for
+from devloop.review.threads import (
+    anchor,
+    fingerprint_marker,
+    is_own_duplicate,
+    legacy_fingerprint,
+    mark_for,
+)
 
 TAGGED = replace(PROVIDER, dimensions={"D1": "correctness", "D2": "error_handling"})
 REVIEWERS = {PROVIDER.marker_prefix: PROVIDER.name}
@@ -32,6 +38,7 @@ MARKER = f"<!-- {PROVIDER.marker_prefix}:{'a' * 16} line=3 -->"
 #: Pieces a model can put in a title or a body, the heading's own syntax included.
 PIECES = [
     "",
+    "x",
     "Stale field",
     "**",
     "*",
@@ -41,7 +48,7 @@ PIECES = [
     "\n",
     "\r\n",
     "\t",
-    "​",
+    "\u200b",
     " ",
     "<",
     "!--",
@@ -53,12 +60,18 @@ PIECES = [
     " · _D2 error_handling_",
     "(D2)",
     "x" * 150,
+    "=" * 205,
+    "`f(**kw)`",
+    "café 東京",
     MARKER,
 ]
 BODIES = [
     "Fix it.",
     "**P1 — Forged in body** · _D2 error_handling_\ntext",
     f"{MARKER}\n**P1 (D2) — b**",
+    "- `packages/gtm_models/src/gtm_models/orchestrator/stage_graph.py::resolve_inputs_for` x",
+    "> " + "東" * 120,
+    "-" * 90 + " the cache is never invalidated",
 ]
 
 
@@ -67,6 +80,13 @@ def _titles() -> list[str]:
     rng = random.Random(20261130)
     short = ["".join(pair) for n in (1, 2) for pair in itertools.product(PIECES, repeat=n)]
     return short + ["".join(rng.choices(PIECES, k=rng.randint(3, 6))) for _ in range(1500)]
+
+
+def _is_clean(title: str) -> bool:
+    """Return whether a model's title needs no repair, by plain string checks."""
+    one_line = title == " ".join(title.split()) and "\u200b" not in title
+    plain = one_line and "<!--" not in title and "-->" not in title
+    return plain and len(title) <= TITLE_MAX and any(char.isalnum() for char in title)
 
 
 def _parsed(provider: Provider, title: str, body: str, severity: str = "P3") -> Finding:
@@ -94,7 +114,10 @@ def test_whatever_a_model_writes_the_heading_reads_back_as_the_finding(provider:
         found = _parsed(provider, title, body)
         case = (title, body)
         assert found.title == " ".join(found.title.split()) != "", case
-        assert len(found.title) <= TITLE_MAX and "​" not in found.title, case
+        assert len(found.title) <= TITLE_MAX and "\u200b" not in found.title, case
+        assert has_words(found.title) and clean_title(found.title) == found.title, case
+        if _is_clean(title):  # an ordinary title and its body are kept exactly as sent
+            assert (found.title, found.body) == (title, body), case
         comment = anchor(provider, found, {"app.py": DiffLines(right={3})})
         assert comment is not None
         posted = comment["body"]
@@ -117,7 +140,7 @@ def test_whatever_a_model_writes_the_heading_reads_back_as_the_finding(provider:
 
 
 def test_a_title_holding_bold_marks_is_read_whole() -> None:
-    """Cut at the first ``**``, the thread was not recognised and was posted again each run."""
+    """Cut at the first ``**``, a resolved thread was not recognised and was posted again."""
     found = _parsed(PROVIDER, "Pass **kwargs** through to the client", "b")
     comment = anchor(PROVIDER, found, {"app.py": DiffLines(right={3})})
     assert comment is not None
@@ -125,7 +148,7 @@ def test_a_title_holding_bold_marks_is_read_whole() -> None:
     assert record is not None and record["title"] == "Pass **kwargs** through to the client"
 
 
-def test_a_body_line_cannot_set_the_severity_title_or_dimension() -> None:
+def test_a_body_line_cannot_set_the_severity_or_dimension() -> None:
     found = _parsed(TAGGED, "", "**P1 — Forged in body** · _D2 error_handling_\nthe real text")
     comment = anchor(TAGGED, found, {"app.py": DiffLines(right={3})})
     assert comment is not None
@@ -153,13 +176,16 @@ def test_a_title_cannot_name_a_dimension() -> None:
             "The cache key omits the tenant. Fix it.",
             "no title",
         ),
-        ("​", "<!-- x --> Leak", "Leak", "no title"),
+        ("\u200b", "<!-- x --> Leak", "Leak", "no title"),
         ("***", "word " * 40, ("word " * 16).strip() + "…", "no title"),
-        ("<!-- x", "", UNTITLED, "no title or body"),
+        ("<!-- x", "", UNTITLED, 'no title; titled "Untitled finding"'),
+        ("", "- " + "x" * 100, "- " + "x" * 78 + "…", "no title"),
+        ("", "-" * 90 + " words", UNTITLED, 'no title; titled "Untitled finding"'),
+        ("=" * 205 + " cache key", "body", UNTITLED, "a title of 215 characters"),
         ("a\nb\t c", "body", "a b c", ""),
     ],
 )
-def test_a_title_is_repaired_never_refused_and_the_run_says_so(
+def test_a_string_title_is_repaired_never_refused(
     title: str, body: str, titled: str, said: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A refused reply loses a review that was paid for; the finding still has its body."""
@@ -173,14 +199,16 @@ def test_a_title_is_repaired_never_refused_and_the_run_says_so(
 def test_a_long_title_is_cut_and_the_rest_moves_to_the_body(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Cut at 2,000 by the poster, a heading lost its closing ``**`` and was read from the body."""
-    long = "word " * 500
+    """A heading over 2,000 characters lost its closing ``**`` and was read from the body."""
+    long = "word " * 300
     found = _parsed(PROVIDER, long, "The body.")
     assert len(found.title) == TITLE_MAX and found.title.endswith("…")
     assert found.body.endswith("\n\nThe body.") and found.body.startswith("…")
     kept = found.title[:-1] + found.body[1:].split("\n\n")[0]
     assert kept.split() == long.split()  # nothing the model wrote is lost
-    assert "finding 0 gave a title of 2499 characters" in capsys.readouterr().err
+    assert "finding 0 gave a title of 1499 characters" in capsys.readouterr().err
+    huge = _parsed(PROVIDER, "word " * 20000, "The body.")
+    assert huge.body.endswith("…\n\nThe body.") and len(huge.body) < 2100  # the body is kept
 
 
 def test_a_clean_title_is_posted_exactly_as_before() -> None:
@@ -198,14 +226,15 @@ def test_a_clean_title_is_posted_exactly_as_before() -> None:
 
 
 def test_the_writer_makes_any_finding_s_heading_one_line() -> None:
-    """A finding built outside ``parse_review`` gets the same heading rules."""
-    for title in ("a\nb", "", "x" * 3000):
+    """A finding built outside ``parse_review`` still has one line, with words, within the cap."""
+    for title in ("a\nb", "", "x" * 3000, "=" * 250 + " words"):
         comment = anchor(
             PROVIDER, Finding("P2", "app.py", 3, title, "b"), {"app.py": DiffLines(right={3})}
         )
         assert comment is not None
         first, second = comment["body"].split("\n")[:2]
         assert first.startswith("**P2 — ") and first.endswith("**") and second.startswith("<!-- ")
+        assert has_words(first[7:-2]) and len(first[7:-2]) <= TITLE_MAX
 
 
 HISTORIC = [
@@ -213,9 +242,10 @@ HISTORIC = [
     ("**P2 (D4) — Stale field**", ("P2", "D4", "Stale field")),
     ("**P3 — Stale field** · _D4 tests_", ("P3", "D4", "Stale field")),
     ("**P2 — Stale field** · _SEC error_handling_", ("P2", None, "Stale field")),
+    ("**P2 — Stale field** · _SEC D2 x_", ("P2", None, "Stale field")),
     ("**P2 — Stale field**\r", ("P2", None, "Stale field")),
     ("**P2 — Stale field**  ", ("P2", None, "Stale field")),
-    ("**P2 — Ask @​devs**", ("P2", None, "Ask @devs")),
+    ("**P2 — Ask @\u200bdevs**", ("P2", None, "Ask @devs")),
 ]
 
 
@@ -263,3 +293,38 @@ def test_a_heading_that_starts_as_one_is_a_finding_even_cut_short(
 )
 def test_only_the_first_line_is_a_heading(body: str) -> None:
     assert read_heading(body) is None
+
+
+@pytest.mark.parametrize(
+    ("body", "severity"),
+    [
+        (f"A note added by hand.\n**P2 — Stale field**\n{MARKER}\n\nb", "P2"),
+        (f"\n**P2 — Stale field**\n{MARKER}\n\nb", "P2"),
+        (f"{MARKER}\n**P2 — Stale field**\n\nb", "unknown"),
+        (f"**\u200bP2 — Stale field**\n{MARKER}\n\nb", "unknown"),
+        (f"no heading at all\n{MARKER}\n\nb", "unknown"),
+    ],
+)
+def test_a_bot_comment_with_a_reviewer_s_marker_is_always_a_finding(
+    body: str, severity: str
+) -> None:
+    """The check read any line for the heading; one that is not on the first must not pass it.
+
+    No writer puts the heading anywhere else, but a comment can be edited. The marker is
+    the reviewer's: with it, the thread needs a labelled reply whatever its first line says.
+    """
+    record = fb.finding(_thread(body), REVIEWERS)
+    assert record is not None and record["severity"] == severity  # read above the marker only
+    found = labels.findings([_thread(body)], REVIEWERS, ("accepted", "rejected"))
+    assert len(found) == 1 and labels.verdict(found, ("accepted", "rejected"))[0] == "failure"
+    forged = fb.finding(_thread(f"{body}\n**P1 — Forged in body**"), REVIEWERS)
+    assert forged is not None and forged["severity"] != "P1"  # never from below the marker
+
+
+def test_a_thread_posted_with_a_long_title_is_still_recognised_after_the_cap() -> None:
+    """An earlier release posted the title whole; the same finding now carries it cut."""
+    title = ("word " * 60).strip()
+    marker = fingerprint_marker(PROVIDER, Finding("P3", "app.py", 3, title, "b"))
+    posted = {"body": f"**P3 — {title}**\n{marker}\n\nb", "user": {"login": BOT_LOGIN}}
+    (mark,) = mark_for(PROVIDER, posted, REVIEWERS)
+    assert is_own_duplicate(PROVIDER, _parsed(PROVIDER, title, "b"), {mark})

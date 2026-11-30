@@ -61,8 +61,6 @@ APP_SEVERITY = re.compile(r'alt="(P[123])"')
 APP_TITLE = re.compile(r"\*\*([^*\n]+?)\*\*")
 #: A devloop thread marker: the older title-based key, or the severity-and-file key.
 MARKER_RE = re.compile(r"<!-- ([a-z][a-z0-9-]*)-finding:([0-9a-f]{16})( line=\d+)? -->")
-#: The thread heading, ``**P2 — title**`` (``· _D4 name_`` with dimensions), or the
-#: older ``**P2 (D4) — title**``.
 DAYS_BACK = 30
 MAX_PRS = 50
 REJECTION_THRESHOLD = 3
@@ -333,14 +331,17 @@ def finding(thread: Mapping[str, Any], reviewers: Mapping[str, str]) -> dict[str
         # The marker is read in the text as posted. With zero-width spaces taken out first,
         # a title holding "<", one of them and "!--" would become a marker. The heading is
         # the first line only: a later line is the body, which is model text.
-        marker, heading = MARKER_RE.search(posted), read_heading(posted)
-        if marker is None or heading is None:
+        marker = MARKER_RE.search(posted)
+        reviewer = reviewers.get(f"{marker.group(1)}-finding") if marker else None
+        if marker is None or reviewer is None:
             return None
-        reviewer = reviewers.get(f"{marker.group(1)}-finding")
-        if reviewer is None:
-            return None
-        severity, title = heading.severity, heading.title
-        dimension = heading.dimension or "unknown"
+        # A reviewer's marker makes it a finding whatever the heading says: a comment edited
+        # so that its first line is no heading must not stop needing a label. The heading is
+        # then looked for above the marker, never below it.
+        above = (read_heading(line) for line in posted[: marker.start()].split("\n"))
+        heading = next((found for found in above if found), None)
+        severity, title = (heading.severity, heading.title) if heading else ("unknown", "")
+        dimension = (heading.dimension if heading else None) or "unknown"
         key = title_fingerprint(severity, path, title) if marker.group(3) else marker.group(2)
     elif login in APP_NAMES:
         found = _app_finding(posted.replace("\u200b", ""))

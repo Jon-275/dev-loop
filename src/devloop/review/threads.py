@@ -22,6 +22,7 @@ from typing import Any
 from devloop.review.markdown import (
     clean_title,
     code_place,
+    has_words,
     read_heading,
     safe_markdown,
     strip_html_comments,
@@ -350,7 +351,10 @@ def mark_for(
     url = str(comment.get("html_url") or "")
     if login == BOT_LOGIN:
         heading = read_heading(text)
-        title = normalise_title(heading.title) if heading else ""
+        # As this release would post it, so a long title posted whole by an earlier one is
+        # still this finding's. A heading with no words stays a mark that names no title.
+        named = heading is not None and has_words(heading.title)
+        title = normalise_title(clean_title(heading.title)) if heading and named else ""
         cid = comment.get("id") if isinstance(comment.get("id"), int) else None
         own = [
             ThreadMark(provider.name, key=key, line=int(line), title=title, comment_id=cid)
