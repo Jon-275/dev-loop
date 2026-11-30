@@ -19,7 +19,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from devloop.review.markdown import code_place, safe_markdown, strip_html_comments
+from devloop.review.markdown import (
+    clean_title,
+    code_place,
+    read_heading,
+    safe_markdown,
+    strip_html_comments,
+)
 from devloop.review.model import (
     BOT_LOGIN,
     CROSS_REVIEW_WINDOW,
@@ -69,8 +75,7 @@ _ANY_BOT_MARKER = re.compile(r"<!-- ([a-z][a-z0-9-]*-finding):[0-9a-f]{16}(?: li
 
 def finding_heading(provider: Provider, finding: Finding) -> str:
     """Return the thread's first line: severity, title and, for Reflection, the dimension."""
-    title = strip_html_comments(finding.title)
-    heading = f"**{finding.severity} — {title}**"
+    heading = f"**{finding.severity} — {clean_title(finding.title)}**"
     if finding.dimension is not None and provider.dimensions is not None:
         heading += f" · _{finding.dimension} {provider.dimensions[finding.dimension]}_"
     return heading
@@ -293,7 +298,6 @@ def _comment_line(comment: Mapping[str, Any]) -> int | None:
     return None
 
 
-_OWN_HEADING = re.compile(r"^\*\*P[123] — (.+?)\*\*", re.M)
 _ACCEPTED_LABEL = re.compile(r"^\s*accepted\s*:", re.IGNORECASE)
 
 
@@ -345,8 +349,8 @@ def mark_for(
     path = str(comment.get("path") or "")
     url = str(comment.get("html_url") or "")
     if login == BOT_LOGIN:
-        heading = _OWN_HEADING.search(text)
-        title = normalise_title(heading.group(1)) if heading else ""
+        heading = read_heading(text)
+        title = normalise_title(heading.title) if heading else ""
         cid = comment.get("id") if isinstance(comment.get("id"), int) else None
         own = [
             ThreadMark(provider.name, key=key, line=int(line), title=title, comment_id=cid)

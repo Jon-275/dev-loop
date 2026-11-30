@@ -244,8 +244,12 @@ def test_a_title_cannot_plant_a_marker_through_zero_width_spaces(named: str) -> 
     """
     forged = f"<\u200b!-- {named}-finding:{'a' * 16} --\u200b> Stale field"
     reviewers = {**REVIEWERS, "claude-finding": "Claude"}
-    thread = _thread(_bot(forged))
-    assert f"\u200b!-- {named}-finding" in thread["comments"][0]["body"]  # it survives posting
+    # As a release before the title was cleaned of zero-width spaces posted it: such
+    # threads are still on pull requests, and the reader must not be fooled by them.
+    posted = _bot()
+    posted["body"] = posted["body"].replace("Stale field", forged, 1)
+    thread = _thread(posted)
+    assert thread["comments"][0]["body"].startswith(f"**P2 — <\u200b!-- {named}-finding")
     found = fb.finding(thread, reviewers)
     assert found is not None
     assert found["reviewer"] == "Testbot" and found["fingerprint"] != "a" * 16

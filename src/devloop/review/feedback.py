@@ -41,6 +41,7 @@ from devloop.review.github import (
     http,
     retrying,
 )
+from devloop.review.markdown import read_heading
 from devloop.review.model import (
     BOT_LOGIN,
     OTHER_REVIEW_APPS,
@@ -62,7 +63,6 @@ APP_TITLE = re.compile(r"\*\*([^*\n]+?)\*\*")
 MARKER_RE = re.compile(r"<!-- ([a-z][a-z0-9-]*)-finding:([0-9a-f]{16})( line=\d+)? -->")
 #: The thread heading, ``**P2 — title**`` (``· _D4 name_`` with dimensions), or the
 #: older ``**P2 (D4) — title**``.
-HEADING_RE = re.compile(r"^\*\*(P[123])(?: \((D\d)\))? — (.+?)\*\*(?: · _(D\d) [^_\n]*_)?", re.M)
 DAYS_BACK = 30
 MAX_PRS = 50
 REJECTION_THRESHOLD = 3
@@ -328,23 +328,22 @@ def finding(thread: Mapping[str, Any], reviewers: Mapping[str, str]) -> dict[str
     first = comments[0]
     login = (first.get("author") or {}).get("login")
     posted = str(first.get("body") or "")
-    # A mention is posted as "@" and a zero-width space; the title is read without it.
-    body = posted.replace("\u200b", "")
     path = str(thread.get("path") or "")
     if login in BOT_LOGINS:
-        # The marker is read in the text as posted. With the spaces taken out first, a
-        # title holding "<", a zero-width space and "!--" would become a marker.
-        marker, heading = MARKER_RE.search(posted), HEADING_RE.search(body)
+        # The marker is read in the text as posted. With zero-width spaces taken out first,
+        # a title holding "<", one of them and "!--" would become a marker. The heading is
+        # the first line only: a later line is the body, which is model text.
+        marker, heading = MARKER_RE.search(posted), read_heading(posted)
         if marker is None or heading is None:
             return None
         reviewer = reviewers.get(f"{marker.group(1)}-finding")
         if reviewer is None:
             return None
-        severity, title = heading.group(1), heading.group(3).strip()
-        dimension = heading.group(2) or heading.group(4) or "unknown"
+        severity, title = heading.severity, heading.title
+        dimension = heading.dimension or "unknown"
         key = title_fingerprint(severity, path, title) if marker.group(3) else marker.group(2)
     elif login in APP_NAMES:
-        found = _app_finding(body)
+        found = _app_finding(posted.replace("\u200b", ""))
         if found is None:
             return None
         reviewer, (severity, title), dimension = APP_NAMES[str(login)], found, "unknown"

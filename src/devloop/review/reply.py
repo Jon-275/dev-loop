@@ -11,7 +11,11 @@ import re
 import sys
 from collections.abc import Sequence
 
+from devloop.review.markdown import TITLE_MAX, UNTITLED, has_words, one_line
 from devloop.review.model import SEVERITIES, Finding, NotPosted, Provider, Review, ReviewError
+
+#: The most characters of a body's opening that stand in for a missing title.
+TITLE_FROM_BODY = 80
 
 _STOPWORDS = frozenset(
     "a an and are as at be by for from in is it of on or the to with without after not no".split()
@@ -42,6 +46,30 @@ def title_similarity(one: str, other: str) -> float:
     """Word overlap of two titles (Jaccard), 0 to 1."""
     a, b = _words(one), _words(other)
     return len(a & b) / len(a | b) if a and b else 0.0
+
+
+def _titled(title: str, body: str) -> tuple[str, str, str]:
+    """Return a finding's title as one clean line, its body, and what was repaired ("" if nothing).
+
+    The title is what every reader of the posted comment gets back, and the key a rejected
+    finding is suppressed by, so it is settled here, once. A title with no words is taken
+    from the body's opening, in the model's own words: one fixed phrase would make every
+    untitled finding in a file the same finding to the duplicate check. A long title is
+    cut and the rest moved to the body, so nothing the model wrote is lost.
+    """
+    line = one_line(title)
+    if not has_words(line):
+        opening = one_line(body)
+        if not has_words(opening):
+            return UNTITLED, body, f'no title or body; titled "{UNTITLED}"'
+        if len(opening) > TITLE_FROM_BODY:
+            opening = opening[:TITLE_FROM_BODY].rsplit(" ", 1)[0] + "…"
+        return opening, body, "no title; titled from its body"
+    if len(line) > TITLE_MAX:
+        head = line[: TITLE_MAX - 1].rstrip()
+        said = f"a title of {len(line)} characters; cut to {TITLE_MAX}, the rest moved to the body"
+        return f"{head}…", f"…{line[len(head) :]}\n\n{body}", said
+    return line, body, ""
 
 
 def parse_review(provider: Provider, text: str) -> Review:
@@ -82,6 +110,10 @@ def parse_review(provider: Provider, text: str) -> Review:
             line = 1
         if not isinstance(title, str) or not isinstance(body, str):
             raise ReviewError(f"finding {index} needs a string title and body")
+        # A title is repaired, never refused: a refused reply loses a review already paid for.
+        title, body, repaired = _titled(title, body)
+        if repaired:
+            print(f"{name}: finding {index} gave {repaired}", file=sys.stderr)
         dimension: str | None = None
         if provider.dimensions is not None:
             tag = item.get("dimension")
