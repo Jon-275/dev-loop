@@ -206,7 +206,9 @@ def _to_stderr(line: str) -> None:
 #: How a GraphQL document that is one query starts: ``query`` with an optional name and
 #: variables, or the bare ``{`` shorthand.
 _QUERY_START = re.compile(r"\s*(query\b[^{]*)?\{")
-_WRITES = re.compile(r"\b(mutation|subscription)\b")
+#: What makes a document not plainly one query: a write, or a ``#`` comment, which
+#: could hide a brace from the count below.
+_WRITES = re.compile(r"\b(mutation|subscription)\b|#")
 
 
 def _ends_with_its_first_operation(text: str, start: int) -> bool:
@@ -239,7 +241,7 @@ def _is_query(body: object) -> bool:
     Anything else is treated as a write, which is sent once: a body that is not a
     record, one that names an operation to run (``operationName``), a text that does
     not start with a query or has anything after its first operation, or one that has
-    the word ``mutation`` or ``subscription`` anywhere in it. These rules can call a
+    a comment or the word ``mutation`` or ``subscription`` anywhere in it. These rules can call a
     harmless query a write; the cost is a retry not made. GitHub may have done a write
     before its reply was lost.
     """
