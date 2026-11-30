@@ -483,3 +483,34 @@ def test_a_project_folder_that_would_forge_a_line_is_refused(
     printed = capsys.readouterr()
     assert printed.out == "" and "unprintable character" in printed.err
     assert "\x1b" not in printed.err
+
+
+def test_paths_given_by_hand_that_are_rules_say_so(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _branch(tmp_path)
+    _commit(root)
+    for given, edits in [("devloop.toml", True), ("devloop/council/architect.md", True)]:
+        assert main(_plan(root, "--paths", given)) == 0
+        last = capsys.readouterr().out.splitlines()[-1]
+        assert last.startswith("This change edits the rules;") is edits
+    assert main(_plan(root, "--paths", "src/app.py")) == 0
+    assert capsys.readouterr().out.splitlines()[-1].startswith("Rules: ")
+
+
+def test_a_project_folder_that_starts_with_a_space_keeps_its_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Only git's line break is cut from the folder: its own spaces are part of the name."""
+    root = _repo(tmp_path)
+    nested = root / " pkg"
+    (nested / "src").mkdir(parents=True)
+    (nested / "devloop.toml").write_text((root / "devloop.toml").read_text(), encoding="utf-8")
+    (nested / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    _commit(root, "a nested project")
+    git(root, "checkout", "-q", "-b", "feature")
+    (nested / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    _commit(root)
+    assert main(["plan", "--root", str(nested), "--base", "main"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("Tier 1:") and out[-1].startswith("Rules:  pkg/devloop.toml and")

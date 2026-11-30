@@ -34,11 +34,12 @@ import re
 import subprocess
 import sys
 import tomllib
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from importlib import resources
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 from devloop.config import CONFIG_FILE, Config, ConfigError, load_config, parse_config
 from devloop.git import git
@@ -203,6 +204,47 @@ class Rules:
     #: Where the project sits below the top of its repository ("" at the top, or "a/b/").
     below: str = ""
 
+    def edited_by(self, own: Iterable[str]) -> bool:
+        """Return whether one of the project's ``own`` changed files is one of these rules."""
+        return any(_is_rule(path, _roles_folder(self.config)) for path in own)
+
+
+class Hints(NamedTuple):
+    """What to do next when the rules cannot be read: it differs by who asked."""
+
+    no_repo: str
+    no_commit: str
+    unreadable: str
+
+
+#: For ``plan`` and ``report``, where the base is the reader's to name.
+BASE_HINTS = Hints(
+    "--rules worktree previews the working tree's rules",
+    "fetch it (git fetch), or pass --base if the default branch has another name",
+    "Fix them on the base; --rules worktree previews this change's own rules, "
+    "which is not a verdict",
+)
+#: For ``report --post``, where the commit is the one GitHub named.
+POST_HINTS = Hints(
+    "run it in a clone of the repository",
+    "fetch the default branch (git fetch), then post again",
+    "Fix them on the default branch; re-running will not help until then",
+)
+#: A commit's full name. A shorter or longer run of hex digits can be a branch's name.
+FULL_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def project_paths(listing: Sequence[str], below: str) -> tuple[list[str], list[str]]:
+    """Return a change's files as the project names them: its own, then all of them.
+
+    Git and GitHub list a change from the top of the repository; the globs, the cards
+    and ``--paths`` are from the project. A nested project's own files are named from
+    its folder ``below``; a file outside it keeps its path, so a glob can still raise
+    the tier.
+    """
+    own = [path[len(below) :] for path in listing if path.startswith(below)]
+    return own, own + [path for path in listing if not path.startswith(below)]
+
 
 #: The modes git gives a regular file. A symlink (120000) or a submodule is not one.
 _REGULAR = ("100644", "100755")
@@ -294,7 +336,7 @@ def _is_rule(path: str, folder: str) -> bool:
     return path == CONFIG_FILE or (card and file.parent.as_posix() == folder)
 
 
-def rules_at(root: Path, base: str) -> Rules:
+def rules_at(root: Path, base: str, *, name: str = "", hints: Hints = BASE_HINTS) -> Rules:
     """Return the rules as they are at ``base``, read as git objects, never working files.
 
     A branch can commit, or leave uncommitted, any ``devloop.toml`` and any role cards;
@@ -302,7 +344,10 @@ def rules_at(root: Path, base: str) -> Rules:
     come from the folder the base's own settings name.
 
     A project kept in a folder of its repository is read from that folder at the base,
-    and the rules line names the files with that folder.
+    and the rules line names the files with that folder. ``name`` is what the reader is
+    told the commit is, where ``base`` is an id they did not choose; ``hints`` is what
+    they are told to do next. A ``base`` that is a commit's full name must be that commit:
+    a branch or a tag named like one is refused.
 
     Raises:
         CouncilError: the root is not in a repository; the base or the project's folder
@@ -314,24 +359,22 @@ def rules_at(root: Path, base: str) -> Rules:
     """
     if not base.isprintable():  # a line break in it would print as a line of its own
         raise CouncilError("--base has an unprintable character in it")
-    cannot = f"the rules cannot be read at {base}"
+    cannot = f"the rules cannot be read at {name or base}"
     try:
         below = git(root, "rev-parse", "--show-prefix").removesuffix("\n")
     except subprocess.CalledProcessError:
-        raise CouncilError(
-            f"{cannot} ({root} is not a git repository): "
-            "--rules worktree previews the working tree's rules"
-        ) from None
+        raise CouncilError(f"{cannot} ({root} is not a git repository): {hints.no_repo}") from None
     if not below.isprintable():  # it is printed in the rules line
         raise CouncilError(f"{cannot}: the project's folder has an unprintable character in it")
     try:
         commit = git(root, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}")
     except subprocess.CalledProcessError as error:
         raise CouncilError(
-            f"{cannot} (it is not a commit here: {_git_said(error)}): fetch it (git fetch), "
-            "or pass --base if the default branch has another name"
+            f"{cannot} (it is not a commit here: {_git_said(error)}): {hints.no_commit}"
         ) from None
     commit = commit.strip()
+    if FULL_ID.fullmatch(base) and commit != base:
+        raise CouncilError(f"{cannot}: {base[:12]} does not name that commit here")
     try:
         settings = _entries(root, commit, CONFIG_FILE)
         if not settings:
@@ -340,12 +383,9 @@ def rules_at(root: Path, base: str) -> Rules:
         cards = _cards_at(root, base, commit, _roles_folder(config))
     except (subprocess.CalledProcessError, ConfigError, CouncilError) as error:
         why = _git_said(error) if isinstance(error, subprocess.CalledProcessError) else str(error)
-        raise CouncilError(
-            f"{cannot} ({commit[:12]}): {why}. "
-            "Fix them on the base; --rules worktree previews this change's own rules, "
-            "which is not a verdict"
-        ) from None
-    source = f"Rules: {below}{CONFIG_FILE} and {len(cards)} role card(s) at {base} ({commit[:12]})."
+        raise CouncilError(f"{cannot} ({commit[:12]}): {why}. {hints.unreadable}") from None
+    where = f"{name or base} ({commit[:12]})"
+    source = f"Rules: {below}{CONFIG_FILE} and {len(cards)} role card(s) at {where}."
     return Rules(config, cards, source, below)
 
 
@@ -675,7 +715,7 @@ def main(argv: Sequence[str]) -> int:
                 default="base",
                 help="whose devloop.toml and role cards judge the change: the base's "
                 "(default), or the working tree's as a preview that cannot be posted; "
-                "report --post reads the checkout it runs in",
+                "report --post always judges by the default branch's tip",
             )
         if action == "add":
             sub.add_argument("roles", nargs="+", help="library role names")
@@ -709,15 +749,15 @@ def main(argv: Sequence[str]) -> int:
         posting = args.action == "report" and args.post
         if posting and args.rules == "worktree":
             raise CouncilError("--rules worktree is a preview and cannot be posted")
-        if posting or args.rules == "worktree":
+        if posting:  # by the default branch's rules as GitHub names its tip: no file here
+            from devloop.council_status import cli
+
+            return cli(args, root)
+        if args.rules == "worktree":
             config = load_config(root / CONFIG_FILE)
             label = config.council.roles_dir
             cards = load_cards(root / label, label)
             ruled, below = [PREVIEW], ""
-        if posting:
-            from devloop.council_status import cli
-
-            return cli(args, cards, config)
         if args.action == "report" and args.report is None:
             print("devloop council report: --report is needed unless --post", file=sys.stderr)
             return 2
@@ -737,12 +777,7 @@ def main(argv: Sequence[str]) -> int:
             own = paths = _given(root, args.paths)
             listed = f"Files: {len(paths)} path(s) given with --paths."
         else:
-            # Git lists a change from the top of the repository; the globs, the cards and
-            # --paths are from the project. A nested project's own files are named from its
-            # folder; a file outside it keeps git's path, so a glob can still raise the tier.
-            listing = _changed(root, args.base, head)
-            own = [p[len(below) :] for p in listing if p.startswith(below)]
-            paths = own + [p for p in listing if not p.startswith(below)]
+            own, paths = project_paths(_changed(root, args.base, head), below)
             shown = "HEAD" if args.action == "plan" else head[:12]
             listed = (
                 f"Files: {len(paths)} path(s) from git diff {args.base}...{shown}, "

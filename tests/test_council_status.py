@@ -18,7 +18,7 @@ import pytest
 from review_helpers import pull
 
 from devloop.config import Config
-from devloop.council import parse_card
+from devloop.council import Rules, parse_card
 from devloop.council_report import parse_report
 from devloop.council_status import CONTEXT, COULD_NOT_CHECK, Api, publish
 from devloop.review import feedback as fb
@@ -68,6 +68,9 @@ class Fake:
         self.raw_status: dict[str, object] | None = None
         #: When set, the whole reply to the read of the head's statuses.
         self.raw_reply: object | None = None
+        #: The replies that name the default branch's tip, and compare a commit with it.
+        self.tip: object = {"sha": "b" * 40}
+        self.compare: object = None
 
     def __call__(self, method: str, url: str, token: str, body: object) -> Reply:
         """Answer one request."""
@@ -78,6 +81,10 @@ class Fake:
             self.posted.append(body)
             return Reply(201, {})
         self.gets.append(url)
+        if url.endswith("/commits/HEAD"):
+            return Reply(200, self.tip)
+        if "/compare/" in url:
+            return Reply(200, self.compare)
         if url.endswith("/pulls/7"):
             return Reply(200, self.pulls.pop(0) if len(self.pulls) > 1 else self.pulls[0])
         if url.endswith(f"/commits/{HEAD}/branches-where-head"):
@@ -114,7 +121,7 @@ def _publish(fake: Fake, text: str | None, config: Config = TIERED) -> str:
     """Publish for #7 against ``fake`` and return the state it decided ("" when not due)."""
     api = Api("t", "o/r", send=fake, sleep=lambda _: None)
     report = parse_report(text) if text is not None else None
-    verdict = publish(api, 7, CARDS, config, report, "run")
+    verdict = publish(api, 7, lambda: Rules(config, CARDS, "Rules: fixed"), report, "run")
     return verdict.state if verdict is not None else ""
 
 
@@ -176,7 +183,7 @@ def _run(fake: Fake, text: str | None, outputs: str = "", config: Config = TIERE
     """Publish for #7 with ``$GITHUB_OUTPUT`` at ``outputs``; return the state decided."""
     api = Api("t", "o/r", send=fake, sleep=lambda _: None)
     report = parse_report(text) if text is not None else None
-    verdict = publish(api, 7, CARDS, config, report, "run", outputs)
+    verdict = publish(api, 7, lambda: Rules(config, CARDS, "Rules: fixed"), report, "run", outputs)
     return verdict.state if verdict is not None else ""
 
 

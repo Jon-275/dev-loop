@@ -10,8 +10,11 @@ Two writers keep it current (decision 0003: not judged is never a pass):
 - **A maintainer** posts a council report's verdict (``--report``) after the
   ``council-review`` skill ran, whatever stands on the head.
 
-The head and the changed files are read from GitHub, never from a local checkout. A
-change that cannot be read (a failed read, an empty or malformed list) is not judged,
+The head and the changed files are read from GitHub, never from a local checkout. The
+rules (``devloop.toml`` and the role cards) are read as git objects at the default
+branch's tip as GitHub names it, never from working files; CI's own status may use its
+checkout when GitHub says that is behind the tip with no rule file changed between them.
+A change or rules that cannot be read (a failed read, an empty or malformed list) is not judged,
 and the run fails. CI then writes a failure on the head that says so, unless it can read
 that a verdict stands there, which it leaves; a maintainer's post writes nothing. With no head there
 is no commit to write on, and nothing is posted.
@@ -24,11 +27,20 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
 
-from devloop.config import Config
-from devloop.council import RoleCard, plan
+from devloop.council import (
+    FULL_ID,
+    POST_HINTS,
+    CouncilError,
+    Rules,
+    plan,
+    project_paths,
+    rules_at,
+)
 from devloop.council_report import (
     NOT_REQUIRED,
     Report,
@@ -37,6 +49,7 @@ from devloop.council_report import (
     judge,
     parse_report,
 )
+from devloop.git import git
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
 from devloop.review.github import GITHUB_API, Http, Reply, http
@@ -46,6 +59,8 @@ from devloop.review.run import pr_tier
 CONTEXT = "Council review"
 #: GitHub lists at most 3000 files of a pull request; a longer list is cut short.
 MAX_FILES = 3000
+#: A comparison lists at most 300 files on its first page; that many may be cut short.
+COMPARE_FILES = 300
 #: The states a verdict has; CI leaves one in place on the same head.
 VERDICT_STATES = ("success", "failure")
 #: CI's failure for a head it could not check. Not a verdict: the next run judges again.
@@ -120,6 +135,54 @@ class Api:
             raise fb.FeedbackError("the pull request lists no changed file")
         return found
 
+    def default_tip(self) -> str:
+        """Return the commit GitHub names as the default branch's tip.
+
+        Raises:
+            FeedbackError: it cannot be read, or the reply names no full commit id.
+
+        """
+        data = self._get(f"{GITHUB_API}/repos/{self.repo}/commits/HEAD").data
+        sha = data.get("sha") if isinstance(data, dict) else None
+        if not isinstance(sha, str) or not FULL_ID.fullmatch(sha):
+            raise fb.FeedbackError("GitHub did not name the default branch's tip")
+        return sha
+
+    def behind(self, old: str, tip: str) -> list[str] | None:
+        """Return the files changed from ``old`` to ``tip`` when ``old`` is behind ``tip``.
+
+        None when GitHub says it is not: ``tip`` must be ahead of ``old`` and not behind
+        it, with ``old`` itself as their merge base. A file moved counts at both names.
+
+        Raises:
+            FeedbackError: the comparison cannot be read, is not of the shape GitHub
+                documents, or lists so many files that the list may be cut short.
+
+        """
+        data = self._get(f"{GITHUB_API}/repos/{self.repo}/compare/{old}...{tip}").data
+        unreadable = fb.FeedbackError(
+            "GitHub's comparison of this checkout with the default branch's tip cannot be read"
+        )
+        if not isinstance(data, dict):
+            raise unreadable
+        ahead, back, files = data.get("ahead_by"), data.get("behind_by"), data.get("files")
+        if type(ahead) is not int or type(back) is not int or not isinstance(files, list):
+            raise unreadable
+        if len(files) >= COMPARE_FILES:
+            raise unreadable
+        base = data.get("merge_base_commit")
+        merged = base.get("sha") if isinstance(base, dict) else None
+        if data.get("status") != "ahead" or back != 0 or ahead < 1 or merged != old:
+            return None
+        names: list[str] = []
+        for item in files:
+            name = item.get("filename") if isinstance(item, dict) else None
+            earlier = item.get("previous_filename") if isinstance(item, dict) else None
+            if not isinstance(name, str) or not name or not isinstance(earlier, str | None):
+                raise unreadable
+            names += [name, earlier] if earlier else [name]
+        return names
+
     def current(self, sha: str) -> Verdict | None:
         """Return the head's newest Council review status, or None.
 
@@ -169,11 +232,54 @@ def _stands(api: Api, head: str) -> bool:
         return False
 
 
+def default_rules(api: Api, root: Path, *, fallback: bool) -> Rules:
+    """Return the rules at the default branch's tip, read as git objects in ``root``'s clone.
+
+    The tip is the commit GitHub names in this run, never a local ref. With ``fallback``
+    (CI's own status), a clone that lacks the tip may use its checkout when GitHub says
+    that commit is behind the tip and no rule file changed between them: the rules are
+    then the tip's. The checkout is resolved once: the commit compared is the one read.
+
+    Raises:
+        FeedbackError: GitHub could not be read, or its reply could not be judged.
+        CouncilError: the tip is not in this clone and the checkout may not stand in
+            for it, git failed, or the rules there cannot be read. Never answered with
+            working files or an older commit's rules.
+
+    """
+    tip = api.default_tip()
+    try:
+        try:
+            git(root, "--no-replace-objects", "cat-file", "-e", f"{tip}^{{commit}}")
+            here = ""
+        except subprocess.CalledProcessError:
+            if not fallback:
+                raise CouncilError(
+                    f"the default branch's tip ({tip[:12]}) is not in this clone: "
+                    "git fetch, then post again"
+                ) from None
+            here = git(root, "rev-parse", "--verify", "HEAD^{commit}").strip()
+    except (subprocess.CalledProcessError, OSError) as error:
+        raise CouncilError(f"git could not read this checkout ({type(error).__name__})") from None
+    if not here:
+        return rules_at(root, tip, name="the default branch's tip", hints=POST_HINTS)
+    changed = api.behind(here, tip) if FULL_ID.fullmatch(here) else None
+    if changed is None:
+        raise CouncilError(
+            f"this checkout ({here[:12]}) is not behind the default branch's tip "
+            f"({tip[:12]}): re-run the job"
+        )
+    name = f"this checkout, behind the default branch's tip ({tip[:12]}) with the same rules"
+    rules = rules_at(root, here, name=name, hints=POST_HINTS)
+    if rules.edited_by(project_paths(changed, rules.below)[0]):
+        raise CouncilError("the default branch's rules changed during this run: re-run the job")
+    return rules
+
+
 def publish(
     api: Api,
     number: int,
-    cards: Mapping[str, RoleCard],
-    config: Config,
+    rules: Callable[[], Rules],
     report: Report | None,
     run_url: str = "",
     outputs: str = "",
@@ -194,9 +300,14 @@ def publish(
     it is known, and then what was done (``result``): ``posted``, ``kept``, ``not-due``
     or ``could-not-check``. It passes on that word, never on an exit code alone.
 
+    ``rules`` reads the rules that judge. It is called once the head is known and due,
+    so a status that is not due costs no read, and rules that cannot be read are reported
+    on the head like a change that cannot be read. Its rules line is printed.
+
     Raises:
-        FeedbackError: GitHub could not be read or its reply could not be judged. Before
-            the head is known nothing is posted. After it, CI posts a failure that says
+        FeedbackError, CouncilError: GitHub or the rules could not be read, or a reply
+            could not be judged. Before the head is known nothing is posted. After it,
+            CI posts a failure that says
             the head could not be checked, unless a verdict stands on the head, which is
             left as it is; a maintainer's post writes nothing. The run fails either way.
 
@@ -209,11 +320,13 @@ def publish(
         write_outputs(outputs, result="not-due")
         return None
     try:
-        paths = api.files(number)
-        chosen = plan(cards, paths, pr_tier(paths, config.tiers))
-        verdict = judge(report, head, chosen, config.council.require_status, pr=number)
+        found = rules()
+        print(found.source)
+        paths = project_paths(api.files(number), found.below)[1]
+        chosen = plan(found.cards, paths, pr_tier(paths, found.config.tiers))
+        verdict = judge(report, head, chosen, found.config.council.require_status, pr=number)
         standing = api.current(head) if report is None and verdict.state == "pending" else None
-    except fb.FeedbackError:
+    except (fb.FeedbackError, CouncilError):
         if report is None:  # CI's status must say something on every head it was asked about
             if not _stands(api, head):  # a verdict is not replaced by "could not check"
                 api.post(head, Verdict("failure", COULD_NOT_CHECK), run_url)
@@ -236,7 +349,7 @@ def _gh(*args: str) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
-def cli(args: argparse.Namespace, cards: Mapping[str, RoleCard], config: Config) -> int:
+def cli(args: argparse.Namespace, root: Path) -> int:
     """Run ``devloop council report --post``: 0 success, 1 pending or failure, 2 not judged.
 
     2 covers every run that could not judge: missing settings, an unreadable report, a
@@ -266,11 +379,15 @@ def cli(args: argparse.Namespace, cards: Mapping[str, RoleCard], config: Config)
     try:
         report = parse_report(args.report.read_text(encoding="utf-8")) if args.report else None
         outputs = os.environ.get("GITHUB_OUTPUT", "")
-        verdict = publish(Api(token, repo), args.pr, cards, config, report, args.run_url, outputs)
+        api = Api(token, repo)
+        # Only CI's own status may rest on a checkout behind the tip; a report's never.
+        fallback = os.environ.get("GITHUB_ACTIONS") == "true" and report is None
+        rules = partial(default_rules, api, root, fallback=fallback)
+        verdict = publish(api, args.pr, rules, report, args.run_url, outputs)
     except (ReportError, OSError, UnicodeDecodeError) as error:
         print(f"devloop council report: {error}", file=sys.stderr)
         return 2
-    except fb.FeedbackError as error:  # a failed read fails the run, so it is seen
+    except (fb.FeedbackError, CouncilError) as error:  # a failed read fails the run: seen
         print(f"devloop council report: could not check: {error}")
         return 2
     if verdict is None:  # not due: publish said why

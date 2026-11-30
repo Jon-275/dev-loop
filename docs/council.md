@@ -49,9 +49,8 @@ role card. The base is the local copy, so the rules are as fresh as the last `gi
 For a project kept in a folder of its repository, the files are read from that folder
 at the base, the `Rules:` line names them with it, and the branch's changed paths are
 matched from that folder, as `--paths` are; a changed file outside the folder keeps its
-path from the top of the repository. `--rules worktree` and `report --post` do
-not do that yet: they match such a project's globs against paths from the top of the
-repository.
+path from the top of the repository; `report --post` does the same. `--rules worktree`
+does not do that yet: it matches such a project's globs against paths from the top.
 
 If the rules cannot be read at the base, the command exits 2 and says why; it never
 falls back to the working tree. A base that is not fetched needs a fetch, or `--base`
@@ -64,8 +63,7 @@ to see who a project's first council will summon, or to plan in a folder with no
 history yet. Its `Rules:` line says it is a preview, `report` marks its verdict line
 `Council review (a preview, not the verdict)`, and a preview cannot be posted:
 `report --post --rules worktree` exits 2.
-`report --post` itself still reads the rules from the checkout it runs in, which in CI
-is the default branch's. Run by hand on a branch, it judges by that branch's files.
+`report --post` takes no `--base`: it judges by the default branch's rules (below).
 
 ## The role library
 
@@ -111,9 +109,18 @@ verdict (a verdict posted while CI is running can be set back to pending; post i
 The files are GitHub's list for the pull request, a renamed file counted at both its
 old and new path.
 
+The rules that judge a post are the default branch's: `devloop.toml` and the role cards
+are read, as git objects, at the commit GitHub names as that branch's tip, wherever the
+command runs and whatever is checked out or edited there (one request, for the commit
+GitHub resolves `HEAD` to). The `Rules:` line names the commit. A clone that does not hold it posts nothing and exits 2: run `git fetch` and post
+again. Rules that cannot be read at the tip are fixed on the default branch. In CI only,
+and only for CI's own status, a checkout that lacks the tip is used when GitHub says it
+is behind the tip and no rule file changed between them, so a default branch that moves
+during a run costs a re-run only when its rules changed.
+
 A change that cannot be read is not judged, and not judged is never a pass: a GitHub
-read that fails, a file list that is empty or cut short, or a record with no file name
-or with an earlier name that is not text.
+read that fails, a file list that is empty or cut short, a record with no file name
+or with an earlier name that is not text, or rules that cannot be read as above.
 The job fails, and CI writes a failure on the head, "Council review could not check this
 head; see the run", unless it can read that a verdict stands there, which it leaves. That
 failure is not a verdict, so the next run judges again: re-run the job after a passing
