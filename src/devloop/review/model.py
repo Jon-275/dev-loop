@@ -36,9 +36,9 @@ TITLE_SIMILARITY = 0.3
 #: Repository roles whose ``accepted:`` reply marks a thread as fixed.
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 
-#: HTTP statuses worth retrying: the request timed out (408), rate limited (429,
+#: A model API's HTTP statuses worth retrying: the request timed out (408), rate limited (429,
 #: unless a quota or credit is used up), or the service overloaded or failing.
-TRANSIENT_STATUS = frozenset({408, 429, 500, 502, 503, 504})
+MODEL_TRANSIENT_STATUS = frozenset({408, 429, 500, 502, 503, 504})
 #: How many times a model request is tried (so ``ATTEMPTS - 1`` retries).
 ATTEMPTS = 3
 #: The wait before the first retry, doubled for each later one (15, 30 s).

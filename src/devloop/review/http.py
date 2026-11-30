@@ -15,7 +15,7 @@ import urllib.request
 from collections.abc import Mapping
 from typing import Any
 
-from devloop.review.model import TRANSIENT_STATUS
+from devloop.review.model import MODEL_TRANSIENT_STATUS
 
 #: An error code safe to log: a short identifier, never free text.
 _SAFE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -98,7 +98,7 @@ def is_retryable_status(error: ModelError, extra: frozenset[int] = frozenset()) 
     """Return whether the status may succeed on retry, unless the API says not to retry."""
     if error.headers.get("x-should-retry", "").strip().lower() == "false":
         return False
-    return error.status in TRANSIENT_STATUS | extra
+    return error.status in MODEL_TRANSIENT_STATUS | extra
 
 
 def describe(error: BaseException) -> str:

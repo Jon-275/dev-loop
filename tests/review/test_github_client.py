@@ -229,7 +229,7 @@ def test_a_read_that_fails_in_passing_is_tried_again(fault: gh.Reply | ReviewErr
 
 def test_a_graphql_query_is_a_read() -> None:
     send, _, sent, _ = _client([gh.Reply(503, None), OK])
-    assert send("POST", gh.GITHUB_GRAPHQL, "t", {"query": "q"}) == OK and len(sent) == 2
+    assert send("POST", gh.GITHUB_GRAPHQL, "t", {"query": "query { x }"}) == OK and len(sent) == 2
 
 
 @pytest.mark.parametrize("status", [401, 403, 404, 422, 501, 505])

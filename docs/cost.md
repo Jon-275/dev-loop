@@ -59,8 +59,9 @@ request ([a cap on reviews](review.md#a-cap-on-reviews)). It does not bound:
 review thread starts both. The workflow token (`GITHUB_TOKEN`) may make 1,000 REST
 requests per repository per hour. GraphQL calls count against a separate limit. Tests
 pin the counts below, so a change that adds a request fails a test. The counts are for a
-run in which nothing fails: a call that fails in passing is sent up to three times
-(`devloop review` makes at most 6 such retries in a run).
+run in which nothing fails. A call from `devloop labels` or `devloop gate` that fails in
+passing is sent up to three times, with no limit on how many calls in a run do so.
+`devloop review` tries only its reads again, at most 6 times in a run.
 
 One evaluation of a typical pull request (from a branch of the repository, with under
 100 threads and under 100 statuses):

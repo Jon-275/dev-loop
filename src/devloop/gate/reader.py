@@ -59,7 +59,7 @@ class GitHub(Protocol):
 
 @dataclass(frozen=True)
 class Api:
-    """GitHub's REST API with the token of the job, retried like every devloop call."""
+    """GitHub's REST API with the token of the job, each call retried by ``fb.request``."""
 
     token: str
     repo: str
@@ -78,8 +78,7 @@ class Api:
         body = {"state": state, "context": self.context, "description": description[:140]}
         if self.run_url:
             body["target_url"] = self.run_url
-        url = f"{GITHUB_API}/repos/{self.repo}/statuses/{sha}"
-        fb.request("POST", url, self.token, body, send=self.send, sleep=self.sleep)
+        fb.post_status(self.repo, sha, body, self.token, send=self.send, sleep=self.sleep)
 
 
 def _field(record: object, *keys: str) -> object:

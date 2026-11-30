@@ -22,7 +22,7 @@ import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from http.client import HTTPException, HTTPMessage
+from http.client import HTTPException, HTTPMessage, InvalidURL
 from typing import IO, Any
 
 from devloop.review.model import (
@@ -154,6 +154,9 @@ def http(method: str, url: str, token: str, body: object = None) -> Reply:
             raise kind(
                 f"GitHub's reply ({error.code}) was cut off ({type(cut).__name__})"
             ) from None
+    except InvalidURL:
+        # Not a failure that may pass: the same URL is as unsendable the next time.
+        raise ReviewError("that is not a URL GitHub can be asked") from None
     except (urllib.error.URLError, OSError, HTTPException) as error:
         raise Unavailable(f"GitHub could not be reached ({type(error).__name__})") from None
     try:
@@ -192,11 +195,22 @@ def _to_stderr(line: str) -> None:
     print(line, file=sys.stderr)
 
 
+def _is_query(body: object) -> bool:
+    """Return whether a GraphQL request body is a query, which only reads.
+
+    A mutation or a subscription, and anything that is not plainly a query, is a write:
+    GitHub may have done it before its reply was lost.
+    """
+    text = body.get("query") if isinstance(body, dict) else None
+    return isinstance(text, str) and text.lstrip().startswith(("query", "{"))
+
+
 def retrying(send: Http, budget: Budget, say: Callable[[str], None] = _to_stderr) -> Http:
     """Return ``send`` with reads tried again after a failure that may pass.
 
-    A read is a GET, or a POST to the GraphQL endpoint (this module sends only queries
-    there). It is tried again after ``RETRY_WAITS`` on a reply in ``TRANSIENT_STATUS``
+    A read is a GET, or a POST to the GraphQL endpoint whose body is a query
+    (:func:`_is_query`); a mutation is a write. A read is tried again after
+    ``RETRY_WAITS`` on a reply in ``TRANSIENT_STATUS``
     or on :class:`Unavailable`, while ``budget`` allows; then the last reply is returned,
     or the last error raised, as with no retries at all. Any other reply is returned at
     once, and any other error (a refused URL, a redirect) is raised at once.
@@ -207,7 +221,7 @@ def retrying(send: Http, budget: Budget, say: Callable[[str], None] = _to_stderr
 
     def call(method: str, url: str, token: str, body: object) -> Reply:
         """Send a write once; try a read again within the shared budget."""
-        if method != "GET" and url != GITHUB_GRAPHQL:
+        if method != "GET" and not (url == GITHUB_GRAPHQL and _is_query(body)):
             return send(method, url, token, body)
         tries = len(RETRY_WAITS) + 1
         for attempt, wait in enumerate((*RETRY_WAITS, None), start=1):
