@@ -207,8 +207,15 @@ class Feedback:
     suppressed: Mapping[str, Suppression] = field(default_factory=dict)
 
 
-#: A severity or a dimension as a prompt may show it: one short word.
+#: A severity or a dimension as a prompt may show it: one short word. Configuration
+#: allows a longer dimension key, but a record never holds one: the heading reader
+#: takes only ``D`` and a digit, and anything else is recorded as "unknown".
 _TAG = re.compile(r"[A-Za-z0-9]{1,12}")
+
+
+def _one_line(text: object) -> str:
+    """Return text for the rules part of a prompt: no HTML comment, and never a line break."""
+    return " ".join(strip_html_comments(str(text or "")).split())
 
 
 def _tag(value: object, otherwise: str) -> str:
@@ -224,7 +231,7 @@ def _example(record: Mapping[str, Any]) -> str:
     a name a pull request's author chose: it goes through :func:`prompt_path`, like every
     other name from a pull request. The title is the model's text, made one line.
     """
-    title = " ".join(strip_html_comments(str(record.get("title") or "untitled")).split())[:200]
+    title = _one_line(record.get("title") or "untitled")[:200]
     path = record.get("path")
     where = prompt_path(path) if isinstance(path, str) and path else "unknown file"
     severity, dimension = (
@@ -252,8 +259,7 @@ def failure_patterns(path: Path | None = None) -> list[str]:
     data = _read_object(path) if path is not None else {}
     classes = [c for c in data.get("classes") or [] if isinstance(c, dict)]
     lines = [
-        f"- {strip_html_comments(str(c.get('title') or ''))}: "
-        f"{strip_html_comments(str(c.get('rule') or ''))}"
+        f"- {_one_line(c.get('title'))}: {_one_line(c.get('rule'))}"
         for c in classes[:PATTERNS_IN_PROMPT]
         if c.get("title") and c.get("rule")
     ]
