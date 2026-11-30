@@ -5,15 +5,16 @@ only to ``https://api.github.com/``, and no redirect is followed.
 
 A read (a GET, or a GraphQL query) that fails in passing (a 429, 500, 502, 503 or 504,
 or a lost connection) is tried again, within one budget for the whole run
-(:func:`retrying`); a write is sent once. A refusal, a redirect, an unexpected reply or
-a failure that outlasts the retries fails the check (:class:`ReviewError`): a listing
-that could not be read is never taken for an empty one.
+(:func:`retrying`); a write is never sent again blind (:func:`post_review`). A refusal,
+a redirect, an unexpected reply or a failure that outlasts the retries fails the check
+(:class:`ReviewError`): a listing that could not be read is never taken for an empty one.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import secrets
 import sys
 import time
 import urllib.error
@@ -46,7 +47,7 @@ TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
 #: The most retries one run makes over all its calls, and the most time they may take
 #: (waits and failed attempts, each taken to last ``TIMEOUT_SECONDS`` at most). The
 #: model's time budget leaves this much free (``parts.MODEL_BUDGET_SECONDS``). Requests
-#: that succeed, and the post, are not counted here: they are part of the job's overhead.
+#: that succeed are not counted here: they are part of the job's overhead.
 MAX_RETRIES = 6
 RETRY_SECONDS = float(GITHUB_RETRY_SECONDS)
 #: The most pages of unresolved-thread listings read (100 threads a page).
@@ -334,12 +335,98 @@ def known_threads(
     return marks
 
 
+def _batch_marker(provider: Provider, nonce: str, part: int) -> str:
+    """Return the hidden line that names one batch of one post."""
+    return f"<!-- {provider.summary_marker} batch={nonce}.{part} -->"
+
+
+def _was_made(settings: Settings, marker: str, send: Http) -> bool:
+    """Return whether the workflow account's review with ``marker`` is on this head.
+
+    Raises:
+        ReviewError: GitHub refused the listing; whether the review was made is unknown.
+
+    """
+    reviews = _get_all(settings, f"{_pr_url(settings, 'reviews')}?per_page=100", "reviews", send)
+    return any(
+        (review.get("user") or {}).get("login") == BOT_LOGIN
+        and review.get("commit_id") == settings.head_sha
+        and str(review.get("body") or "").startswith(marker)
+        for review in reviews
+    )
+
+
+def _post_batch(
+    settings: Settings,
+    payload: Mapping[str, Any],
+    marker: str,
+    send: Http,
+    budget: Budget | None,
+    say: Callable[[str], None],
+    part: str,
+) -> None:
+    """Post one batch, and after a failure that may pass, again only if it was not made.
+
+    ``part`` names the batch in the log ("part 2 of 3"). A failure after which GitHub
+    may hold the review says so: the review then counts as a round though the check
+    failed.
+
+    Raises:
+        ReviewError: GitHub refused the batch, did not confirm it, kept failing, or
+            could not say whether it was made.
+
+    """
+    unknown = "the review may have been posted all the same"
+    for wait in (*RETRY_WAITS, None):
+        started = budget.clock() if budget else 0.0
+        try:
+            reply = send("POST", _pr_url(settings, "reviews"), settings.github_token, payload)
+        except Unavailable as error:
+            failure: ReviewError = error
+            what = "no reply"
+        else:
+            made = isinstance(reply.data, dict) and isinstance(reply.data.get("id"), int)
+            if reply.status in (200, 201) and made:
+                return
+            if reply.status not in TRANSIENT_STATUS:
+                verb = "refused" if reply.status >= 400 else "did not confirm"
+                raise ReviewError(f"GitHub {verb} the review ({reply.status})")
+            failure = ReviewError(f"GitHub failed to post the review ({reply.status})")
+            what = str(reply.status)
+        if budget is None:
+            raise ReviewError(f"{failure}; {unknown}")
+        budget.spent += budget.clock() - started
+        # Room for the wait, the listing and one more post.
+        if wait is None or not budget.allows(wait + TIMEOUT_SECONDS):
+            if wait is not None:
+                say(f"GitHub did not confirm the review, {part} ({what}); no retry is left")
+            raise ReviewError(f"{failure}; {unknown}")
+        say(
+            f"GitHub did not confirm the review, {part} ({what}); "
+            f"checking in {wait:.0f} s whether it was made"
+        )
+        budget.sleep(wait)
+        budget.used += 1
+        budget.spent += wait
+        try:
+            made = _was_made(settings, marker, send)
+        except ReviewError as error:
+            raise ReviewError(f"{error}; {unknown}") from None
+        if made:
+            say(f"The review, {part}, was made; it is not sent again")
+            return
+        say(f"The review, {part}, was not made; sending it again")
+    raise AssertionError("unreachable: the last attempt returns or raises")
+
+
 def post_review(
     settings: Settings,
     provider: Provider,
     body: str,
     comments: Sequence[Mapping[str, Any]],
     send: Http = http,
+    budget: Budget | None = None,
+    say: Callable[[str], None] = _to_stderr,
 ) -> None:
     """Post the review on the head commit, with ``comments`` as inline threads.
 
@@ -349,31 +436,38 @@ def post_review(
     resolved threads. A batch counts as posted only when GitHub's reply is the review it
     made (a 200 or 201 with its id).
 
+    The batch that carries ``body`` (the summary, which makes the review count as a
+    round) is posted last, so a summary on the pull request means every batch is there.
+
+    No batch is sent again blind. Each starts with a hidden marker: a nonce drawn once
+    for this post, and the batch's part number. After a 429, a 5xx or a lost reply, and
+    while ``budget`` allows, the reviews are listed, and the batch is sent again only if
+    the workflow account has no review that starts with that marker on this head.
+    Without a budget a batch is sent once.
+
     Raises:
-        ReviewError: GitHub refused a batch or did not confirm it; later batches are
-            not sent.
+        ReviewError: GitHub refused a batch, did not confirm it, or could not say
+            whether it was made; later batches are not sent.
 
     """
     batches = [
         list(comments[start : start + MAX_COMMENTS_PER_REVIEW])
         for start in range(0, len(comments), MAX_COMMENTS_PER_REVIEW)
     ] or [[]]
-    for number, batch in enumerate(batches, start=1):
+    nonce = secrets.token_hex(8)
+    for number in (*range(2, len(batches) + 1), 1):
         text = (
             body if number == 1 else f"{provider.header}: findings, part {number} of {len(batches)}"
         )
-        payload = {"commit_id": settings.head_sha, "event": "COMMENT", "body": text}
-        reply = send(
-            "POST",
-            _pr_url(settings, "reviews"),
-            settings.github_token,
-            {**payload, "comments": batch},
-        )
-        if reply.status >= 400:
-            raise ReviewError(f"GitHub refused the review ({reply.status})")
-        made = isinstance(reply.data, dict) and isinstance(reply.data.get("id"), int)
-        if reply.status not in (200, 201) or not made:
-            raise ReviewError(f"GitHub did not confirm the review ({reply.status})")
+        marker = _batch_marker(provider, nonce, number)
+        payload = {
+            "commit_id": settings.head_sha,
+            "event": "COMMENT",
+            "body": f"{marker}\n{text}",
+            "comments": batches[number - 1],
+        }
+        part = f"part {number} of {len(batches)}"
+        _post_batch(settings, payload, marker, send, budget, say, part)
 
 
 #: One review this reviewer posted: the review's id, the head it was posted on, its body.
@@ -384,7 +478,8 @@ def own_summaries(settings: Settings, provider: Provider, send: Http = http) -> 
     """Return every review the workflows' bot posted here with this reviewer's summary marker.
 
     Each is one review this reviewer completed and posted: a review's further comment
-    batches carry no marker, and a review by any other account is left out whatever its
+    batches carry only a ``batch=`` marker, which is not a summary, and a review by any
+    other account is left out whatever its
     text says, so nobody but the workflow account can add to this list. Nothing an author
     can do takes one away: they cannot delete or edit the bot's review, and a force push
     leaves it on the pull request.

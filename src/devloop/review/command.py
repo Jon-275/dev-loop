@@ -117,7 +117,8 @@ def review(
     )
     ask = asker(reviewer, provider, settings.api_key, usage)
     names = marker_names(config)
-    send = github.client()  # one sender, so one retry budget, for the whole run
+    budget = github.Budget()  # one retry budget for the whole run, reads and post
+    send = github.client(budget)
     history = github.History(settings, provider, send)
     run_policy = policy(
         config,
@@ -138,7 +139,7 @@ def review(
     def post(body: str, comments: list[dict[str, Any]]) -> None:
         """Post the review, or print it for a local run."""
         if not local:
-            github.post_review(settings, provider, body, comments, send)
+            github.post_review(settings, provider, body, comments, send, budget)
             return
         print(body)
         for comment in comments:

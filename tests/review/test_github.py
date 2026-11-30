@@ -119,9 +119,9 @@ def test_every_finding_is_posted_in_batches() -> None:
     ]
     api = FakeApi(reviews=[gh.Reply(200, {"id": 1}), gh.Reply(201, {"id": 2})])
     gh.post_review(SETTINGS, PROVIDER, "Summary", comments, api)
-    first, second = api.bodies()
-    assert first["body"] == "Summary" and len(first["comments"]) == MAX_COMMENTS_PER_REVIEW
-    assert second["body"].endswith("part 2 of 2") and second["event"] == "COMMENT"
+    first, last = api.bodies()
+    assert first["body"].endswith("part 2 of 2") and first["event"] == "COMMENT"
+    assert last["body"].endswith("\nSummary") and len(last["comments"]) == MAX_COMMENTS_PER_REVIEW
 
 
 def test_a_refused_review_fails_the_check() -> None:
