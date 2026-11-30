@@ -200,6 +200,7 @@ def test_plan_prints_the_tier_and_each_reviewer_with_its_roles(
         "Tier 1: 2 reviewer(s), budget 5\n"
         "- money: payments (Payments Engineer)\n"
         "- r: architect (T)\n"
+        "Files: 1 path(s) given with --paths.\n"
     )
 
 

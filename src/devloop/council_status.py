@@ -97,8 +97,14 @@ class Api:
                     )
                 # A rename counts where it came from too, so moving code never lowers a tier.
                 found.append(name)
-                if item.get("previous_filename"):
-                    found.append(str(item["previous_filename"]))
+                previous = item.get("previous_filename")
+                if previous is not None and not (isinstance(previous, str) and previous):
+                    raise fb.FeedbackError(
+                        "GitHub's list of the pull request's files has a record whose "
+                        "earlier name is not text"
+                    )
+                if previous:
+                    found.append(previous)
             url = reply.next_url
         if listed >= MAX_FILES:
             raise fb.FeedbackError(f"the pull request lists {listed} files, GitHub's limit")

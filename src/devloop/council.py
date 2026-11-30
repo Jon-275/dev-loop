@@ -42,6 +42,7 @@ from pathlib import Path, PurePosixPath
 
 from devloop.config import CONFIG_FILE, Config, ConfigError, load_config
 from devloop.git import git
+from devloop.review.gitread import every_changed
 
 KEYS = ("name", "title", "summoned_by", "tiers", "reviewer")
 REQUIRED = ("Mandate", "Checks", "Severity anchors", "Proof methods")
@@ -431,8 +432,13 @@ def warnings(root: Path, config: Config | None = None) -> list[str]:
 
 
 def _changed(root: Path, base: str, head: str = "HEAD") -> list[str]:
-    """Return the files ``head`` changes since its branch left ``base``."""
-    return [p for p in git(root, "diff", "--name-only", "-z", f"{base}...{head}").split("\0") if p]
+    """Return the files ``head`` changes since its branch left ``base``.
+
+    A moved file is listed where it came from and where it went
+    (:func:`devloop.review.gitread.every_changed`), so moving code out of a tier-1
+    folder does not lower the change's tier.
+    """
+    return every_changed(base, head, root)
 
 
 def _report(args: argparse.Namespace, head: str, chosen: Plan, required: Sequence[int]) -> int:
@@ -508,7 +514,16 @@ def main(argv: Sequence[str]) -> int:
         head = "HEAD"
         if args.action == "report":  # the commit judged, resolved to the report's full form
             head = git(root, "rev-parse", "--verify", f"{args.head or 'HEAD'}^{{commit}}").strip()
-        paths = args.paths if args.paths is not None else _changed(root, args.base, head)
+        if args.paths is not None:
+            paths = args.paths
+            listed = f"Files: {len(paths)} path(s) given with --paths."
+        else:
+            paths = _changed(root, args.base, head)
+            shown = "HEAD" if args.action == "plan" else head[:12]
+            listed = (
+                f"Files: {len(paths)} path(s) from git diff {args.base}...{shown}, "
+                "a moved file counted at both paths."
+            )
     except (
         ConfigError,
         CouncilError,
@@ -520,6 +535,7 @@ def main(argv: Sequence[str]) -> int:
         return 2
     chosen = plan(cards, paths, pr_tier(paths, config.tiers))
     if args.action == "report":
+        print(listed)
         return _report(args, head, chosen, config.council.require_status)
     budget = config.council.max_reviewers.get(chosen.tier)
     print(
@@ -529,4 +545,5 @@ def main(argv: Sequence[str]) -> int:
     titles = {card.name: card.title for card in chosen.roles}
     for reviewer, names in chosen.reviewers.items():
         print(f"- {reviewer}: " + ", ".join(f"{n} ({titles[n]})" for n in names))
+    print(listed)
     return 0

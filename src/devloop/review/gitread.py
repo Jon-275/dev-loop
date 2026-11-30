@@ -51,9 +51,9 @@ EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 SAFE_DIFF = (f"--attr-source={EMPTY_TREE}", "diff", "--no-ext-diff", "--no-textconv", "--text")
 
 
-def run_git_diff(args: list[str]) -> str:
+def run_git_diff(args: list[str], cwd: str | Path | None = None) -> str:
     """Run ``git diff`` with ``args``, never through a diff driver the repository names."""
-    return run_git([*SAFE_DIFF, *args])
+    return run_git([*SAFE_DIFF, *args], cwd)
 
 
 def changed_files(base_sha: str, head_sha: str, files: Sequence[str]) -> list[str]:
@@ -62,9 +62,14 @@ def changed_files(base_sha: str, head_sha: str, files: Sequence[str]) -> list[st
     return [path for path in out.split("\0") if path]
 
 
-def every_changed(base_sha: str, head_sha: str) -> list[str]:
-    """Return every path the pull request changes, both sides of a rename, for its tier."""
-    out = run_git_diff(["--no-renames", "--name-only", "-z", f"{base_sha}...{head_sha}"])
+def every_changed(base_sha: str, head_sha: str, cwd: str | Path | None = None) -> list[str]:
+    """Return every path the change touches, both sides of a move, for its tier.
+
+    Rename detection is off, whatever the user's ``diff.renames``: a moved file is a
+    deletion where it was and an addition where it went, so both paths are listed. A
+    copy is an addition only, since its source is unchanged.
+    """
+    out = run_git_diff(["--no-renames", "--name-only", "-z", f"{base_sha}...{head_sha}"], cwd)
     return [path for path in out.split("\0") if path]
 
 
