@@ -21,9 +21,9 @@ skill.
    stop and tell the owner: they are fixed on the base first. `--rules worktree` is a
    preview, never the plan a review follows.
 2. Read each summoned role's card: its mandate, checks, severity anchors, proof methods,
-   the decisions it enforces, what is out of scope and its known false positives. When
-   `plan` says the change edits the rules, read the base's card
-   (`git show <base>:<card path>`), not the branch's.
+   the decisions it enforces, what is out of scope and its known false positives. Read
+   it at the commit the `Rules:` line names (`git show <commit>:<card path>`), not in
+   the working tree, which may be older than the base or edited.
 3. Read the decision files the cards name. A change that contradicts a decision is a
    finding, unless the PR records a new decision.
 4. **Full review or delta.** A full review reads the whole change. A delta check reads only
