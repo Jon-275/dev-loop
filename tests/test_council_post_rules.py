@@ -187,6 +187,8 @@ def _not_behind(world: World) -> dict[str, object]:
         "a-file-with-no-name": {**good, "files": [{"status": "modified"}]},
         "cut-short": {**good, "files": [{"filename": f"f{n}"} for n in range(300)]},
         "settings-changed": _ahead(world.strong, ["devloop.toml"]),
+        "folder-became-a-link": _ahead(world.strong, ["devloop/council"]),
+        "folder-above-changed": _ahead(world.strong, ["devloop"]),
         "card-renamed": {
             **good,
             "files": [{"filename": "x.md", "previous_filename": "devloop/council/architect.md"}],
@@ -209,6 +211,8 @@ NOT_BEHIND = [
     "a-file-with-no-name",
     "cut-short",
     "settings-changed",
+    "folder-became-a-link",
+    "folder-above-changed",
     "card-renamed",
     "not-an-object",
 ]

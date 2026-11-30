@@ -205,8 +205,12 @@ class Rules:
     below: str = ""
 
     def edited_by(self, own: Iterable[str]) -> bool:
-        """Return whether one of the project's ``own`` changed files is one of these rules."""
-        return any(_is_rule(path, _roles_folder(self.config)) for path in own)
+        """Return whether a changed path of the project's ``own`` is a rule, or the roles folder."""
+        at = _roles_folder(self.config)
+        return any(
+            _is_rule(p, at) or p == at or at.startswith(f"{p}/") or p.startswith(f"{at}/")
+            for p in own
+        )
 
 
 class Hints(NamedTuple):
