@@ -3,12 +3,16 @@
 Pinned before one module takes over every marker (``design-one-markers-module.md``):
 that refactor must change no text that is written and no value that is read. Four
 markers are written: a finding's, a review's summary, a review's model usage, and a
-comment batch's. Seven patterns read them, at different strictness, and comments on
-real pull requests carry older forms of each that are still read.
+comment batch's. Seven patterns read them, at different strictness (an eighth reader,
+the retry's check that a batch was made, compares the whole marker and is held by
+``test_post_retry.py``), and comments on real pull requests carry older forms of each
+that are still read.
 
-These tests state today's behaviour as literal text and literal values, never by
-calling the code under test for the expected side, so they hold whichever module the
-patterns live in.
+Two layers. The first states what each pattern takes from each form: it holds while the
+writers move, and is re-pointed when the patterns themselves move. The second states
+the same through the functions that outlive the patterns (``fb.finding``,
+``threads.mark_for``, ``gh.History``, ``metrics.pull_request_from``): that one must not
+be edited by the refactor. Expected values are literals throughout.
 """
 
 from __future__ import annotations
@@ -16,20 +20,31 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import replace
+from typing import Any
 
 import pytest
 from review_helpers import PROVIDER
+from test_metrics import _node
 
 from devloop import metrics
 from devloop.review import feedback, threads
 from devloop.review import github as gh
 from devloop.review.body import review_body
-from devloop.review.model import Finding, Increment, Review, Usage
+from devloop.review.model import (
+    BOT_LOGIN,
+    Baseline,
+    Finding,
+    Increment,
+    Review,
+    Settings,
+    ThreadMark,
+    Usage,
+)
 
 BASE, SINCE, KEY = "b" * 40, "c" * 40, "a" * 16
 
 #: Every form of every marker found on pull requests: today's, and the older ones the
-#: predecessor scripts and earlier releases wrote.
+#: predecessor scripts wrote (no devloop release wrote an older form).
 TEXTS = {
     "finding": f"<!-- testbot-finding:{KEY} line=3 -->",
     "finding-no-line": f"<!-- testbot-finding:{KEY} -->",
@@ -47,6 +62,8 @@ TEXTS = {
     "usage-1": "<!-- model-usage: requests=2 input=10 output=5 unreported=1 -->",
     "usage-2": "<!-- model-usage: requests=2 input=10 output=5 unreported=1 failed=4 -->",
     "usage-3": "<!-- model-usage: requests=2 input=10 output=5 unreported=1 failed=4 run=77 -->",
+    "finding-digit-name": f"<!-- gpt-5-finding:{KEY} line=3 -->",
+    "summary-digit-name": "<!-- gpt-5-review findings=1 -->",
     "batch": "<!-- testbot-batch abababababababab.2 -->",
     "batch-unreleased": "<!-- testbot-review batch=abababababababab.2 -->",
 }
@@ -83,6 +100,10 @@ READS: dict[tuple[str, str], tuple[str | None, ...]] = {
     ("summary-5", "github._SUMMARY"): ("testbot-review", "3", BASE),
     ("summary-5", "github._ANY_SUMMARY"): ("testbot-review",),
     ("summary-5", "metrics.SUMMARY_RE"): ("testbot",),
+    ("finding-digit-name", "feedback.MARKER_RE"): ("gpt-5", KEY, " line=3"),
+    ("finding-digit-name", "threads.any"): ("gpt-5-finding",),
+    ("summary-digit-name", "github._ANY_SUMMARY"): ("gpt-5-review",),
+    ("summary-digit-name", "metrics.SUMMARY_RE"): ("gpt-5",),
     ("usage-1", "metrics.USAGE_RE"): ("2", "10", "5", "1", None, None),
     ("usage-2", "metrics.USAGE_RE"): ("2", "10", "5", "1", "4", None),
     ("usage-3", "metrics.USAGE_RE"): ("2", "10", "5", "1", "4", "77"),
@@ -171,15 +192,201 @@ def test_a_finding_marker_is_read_three_ways() -> None:
     ]
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "<!-- testbot-finding:AAAAAAAAAAAAAAAA line=3 -->",  # upper-case key
-        f"<!-- testbot-finding:{KEY[:15]} line=3 -->",  # a short key
-        f"<!-- testbot-finding:{KEY} line=-3 -->",  # a negative line
-        f"<!--testbot-finding:{KEY} line=3-->",  # no spaces
-        f"<!-- Testbot-finding:{KEY} line=3 -->",  # upper-case name
-    ],
-)
+NEARLY = [
+    "<!-- testbot-finding:AAAAAAAAAAAAAAAA line=3 -->",  # upper-case key
+    f"<!-- testbot-finding:{KEY[:15]} line=3 -->",  # a short key
+    f"<!-- testbot-finding:{KEY}a line=3 -->",  # a long key
+    f"<!-- testbot-finding:{KEY[:15]}g line=3 -->",  # a key that is not hex
+    f"<!-- testbot-finding:{KEY} line=-3 -->",  # a negative line
+    f"<!-- testbot-finding:{KEY} line= -->",  # a line with no number
+    f"<!--testbot-finding:{KEY} line=3 -->",  # no space after the opening
+    f"<!-- testbot-finding:{KEY} line=3-->",  # no space before the closing
+    f"<!-- Testbot-finding:{KEY} line=3 -->",  # upper-case name
+    f"<!-- 1bot-finding:{KEY} line=3 -->",  # a name that starts with a digit
+    f"<!-- test_bot-finding:{KEY} line=3 -->",  # an underscore in the name
+    "<!-- Testbot-review findings=1 -->",
+    "<!--testbot-review findings=1 -->",
+    "<!-- testbot-review  findings=1 -->",
+    "<!-- model-usage: requests=-2 input=10 output=5 unreported=1 -->",  # a negative count
+    "<!--model-usage: requests=2 input=10 output=5 unreported=1 -->",
+    "<!-- model-usage requests=2 input=10 output=5 unreported=1 -->",  # no colon
+    "<!-- model-usage: requests=2 input=10 output=5 -->",  # a field missing
+    "<!-- model-usage: requests=2 input=10 output=5 unreported=1 failed=4 run=7x -->",
+    "<!-- model-usage: requests=2 input=10 output=5 unreported=1 more=1 -->",
+    "<!-- model-usage: requests=2 input=10 output=5 unreported=1",  # never closed
+]
+
+
+@pytest.mark.parametrize("text", NEARLY)
 def test_a_marker_that_is_nearly_one_is_read_by_nobody(text: str) -> None:
     assert [name for name, reader in READERS.items() if reader.search(text)] == []
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        f"unreviewed=0 base={BASE[:39]} -->",  # a short base
+        f"unreviewed=0 base={BASE}b -->",  # a long base
+        f"unreviewed=0 base={BASE.upper()} -->",
+        f"unreviewed=0 base={'g' * 40} -->",  # not hex
+        f"unreviewed=0 base={BASE} since={SINCE[:39]} -->",
+        f"unreviewed=0 base={BASE} since=main -->",
+        f"unreviewed=-1 base={BASE} -->",
+        f"unreviewed=0 base={BASE}-->",
+        f"base={BASE} -->",  # no unreviewed count
+    ],
+)
+def test_a_summary_that_is_nearly_the_full_form_is_a_round_but_no_baseline(tail: str) -> None:
+    """The base it names goes to git: forty lower-case hex digits, or it is not read."""
+    text = f"<!-- testbot-review findings=2 posted=1 not_posted=1 {tail}"
+    assert gh._SUMMARY.search(text) is None
+    assert gh._ANY_SUMMARY.search(text) is not None and metrics.SUMMARY_RE.search(text) is not None
+
+
+def test_a_marker_in_the_middle_of_a_line_is_still_read() -> None:
+    text = f"before {TEXTS['finding']} after"
+    assert all(READERS[name].search(text) for name in ("feedback.MARKER_RE", "threads.own"))
+    assert threads._ANY_BOT_MARKER.search(text) is not None
+
+
+def test_digits_from_other_scripts_are_read_as_digits_today() -> None:
+    """Known behaviour, stated so that tightening it is one deliberate edit of this test.
+
+    The patterns use the regex digit class, which takes any Unicode digit. Only the
+    workflow's account is read and model text has its comments stripped, so nothing
+    untrusted reaches them;
+    the markers design (I6) makes the classes ASCII.
+    """
+    assert threads._marker_pattern("testbot-finding").findall(
+        f"<!-- testbot-finding:{KEY} line=\u0663 -->"
+    ) == [(KEY, "\u0663")]
+    assert feedback.MARKER_RE.search(f"<!-- testbot-finding:{KEY} line=\u0663 -->") is not None
+    assert metrics.USAGE_RE.search(
+        "<!-- model-usage: requests=\u0662 input=10 output=5 unreported=1 -->"
+    )
+    assert gh._SUMMARY.search(
+        f"<!-- testbot-review findings=\u0663 posted=1 not_posted=1 unreviewed=0 base={BASE} -->"
+    )
+
+
+# --- the same, through the functions that outlive the patterns ---------------------------
+
+REVIEWERS = {"testbot-finding": "Testbot", "gemini-finding": "Gemini"}
+NAMES = metrics.Names({"testbot-finding": "Testbot"}, {"Testbot review": "Testbot"})
+#: ``title_fingerprint("P2", "app.py", "Stale field")``, as a literal.
+TITLE_KEY = hashlib.sha256(b"P2|app.py|stale field").hexdigest()[:16]
+BOT = {"login": "github-actions"}
+API_BOT = {"login": BOT_LOGIN}
+SETTINGS = Settings("k", "t", "o/r", "7", "c" * 40, "d" * 40)
+
+
+def _api(reviews: list[dict[str, Any]]) -> gh.Http:
+    """Return a GitHub that lists ``reviews`` and says this reviewer's status passed."""
+
+    def send(method: str, url: str, token: str, body: object) -> gh.Reply:
+        if "/reviews" in url:
+            return gh.Reply(200, reviews)
+        return gh.Reply(
+            200, [{"context": "Testbot review", "state": "success", "creator": API_BOT}]
+        )
+
+    return send
+
+
+def _thread(*markers: str) -> dict[str, Any]:
+    """Return a thread the bot opened whose comment carries ``markers`` under its heading."""
+    body = "**P2 — Stale field**\n" + "\n".join(markers) + "\n\nb"
+    return {"id": "T1", "path": "app.py", "comments": [{"body": body, "url": "u", "author": BOT}]}
+
+
+def _comment(*markers: str) -> dict[str, Any]:
+    """Return the same comment as the REST listing gives it to the review."""
+    body = _thread(*markers)["comments"][0]["body"]
+    return {"id": 5, "body": body, "path": "app.py", "user": {"login": BOT_LOGIN}}
+
+
+@pytest.mark.parametrize(
+    ("text", "reviewer", "key"),
+    [
+        ("finding", "Testbot", TITLE_KEY),  # a marker with a line is keyed by its title
+        ("finding-no-line", "Testbot", KEY),  # an older one by the key it carries
+        ("finding-other", "Gemini", TITLE_KEY),
+    ],
+)
+def test_the_feedback_loop_reads_each_finding_marker_as_today(
+    text: str, reviewer: str, key: str
+) -> None:
+    found = feedback.finding(_thread(TEXTS[text]), REVIEWERS)
+    assert found is not None and (found["reviewer"], found["fingerprint"]) == (reviewer, key)
+
+
+def test_the_feedback_loop_takes_the_first_marker_and_only_a_configured_reviewer_s() -> None:
+    three = _thread(TEXTS["finding-other"], TEXTS["finding"], TEXTS["finding-no-line"])
+    found = feedback.finding(three, REVIEWERS)
+    assert found is not None and found["reviewer"] == "Gemini"
+    assert feedback.finding(three, {"testbot-finding": "Testbot"}) is None  # the first is nobody's
+    for nearly in NEARLY[:11]:
+        assert feedback.finding(_thread(nearly), REVIEWERS) is None, nearly
+
+
+def test_the_review_reads_all_of_its_own_markers_and_one_of_another_s() -> None:
+    mark = ThreadMark
+    own = threads.mark_for(PROVIDER, _comment(TEXTS["finding"]), REVIEWERS)
+    assert own == [mark("Testbot", line=3, key=KEY, title="stale field", comment_id=5)]
+    old = threads.mark_for(PROVIDER, _comment(TEXTS["finding-no-line"]), REVIEWERS)
+    assert old == [mark("Testbot", legacy=KEY, comment_id=5)]
+    other = threads.mark_for(PROVIDER, _comment(TEXTS["finding-other"]), REVIEWERS)
+    assert other == [mark("Gemini", path="app.py")]
+    three = _comment(TEXTS["finding-other"], TEXTS["finding"], TEXTS["finding-no-line"])
+    assert threads.mark_for(PROVIDER, three, REVIEWERS) == [*own, *old]
+    stranger = f"<!-- xtestbot-finding:{KEY} line=3 -->"  # a longer name is not this reviewer's
+    assert threads.mark_for(PROVIDER, _comment(stranger), REVIEWERS) == []
+    by_someone = {**_comment(TEXTS["finding"]), "user": {"login": "someone"}}
+    assert threads.mark_for(PROVIDER, by_someone, REVIEWERS) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "rounds", "baseline"),
+    [
+        ("summary-1", 1, False),
+        ("summary-2", 1, False),
+        ("summary-3", 1, False),
+        ("summary-4", 1, True),
+        ("summary-5", 1, False),  # its review left files unreviewed
+        ("batch", 0, False),
+        ("batch-unreleased", 0, False),
+    ],
+)
+def test_rounds_and_the_baseline_read_each_summary_as_today(
+    text: str, rounds: int, baseline: bool
+) -> None:
+    review = {"id": 1, "user": API_BOT, "commit_id": "a" * 40, "body": f"### R\n\n{TEXTS[text]}"}
+    history = gh.History(SETTINGS, PROVIDER, _api([review]))
+    assert history.rounds() == rounds
+    assert history.previous() == (Baseline("a" * 40, BASE) if baseline else None)
+    by_someone = gh.History(SETTINGS, PROVIDER, _api([{**review, "user": {"login": "someone"}}]))
+    assert by_someone.rounds() == 0 and by_someone.previous() is None
+
+
+@pytest.mark.parametrize(
+    ("summary", "usage", "tokens", "unmeasured"),
+    [
+        ("summary-1", "", {}, {"Testbot": 1}),
+        ("summary-1", "usage-1", {"Testbot": [10, 5, 1, 0]}, {}),  # no ``failed``: 0
+        ("summary-5", "usage-2", {"Testbot": [10, 5, 1, 4]}, {}),
+        ("summary-5", "usage-3", {"Testbot": [10, 5, 1, 4]}, {}),
+        ("batch", "usage-3", {}, {}),  # a batch is no summary, whatever follows it
+        ("batch-unreleased", "usage-3", {}, {}),
+        ("summary-digit-name", "usage-3", {}, {}),  # a reviewer that is not configured
+    ],
+)
+def test_metrics_read_each_summary_and_usage_as_today(
+    summary: str, usage: str, tokens: dict[str, list[int]], unmeasured: dict[str, int]
+) -> None:
+    body = TEXTS[summary] + (f"\n{TEXTS[usage]}" if usage else "")
+    review = {"author": BOT, "body": body, "commit": {"oid": "a" * 40}}
+    read = metrics.pull_request_from(_node(2, reviews=[review]), NAMES)
+    assert (read.tokens, read.unmeasured_summaries) == (tokens, unmeasured)
+    by_someone = {**review, "author": {"login": "someone"}}
+    other = metrics.pull_request_from(_node(2, reviews=[by_someone]), NAMES)
+    assert (other.tokens, other.unmeasured_summaries) == ({}, {})
