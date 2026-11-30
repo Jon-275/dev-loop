@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 import yaml
+from workflow_install import FLAGS, WRITE
 from workflow_retry import GH_API
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
@@ -93,7 +94,7 @@ def test_repository_drift_reports_the_real_doctor_result() -> None:
     check = job["steps"][-1]
     assert "if" not in check and "continue-on-error" not in check
     assert check["env"]["DEVLOOP"] == "${{ inputs.devloop }}"
-    assert check["run"] == 'uvx --from "$DEVLOOP" devloop doctor --check'
+    assert check["run"] == f'{WRITE}uvx {FLAGS} --from "$DEVLOOP" devloop doctor --check\n'
 
 
 def test_pr_checks_read_the_merge_ref_and_its_base() -> None:

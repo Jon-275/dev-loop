@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from workflow_install import INSTALL_HERE
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 NOTES = '"$RUNNER_TEMP/release-notes.md"'
@@ -31,7 +32,7 @@ JOB = {
             "uses": "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d",
             "with": {"version": "0.13.7", "python-version": "3.12.14", "enable-cache": False},
         },
-        {"name": "Install devloop from this commit", "run": "uv tool install ."},
+        {"name": "Install devloop from this commit", "run": INSTALL_HERE},
         {
             "name": "Decide whether this commit is a release",
             "id": "due",

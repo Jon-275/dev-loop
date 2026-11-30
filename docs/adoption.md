@@ -20,7 +20,9 @@ devloop pr-open --install   # never push to a branch whose PR already merged
 
 ## 2. Call the shared workflows
 
-Pin each call to a release tag or commit. Each workflow's header shows the job to copy.
+Pin each call to a commit, or to a release tag, which is easier to read but can be moved.
+Move the workflow's ref and the `devloop` input together. Each workflow's header shows
+the job to copy.
 
 | Workflow | Trigger in the caller | What it does |
 |---|---|---|

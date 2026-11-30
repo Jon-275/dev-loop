@@ -7,8 +7,9 @@ A model review needs an API key and a token that can post comments and statuses.
 `pull_request_target`, which runs the **base branch's** copy of the workflow with secrets.
 That is safe only if nothing the pull request controls is executed:
 
-- devloop is installed from a pinned release (or, in dev-loop itself, from the base
-  branch's checkout), never from the pull request.
+- devloop is installed from the source the caller names (a release; in dev-loop
+  itself, the base branch's checkout), never from the pull request. It is built there
+  with build tools fixed by version and hash ([build tools](#build-tools)).
 - `devloop.toml`, the lenses, the feedback store and the reviewer endpoints are read from
   the base branch's checkout. A pull request cannot point a key at another host.
 - The pull request's commit is fetched apart and only read through git, with its
@@ -64,6 +65,35 @@ sends nothing to any reviewer and the check fails
 formats only. A password or a random token has no such format, so one committed in a
 pull request is still sent to every reviewer's vendor. Turn on secret scanning with push
 protection, and leave secret-bearing files out of `review.files`.
+
+## Build tools
+
+Every shared workflow installs devloop from source, so each run builds it. The build
+backend (hatchling) and everything it needs are listed in `build-constraints.txt`, each
+at one version with the hash of one wheel. Every step that builds devloop writes its
+own copy of that list and builds under it with hashes required: a build tool whose
+file changed, or one that is not on the list, fails the step. No step falls back to an
+unpinned build. A workflow called from another repository has no checkout of dev-loop,
+which is why each step carries a copy; a test keeps every copy equal to the file.
+
+To renew the list, compile it again and keep the wheel hashes
+(`uv pip compile --generate-hashes --only-binary :all:` on `hatchling>=1.27`), replace
+`build-constraints.txt`, and copy it into each step: the tests name every step that
+differs, and build devloop under the new list.
+
+### What is not pinned
+
+- **The `anthropic` extra.** `dev-loop[anthropic]` installs the SDK and what it needs
+  at their newest versions, without hashes, into the job that holds the key. The build
+  constraints cover build tools, not these.
+- **A tag.** `@<tag>` names whatever the tag points at, and a tag can be moved. Only a
+  full commit is fixed, for the `devloop` input and for the workflow you call.
+- **uv itself** is fixed by version, not by hash, and Python likewise.
+- **PyPI must serve the listed files.** If one is deleted, the build fails in every
+  project until a devloop release carries a renewed list.
+- **The hash check is a uv preview feature** (`--require-build-hashes`) in the pinned
+  uv 0.13.7. A change of uv version must be tested against it; the tests do that.
+- **Installs outside the workflows**, such as `uv tool install` on your machine.
 
 ## What a failed post leaves on the run page
 
