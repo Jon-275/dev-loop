@@ -371,7 +371,7 @@ class _History:
 
     counted = 0
 
-    def __init__(self, settings: Settings, provider: object) -> None:
+    def __init__(self, settings: Settings, provider: object, send: object = None) -> None:
         """Take what the real history takes."""
 
     def rounds(self) -> int:
@@ -424,7 +424,9 @@ def test_a_ci_run_applies_the_cap_from_the_trusted_config_and_the_workflows_vari
 
         return ask
 
-    def post(settings: Settings, provider: object, body: str, comments: object) -> None:
+    def post(
+        settings: Settings, provider: object, body: str, comments: object, send: object = None
+    ) -> None:
         """Record the review that would be posted."""
         posts.append(body)
 

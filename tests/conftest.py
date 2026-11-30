@@ -91,3 +91,14 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     run(tmp_path, "commit", "-q", "-m", "base")
     monkeypatch.chdir(tmp_path)
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def _no_real_github(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail any test that would reach GitHub for real; a test that needs a reply fakes it."""
+    from devloop.review import github
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise AssertionError("a test tried to reach GitHub: fake the sender")
+
+    monkeypatch.setattr(github._OPENER, "open", refuse)

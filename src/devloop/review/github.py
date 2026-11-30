@@ -1,24 +1,32 @@
 """The GitHub calls a review makes: list threads, find the last review, post a review.
 
-Only the standard library is used. The token goes only in the ``Authorization`` header.
-Any refusal or unexpected reply fails the check (:class:`ReviewError`): a listing that
-could not be read is never taken for an empty one.
+Only the standard library is used. The token goes only in the ``Authorization`` header,
+only to ``https://api.github.com/``, and no redirect is followed.
+
+A read (a GET, or a GraphQL query) that fails in passing (a 429, 500, 502, 503 or 504,
+or a lost connection) is tried again, within one budget for the whole run
+(:func:`retrying`); a write is sent once. A refusal, a redirect, an unexpected reply or
+a failure that outlasts the retries fails the check (:class:`ReviewError`): a listing
+that could not be read is never taken for an empty one.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from http.client import HTTPException
-from typing import Any
+from http.client import HTTPException, HTTPMessage
+from typing import IO, Any
 
 from devloop.review.model import (
     BOT_LOGIN,
+    GITHUB_RETRY_SECONDS,
     MAX_COMMENTS_PER_REVIEW,
     Baseline,
     Provider,
@@ -31,6 +39,18 @@ from devloop.review.threads import mark_for, retired_threads
 GITHUB_API = "https://api.github.com"
 GITHUB_GRAPHQL = f"{GITHUB_API}/graphql"
 TIMEOUT_SECONDS = 30
+#: Waits before each retry of a read that failed in passing: three tries in all.
+RETRY_WAITS = (15.0, 30.0)
+#: The replies that say "try again": too many requests, or GitHub's own failure.
+TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
+#: The most retries one run makes over all its calls, and the most time they may take
+#: (waits and failed attempts, each taken to last ``TIMEOUT_SECONDS`` at most). The
+#: model's time budget leaves this much free (``parts.MODEL_BUDGET_SECONDS``). Requests
+#: that succeed, and the post, are not counted here: they are part of the job's overhead.
+MAX_RETRIES = 6
+RETRY_SECONDS = float(GITHUB_RETRY_SECONDS)
+#: The most pages of unresolved-thread listings read (100 threads a page).
+THREAD_PAGES = 50
 #: The most pages of a commit's statuses read to find a reviewer's newest one (100 a page).
 STATUS_PAGES = 10
 _NEXT = re.compile(r'<([^>]+)>;\s*rel="next"')
@@ -56,13 +76,50 @@ class Reply:
 Http = Callable[[str, str, str, object], Reply]
 
 
+class Unavailable(ReviewError):
+    """GitHub gave no usable answer, and may give one if asked again.
+
+    It could not be reached, or it answered a 429, 500, 502, 503 or 504 with a body that
+    is not JSON (a gateway's error page).
+    """
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow no redirect: the token goes where it was sent and nowhere else."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> None:
+        """Return no request to follow, so the redirect reaches the caller as an error."""
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def http(method: str, url: str, token: str, body: object = None) -> Reply:
     """Send one request to the GitHub API and return its reply; a 4xx or 5xx is a reply too.
 
+    The URL must be GitHub's API: a next-page link is a URL a reply chose, and the token
+    is not sent wherever it says. A redirect is not followed: followed, a POST would
+    become a GET whose reply says nothing about the write.
+
     Raises:
-        ReviewError: GitHub could not be reached, or its reply is not JSON.
+        Unavailable: GitHub could not be reached, or its reply to a request that may
+            yet succeed (a 2xx cut off, or a 429, 500, 502, 503 or 504) was cut off or
+            is not JSON.
+        ReviewError: the URL is outside GitHub's API, GitHub answered with a redirect,
+            or any other reply was cut off or is not JSON.
 
     """
+    if not url.startswith(f"{GITHUB_API}/"):
+        raise ReviewError(f"refusing to send the token outside {GITHUB_API}/")
     request = urllib.request.Request(
         url,
         data=None if body is None else json.dumps(body).encode(),
@@ -75,18 +132,102 @@ def http(method: str, url: str, token: str, body: object = None) -> Reply:
     )
     request.add_unredirected_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        with _OPENER.open(request, timeout=TIMEOUT_SECONDS) as response:
             status, raw, link = response.status, response.read(), response.headers.get("Link")
     except urllib.error.HTTPError as error:
-        status, raw, link = error.code, error.read(), None
+        if 300 <= error.code < 400:
+            raise ReviewError(f"GitHub answered with a redirect ({error.code})") from None
+        try:
+            status, raw, link = error.code, error.read(), None
+        except (OSError, HTTPException) as cut:
+            # The status arrived: only one that may pass is worth asking again.
+            kind = Unavailable if error.code in TRANSIENT_STATUS else ReviewError
+            raise kind(
+                f"GitHub's reply ({error.code}) was cut off ({type(cut).__name__})"
+            ) from None
     except (urllib.error.URLError, OSError, HTTPException) as error:
-        raise ReviewError(f"GitHub could not be reached ({type(error).__name__})") from None
+        raise Unavailable(f"GitHub could not be reached ({type(error).__name__})") from None
     try:
         data = json.loads(raw) if raw else None
     except ValueError:
-        raise ReviewError(f"GitHub's reply ({status}) is not JSON") from None
+        kind = Unavailable if status in TRANSIENT_STATUS else ReviewError
+        raise kind(f"GitHub's reply ({status}) is not JSON") from None
     found = _NEXT.search(link or "")
     return Reply(status, data, found.group(1) if found else None)
+
+
+@dataclass
+class Budget:
+    """What one run may spend on retries: a count, and a time by the clock."""
+
+    retries: int = MAX_RETRIES
+    seconds: float = RETRY_SECONDS
+    clock: Callable[[], float] = time.monotonic
+    sleep: Callable[[float], None] = time.sleep
+    used: int = field(default=0, init=False)
+    spent: float = field(default=0.0, init=False)
+
+    def allows(self, wait: float) -> bool:
+        """Return whether one more retry fits: its wait, and a request that times out."""
+        return self.used < self.retries and self.spent + wait + TIMEOUT_SECONDS <= self.seconds
+
+
+def _to_stderr(line: str) -> None:
+    """Print a retry notice where the job log shows it and no workflow command is read."""
+    print(line, file=sys.stderr)
+
+
+def retrying(send: Http, budget: Budget, say: Callable[[str], None] = _to_stderr) -> Http:
+    """Return ``send`` with reads tried again after a failure that may pass.
+
+    A read is a GET, or a POST to the GraphQL endpoint (this module sends only queries
+    there). It is tried again after ``RETRY_WAITS`` on a reply in ``TRANSIENT_STATUS``
+    or on :class:`Unavailable`, while ``budget`` allows; then the last reply is returned,
+    or the last error raised, as with no retries at all. Any other reply is returned at
+    once, and any other error (a refused URL, a redirect) is raised at once.
+
+    A write is sent once and its reply returned as it is: GitHub may have made the
+    review before the reply was lost, so sending it again could post it twice.
+    """
+
+    def call(method: str, url: str, token: str, body: object) -> Reply:
+        """Send a write once; try a read again within the shared budget."""
+        if method != "GET" and url != GITHUB_GRAPHQL:
+            return send(method, url, token, body)
+        tries = len(RETRY_WAITS) + 1
+        for attempt, wait in enumerate((*RETRY_WAITS, None), start=1):
+            started = budget.clock()
+            reply, lost = None, None
+            try:
+                reply = send(method, url, token, body)
+            except Unavailable as error:
+                lost = error
+            if reply is not None and reply.status not in TRANSIENT_STATUS:
+                return reply
+            budget.spent += budget.clock() - started
+            what = "no reply" if reply is None else str(reply.status)
+            if wait is None or not budget.allows(wait):
+                if wait is not None:
+                    say(f"GitHub is unavailable ({what}); this run's retries are used up")
+                if lost is not None:
+                    raise lost
+                assert reply is not None
+                return reply
+            say(
+                f"GitHub is unavailable ({what}, attempt {attempt} of {tries}); "
+                f"retrying in {wait:.0f} s"
+            )
+            budget.sleep(wait)
+            budget.used += 1
+            budget.spent += wait
+        raise AssertionError("unreachable: the last attempt returns or raises")
+
+    return call
+
+
+def client(budget: Budget | None = None) -> Http:
+    """Return the sender one review run uses for every GitHub call: one budget for all."""
+    return retrying(http, Budget() if budget is None else budget)
 
 
 def _get_all(
@@ -132,11 +273,16 @@ def open_thread_comment_ids(settings: Settings, send: Http = http) -> set[int]:
     """Return the first-comment ids of the pull request's unresolved review threads.
 
     The REST API does not say whether a thread is resolved, so this asks GraphQL.
+
+    Raises:
+        ReviewError: GitHub refused the listing, its shape is unexpected, or it has
+            more than ``THREAD_PAGES`` pages: never read as the whole list.
+
     """
     owner, _, name = settings.repository.partition("/")
     found: set[int] = set()
     after: str | None = None
-    while True:
+    for _ in range(THREAD_PAGES):
         variables = {"owner": owner, "name": name, "number": int(settings.pr_number)}
         query = {"query": _THREADS_QUERY, "variables": {**variables, "after": after}}
         reply = send("POST", GITHUB_GRAPHQL, settings.github_token, query)
@@ -156,6 +302,7 @@ def open_thread_comment_ids(settings: Settings, send: Http = http) -> set[int]:
         if not page.get("hasNextPage"):
             return found
         after = page.get("endCursor")
+    raise ReviewError(f"GitHub's listing of review threads has more than {THREAD_PAGES} pages")
 
 
 def known_threads(
@@ -197,8 +344,15 @@ def post_review(
     """Post the review on the head commit, with ``comments`` as inline threads.
 
     Comments go in batches of :data:`MAX_COMMENTS_PER_REVIEW`, one review per batch, so
-    no finding is dropped. The event is ``COMMENT``: a workflow's ``GITHUB_TOKEN`` cannot
-    approve pull requests, and the gate is the required check plus resolved threads.
+    no finding is dropped unless a batch fails. The event is ``COMMENT``: a workflow's
+    ``GITHUB_TOKEN`` cannot approve pull requests, and the gate is the required check plus
+    resolved threads. A batch counts as posted only when GitHub's reply is the review it
+    made (a 200 or 201 with its id).
+
+    Raises:
+        ReviewError: GitHub refused a batch or did not confirm it; later batches are
+            not sent.
+
     """
     batches = [
         list(comments[start : start + MAX_COMMENTS_PER_REVIEW])
@@ -217,6 +371,9 @@ def post_review(
         )
         if reply.status >= 400:
             raise ReviewError(f"GitHub refused the review ({reply.status})")
+        made = isinstance(reply.data, dict) and isinstance(reply.data.get("id"), int)
+        if reply.status not in (200, 201) or not made:
+            raise ReviewError(f"GitHub did not confirm the review ({reply.status})")
 
 
 #: One review this reviewer posted: the review's id, the head it was posted on, its body.

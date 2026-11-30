@@ -45,7 +45,10 @@ request ([a cap on reviews](review.md#a-cap-on-reviews)). It does not bound:
   several model calls but one round;
 - the number of pull requests, or of reviewers;
 - runs that fail before they post, such as a model error: they post no review, so they
-  are not counted, though the provider may bill their tokens;
+  are not counted, though the provider may bill their tokens. A run whose post fails
+  after the summary was posted is counted, and its re-run is billed again. A read from
+  GitHub that fails in passing is retried before it fails the run
+  ([model reviews](review.md));
 - reviews a maintainer asks for with the `review-again` label.
 
 ## GitHub API reads per run
@@ -53,7 +56,9 @@ request ([a cap on reviews](review.md#a-cap-on-reviews)). It does not bound:
 `devloop labels` and `devloop gate` read GitHub each time they run, and a reply on a
 review thread starts both. The workflow token (`GITHUB_TOKEN`) may make 1,000 REST
 requests per repository per hour. GraphQL calls count against a separate limit. Tests
-pin the counts below, so a change that adds a request fails a test.
+pin the counts below, so a change that adds a request fails a test. The counts are for a
+run in which nothing fails: a call that fails in passing is sent up to three times
+(`devloop review` makes at most 6 such retries in a run).
 
 One evaluation of a typical pull request (from a branch of the repository, with under
 100 threads and under 100 statuses):

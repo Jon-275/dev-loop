@@ -15,6 +15,7 @@ from devloop.review.markdown import code_place
 from devloop.review.model import (
     ATTEMPTS,
     BACKOFF_SECONDS,
+    GITHUB_RETRY_SECONDS,
     JOB_OVERHEAD_SECONDS,
     LINE_WINDOW,
     MAX_DIFF_CHARS,
@@ -93,9 +94,10 @@ def request_failed(
 #: split review has room for further parts, each with its retries (945 s worst case).
 JOB_TIMEOUT_MINUTES = 40
 #: The time the model step may use in all, across every part of a split review:
-#: the job less its other steps. A further part is asked only while its
-#: worst case, every retry included (:func:`worst_case_model_seconds`), still fits.
-MODEL_BUDGET_SECONDS = JOB_TIMEOUT_MINUTES * 60 - JOB_OVERHEAD_SECONDS
+#: the job less its other steps and less the most the GitHub calls' retries may take. A
+#: further part is asked only while its worst case, every retry included
+#: (:func:`worst_case_model_seconds`), still fits.
+MODEL_BUDGET_SECONDS = JOB_TIMEOUT_MINUTES * 60 - JOB_OVERHEAD_SECONDS - GITHUB_RETRY_SECONDS
 #: Why a file is unreviewed when its reply is cut off even on its own, at low effort.
 CUT_OFF_REASON = "the reply was cut off at the output limit even for this file on its own"
 #: Why a file is unreviewed when the time budget ran out before its part was asked.

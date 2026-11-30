@@ -117,7 +117,8 @@ def review(
     )
     ask = asker(reviewer, provider, settings.api_key, usage)
     names = marker_names(config)
-    history = github.History(settings, provider)
+    send = github.client()  # one sender, so one retry budget, for the whole run
+    history = github.History(settings, provider, send)
     run_policy = policy(
         config,
         outside=source.get(OUTSIDE) == "true",
@@ -131,13 +132,13 @@ def review(
         if mark.comment_id is None:
             return False
         if not open_ids:
-            open_ids.append(github.open_thread_comment_ids(settings))
+            open_ids.append(github.open_thread_comment_ids(settings, send))
         return mark.comment_id in open_ids[0]
 
     def post(body: str, comments: list[dict[str, Any]]) -> None:
         """Post the review, or print it for a local run."""
         if not local:
-            github.post_review(settings, provider, body, comments)
+            github.post_review(settings, provider, body, comments, send)
             return
         print(body)
         for comment in comments:
@@ -154,7 +155,9 @@ def review(
                 run_policy,
                 name=name,
                 ask=ask,
-                known=set if local else lambda: github.known_threads(settings, provider, names),
+                known=set
+                if local
+                else lambda: github.known_threads(settings, provider, names, send),
                 post=post,
                 feedback=feedback,
                 previous=None if local else history.previous,
