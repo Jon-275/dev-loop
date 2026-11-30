@@ -123,8 +123,9 @@ def http(method: str, url: str, token: str, body: object = None) -> Reply:
         Unavailable: GitHub could not be reached, or its reply to a request that may
             yet succeed (a 2xx cut off, or a 429, 500, 502, 503 or 504) was cut off or
             is not JSON.
-        ReviewError: the URL is outside GitHub's API, GitHub answered with a redirect,
-            or any other reply was cut off or is not JSON.
+        ReviewError: the URL is outside GitHub's API or cannot be sent as written,
+            GitHub answered with a redirect, or any other reply was cut off or is not
+            JSON.
 
     """
     if not url.startswith(f"{GITHUB_API}/"):
@@ -154,9 +155,11 @@ def http(method: str, url: str, token: str, body: object = None) -> Reply:
             raise kind(
                 f"GitHub's reply ({error.code}) was cut off ({type(cut).__name__})"
             ) from None
-    except InvalidURL:
-        # Not a failure that may pass: the same URL is as unsendable the next time.
-        raise ReviewError("that is not a URL GitHub can be asked") from None
+    except (InvalidURL, ValueError):
+        # A URL, method or header that cannot be put on the wire (a space, a control
+        # or non-ASCII character). Not a failure that may pass: it is as unsendable
+        # the next time.
+        raise ReviewError(f"this {method} request cannot be sent to GitHub as written") from None
     except (urllib.error.URLError, OSError, HTTPException) as error:
         raise Unavailable(f"GitHub could not be reached ({type(error).__name__})") from None
     try:
@@ -195,14 +198,25 @@ def _to_stderr(line: str) -> None:
     print(line, file=sys.stderr)
 
 
-def _is_query(body: object) -> bool:
-    """Return whether a GraphQL request body is a query, which only reads.
+#: A GraphQL document that is one query and nothing else: ``query`` with an optional
+#: name and variables, or the bare ``{`` shorthand.
+_ONE_QUERY = re.compile(r"\s*(query\b[^{]*)?\{")
+_WRITES = re.compile(r"\b(mutation|subscription)\b")
 
-    A mutation or a subscription, and anything that is not plainly a query, is a write:
-    GitHub may have done it before its reply was lost.
+
+def _is_query(body: object) -> bool:
+    """Return whether a GraphQL request body is plainly one query, which only reads.
+
+    Anything else is treated as a write, which is sent once: a body that is not a
+    record, one that names an operation to run (``operationName``), a text that does
+    not start with a query, or one that has the word ``mutation`` or ``subscription``
+    anywhere in it. That last rule can call a harmless query a write; the cost is a
+    retry not made. GitHub may have done a write before its reply was lost.
     """
-    text = body.get("query") if isinstance(body, dict) else None
-    return isinstance(text, str) and text.lstrip().startswith(("query", "{"))
+    if not isinstance(body, dict) or body.get("operationName") is not None:
+        return False
+    text = body.get("query")
+    return isinstance(text, str) and bool(_ONE_QUERY.match(text)) and not _WRITES.search(text)
 
 
 def retrying(send: Http, budget: Budget, say: Callable[[str], None] = _to_stderr) -> Http:
