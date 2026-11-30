@@ -27,3 +27,11 @@ FLAGS = '--build-constraints "$constraints" --require-build-hashes'
 INSTALL = f'{WRITE}uv tool install {FLAGS} "$DEVLOOP"\n'
 #: The same in dev-loop's own release workflow, which installs its own checkout.
 INSTALL_HERE = f"{WRITE}uv tool install {FLAGS} .\n"
+#: The drift check, which runs devloop without installing it.
+DRIFT_CHECK = f'{WRITE}uvx {FLAGS} --from "$DEVLOOP" devloop doctor --check\n'
+#: The replay, which installs devloop from a checkout beside gtm_toolkit's packages.
+REPLAY = (
+    f"{WRITE}uv venv -q venv\n"
+    f"uv pip install -q --python venv {FLAGS} ./devloop \\\n"
+    '  "google-genai>=1.50,<2" "openai>=1.50,<2" "requests>=2.31,<3"\n'
+)

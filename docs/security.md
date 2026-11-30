@@ -73,10 +73,16 @@ build backend (hatchling) and everything it needs are listed in `build-constrain
 each at one version with the hash of one wheel. Every workflow step that installs
 devloop writes its own copy of that list and builds under it with hashes required: a
 build tool whose file changed, or one that is not on the list, fails the step. No step
-falls back to an unpinned build, and none reuses a cache, because a wheel found in the
-cache is used as it is, with no build and so no check. A workflow called from another
-repository has no checkout of dev-loop, which is why each step carries a copy; a test
-keeps every copy equal to the file, and names each step that is not.
+falls back to an unpinned build, and none reuses a cache, because a wheel of devloop
+already in the cache can be used as it is, with no build and so no check. A workflow
+called from another repository has no checkout of dev-loop, which is why each step
+carries a copy.
+
+A test holds this in place: any workflow step that names an installer (uv, pip, pipx,
+`python -m pip` or `build`, and a few more, by any path) must be, word for word, one of
+the four known install steps, and each step that is not is named. The test goes by
+the command's name, so a step that hides the name, or an action that installs, is for
+review to catch.
 
 To renew the list, run `uv run python scripts/renew_build_constraints.py`. It resolves
 the tools again, keeps the wheel's hash for each, writes the file and updates every

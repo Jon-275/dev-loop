@@ -21,14 +21,31 @@ from typing import Any
 
 import pytest
 import yaml
-from workflow_install import FLAGS, INSTALL, PIN, ROOT, WRITE
+from workflow_install import (
+    DRIFT_CHECK,
+    FLAGS,
+    INSTALL,
+    INSTALL_HERE,
+    PIN,
+    REPLAY,
+    ROOT,
+    WRITE,
+)
 
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
-#: Any command that can install or build a package. A step that runs one is either a
-#: build step (below) or named in ``NOT_BUILDS`` with the reason.
-INSTALLS = re.compile(r"(?<![\w./-])(uvx?|pipx?|pip3)(?![\w.-])")
-#: uv commands that install or build nothing.
-HARMLESS = re.compile(r"\buv venv\b")
+#: A command that can install or build a package, however it is spelled: by a path
+#: (``v/bin/pip``), with a version (``pip3.12``), as a module (``python -m pip``). A step
+#: whose ``run`` names one must be, word for word, one of ``BUILD_STEPS`` or
+#: ``NOT_BUILDS``. A name is all this can see: a step that assembles the name at run time,
+#: or a ``uses:`` action that installs, is for review to catch.
+INSTALLS = re.compile(
+    r"(?<![\w.-])(uvx?|pipx?|pip[\d.]+|poetry|pdm|hatch|conda|easy_install)(?![\w-])"
+    r"|-m ?(pip|build|ensurepip)\b|\bsetup\.py\b"
+)
+#: File names that only look like one.
+NOT_COMMANDS = re.compile(r"\b(uv\.lock|uv\.toml|pip\.conf)\b")
+#: The only texts a step that names an installer may have.
+BUILD_STEPS = {INSTALL: 15, INSTALL_HERE: 1, DRIFT_CHECK: 1, REPLAY: 1}
 #: Steps that run an installer without the constraints, each with why that is accepted.
 NOT_BUILDS = {
     # dev-loop's own CI: no secret, a read-only token, and it runs the pull request's
@@ -53,18 +70,17 @@ def _steps() -> list[tuple[str, dict[str, Any]]]:
     return found
 
 
-def _commands(run: str) -> list[str]:
-    """Return the lines of ``run`` that run an installer, continuations joined."""
-    lines = run.replace("\\\n", " ").splitlines()
-    return [line for line in lines if INSTALLS.search(line) and not HARMLESS.search(line)]
+def _installs(run: str) -> bool:
+    """Return whether ``run`` names a command that can install or build a package."""
+    return bool(INSTALLS.search(NOT_COMMANDS.sub("", run.replace("\\\n", " "))))
 
 
 def _build_steps() -> list[tuple[str, str]]:
-    """Return (place, run text) for every step that runs an installer and is not exempt."""
+    """Return (place, run text) for every step that names an installer and is not exempt."""
     found = []
     for name, step in _steps():
         run = str(step.get("run", ""))
-        if _commands(run) and (name, run.strip()) not in NOT_BUILDS:
+        if _installs(run) and (name, run.strip()) not in NOT_BUILDS:
             found.append((f"{name}: {step.get('name', run.splitlines()[0])}", run))
     return found
 
@@ -83,44 +99,53 @@ def test_in_ci_the_builds_are_proved_with_the_uv_the_workflows_pin() -> None:
         assert version.stdout.split()[1] == UV_PIN
 
 
-def test_every_step_that_installs_anything_builds_under_the_committed_tools() -> None:
-    """Each writes the committed text itself and gives every installer command both flags."""
+def test_every_step_that_names_an_installer_is_one_of_the_known_steps() -> None:
+    """Word for word: so no other flag, no second command and no fallback can ride along."""
     steps = _build_steps()
-    wrong = []
-    for place, run in steps:
-        commands = _commands(run.removeprefix(WRITE))
-        good = (
-            run.startswith(WRITE)
-            and commands
-            and all(FLAGS in line and line.lstrip().startswith("uv") for line in commands)
-            and not re.search(r"GITHUB_ENV|\|\||\bif\b|\bexport\b|constraints=", run[len(WRITE) :])
-        )
-        if not good:
-            wrong.append(place)
-    assert wrong == []  # every step that differs is named
-    assert len(steps) == 18  # a new install site is added here on purpose
-    assert len([run for _, run in steps if run == INSTALL]) == 15
-    replay = next(run for place, run in steps if place.startswith("replay.yml"))
-    assert replay == (
-        f"{WRITE}uv venv -q venv\n"
-        f"uv pip install -q --python venv {FLAGS} ./devloop \\\n"
-        '  "google-genai>=1.50,<2" "openai>=1.50,<2" "requests>=2.31,<3"\n'
-    )
+    assert [place for place, run in steps if run not in BUILD_STEPS] == []  # each is named
+    counts = {text: sum(run == text for _, run in steps) for text in BUILD_STEPS}
+    assert counts == BUILD_STEPS  # a new install site is added here on purpose
+    for text in BUILD_STEPS:
+        commands = [line for line in text.removeprefix(WRITE).splitlines() if _installs(line)]
+        assert text.startswith(WRITE) and FLAGS in "".join(commands) and commands
+        assert "--no-require-build-hashes" not in text and "|" not in text and ";" not in text
 
 
 def test_a_step_that_installs_some_other_way_is_seen() -> None:
-    """Whatever the spelling: another uv subcommand, pip, a continuation line."""
+    """Whatever the spelling: another uv subcommand, pip by any name, a path, a module."""
     for run in [
         'uv tool run --from "$DEVLOOP" devloop --version',
         'uv run --no-project --with "$DEVLOOP" devloop',
         'pip3 install "$DEVLOOP"',
+        'pip3.12 install "$DEVLOOP"',
         'python -m pip install "$DEVLOOP"',
+        'python3 -mpip install "$DEVLOOP"',
+        "python3 -m build .",
+        'v/bin/pip install "$DEVLOOP"',
+        '"$HOME/.local/bin/uv" tool install "$DEVLOOP"',
+        '/opt/hostedtoolcache/uv/0.13.7/x86_64/uv tool install "$DEVLOOP"',
         'uv tool \\\n  install "$DEVLOOP"',
+        "true && uvx --from x devloop",
         "pipx install dev-loop",
+        "poetry install",
         "uv sync",
     ]:
-        assert _commands(run), run
-    assert not _commands("uv venv -q venv\n.venv/bin/python -m pytest\necho uv.lock pip.conf")
+        assert _installs(run), run
+    for run in ["echo uv.lock pip.conf uv.toml", ".venv/bin/python -m pytest", "devloop doctor"]:
+        assert not _installs(run), run
+
+
+def test_no_workflow_sets_a_variable_that_steers_the_installer() -> None:
+    """``UV_*`` and ``PIP_*`` can name another index or config file: none is set anywhere."""
+    for path in WORKFLOWS:
+        flow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        envs = [flow.get("env") or {}]
+        for job in flow["jobs"].values():
+            envs.append(job.get("env") or {})
+            envs += [step.get("env") or {} for step in job.get("steps", [])]
+        names = {name for env in envs for name in env}
+        assert not {n for n in names if n.startswith(("UV_", "PIP_"))}, path.name
+        assert "GITHUB_ENV" not in "".join(run for _, run in _build_steps())
 
 
 def test_no_job_that_installs_devloop_reuses_a_cache() -> None:
@@ -144,11 +169,14 @@ def test_the_renewal_script_updates_every_copy(tmp_path: Path) -> None:
     spec.loader.exec_module(renew)
     flows = tmp_path / ".github" / "workflows"
     flows.mkdir(parents=True)
+    deep = "".join(f"            {line}\n" for line in PIN.splitlines())
+    (flows / "deeper.yml").write_text(f"x:\n{deep}        y: 1\n")
     for path in WORKFLOWS:
         (flows / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
     new = PIN.replace("hatchling==1.33.0", "hatchling==9.9.9")
     changed = renew.replace_copies(PIN, new, tmp_path)
-    assert len(changed) == 13 and "ci.yml" not in changed
+    assert len(changed) == 14 and "ci.yml" not in changed
+    assert "            hatchling==9.9.9 " in (flows / "deeper.yml").read_text()
     for path in WORKFLOWS:
         before, after = path.read_text(encoding="utf-8"), (flows / path.name).read_text()
         assert after == before.replace("hatchling==1.33.0", "hatchling==9.9.9")
