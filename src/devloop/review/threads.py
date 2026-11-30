@@ -42,6 +42,7 @@ from devloop.review.model import (
     Provider,
     ThreadMark,
 )
+from devloop.review.prompt import prompt_path
 from devloop.review.reply import normalise_title, title_similarity
 
 
@@ -206,13 +207,31 @@ class Feedback:
     suppressed: Mapping[str, Suppression] = field(default_factory=dict)
 
 
+#: A severity or a dimension as a prompt may show it: one short word.
+_TAG = re.compile(r"[A-Za-z0-9]{1,12}")
+
+
+def _tag(value: object, otherwise: str) -> str:
+    """Return ``value`` when it is one short word, else ``otherwise``."""
+    return value if isinstance(value, str) and _TAG.fullmatch(value) else otherwise
+
+
 def _example(record: Mapping[str, Any]) -> str:
-    """One feedback record as a prompt line: severity, dimension, title and file."""
+    """One feedback record as a prompt line: severity, dimension, title and file.
+
+    The line sits in the part of the prompt that gives the rules, above the line that
+    says what follows is data, so nothing in it may start a line of its own. The file is
+    a name a pull request's author chose: it goes through :func:`prompt_path`, like every
+    other name from a pull request. The title is the model's text, made one line.
+    """
     title = " ".join(strip_html_comments(str(record.get("title") or "untitled")).split())[:200]
-    return (
-        f"- [{record.get('severity', '?')}/{record.get('dimension', 'unknown')}] {title} "
-        f"({record.get('path') or 'unknown file'})"
+    path = record.get("path")
+    where = prompt_path(path) if isinstance(path, str) and path else "unknown file"
+    severity, dimension = (
+        _tag(record.get("severity"), "?"),
+        _tag(record.get("dimension"), "unknown"),
     )
+    return f"- [{severity}/{dimension}] {title} ({where})"
 
 
 def _read_object(path: Path) -> dict[str, Any]:
