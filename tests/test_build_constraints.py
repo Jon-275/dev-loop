@@ -181,6 +181,10 @@ def test_the_renewal_script_updates_every_copy(tmp_path: Path) -> None:
         before, after = path.read_text(encoding="utf-8"), (flows / path.name).read_text()
         assert after == before.replace("hatchling==1.33.0", "hatchling==9.9.9")
     assert sum((flows / p.name).read_text().count("hatchling==9.9.9") for p in WORKFLOWS) == 18
+    assert renew.stale_copies(new, tmp_path) == []
+    gate = flows / "gate.yml"
+    gate.write_text(gate.read_text().replace("pluggy==", "pluggy== "))
+    assert renew.stale_copies(new, tmp_path) == ["gate.yml"]  # a copy left behind is named
 
 
 def test_the_tools_are_exact_hashed_and_inside_the_range_pyproject_asks_for() -> None:

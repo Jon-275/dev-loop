@@ -55,6 +55,18 @@ def replace_copies(old: str, new: str, root: Path = ROOT) -> list[str]:
     return changed
 
 
+def stale_copies(new: str, root: Path = ROOT) -> list[str]:
+    """Return the workflows that name a build tool but do not carry ``new`` whole."""
+    stale = []
+    for path in sorted((root / ".github" / "workflows").glob("*.y*ml")):
+        lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
+        copies = sum(line.startswith("hatchling==") for line in lines)
+        whole = "\n".join(lines).count(new.strip())
+        if copies != whole:
+            stale.append(path.name)
+    return stale
+
+
 def main() -> None:
     """Resolve, write the file, and update every copy."""
     requires = tomllib.loads((ROOT / "pyproject.toml").read_text())["build-system"]["requires"]
@@ -69,6 +81,9 @@ def main() -> None:
     FILE.write_text(new, encoding="utf-8")
     print(f"{FILE.name}: {len(new.splitlines())} packages")
     print("workflows updated:", ", ".join(replace_copies(old, new)) or "none")
+    stale = stale_copies(new)
+    if stale:
+        raise SystemExit("a copy differs from the file, fix it by hand: " + ", ".join(stale))
 
 
 if __name__ == "__main__":
