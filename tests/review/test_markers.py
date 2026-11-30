@@ -6,13 +6,14 @@ the values the seven patterns took from it; no parser takes another marker's tex
 parser never normalises what it reads. The module knows nothing of accounts: a caller
 keeps its own check of who wrote the comment beside the parse.
 
-The readers still use their own patterns until they move over. Until then this file holds
-the parsers to those patterns, over every pinned form and a generated corpus, so that
-the move can change nothing.
+The readers use these parsers. This file holds the parsers to the patterns the readers
+had of their own (kept in the pinned file, as released), over every pinned form and a
+generated corpus, and holds that no other module compiles a marker pattern.
 """
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import itertools
 import random
@@ -23,8 +24,7 @@ import pytest
 from review_helpers import PROVIDER
 
 from devloop import metrics
-from devloop.review import feedback, markers, threads
-from devloop.review import github as gh
+from devloop.review import feedback, markers
 
 # The forms pinned before this module existed, read from that file as it stands: the
 # same texts, never a second copy that could drift from them.
@@ -205,7 +205,7 @@ def _corpus() -> list[str]:
 
 def test_the_parsers_agree_with_the_readers_own_patterns() -> None:
     """Over the corpus: the same markers, the same values, in the same order."""
-    own = threads._marker_pattern(PROVIDER.marker_prefix)
+    own = _PINNED.OWN
     for body in _corpus():
         found = markers.findings(body)
         assert [
@@ -214,17 +214,17 @@ def test_the_parsers_agree_with_the_readers_own_patterns() -> None:
             (m.group(1), m.group(2), bool(m.group(3)), m.start())
             for m in feedback.MARKER_RE.finditer(body)
         ], body
-        assert [m.prefix for m in found] == threads._ANY_BOT_MARKER.findall(body), body
+        assert [m.prefix for m in found] == _PINNED.ANY_BOT_MARKER.findall(body), body
         mine = [(m.key, m.line) for m in found if m.prefix == PROVIDER.marker_prefix]
         assert mine == [(key, int(line) if line else None) for key, line in own.findall(body)], body
-        any_summary = gh._ANY_SUMMARY.search(body)
+        any_summary = _PINNED.ANY_SUMMARY.search(body)
         assert markers.summary_name(body) == (any_summary.group(1) if any_summary else None), body
         counted = metrics.SUMMARY_RE.search(body)
         named = markers.summary_name(body)
         assert (named.removesuffix("-review") if named else None) == (
             counted.group(1) if counted else None
         ), body
-        last = gh._SUMMARY.search(body)
+        last = _PINNED.FULL_SUMMARY.search(body)
         assert markers.full_summary(body) == (
             markers.FullSummary(last.group(1), last.group(2) == "0", last.group(3))
             if last
@@ -239,3 +239,46 @@ def test_the_parsers_agree_with_the_readers_own_patterns() -> None:
         assert markers.usage_of(body) == markers.UsageMark(
             counts[0], counts[1], counts[2], counts[3], failed, run
         ), body
+
+
+def _strings(path: Path) -> list[tuple[int, str]]:
+    """Return every string in a module's code with its line, docstrings left out."""
+    tree = ast.parse(path.read_text())
+    docs = {
+        id(node.body[0].value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
+        and node.body
+        and isinstance(node.body[0], ast.Expr)
+    }
+    return [
+        (node.lineno, node.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs
+    ]
+
+
+def test_no_other_module_holds_a_marker_s_text() -> None:
+    """One place writes and reads a marker: a second pattern is how the readers drifted apart.
+
+    Any string in code that opens an HTML comment and names a marker counts, a pattern
+    split over lines included.
+    """
+    source = Path(markers.__file__).parents[1]
+    words = ("-finding", "-review", "model-usage", "-batch")
+    found = [
+        f"{path.relative_to(source)}:{line}"
+        for path in sorted(source.rglob("*.py"))
+        if path.name != "markers.py"
+        for line, text in _strings(path)
+        if "<!--" in text and any(word in text for word in words)
+    ]
+    assert found == []
+
+
+def test_the_released_names_are_still_importable_for_one_release() -> None:
+    """``MARKER_RE``, ``SUMMARY_RE`` and ``USAGE_RE`` keep the groups they were released with."""
+    both = f"{TEXTS['finding']}\n{TEXTS['summary-4']}\n{TEXTS['usage-3']}"
+    assert feedback.MARKER_RE.findall(both) == [("testbot", KEY, " line=3")]
+    assert metrics.SUMMARY_RE.findall(both) == ["testbot"]
+    assert metrics.USAGE_RE.findall(both) == [("2", "10", "5", "1", "4", "77")]

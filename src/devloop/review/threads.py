@@ -67,14 +67,6 @@ def fingerprint_marker(provider: Provider, finding: Finding) -> str:
     return markers.finding(provider.marker_prefix, fingerprint(finding), finding.line)
 
 
-def _marker_pattern(prefix: str) -> re.Pattern[str]:
-    """Return the marker regex for ``prefix``: the key and the optional reported line."""
-    return re.compile(rf"<!-- {re.escape(prefix)}:([0-9a-f]{{16}})(?: line=(\d+))? -->")
-
-
-_ANY_BOT_MARKER = re.compile(r"<!-- ([a-z][a-z0-9-]*-finding):[0-9a-f]{16}(?: line=\d+)? -->")
-
-
 def finding_heading(provider: Provider, finding: Finding) -> str:
     """Return the thread's first line: severity, title and, for Reflection, the dimension."""
     heading = f"**{finding.severity} — {clean_title(finding.title)}**"
@@ -357,16 +349,18 @@ def mark_for(
         named = heading is not None and has_words(heading.title)
         title = normalise_title(clean_title(heading.title)) if heading and named else ""
         cid = comment.get("id") if isinstance(comment.get("id"), int) else None
+        found = markers.findings(text)
         own = [
-            ThreadMark(provider.name, key=key, line=int(line), title=title, comment_id=cid)
-            if line
-            else ThreadMark(provider.name, legacy=key, comment_id=cid)
-            for key, line in _marker_pattern(provider.marker_prefix).findall(text)
+            ThreadMark(provider.name, key=mark.key, line=mark.line, title=title, comment_id=cid)
+            if mark.line is not None
+            else ThreadMark(provider.name, legacy=mark.key, comment_id=cid)
+            for mark in found
+            if mark.prefix == provider.marker_prefix
         ]
         if own:
             return own
-        for prefix in _ANY_BOT_MARKER.findall(text):
-            other = reviewers.get(prefix)
+        for mark in found:
+            other = reviewers.get(mark.prefix)
             if other is not None and other != provider.name and not comment.get("in_reply_to_id"):
                 return [ThreadMark(other, path=path, line=_comment_line(comment), url=url)]
         return []

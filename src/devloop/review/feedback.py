@@ -31,6 +31,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from devloop.review import markers
 from devloop.review.github import (
     GITHUB_API,
     GITHUB_GRAPHQL,
@@ -59,8 +60,8 @@ APP_NAMES = {
 #: A review app's severity badge (``alt="P2"``) and its bold finding title.
 APP_SEVERITY = re.compile(r'alt="(P[123])"')
 APP_TITLE = re.compile(r"\*\*([^*\n]+?)\*\*")
-#: A devloop thread marker: the older title-based key, or the severity-and-file key.
-MARKER_RE = re.compile(r"<!-- ([a-z][a-z0-9-]*)-finding:([0-9a-f]{16})( line=\d+)? -->")
+#: Kept importable for one release; devloop reads markers with ``markers.findings``.
+MARKER_RE = markers.MARKER_RE
 DAYS_BACK = 30
 MAX_PRS = 50
 REJECTION_THRESHOLD = 3
@@ -330,20 +331,20 @@ def finding(thread: Mapping[str, Any], reviewers: Mapping[str, str]) -> dict[str
     if login in BOT_LOGINS:
         # The marker is read in the text as posted. With zero-width spaces taken out first,
         # a title holding "<", one of them and "!--" would become a marker.
-        marker = MARKER_RE.search(posted)
-        reviewer = reviewers.get(f"{marker.group(1)}-finding") if marker else None
+        marker = next(iter(markers.findings(posted)), None)
+        reviewer = reviewers.get(marker.prefix) if marker else None
         if marker is None or reviewer is None:
             return None
         # A reviewer's marker makes it a finding whatever the heading says: a comment edited
         # so that its first line is no heading must not stop needing a label. The heading is
         # the first one above the marker, never below it: below is the body, model text.
-        above = (read_heading(line) for line in posted[: marker.start()].split("\n"))
+        above = (read_heading(line) for line in posted[: marker.start].split("\n"))
         heading = next((found for found in above if found), None)
         severity, title = (heading.severity, heading.title) if heading else ("unknown", "")
         if has_words(title):  # as this release posts it: a long title is the capped one's
             title = clean_title(title)
         dimension = (heading.dimension if heading else None) or "unknown"
-        key = title_fingerprint(severity, path, title) if marker.group(3) else marker.group(2)
+        key = title_fingerprint(severity, path, title) if marker.line is not None else marker.key
     elif login in APP_NAMES:
         found = _app_finding(posted.replace("\u200b", ""))
         if found is None:

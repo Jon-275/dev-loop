@@ -22,18 +22,15 @@ from typing import Any
 
 from devloop.agent import agent_of
 from devloop.review import feedback as fb
+from devloop.review import markers
 
 #: Another reviewer's thread this close on the same file is the same finding.
 NEAR_LINES = 3
-USAGE_RE = re.compile(
-    r"<!-- model-usage: requests=(\d+) input=(\d+) output=(\d+) unreported=(\d+)"
-    r"(?: failed=(\d+))?(?: run=(\d+))? -->"  # older markers lack ``failed`` (0) and ``run``
-)
+#: Kept importable for one release; devloop reads markers with ``review.markers``.
+USAGE_RE = markers.USAGE_RE
+SUMMARY_RE = markers.SUMMARY_RE
 UNFINISHED_STATES = frozenset({"FAILURE", "ERROR", "PENDING"})
 RUN_URL_RE = re.compile(r"/actions/runs/(\d+)")
-#: A reviewer's summary marker, as ``review.github`` reads it: a review's other batches
-#: carry a ``<name>-batch`` marker, which is not a summary.
-SUMMARY_RE = re.compile(r"<!-- ([a-z][a-z0-9-]*)-review findings=")
 _EMPTY = {"pageInfo": {"hasNextPage": False}, "nodes": []}
 
 
@@ -187,19 +184,20 @@ def pull_request_from(node: Mapping[str, Any], names: Names) -> PullRequest:
         body = str(review.get("body") or "")
         if login in fb.APP_NAMES:
             pr.app_reviews += 1
-        elif login in fb.BOT_LOGINS and (summary := SUMMARY_RE.search(body)):
-            reviewer = names.reviewers.get(f"{summary.group(1)}-finding")
+        elif login in fb.BOT_LOGINS and (summary := markers.summary_name(body)):
+            # A review's other batches carry a ``<name>-batch`` marker, which is no summary.
+            reviewer = names.reviewers.get(f"{summary.removesuffix('-review')}-finding")
             if reviewer is None:
                 continue
             key = (reviewer, str((review.get("commit") or {}).get("oid")))
-            usage = USAGE_RE.search(body)
-            summarised.setdefault(key, set()).add((usage and usage.group(6)) or "")
+            usage = markers.usage_of(body)
+            summarised.setdefault(key, set()).add(usage.run if usage else "")
             if usage is None:
                 pr.unmeasured_summaries[reviewer] = pr.unmeasured_summaries.get(reviewer, 0) + 1
             else:
-                _, given, made, unreported, failed = (int(n or 0) for n in usage.groups()[:5])
                 totals = pr.tokens.setdefault(reviewer, [0, 0, 0, 0])
-                for index, value in enumerate((given, made, unreported, failed)):
+                counts = (usage.input_tokens, usage.output_tokens, usage.unreported, usage.failed)
+                for index, value in enumerate(counts):
                     totals[index] += value
     commits = [c["commit"] for c in node["commits"].get("nodes", [])]
     tools = {tool for c in commits if (tool := agent_of(str(c.get("message") or "")))}

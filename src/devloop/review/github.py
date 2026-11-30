@@ -58,12 +58,6 @@ THREAD_PAGES = 50
 STATUS_PAGES = 10
 _NEXT = re.compile(r'<([^>]+)>;\s*rel="next"')
 _SHA = re.compile(r"[0-9a-f]{40}")
-#: This reviewer's summary marker; ``base`` is the base branch tip it reviewed against.
-_SUMMARY = re.compile(
-    r"<!-- ([a-z][a-z0-9-]*-review) findings=\d+ posted=\d+ not_posted=\d+ unreviewed=(\d+) "
-    r"base=([0-9a-f]{40})(?: since=[0-9a-f]{40})? -->\s*\Z"
-)
-_ANY_SUMMARY = re.compile(r"<!-- ([a-z][a-z0-9-]*-review) findings=")
 
 
 @dataclass(frozen=True)
@@ -590,9 +584,8 @@ def own_summaries(settings: Settings, provider: Provider, send: Http = http) -> 
         settings, f"{_pr_url(settings, 'reviews')}?per_page=100", "reviews", send
     ):
         body = str(review.get("body") or "")
-        tag = _ANY_SUMMARY.search(body)
         by_bot = (review.get("user") or {}).get("login") == BOT_LOGIN
-        if by_bot and tag and tag.group(1) == provider.summary_marker:
+        if by_bot and markers.summary_name(body) == provider.summary_marker:
             rid = review.get("id")
             own.append((rid if isinstance(rid, int) else -1, str(review.get("commit_id")), body))
     return own
@@ -677,14 +670,14 @@ def previous_review(
     if not own:
         return None
     _, head, body = max(own, key=lambda item: item[0])
-    found = _SUMMARY.search(body)
-    if not _SHA.fullmatch(head) or found is None or found.group(1) != provider.summary_marker:
+    found = markers.full_summary(body)
+    if not _SHA.fullmatch(head) or found is None or found.name != provider.summary_marker:
         return None
-    if found.group(2) != "0":  # the newest review was incomplete
+    if not found.complete:  # the newest review was incomplete
         return None
     latest = _newest_status(settings, head, provider.status_context, send)
     if latest is None or latest.get("state") != "success":
         return None
     if (latest.get("creator") or {}).get("login") != BOT_LOGIN:
         return None
-    return Baseline(head, found.group(3))
+    return Baseline(head, found.base)
