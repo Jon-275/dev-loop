@@ -78,6 +78,11 @@ class Reply:
 Http = Callable[[str, str, str, object], Reply]
 
 
+#: A URL, method or header that cannot be put on the wire (a space, a control or
+#: non-ASCII character). Not a failure that may pass: it is as unsendable the next time.
+_UNSENDABLE = "this request cannot be sent to GitHub as written"
+
+
 class Unavailable(ReviewError):
     """GitHub gave no usable answer, and may give one if asked again.
 
@@ -155,13 +160,13 @@ def http(method: str, url: str, token: str, body: object = None) -> Reply:
             raise kind(
                 f"GitHub's reply ({error.code}) was cut off ({type(cut).__name__})"
             ) from None
-    except (InvalidURL, ValueError):
-        # A URL, method or header that cannot be put on the wire (a space, a control
-        # or non-ASCII character). Not a failure that may pass: it is as unsendable
-        # the next time.
-        raise ReviewError(f"this {method} request cannot be sent to GitHub as written") from None
+    except InvalidURL:
+        raise ReviewError(_UNSENDABLE) from None
     except (urllib.error.URLError, OSError, HTTPException) as error:
+        # Before ValueError: a certificate failure is both, and may pass.
         raise Unavailable(f"GitHub could not be reached ({type(error).__name__})") from None
+    except ValueError:
+        raise ReviewError(_UNSENDABLE) from None
     try:
         data = json.loads(raw) if raw else None
     except ValueError:

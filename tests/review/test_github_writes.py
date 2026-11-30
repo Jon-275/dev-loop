@@ -116,7 +116,7 @@ def test_a_request_that_cannot_be_sent_is_refused_not_retried(
     slept: list[float] = []
     budget = gh.Budget(clock=lambda: 0.0, sleep=slept.append)
     with pytest.raises(
-        ReviewError, match="this GET request cannot be sent to GitHub as written"
+        ReviewError, match="this request cannot be sent to GitHub as written"
     ) as caught:
         gh.retrying(gh.http, budget)("GET", "https://api.github.com/x y", "t", None)
     assert not isinstance(caught.value, gh.Unavailable) and slept == [] and budget.used == 0
@@ -199,6 +199,10 @@ def test_a_status_post_is_sent_again_and_says_what_it_posts() -> None:
         ("o", "a" * 40),
         ("o/r?x=1", "a" * 40),
         ("o/r\n", "a" * 40),
+        ("o/..", "a" * 40),
+        ("../r", "a" * 40),
+        ("o/r", "A" * 40),
+        ("o/r", "a" * 65),
     ],
 )
 def test_a_status_goes_only_to_a_repository_s_commit(repo: str, sha: str) -> None:
@@ -220,3 +224,30 @@ def test_the_model_apis_keep_their_own_list(status: int) -> None:
     error = ModelError(status, {}, {})
     assert is_retryable_status(error) and _gemini_transient(error) and _openai_transient(error)
     assert (status in gh.TRANSIENT_STATUS) == (status != 408)
+
+
+@pytest.mark.parametrize(("repo", "sha"), [("my.org/re.po_x", "a" * 40), ("o/.github", "b" * 64)])
+def test_a_dotted_name_and_a_sha_256_commit_are_posted(repo: str, sha: str) -> None:
+    """What GitHub allows in a name, and the longer commit id the gate also takes."""
+    sent: list[str] = []
+
+    def send(method: str, url: str, token: str, body: object) -> gh.Reply:
+        sent.append(url)
+        return gh.Reply(201, {"id": 1})
+
+    fb.post_status(repo, sha, {}, "t", send=send, sleep=lambda seconds: None)
+    assert sent == [f"https://api.github.com/repos/{repo}/statuses/{sha}"]
+
+
+def test_a_certificate_failure_is_a_connection_that_may_come_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It is a ``ValueError`` too, but not a request that cannot be sent."""
+    import ssl
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise ssl.SSLCertVerificationError("certificate verify failed")
+
+    monkeypatch.setattr(gh._OPENER, "open", refuse)
+    with pytest.raises(gh.Unavailable, match="SSLCertVerificationError"):
+        gh.http("GET", "https://api.github.com/x", "t")

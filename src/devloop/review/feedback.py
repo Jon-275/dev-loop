@@ -68,9 +68,10 @@ MAX_PRS = 50
 REJECTION_THRESHOLD = 3
 #: The most records the store keeps, newest last.
 MAX_RECORDS = 5000
-#: A repository's ``owner/name`` and a full commit, as a status's URL takes them.
-_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-_COMMIT = re.compile(r"[0-9a-f]{40}")
+#: A repository's ``owner/name`` and a full commit (SHA-1 or SHA-256), as a status's
+#: URL takes them. Neither part of the name may be ``.`` or ``..``.
+_REPO = re.compile(r"(?!\.{1,2}/)[A-Za-z0-9_.-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+")
+_COMMIT = re.compile(r"[0-9a-f]{40,64}")
 EMPTY_STORE: dict[str, Any] = {"version": 2, "records": [], "suppressed": []}
 
 _COMMENT_FIELDS = "body url createdAt authorAssociation author { login }"
