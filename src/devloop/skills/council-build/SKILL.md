@@ -18,9 +18,10 @@ the council's roles on the design of a change; `council-review` still judges the
      rules in `AGENTS.md`;
    - the questions you cannot answer yet.
 2. **Plan who is summoned.** Run `devloop council plan --paths <the paths it will touch>`.
-   It prints the tier and each reviewer with its roles. If the change will move a file,
-   give its old path too: a move counts where the file came from. Tier 3, or no roles:
-   stop here and build with `pr-workflow`.
+   Give files relative to the project root, one per file, not folders. If the change
+   will move a file, give its old path too: a move counts where the file came from. It
+   prints the tier and each reviewer with its roles. Tier 3, or no roles: stop here and
+   build with `pr-workflow`.
 3. **Ask each reviewer for its design**, one pass per reviewer, in parallel where your
    agent can start independent workers. Give each the brief and its role cards, and ask
    for, in its own area:

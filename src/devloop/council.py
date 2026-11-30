@@ -441,6 +441,30 @@ def _changed(root: Path, base: str, head: str = "HEAD") -> list[str]:
     return every_changed(base, head, root)
 
 
+def _given(root: Path, paths: Sequence[str]) -> list[str]:
+    """Return ``--paths`` as files relative to the project root, as the tier globs read them.
+
+    A leading ``./`` is dropped. A path that is absolute, climbs out with ``..``, or is
+    a folder there is refused: none of them matches a glob such as ``src/*``, so the
+    change would read as a lower tier with nothing said.
+
+    Raises:
+        CouncilError: a path is not a file's path relative to the project root.
+
+    """
+    given = []
+    for raw in paths:
+        path = raw.removeprefix("./")
+        parts = PurePosixPath(path).parts
+        if not path or path.startswith("/") or ".." in parts or (root / path).is_dir():
+            raise CouncilError(
+                f"--paths takes files relative to the project root, not {raw!r}: "
+                "name each file, and for a moved file its old path too"
+            )
+        given.append(path)
+    return given
+
+
 def _report(args: argparse.Namespace, head: str, chosen: Plan, required: Sequence[int]) -> int:
     """Judge ``args.report`` for ``head``: 0 success, 1 failure or pending, 2 unreadable."""
     from devloop.council_report import ReportError, judge, parse_report
@@ -515,7 +539,7 @@ def main(argv: Sequence[str]) -> int:
         if args.action == "report":  # the commit judged, resolved to the report's full form
             head = git(root, "rev-parse", "--verify", f"{args.head or 'HEAD'}^{{commit}}").strip()
         if args.paths is not None:
-            paths = args.paths
+            paths = _given(root, args.paths)
             listed = f"Files: {len(paths)} path(s) given with --paths."
         else:
             paths = _changed(root, args.base, head)

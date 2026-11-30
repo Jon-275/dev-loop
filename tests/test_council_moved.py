@@ -89,7 +89,11 @@ def test_report_judges_a_moved_file_where_it_came_from(
     report.write_text(_text(head=f'"{head}"', tier="2", reviewers="[]"), encoding="utf-8")
     argv = ["report", "--root", str(root), "--base", "main", "--report", str(report)]
     assert main(argv) == 1
-    assert "pending" in capsys.readouterr().out
+    first, verdict = capsys.readouterr().out.splitlines()
+    assert first == (
+        f"Files: 2 path(s) from git diff main...{head[:12]}, a moved file counted at both paths."
+    )
+    assert "pending" in verdict
     report.write_text(_text(head=f'"{head}"', reviewers='["core"]'), encoding="utf-8")
     assert main(argv) == 0
 
@@ -114,7 +118,7 @@ def test_paths_given_by_hand_are_named_as_such(
     assert capsys.readouterr().out.splitlines()[-1] == "Files: 2 path(s) given with --paths."
 
 
-@pytest.mark.parametrize("previous", [7, ["a.py"], {"x": 1}, True])
+@pytest.mark.parametrize("previous", [7, ["a.py"], {"x": 1}, True, 0, False])
 def test_a_previous_name_that_is_not_text_is_not_judged(previous: object) -> None:
     """Read as a path it would be judged as some file called "7": the list is refused."""
 
@@ -131,3 +135,64 @@ def test_a_previous_name_that_is_text_counts() -> None:
 
     api = Api("t", "o/r", send=send, sleep=lambda seconds: None)
     assert api.files(7) == ["docs/a.py", "src/a.py"]
+
+
+@pytest.mark.parametrize("record", [{}, {"previous_filename": None}, {"previous_filename": ""}])
+def test_a_file_that_was_not_moved_is_one_path(record: dict[str, object]) -> None:
+    """GitHub leaves the earlier name out, or null: either way the file is judged."""
+
+    def send(method: str, url: str, token: str, body: object) -> Reply:
+        return Reply(200, [{"filename": "docs/a.py", **record}])
+
+    assert Api("t", "o/r", send=send, sleep=lambda seconds: None).files(7) == ["docs/a.py"]
+
+
+@pytest.mark.parametrize("hidden_by", ["gitmodules", "config"])
+def test_a_submodule_pointer_counts_whatever_the_branch_says(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], hidden_by: str
+) -> None:
+    """``ignore = all`` in the branch's own ``.gitmodules`` would leave the path out."""
+    root = _branch(tmp_path)
+    head = git(root, "rev-parse", "HEAD").strip()
+    git(root, "update-index", "--add", "--cacheinfo", f"160000,{head},src/vendor")
+    if hidden_by == "gitmodules":
+        (root / ".gitmodules").write_text(
+            '[submodule "vendor"]\n\tpath = src/vendor\n\turl = ./x\n\tignore = all\n'
+        )
+        git(root, "add", ".gitmodules")
+    else:
+        git(root, "config", "diff.ignoreSubmodules", "all")
+    git(root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "vendor")
+    assert main(["plan", "--root", str(root), "--base", "main"]) == 0
+    assert capsys.readouterr().out.startswith("Tier 1: 1 reviewer(s)")
+
+
+def test_a_base_that_starts_with_a_dash_is_not_an_option(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _branch(tmp_path)
+    _moved(root)
+    _commit(root)
+    written = tmp_path / "written"
+    assert main(["plan", "--root", str(root), f"--base=--output={written}"]) == 2
+    assert not written.exists() and not list(tmp_path.glob("written*"))
+    assert "Tier" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("given", ["src", "/etc/passwd", "../x.py", "src/../src/app.py", ""])
+def test_paths_that_no_tier_glob_could_match_are_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], given: str
+) -> None:
+    """A folder, an absolute path or one that climbs out reads as a lower tier: not judged."""
+    root = _repo(tmp_path)
+    assert main(["plan", "--root", str(root), "--paths", given]) == 2
+    printed = capsys.readouterr()
+    assert "Tier" not in printed.out and "--paths takes files relative" in printed.err
+
+
+def test_a_leading_dot_slash_is_the_same_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _repo(tmp_path)
+    assert main(["plan", "--root", str(root), "--paths", "./src/app.py"]) == 0
+    assert capsys.readouterr().out.startswith("Tier 1:")

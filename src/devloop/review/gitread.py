@@ -67,9 +67,14 @@ def every_changed(base_sha: str, head_sha: str, cwd: str | Path | None = None) -
 
     Rename detection is off, whatever the user's ``diff.renames``: a moved file is a
     deletion where it was and an addition where it went, so both paths are listed. A
-    copy is an addition only, since its source is unchanged.
+    copy is an addition only, since its source is unchanged. A submodule's pointer is
+    listed whatever ``.gitmodules`` or ``diff.ignoreSubmodules`` says: the branch writes
+    ``.gitmodules``, and could otherwise leave a path out of its own list. The range is
+    given after ``--end-of-options``, so a base that starts with a dash is a revision
+    git refuses, never an option.
     """
-    out = run_git_diff(["--no-renames", "--name-only", "-z", f"{base_sha}...{head_sha}"], cwd)
+    options = ["--no-renames", "--ignore-submodules=none", "--name-only", "-z"]
+    out = run_git_diff([*options, "--end-of-options", f"{base_sha}...{head_sha}", "--"], cwd)
     return [path for path in out.split("\0") if path]
 
 
