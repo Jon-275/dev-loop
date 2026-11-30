@@ -9,6 +9,8 @@ output. A listing that never ends is an error, not a list.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from devloop.council_status import Api
@@ -123,44 +125,88 @@ def test_each_retry_is_said_on_standard_error_only(capsys: pytest.CaptureFixture
     assert printed.err == "GitHub is unavailable (502, attempt 1 of 3); retrying in 15 s\n"
 
 
-def _threads_page(more: bool, comments_more: bool = False) -> gh.Reply:
-    """Return one page of review threads, each with one page of comments."""
-    comments = {"nodes": [], "pageInfo": {"hasNextPage": comments_more, "endCursor": "c"}}
-    page = {
-        "nodes": [{"id": "T", "comments": comments}],
-        "pageInfo": {"hasNextPage": more, "endCursor": "p"},
-    }
+def _comments(more: bool) -> dict[str, object]:
+    """Return one page of a thread's comments."""
+    return {"nodes": [{"id": "C"}], "pageInfo": {"hasNextPage": more, "endCursor": "c"}}
+
+
+def _threads(more: bool, comments_more: bool = False, count: int = 1) -> gh.Reply:
+    """Return one page of ``count`` review threads, each with its first page of comments."""
+    nodes = [{"id": f"T{n}", "comments": _comments(comments_more)} for n in range(count)]
+    page = {"nodes": nodes, "pageInfo": {"hasNextPage": more, "endCursor": "p"}}
     return gh.Reply(200, {"data": {"repository": {"pullRequest": {"reviewThreads": page}}}})
 
 
+def _more_comments(more: bool) -> gh.Reply:
+    """Return a further page of one thread's comments."""
+    return gh.Reply(200, {"data": {"node": {"comments": _comments(more)}}})
+
+
+def _list(*replies: gh.Reply) -> tuple[list[dict[str, Any]], int]:
+    """List a pull request's threads over canned replies; return them and the requests made."""
+    send, sent = _sender(*replies)
+    threads = fb.pr_threads("t", "o", "r", 7, send=send, sleep=lambda seconds: None)
+    return threads, len(sent)
+
+
 def test_a_thread_listing_that_never_ends_is_an_error() -> None:
-    send, sent = _sender(_threads_page(more=True))
-    with pytest.raises(fb.FeedbackError, match="more than 50 pages of review threads"):
+    send, sent = _sender(_threads(more=True))
+    with pytest.raises(fb.TooLong, match="more than 50 pages of review threads"):
         fb.pr_threads("t", "o", "r", 7, send=send, sleep=lambda seconds: None)
     assert len(sent) == 50
 
 
 def test_a_comment_listing_that_never_ends_is_an_error() -> None:
-    more = gh.Reply(
-        200,
-        {
-            "data": {
-                "node": {
-                    "comments": {"nodes": [], "pageInfo": {"hasNextPage": True, "endCursor": "c"}}
-                }
-            }
-        },
-    )
-    send, sent = _sender(_threads_page(more=False, comments_more=True), more)
-    with pytest.raises(fb.FeedbackError, match="more than 50 pages of comments"):
+    send, sent = _sender(_threads(more=False, comments_more=True), _more_comments(more=True))
+    with pytest.raises(fb.TooLong, match="more than 50 pages of comments"):
         fb.pr_threads("t", "o", "r", 7, send=send, sleep=lambda seconds: None)
-    assert len(sent) == 51
+    assert len(sent) == 50  # the thread's page, which carries the first, and 49 more
+
+
+def test_a_listing_that_ends_at_the_limit_is_read_whole() -> None:
+    """Exactly 50 pages of threads, and a thread with exactly 50 pages of comments."""
+    threads, asked = _list(*[_threads(more=True)] * 49, _threads(more=False))
+    assert len(threads) == 50 and asked == 50
+    pages = [_more_comments(more=True)] * 48 + [_more_comments(more=False)]
+    threads, asked = _list(_threads(more=False, comments_more=True), *pages)
+    assert asked == 50 and len(threads) == 1 and len(threads[0]["comments"]) == 50
+
+
+def test_the_two_limits_do_not_multiply() -> None:
+    """A hundred threads with two more pages of comments each: one ceiling for the listing."""
+    more = [_more_comments(more=True), _more_comments(more=False)] * 100
+    send, sent = _sender(_threads(more=True, comments_more=True, count=100), *more)
+    with pytest.raises(fb.TooLong, match="more than 200 requests to list"):
+        fb.pr_threads("t", "o", "r", 7, send=send, sleep=lambda seconds: None)
+    assert len(sent) == fb.MAX_THREAD_REQUESTS == 200
 
 
 def test_a_file_listing_that_never_ends_is_an_error() -> None:
     """One file a page, for ever: the count never reaches GitHub's limit, the pages do."""
     page = gh.Reply(200, [{"filename": "a.py"}], "https://api.github.com/next")
     send, sent = _sender(page)
-    with pytest.raises(fb.FeedbackError, match="more than 31 pages of files"):
+    with pytest.raises(fb.TooLong, match="more than 31 pages of files"):
         Api("t", "o/r", send=send, sleep=lambda seconds: None).files(7)
     assert len(sent) == 31
+
+
+def test_a_file_listing_of_thirty_full_pages_less_one_file_is_read_whole() -> None:
+    full = gh.Reply(200, [{"filename": "a.py"}] * 100, "https://api.github.com/next")
+    last = gh.Reply(200, [{"filename": "a.py"}] * 99)
+    send, sent = _sender(*[full] * 29, last)
+    assert len(Api("t", "o/r", send=send, sleep=lambda seconds: None).files(7)) == 2999
+    assert len(sent) == 30
+
+
+def test_the_listing_of_closed_pull_requests_has_an_end() -> None:
+    """Closed, never merged, all recent: without a limit the next page is asked for ever."""
+    recent = {"number": 1, "merged_at": None, "updated_at": "9999-01-01T00:00:00Z"}
+    send, sent = _sender(gh.Reply(200, [recent], "https://api.github.com/next"))
+    with pytest.raises(fb.TooLong, match="closed pull requests has more than 50 pages"):
+        fb.recent_merged_prs("t", "o/r", send=send, sleep=lambda seconds: None)
+    assert len(sent) == 50
+    send, sent = _sender(
+        *[gh.Reply(200, [recent], "https://api.github.com/next")] * 49, gh.Reply(200, [recent])
+    )
+    assert fb.recent_merged_prs("t", "o/r", send=send, sleep=lambda seconds: None) == []
+    assert len(sent) == 50

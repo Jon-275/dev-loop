@@ -68,8 +68,13 @@ MAX_PRS = 50
 REJECTION_THRESHOLD = 3
 #: The most records the store keeps, newest last.
 MAX_RECORDS = 5000
-#: The most pages of one listing that are read (100 threads, or 100 comments, a page).
+#: The most pages of one listing that are read (100 records a page).
 MAX_PAGES = 50
+#: The most requests one listing of a pull request's review threads may take, threads
+#: and their further comment pages together: 5,000 threads of up to 100 comments are 50,
+#: and the rest is room for longer threads. One ceiling, so the two page limits cannot
+#: multiply.
+MAX_THREAD_REQUESTS = 200
 #: A repository's ``owner/name`` and a full commit (SHA-1 or SHA-256), as a status's
 #: URL takes them. Neither part of the name may be ``.`` or ``..``.
 _REPO = re.compile(r"(?!\.{1,2}/)[A-Za-z0-9_.-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+")
@@ -114,6 +119,10 @@ Sleep = Callable[[float], None]
 
 class FeedbackError(RuntimeError):
     """GitHub refused or failed a read; nothing is written from a partial read."""
+
+
+class TooLong(FeedbackError):
+    """A listing has more pages than devloop reads; asking again gives the same answer."""
 
 
 def request(
@@ -194,13 +203,20 @@ def recent_merged_prs(
 
     The listing is newest-updated first, so paging stops at the first older one; at most
     :data:`MAX_PRS` are returned.
+
+    Raises:
+        FeedbackError: the listing could not be read.
+        TooLong: it has more than ``MAX_PAGES`` pages within the period.
+
     """
     since = (datetime.now(UTC) - timedelta(days=days)).isoformat()
     numbers: list[int] = []
     url: str | None = (
         f"{GITHUB_API}/repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100"
     )
-    while url and len(numbers) < MAX_PRS:
+    for _ in range(MAX_PAGES):
+        if not url or len(numbers) >= MAX_PRS:
+            return numbers
         reply = request("GET", url, token, send=send, sleep=sleep)
         page = reply.data if isinstance(reply.data, list) else []
         if not page:
@@ -213,6 +229,8 @@ def recent_merged_prs(
                 if len(numbers) >= MAX_PRS:
                     return numbers
         url = reply.next_url
+    if url:
+        raise TooLong(f"the listing of closed pull requests has more than {MAX_PAGES} pages")
     return numbers
 
 
@@ -222,15 +240,30 @@ def pr_threads(
     """Return every review thread of a pull request, each with all its comments.
 
     Raises:
-        FeedbackError: a listing could not be read, or has more than ``MAX_PAGES``
-            pages: it is never read as the whole list.
+        FeedbackError: a listing could not be read.
+        TooLong: the threads, or one thread's comments, have more than ``MAX_PAGES``
+            pages, or the whole listing takes more than ``MAX_THREAD_REQUESTS``
+            requests: it is never read as the whole list.
 
     """
     threads: list[dict[str, Any]] = []
     after: str | None = None
+    asked = 0
+
+    def ask(query: str, variables: Mapping[str, object]) -> dict[str, Any]:
+        """Send one query of this listing, counted against its ceiling."""
+        nonlocal asked
+        if asked >= MAX_THREAD_REQUESTS:
+            raise TooLong(
+                f"the pull request's review threads take more than {MAX_THREAD_REQUESTS} "
+                "requests to list"
+            )
+        asked += 1
+        return graphql(token, query, variables, send=send, sleep=sleep)
+
     for _ in range(MAX_PAGES):
         variables = {"owner": owner, "repo": name, "pr": number, "after": after}
-        data = graphql(token, THREADS_QUERY, variables, send=send, sleep=sleep)
+        data = ask(THREADS_QUERY, variables)
         pr = (data.get("repository") or {}).get("pullRequest")
         if not pr:
             return threads
@@ -238,25 +271,20 @@ def pr_threads(
         for thread in page["nodes"]:
             comments = thread["comments"]
             nodes, info = list(comments["nodes"]), comments["pageInfo"]
-            for _ in range(MAX_PAGES):
+            for _ in range(MAX_PAGES - 1):  # the first page came with the thread
                 if not info.get("hasNextPage"):
                     break
-                more = graphql(
-                    token,
-                    COMMENTS_QUERY,
-                    {"id": thread["id"], "after": info["endCursor"]},
-                    send=send,
-                    sleep=sleep,
-                )["node"]["comments"]
+                more = ask(COMMENTS_QUERY, {"id": thread["id"], "after": info["endCursor"]})
+                more = more["node"]["comments"]
                 nodes += more["nodes"]
                 info = more["pageInfo"]
-            else:
-                raise FeedbackError(f"a review thread has more than {MAX_PAGES} pages of comments")
+            if info.get("hasNextPage"):
+                raise TooLong(f"a review thread has more than {MAX_PAGES} pages of comments")
             threads.append({**thread, "comments": nodes})
         if not page["pageInfo"].get("hasNextPage"):
             return threads
         after = page["pageInfo"]["endCursor"]
-    raise FeedbackError(f"the pull request has more than {MAX_PAGES} pages of review threads")
+    raise TooLong(f"the pull request has more than {MAX_PAGES} pages of review threads")
 
 
 def title_fingerprint(severity: str, path: str, title: str) -> str:
