@@ -222,11 +222,15 @@ def test_plan_without_git_or_with_an_unreadable_config_exits_two(
 
     root = _project(tmp_path, {"payments": CARD})
 
-    def no_git(*args: object) -> str:
+    asked: list[object] = []
+
+    def no_git(*args: object) -> list[str]:
+        asked.append(args)
         raise FileNotFoundError("git")
 
-    monkeypatch.setattr(devloop.council, "git", no_git)
+    monkeypatch.setattr(devloop.council, "every_changed", no_git)  # the lister plan uses
     assert main(["plan", "--root", str(root)]) == 2
+    assert len(asked) == 1 and "Tier" not in capsys.readouterr().out
     (root / "devloop.toml").write_bytes(b"\xff\xfe")
     assert main(["check", "--root", str(root)]) == 2
     assert "devloop council:" in capsys.readouterr().err
