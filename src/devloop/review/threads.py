@@ -24,9 +24,9 @@ from devloop.review.markdown import (
     clean_title,
     code_place,
     has_words,
+    one_line,
     read_heading,
     safe_markdown,
-    strip_html_comments,
 )
 from devloop.review.model import (
     BOT_LOGIN,
@@ -214,8 +214,8 @@ _TAG = re.compile(r"[A-Za-z0-9]{1,12}")
 
 
 def _one_line(text: object) -> str:
-    """Return text for the rules part of a prompt: no HTML comment, and never a line break."""
-    return " ".join(strip_html_comments(str(text or "")).split())
+    """Return a stored value as one clean line for the rules part of a prompt."""
+    return one_line(str(text or ""))
 
 
 def _tag(value: object, otherwise: str) -> str:
