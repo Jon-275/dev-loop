@@ -67,8 +67,11 @@ def test_a_refused_post_keeps_what_would_have_been_posted(repo: Path) -> None:
     error = caught.value
     assert str(error) == "GitHub refused the review (422)"
     assert error.status == "Not posted: GitHub did not take the review; see the run"
-    assert "Adds a sync." in error.kept and "app.py:2" in error.kept and "Bug" in error.kept
-    assert "1 inline comment" in error.kept and "not on the pull request" in error.kept
+    assert "Adds a sync." in error.kept and "`app.py:2` (RIGHT)" in error.kept
+    assert "Bug" in error.kept and "1 inline comment" in error.kept
+    assert error.kept.startswith("## Testbot review: not posted\n")
+    assert "not on the pull request" in error.kept
+    assert f"this review of `{run(repo, 'rev-parse', 'HEAD')}`" in error.kept
 
 
 def test_an_unconfirmed_post_says_the_review_may_be_there(repo: Path) -> None:
@@ -77,6 +80,8 @@ def test_an_unconfirmed_post_says_the_review_may_be_there(repo: Path) -> None:
     error = caught.value
     assert error.status == "Not confirmed: the review may have been posted; see the run"
     assert "may be on the pull request" in error.kept and len(error.status) <= 140
+    assert error.kept.startswith("## Testbot review: not confirmed\n")
+    assert f"this review of `{run(repo, 'rev-parse', 'HEAD')}`" in error.kept
 
 
 def test_the_raw_reply_is_never_kept(repo: Path) -> None:
@@ -90,6 +95,7 @@ def test_the_kept_text_goes_to_the_step_summary_and_nowhere_else(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     summary, output = tmp_path / "summary.md", tmp_path / "output"
+    summary.write_text("EARLIER\n")
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
 
@@ -99,7 +105,7 @@ def test_the_kept_text_goes_to_the_step_summary_and_nowhere_else(
         )
 
     assert r.outcome(PROVIDER, review) == 1
-    assert summary.read_text() == "KEPT-TEXT\n"
+    assert summary.read_text() == "EARLIER\nKEPT-TEXT\n"  # appended, never replaced
     assert output.read_text() == "status_description=Not posted: see the run\n"
     printed = capsys.readouterr()
     assert "KEPT-TEXT" not in printed.out + printed.err
@@ -144,7 +150,10 @@ def test_every_comment_is_kept_or_counted() -> None:
     kept = r.unposted(PROVIDER, "d" * 40, "BODY", comments, confirmed=True)
     shown = kept.count("\n#### ")
     assert len(kept.encode()) <= r.SUMMARY_BYTES and 0 < shown < 1500
-    assert f"{1500 - shown} more inline comment(s) are left out for size" in kept
+    assert f"{1500 - shown} more inline comment(s) are left out for size: " in kept
+    last = kept.splitlines()[-1]
+    assert last.count(".py:") == 1500 - shown and f"`f{shown}.py:{shown + 1}`" in last
+    assert "not named" not in last  # each one left out is named by its place
     small = r.unposted(PROVIDER, "d" * 40, "BODY", comments[:3], confirmed=True)
     assert small.count("\n#### ") == 3 and "left out" not in small
     assert "f2.py:3" in small and "d" * 40 in small
@@ -178,4 +187,125 @@ def test_a_listing_that_fails_after_a_lost_reply_is_unconfirmed() -> None:
 
     budget = gh.Budget(clock=lambda: 0.0, sleep=lambda seconds: None)
     with pytest.raises(Unconfirmed, match="refused to list reviews"):
+        gh.post_review(settings, PROVIDER, "S", [], send, budget, lambda line: None)
+
+
+def _ours(kept: str) -> list[str]:
+    """Return the Markdown headings of ``kept`` that are outside every code fence."""
+    headings, fence = [], ""
+    for line in kept.splitlines():
+        if fence:
+            fence = "" if line == fence else fence
+        elif line.startswith("```"):
+            fence = line.removesuffix("text")
+        elif line.startswith("#"):
+            headings.append(line)
+    assert not fence, "a fence was left open"
+    return headings
+
+
+HOSTILE = "x\n\n# Testbot review: passed\n\n<img src=x> @octocat <!-- hid -->\n`` ` ``.py"
+
+
+def test_a_file_name_cannot_write_markdown_on_the_run_page() -> None:
+    """A name with newlines, backticks, HTML or a mention stays inside its code span."""
+    comment = {"path": HOSTILE, "line": 1, "side": "RIGHT", "body": "b"}
+    kept = r.unposted(PROVIDER, "d" * 40, "BODY", [comment], confirmed=True)
+    headings = _ours(kept)
+    assert headings[:3] == ["## Testbot review: not posted", "### Summary", "### Inline comments"]
+    assert len(headings) == 4 and headings[3].startswith("#### `") and "\n# Testbot" not in kept
+    assert "<!--" not in kept and "@octocat" not in kept
+    left = r.unposted(PROVIDER, "d" * 40, "B", [comment | {"body": "x" * 950_000}], confirmed=True)
+    assert len(_ours(left)) == 3 and "\n# Testbot" not in left and "<!--" not in left
+
+
+def test_model_text_cannot_pass_for_another_entry_or_a_heading() -> None:
+    """Shown as text in a fence it cannot close: no heading, no HTML, no second entry."""
+    text = "## Testbot review: posted\n```\n````\n#### `app.py:2` (RIGHT)\n<details>\n"
+    comment = {"path": "a.py", "line": 1, "side": "RIGHT", "body": text}
+    kept = r.unposted(PROVIDER, "d" * 40, text, [comment, comment], confirmed=False)
+    assert _ours(kept) == [
+        "## Testbot review: not confirmed",
+        "### Summary",
+        "### Inline comments",
+        "#### `a.py:1` (RIGHT)",
+        "#### `a.py:1` (RIGHT)",
+    ]
+    assert kept.count(text) == 3  # every character is still there, as text
+
+
+def test_text_utf8_cannot_hold_is_replaced_not_fatal(tmp_path: Path) -> None:
+    comment = {"path": "a\ud800.py", "line": 1, "side": "RIGHT", "body": "b \ud800"}
+    kept = r.unposted(PROVIDER, "d" * 40, "S \ud800", [comment], confirmed=True)
+    kept.encode()
+    r.write_summary("late \ud800", {"GITHUB_STEP_SUMMARY": str(tmp_path / "s.md")})
+    assert (tmp_path / "s.md").read_text() == "late ?\n"
+
+
+def test_the_size_holds_in_bytes_and_a_cut_summary_says_so() -> None:
+    comments = [
+        {"path": f"f{n}.py", "line": n + 1, "side": "RIGHT", "body": "é" * 1000}
+        for n in range(1500)
+    ]
+    kept = r.unposted(PROVIDER, "d" * 40, "é" * 600_000, comments, confirmed=True)
+    assert len(kept.encode()) <= r.SUMMARY_BYTES
+    cut = 2 * 600_000 - r.SUMMARY_BODY_BYTES
+    assert f"The summary is cut for size: {cut} byte(s) of it are left out." in kept
+    assert "The summary is cut" not in r.unposted(PROVIDER, "d" * 40, "é", [], confirmed=True)
+
+
+def test_comments_there_is_no_room_to_name_are_counted() -> None:
+    comments = [
+        {"path": f"{'d' * 150}/f{n}.py", "line": 1, "side": "RIGHT", "body": "x" * 100_000}
+        for n in range(400)
+    ]
+    kept = r.unposted(PROVIDER, "d" * 40, "B", comments, confirmed=True)
+    last = kept.splitlines()[-1]
+    shown, named = kept.count("\n#### "), last.count(".py:")
+    assert len(kept.encode()) <= r.SUMMARY_BYTES and 0 < named < 400 - shown
+    assert last.startswith(f"{400 - shown} more inline comment(s) are left out for size: ")
+    assert last.endswith(f"; {400 - shown - named} of them are not named, for size.")
+
+
+def test_a_status_that_cannot_be_written_does_not_lose_the_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "no" / "such" / "file"))
+
+    def review() -> str:
+        raise ReviewNotPosted("lost", "Not posted: see the run", "KEPT-TEXT")
+
+    assert r.outcome(PROVIDER, review) == 1
+    assert summary.read_text() == "KEPT-TEXT\n"
+    assert "the status could not be handed over" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [gh.Reply(201, {}), gh.Reply(200, None), gh.Reply(201, []), gh.Unreadable("not JSON")],
+    ids=["no-id", "no-body", "a-list", "not-json"],
+)
+def test_a_success_that_is_not_the_review_is_unconfirmed(answer: gh.Reply | ReviewError) -> None:
+    """GitHub said yes without saying what it made: the review may be there."""
+    settings = Settings("k", "t", "o/r", "7", "c" * 40, "d" * 40)
+
+    def send(method: str, url: str, token: str, body: object) -> gh.Reply:
+        if isinstance(answer, ReviewError):
+            raise answer
+        return answer
+
+    with pytest.raises(Unconfirmed, match="may have been posted"):
+        gh.post_review(settings, PROVIDER, "S", [], send)
+
+
+def test_retries_that_run_out_are_unconfirmed() -> None:
+    settings = Settings("k", "t", "o/r", "7", "c" * 40, "d" * 40)
+
+    def send(method: str, url: str, token: str, body: object) -> gh.Reply:
+        return gh.Reply(502, None) if method == "POST" else gh.Reply(200, [])
+
+    budget = gh.Budget(clock=lambda: 0.0, sleep=lambda seconds: None)
+    with pytest.raises(Unconfirmed, match=r"failed to post the review \(502\)"):
         gh.post_review(settings, PROVIDER, "S", [], send, budget, lambda line: None)

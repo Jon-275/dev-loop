@@ -18,15 +18,28 @@ pull request, and anyone who can read the run page can read the pull request.
 
 ## How to apply
 
+The decision is the paragraph above. The rest of this section is how the code keeps
+it; these are the author's choices, checked by the council, and can change without a
+new decision as long as the text stays on the run page and nowhere more public.
+
 - Only the step summary holds it: not standard output (where a line could be read as
   a workflow command), not a step output, not an artifact, not a commit status.
-- Only what devloop built to post is kept, never the model's raw reply: the kept text
-  has had the same treatment as a posted comment (no hidden HTML comments, no
-  mentions, length limits).
-- It is never shown as a review of record. The check fails, the status says "not
-  posted" or "not confirmed", and the summary's heading says the same.
-- Comments that do not fit in the step summary are counted there, not dropped in
-  silence (0005).
+- Only what devloop built to post is kept, never the model's raw reply. Model text in
+  it has had the treatment a posted comment gets (hidden HTML comments and mentions
+  removed, length limits); devloop's own hidden markers are in it, as in a posted
+  review.
+- A pull request has a box for each comment; the run page is one page. So the summary
+  and each comment are shown as text in a code fence, and each file name as a code
+  span: neither a file name nor model text is rendered as Markdown there.
+- It is never shown as a review of record. The check fails, the status says "Not
+  posted" or "Not confirmed", and the summary's heading says the same.
+- What does not fit is counted and named (0005): a summary that is cut says how many
+  bytes are left out, and inline comments left out are counted and named by place;
+  those there is no room to name are counted.
+
+One difference from a posted review is not settled here: a maintainer can hide or
+delete a comment on a pull request, but text on a run page goes only when the run is
+deleted.
 
 ## Scope
 

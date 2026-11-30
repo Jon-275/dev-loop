@@ -98,9 +98,11 @@ A call that still fails after the third try fails its step as before.
 - A review that could not be posted is not lost. The reviewer's status says "Not
   posted" (GitHub did not take it) or "Not confirmed" (GitHub may hold it), and the
   run's summary page holds what would have been posted: the summary and each inline
-  comment, as built for the pull request, never the model's raw reply. Comments that
-  do not fit there are counted. On a public repository the run page is public, as the
-  review would have been ([decision 0008](decisions/0008-unposted-review-on-the-run-page.md)).
+  comment, as built for the pull request, never the model's raw reply. They are shown
+  as text, not rendered. What does not fit there is counted and named. On a public
+  repository the run page is public, as the review would have been
+  ([decision 0008](decisions/0008-unposted-review-on-the-run-page.md)). "Not
+  confirmed" also covers an answer of success that is not the review GitHub made.
 - This rests on two things about GitHub that devloop cannot check: that a review and
   its comments are made together or not at all, and that a review just made shows in
   the listing. If the listing were late, the post would be sent twice: the same

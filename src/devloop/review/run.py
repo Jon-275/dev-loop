@@ -7,6 +7,7 @@ passed in, so a CI run, a local run and the tests share everything else.
 from __future__ import annotations
 
 import os
+import re
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -27,6 +28,7 @@ from devloop.review.gitread import (
     unshown_files,
 )
 from devloop.review.increment import increment_note, plan
+from devloop.review.markdown import code_place
 from devloop.review.model import (
     MAX_FILES,
     Baseline,
@@ -231,8 +233,6 @@ def run_review(
     )
     try:
         post(body, placed)
-    except ReviewNotPosted:
-        raise
     except ReviewError as error:
         confirmed = not isinstance(error, Unconfirmed)
         status = (
@@ -384,8 +384,30 @@ def write_status(description: str, env: Mapping[str, str] | None = None) -> None
 
 
 #: The most bytes of an unposted review written to the step summary (GitHub takes 1 MiB
-#: a step; the rest is left for whatever else the step writes).
+#: a step, and ``devloop review`` writes nothing else there).
 SUMMARY_BYTES = 900_000
+#: Of those, the most the summary text may take, and the room kept for naming the
+#: inline comments that did not fit.
+SUMMARY_BODY_BYTES = 300_000
+SUMMARY_NAMES_BYTES = 20_000
+_BACKTICK_RUN = re.compile(r"`+")
+
+
+def _encodable(text: str) -> str:
+    """Return ``text`` with anything UTF-8 cannot hold (a lone surrogate) replaced."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _as_text(text: str) -> str:
+    """Return ``text`` in a code fence it cannot close: shown as written, never rendered.
+
+    On a pull request each comment has its own box. On the run page everything shares
+    one, so text from a model is fenced: it cannot add a heading, open HTML that runs
+    through the rest of the page, or pass for another entry.
+    """
+    longest = max((len(run) for run in _BACKTICK_RUN.findall(text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}text\n{text}\n{fence}"
 
 
 def unposted(
@@ -398,45 +420,76 @@ def unposted(
 ) -> str:
     """Return what would have been posted, as Markdown for the run's step summary.
 
-    ``body`` and the comments are the text devloop built to post (model text already
-    made safe for a comment), never the model's raw reply. ``confirmed`` says GitHub is
-    known not to hold the summary; otherwise it may. Comments that do not fit in
-    :data:`SUMMARY_BYTES` are counted, not dropped in silence.
+    ``body`` and the comments are the text devloop built to post, never the model's raw
+    reply. Each is shown as text in a code fence, and each place through
+    :func:`code_place`, so neither a file name nor model text is rendered as Markdown.
+    ``confirmed`` says GitHub is known not to hold the summary; otherwise it may.
+
+    The result is at most :data:`SUMMARY_BYTES` of UTF-8. A summary over
+    :data:`SUMMARY_BODY_BYTES` is cut and the bytes left out are counted; inline
+    comments that do not fit are counted and named by place, and those there is no room
+    to name are counted.
     """
     if confirmed:
         title = f"{provider.name} review: not posted"
         where = (
             f"GitHub did not take this review of `{head}`, so its summary is not on the "
             "pull request. In a review of more than 50 inline comments, some of its "
-            "threads may be."
+            "threads may be. A re-run asks the model again; if GitHub refused the review, "
+            "it is likely to refuse it again."
         )
     else:
         title = f"{provider.name} review: not confirmed"
         where = (
             f"GitHub did not confirm this review of `{head}`: it, or part of it, may be on "
-            "the pull request."
+            "the pull request. A re-run asks the model again, and may post it a second time."
         )
+    raw = _encodable(body).encode()
+    shown_body = raw[:SUMMARY_BODY_BYTES].decode("utf-8", "ignore")
+    cut = len(raw) - len(shown_body.encode())
     parts = [
-        f"## {title}\n\n{where} Below is what was built to post: the summary and "
-        f"{len(comments)} inline comment(s). A re-run asks the model again.\n\n"
-        f"### Summary\n\n{body}\n"
+        f"## {title}\n\n{where}\n\nBelow is what was built to post, shown as text: the "
+        f"summary and {len(comments)} inline comment(s).\n\n"
+        f"### Summary\n\n{_as_text(shown_body)}\n"
     ]
+    if cut:
+        parts.append(f"\nThe summary is cut for size: {cut} byte(s) of it are left out.\n")
     if comments:
         parts.append("\n### Inline comments\n")
     size = sum(len(part.encode()) for part in parts)
-    room = SUMMARY_BYTES - 200  # for the line that counts what was left out
+    room = SUMMARY_BYTES - SUMMARY_NAMES_BYTES
+    places = [
+        code_place(
+            _encodable(str(comment.get("path", ""))),
+            line if isinstance(line := comment.get("line"), int) else None,
+        )
+        for comment in comments
+    ]
     shown = 0
-    for comment in comments:
-        path = str(comment.get("path", "")).replace("`", "'")
-        place = f"{path}:{comment.get('line')}"
-        entry = f"\n#### `{place}` ({comment.get('side', 'RIGHT')})\n\n{comment.get('body', '')}\n"
+    for comment, place in zip(comments, places, strict=True):
+        side = "LEFT" if comment.get("side") == "LEFT" else "RIGHT"
+        text = _as_text(_encodable(str(comment.get("body", ""))))
+        entry = f"\n#### {place} ({side})\n\n{text}\n"
         if size + len(entry.encode()) > room:
             break
         parts.append(entry)
         size += len(entry.encode())
         shown += 1
-    if shown < len(comments):
-        parts.append(f"\n{len(comments) - shown} more inline comment(s) are left out for size.\n")
+    left = places[shown:]
+    if left:
+        named: list[str] = []
+        used = 0
+        for place in left:
+            used += len(place.encode()) + 2
+            if used > SUMMARY_NAMES_BYTES - 500:
+                break
+            named.append(place)
+        parts.append(f"\n{len(left)} more inline comment(s) are left out for size")
+        if named:
+            parts.append(": " + ", ".join(named))
+        if len(named) < len(left):
+            parts.append(f"; {len(left) - len(named)} of them are not named, for size")
+        parts.append(".\n")
     return "".join(parts).rstrip("\n")
 
 
@@ -451,7 +504,7 @@ def write_summary(text: str, env: Mapping[str, str] | None = None) -> None:
     if not target:
         return
     try:
-        with open(target, "a", encoding="utf-8") as handle:
+        with open(target, "a", encoding="utf-8", errors="replace") as handle:
             handle.write(f"{text}\n")
     except OSError as error:
         print(
@@ -473,9 +526,16 @@ def outcome(provider: Provider, review: Callable[[], str]) -> int:
         print(review())
     except ReviewError as error:
         print(annotation(provider, str(error)))
-        if isinstance(error, IncompleteReview | NotSent | ReviewNotPosted):
-            write_status(error.status)
         if isinstance(error, ReviewNotPosted):
-            write_summary(error.kept)
+            write_summary(error.kept)  # first: a status that cannot be written must not lose it
+        if isinstance(error, IncompleteReview | NotSent | ReviewNotPosted):
+            try:
+                write_status(error.status)
+            except OSError as failed:  # the workflow then posts its own failure status
+                print(
+                    f"devloop review: the status could not be handed over "
+                    f"({type(failed).__name__})",
+                    file=sys.stderr,
+                )
         return 1
     return 0

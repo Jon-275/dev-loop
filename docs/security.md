@@ -71,7 +71,8 @@ When a review was written but GitHub did not take it, the run's summary page hol
 would have been posted: the summary and the inline comments, as built for the pull
 request. On a public repository that page is public, as the review would have been. It
 is written to the step summary file only, so no line of it is read as a workflow
-command, and it is never the model's raw reply
+command, and it is never the model's raw reply. File names and model text are shown
+there as code, not rendered, so neither can add a heading or HTML to the page
 ([decision 0008](decisions/0008-unposted-review-on-the-run-page.md)).
 
 ## Statuses any workflow can post
