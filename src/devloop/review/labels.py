@@ -226,6 +226,7 @@ def run(
 
     """
     unreadable = "Could not read the review threads; re-run the check"
+    too_long = "Too many review threads or comments to read; see the run for the limit"
     try:
         pull = gh.head(number)
     except fb.FeedbackError:
@@ -260,6 +261,10 @@ def run(
         if again[:2] != (state, description):
             state, description, lines = again
             gh.post(head, state, description, run_url)
+    except fb.TooLong:  # asking again gives the same answer: do not say "re-run"
+        gh.post(head, "failure", too_long, run_url)
+        write_outputs(outputs, posted="true")
+        raise
     except fb.FeedbackError:
         gh.post(head, "failure", unreadable, run_url)
         write_outputs(outputs, posted="true")

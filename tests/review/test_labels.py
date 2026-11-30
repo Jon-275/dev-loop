@@ -206,6 +206,28 @@ def test_a_failed_read_posts_a_failure_never_a_pass(tmp_path: Path) -> None:
     assert api.posted == [(HEAD, "pending"), (HEAD, "failure")]
 
 
+def test_too_many_threads_fail_with_a_status_that_does_not_say_re_run(tmp_path: Path) -> None:
+    """Asking again gives the same answer: the status names a limit, not a retry."""
+    said: list[str] = []
+
+    class Endless(Api):
+        def __call__(self, method: str, url: str, token: str, body: object) -> Reply:
+            if method == "POST" and "/statuses/" in url and isinstance(body, dict):
+                said.append(str(body["description"]))
+            if url.endswith("/graphql"):
+                page = {"nodes": [], "pageInfo": {"hasNextPage": True, "endCursor": "p"}}
+                return Reply(
+                    200, {"data": {"repository": {"pullRequest": {"reviewThreads": page}}}}
+                )
+            return super().__call__(method, url, token, body)
+
+    api = Endless([], STATUS)
+    with pytest.raises(fb.TooLong, match="more than 50 pages of review threads"):
+        _run(api, tmp_path)
+    assert api.posted == [(HEAD, "pending"), (HEAD, "failure")]
+    assert said[-1] == "Too many review threads or comments to read; see the run for the limit"
+
+
 def test_an_unreadable_pull_request_fails_the_event_head(tmp_path: Path) -> None:
     api = Api([], STATUS, fail="/pulls/7")
     with pytest.raises(fb.FeedbackError):

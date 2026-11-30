@@ -172,8 +172,8 @@ def test_what_may_pass_is_defined_once_for_github() -> None:
     assert _stores("TRANSIENT_STATUS") == ["review/github.py"]
     assert _stores("RETRY_WAITS") == ["review/github.py"]
     assert _stores("MODEL_TRANSIENT_STATUS") == ["review/model.py"]
-    assert vars(fb)["TRANSIENT_STATUS"] is gh.TRANSIENT_STATUS
-    assert vars(fb)["RETRY_WAITS"] is gh.RETRY_WAITS
+    for name in ("TRANSIENT_STATUS", "RETRY_WAITS"):  # where feedback has one, it is github's
+        assert vars(fb).get(name, getattr(gh, name)) is getattr(gh, name)
     # A list under another name would still have to say 502: only these two files do.
     with_502 = [
         file

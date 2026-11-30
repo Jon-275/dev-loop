@@ -77,7 +77,8 @@ class Api:
         """Return every file the pull request changes, over every page.
 
         Raises:
-            FeedbackError: the list cannot be read, is cut short at GitHub's limit, is
+            FeedbackError: the list cannot be read, has more pages than GitHub's limit
+                fills, is cut short at GitHub's limit, is
                 empty, or has a record with no file name or with an earlier name that is
                 not text: the change is not judged.
 
@@ -85,7 +86,13 @@ class Api:
         url: str | None = f"{GITHUB_API}/repos/{self.repo}/pulls/{number}/files?per_page=100"
         found: list[str] = []
         listed = 0  # GitHub's limit counts its entries, not the paths a rename adds
+        pages = MAX_FILES // 100 + 1  # the limit's pages, and one to see that it ended
         while url:
+            if not pages:
+                raise fb.TooLong(
+                    f"the pull request has more than {MAX_FILES // 100 + 1} pages of files"
+                )
+            pages -= 1
             reply = self._get(url)
             if not isinstance(reply.data, list):
                 raise fb.FeedbackError("GitHub's list of the pull request's files is not a list")

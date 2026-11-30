@@ -254,7 +254,13 @@ def _is_query(body: object) -> bool:
     return opened is not None and _ends_with_its_first_operation(text, opened.end())
 
 
-def retrying(send: Http, budget: Budget, say: Callable[[str], None] = _to_stderr) -> Http:
+def retrying(
+    send: Http,
+    budget: Budget,
+    say: Callable[[str], None] = _to_stderr,
+    *,
+    repeat: bool = False,
+) -> Http:
     """Return ``send`` with reads tried again after a failure that may pass.
 
     A read is a GET, or a POST to the GraphQL endpoint whose body is a query
@@ -265,12 +271,16 @@ def retrying(send: Http, budget: Budget, say: Callable[[str], None] = _to_stderr
     once, and any other error (a refused URL, a redirect) is raised at once.
 
     A write is sent once and its reply returned as it is: GitHub may have made the
-    review before the reply was lost, so sending it again could post it twice.
+    review before the reply was lost, so sending it again could post it twice. With
+    ``repeat``, the caller says every call through this sender is safe to send again,
+    and a write is tried like a read: only a commit status is
+    (:func:`devloop.review.feedback.post_status`).
     """
 
     def call(method: str, url: str, token: str, body: object) -> Reply:
         """Send a write once; try a read again within the shared budget."""
-        if method != "GET" and not (url == GITHUB_GRAPHQL and _is_query(body)):
+        read = method == "GET" or (url == GITHUB_GRAPHQL and _is_query(body))
+        if not read and not repeat:
             return send(method, url, token, body)
         tries = len(RETRY_WAITS) + 1
         for attempt, wait in enumerate((*RETRY_WAITS, None), start=1):
