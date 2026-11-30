@@ -444,9 +444,9 @@ def _changed(root: Path, base: str, head: str = "HEAD") -> list[str]:
 def _given(root: Path, paths: Sequence[str]) -> list[str]:
     """Return ``--paths`` as files relative to the project root, as the tier globs read them.
 
-    A leading ``./`` is dropped. A path that is absolute, climbs out with ``..``, or is
-    a folder there is refused: none of them matches a glob such as ``src/*``, so the
-    change would read as a lower tier with nothing said.
+    ``./`` and doubled slashes are dropped. A path that is absolute, climbs out with
+    ``..``, ends in a slash or is a folder there is refused: none of them matches a glob
+    such as ``src/*``, so the change would read as a lower tier with nothing said.
 
     Raises:
         CouncilError: a path is not a file's path relative to the project root.
@@ -454,9 +454,10 @@ def _given(root: Path, paths: Sequence[str]) -> list[str]:
     """
     given = []
     for raw in paths:
-        path = raw.removeprefix("./")
-        parts = PurePosixPath(path).parts
-        if not path or path.startswith("/") or ".." in parts or (root / path).is_dir():
+        pure = PurePosixPath(raw)  # "././a//b" reads as "a/b"; "" and "./" as "."
+        path = str(pure)
+        folder = raw.endswith("/") or path == "." or (root / path).is_dir()
+        if pure.is_absolute() or ".." in pure.parts or folder:
             raise CouncilError(
                 f"--paths takes files relative to the project root, not {raw!r}: "
                 "name each file, and for a moved file its old path too"

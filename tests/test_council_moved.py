@@ -179,7 +179,10 @@ def test_a_base_that_starts_with_a_dash_is_not_an_option(
     assert "Tier" not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("given", ["src", "/etc/passwd", "../x.py", "src/../src/app.py", ""])
+@pytest.mark.parametrize(
+    "given",
+    ["src", "src/", "newdir/", ".", "./", "/etc/passwd", "../x.py", "src/../src/app.py", ""],
+)
 def test_paths_that_no_tier_glob_could_match_are_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], given: str
 ) -> None:
@@ -190,9 +193,23 @@ def test_paths_that_no_tier_glob_could_match_are_refused(
     assert "Tier" not in printed.out and "--paths takes files relative" in printed.err
 
 
-def test_a_leading_dot_slash_is_the_same_file(
+@pytest.mark.parametrize("given", ["./src/app.py", "././src/app.py", "src//app.py", "src/./new.py"])
+def test_a_path_written_loosely_is_the_same_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], given: str
+) -> None:
+    """Also a file that does not exist yet: a plan is made before the change."""
+    root = _repo(tmp_path)
+    assert main(["plan", "--root", str(root), "--paths", given]) == 0
+    assert capsys.readouterr().out.startswith("Tier 1:")
+
+
+def test_a_file_named_like_the_range_does_not_confuse_git(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    root = _repo(tmp_path)
-    assert main(["plan", "--root", str(root), "--paths", "./src/app.py"]) == 0
+    """Without the closing ``--`` git cannot tell the range from this file, and refuses."""
+    root = _branch(tmp_path)
+    (root / "main...HEAD").write_text("x\n")
+    _moved(root)
+    _commit(root)
+    assert main(["plan", "--root", str(root), "--base", "main"]) == 0
     assert capsys.readouterr().out.startswith("Tier 1:")
