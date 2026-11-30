@@ -16,7 +16,7 @@ from devloop.review.model import SEVERITIES, Finding, NotPosted, Provider, Revie
 
 #: The most characters of a body's opening that stand in for a missing title, before the "…".
 TITLE_FROM_BODY = 80
-#: The most characters of a long title's cut-off rest that are moved into the body.
+#: The most characters of a long title that are moved into the body; the count dropped is logged.
 MOVED_MAX = 2_000
 
 _STOPWORDS = frozenset(
@@ -75,12 +75,16 @@ def _titled(title: str, body: str) -> tuple[str, str, str]:
     said = f"a title of {len(line)} characters; "
     head = line[: TITLE_MAX - 1].rstrip()
     if not has_words(head):  # a rule of dashes, then the words: all of it goes to the body
-        head, rest, said = UNTITLED, line, f"{said}{untitled}, the title moved to the body"
+        head, rest, said = UNTITLED, line, f"{said}{untitled}, the title"
     else:
         head, rest = f"{head}…", line[len(head) :]
-        said += f"cut to {TITLE_MAX}, the rest moved to the body"
-    if len(rest) > MOVED_MAX:
-        rest = f"{rest[:MOVED_MAX]}…"
+        said += f"cut to {TITLE_MAX}, the rest"
+    if len(rest) > MOVED_MAX:  # said with its count: what is dropped is never unsaid
+        dropped = len(rest) - MOVED_MAX
+        said = said.rsplit(", ", 1)[0] + f", the next {MOVED_MAX} characters"
+        rest, said = f"{rest[:MOVED_MAX]}…", f"{said} moved to the body, {dropped} dropped"
+    else:
+        said += " moved to the body"
     return head, f"…{rest}\n\n{body}", said
 
 

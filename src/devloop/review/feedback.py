@@ -41,7 +41,7 @@ from devloop.review.github import (
     http,
     retrying,
 )
-from devloop.review.markdown import read_heading
+from devloop.review.markdown import clean_title, has_words, read_heading
 from devloop.review.model import (
     BOT_LOGIN,
     OTHER_REVIEW_APPS,
@@ -329,18 +329,19 @@ def finding(thread: Mapping[str, Any], reviewers: Mapping[str, str]) -> dict[str
     path = str(thread.get("path") or "")
     if login in BOT_LOGINS:
         # The marker is read in the text as posted. With zero-width spaces taken out first,
-        # a title holding "<", one of them and "!--" would become a marker. The heading is
-        # the first line only: a later line is the body, which is model text.
+        # a title holding "<", one of them and "!--" would become a marker.
         marker = MARKER_RE.search(posted)
         reviewer = reviewers.get(f"{marker.group(1)}-finding") if marker else None
         if marker is None or reviewer is None:
             return None
         # A reviewer's marker makes it a finding whatever the heading says: a comment edited
         # so that its first line is no heading must not stop needing a label. The heading is
-        # then looked for above the marker, never below it.
+        # the first one above the marker, never below it: below is the body, model text.
         above = (read_heading(line) for line in posted[: marker.start()].split("\n"))
         heading = next((found for found in above if found), None)
         severity, title = (heading.severity, heading.title) if heading else ("unknown", "")
+        if has_words(title):  # as this release posts it: a long title is the capped one's
+            title = clean_title(title)
         dimension = (heading.dimension if heading else None) or "unknown"
         key = title_fingerprint(severity, path, title) if marker.group(3) else marker.group(2)
     elif login in APP_NAMES:

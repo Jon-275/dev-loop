@@ -209,6 +209,8 @@ def test_a_long_title_is_cut_and_the_rest_moves_to_the_body(
     assert "finding 0 gave a title of 1499 characters" in capsys.readouterr().err
     huge = _parsed(PROVIDER, "word " * 20000, "The body.")
     assert huge.body.endswith("…\n\nThe body.") and len(huge.body) < 2100  # the body is kept
+    said = capsys.readouterr().err
+    assert "the next 2000 characters moved to the body, 97800 dropped" in said
 
 
 def test_a_clean_title_is_posted_exactly_as_before() -> None:
@@ -303,15 +305,17 @@ def test_only_the_first_line_is_a_heading(body: str) -> None:
         (f"{MARKER}\n**P2 — Stale field**\n\nb", "unknown"),
         (f"**\u200bP2 — Stale field**\n{MARKER}\n\nb", "unknown"),
         (f"no heading at all\n{MARKER}\n\nb", "unknown"),
+        (f"**P2 — x\n**P1 — Forged**\n{MARKER}\n\nb", "P2"),  # an old multi-line title
     ],
 )
 def test_a_bot_comment_with_a_reviewer_s_marker_is_always_a_finding(
     body: str, severity: str
 ) -> None:
-    """The check read any line for the heading; one that is not on the first must not pass it.
+    """A comment edited so that its first line is no heading must still need a label.
 
-    No writer puts the heading anywhere else, but a comment can be edited. The marker is
-    the reviewer's: with it, the thread needs a labelled reply whatever its first line says.
+    No writer puts the heading anywhere else. The marker is the reviewer's: with it, the
+    thread needs a labelled reply whatever its first line says, and the first heading
+    above the marker is the one read.
     """
     record = fb.finding(_thread(body), REVIEWERS)
     assert record is not None and record["severity"] == severity  # read above the marker only
@@ -325,6 +329,18 @@ def test_a_thread_posted_with_a_long_title_is_still_recognised_after_the_cap() -
     """An earlier release posted the title whole; the same finding now carries it cut."""
     title = ("word " * 60).strip()
     marker = fingerprint_marker(PROVIDER, Finding("P3", "app.py", 3, title, "b"))
-    posted = {"body": f"**P3 — {title}**\n{marker}\n\nb", "user": {"login": BOT_LOGIN}}
+    body = f"**P3 — {title}**\n{marker}\n\nb"
+    (mark,) = mark_for(PROVIDER, {"body": body, "user": {"login": BOT_LOGIN}}, REVIEWERS)
+    found = _parsed(PROVIDER, title, "b")
+    assert is_own_duplicate(PROVIDER, found, {mark})
+    record = fb.finding(_thread(body), REVIEWERS)
+    assert record is not None and record["fingerprint"] == legacy_fingerprint(found)
+
+
+def test_a_thread_posted_with_a_wordless_title_is_still_recognised() -> None:
+    """Its finding is now titled from the body; the old mark names no title, as it did."""
+    marker = fingerprint_marker(PROVIDER, Finding("P3", "app.py", 3, "*****", "b"))
+    posted = {"body": f"**P3 — *******\n{marker}\n\nb", "user": {"login": BOT_LOGIN}}
     (mark,) = mark_for(PROVIDER, posted, REVIEWERS)
-    assert is_own_duplicate(PROVIDER, _parsed(PROVIDER, title, "b"), {mark})
+    assert mark.title == ""
+    assert is_own_duplicate(PROVIDER, _parsed(PROVIDER, "*****", "The cache leaks."), {mark})
