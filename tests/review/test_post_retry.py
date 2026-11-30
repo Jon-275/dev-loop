@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import random
 import re
+import secrets
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -31,7 +33,9 @@ SUMMARY = (
 )
 MARKER = re.compile(rf"<!-- {re.escape(PROVIDER.summary_marker)} batch=([0-9a-f]+)\.(\d+) -->")
 #: What can happen to one POST: stored or not, and the reply the client sees.
-POSTS = ("ok", "lost", "dropped", "502-stored", "502", "429")
+POSTS = ("ok", "lost", "dropped", "502-stored", "502", "429", "422")
+#: What can happen to one listing of the reviews.
+LISTS = ("ok", "ok", "fail", "lost")
 
 
 class Hub:
@@ -43,15 +47,27 @@ class Hub:
         self.stored: list[dict[str, Any]] = []
         self.calls: list[str] = []
         self.login, self.commit = BOT_LOGIN, HEAD
+        #: Called with the seconds a failed request took (a fake clock's ``sleep``).
+        self.takes: Callable[[float], None] = lambda seconds: None
+        self.failure_seconds = 0.0
 
     def __call__(self, method: str, url: str, token: str, body: object) -> gh.Reply:
         """Answer one request as the script says."""
         self.calls.append(method)
         if method == "GET":
             fault = self.lists.pop(0) if self.lists else "ok"
-            return gh.Reply(200, list(self.stored)) if fault == "ok" else gh.Reply(502, None)
+            if fault == "ok":
+                return gh.Reply(200, list(self.stored))
+            self.takes(self.failure_seconds)
+            if fault == "lost":
+                raise gh.Unavailable("GitHub could not be reached (TimeoutError)")
+            return gh.Reply(502, None)
         assert isinstance(body, dict)
         fault = self.posts.pop(0) if self.posts else "ok"
+        if fault != "ok":
+            self.takes(self.failure_seconds)
+        if fault == "422":
+            return gh.Reply(422, {})
         if fault in ("ok", "lost", "502-stored"):
             made = {"id": len(self.stored) + 1, "user": {"login": self.login}}
             self.stored.append({**made, **body, "commit_id": self.commit})
@@ -98,13 +114,25 @@ def test_after_any_faults_nothing_is_stored_twice(seed: int) -> None:
     total = max(1, -(-count // MAX_COMMENTS_PER_REVIEW))
     hub = Hub(
         [rng.choice(POSTS) for _ in range(rng.randrange(8))],
-        [rng.choice(["ok", "ok", "fail"]) for _ in range(rng.randrange(4))],
+        [rng.choice(LISTS) for _ in range(rng.randrange(6))],
     )
+    # As a run has it: one budget for the reads and the post, part-used by the reads,
+    # and failed requests that take time.
+    budget, _ = _budget(rng.randrange(gh.MAX_RETRIES + 1))
+    budget.spent = rng.choice([0.0, 0.0, 45.0, 120.0])
+    start = budget.spent
+    hub.takes, hub.failure_seconds = budget.sleep, rng.choice([0.0, 1.0, float(gh.TIMEOUT_SECONDS)])
+    send = gh.retrying(hub, budget, lambda line: None)
     try:
-        _post(hub, count)
+        gh.post_review(
+            SETTINGS, PROVIDER, SUMMARY, _comments(count), send, budget, lambda line: None
+        )
         posted = True
     except ReviewError:
         posted = False
+    assert budget.used <= budget.retries
+    # At most one failed request after the last retry the budget allowed.
+    assert budget.spent <= max(start, gh.RETRY_SECONDS) + gh.TIMEOUT_SECONDS
     parts = hub.parts()
     assert len(parts) == len(hub.stored) == len(set(parts))
     assert len({nonce for nonce, _ in parts}) <= 1
@@ -115,6 +143,7 @@ def test_after_any_faults_nothing_is_stored_twice(seed: int) -> None:
     if summaries:
         assert {part for _, part in parts} == set(range(1, total + 1))
         hub.lists.clear()
+        hub.takes = lambda seconds: None
         assert len(gh.own_summaries(SETTINGS, PROVIDER, hub)) == 1
     if posted:
         assert len(summaries) == 1 and len(texts) == count
@@ -148,7 +177,7 @@ def test_a_review_github_did_not_make_is_sent_again(fault: str) -> None:
 def test_when_the_listing_fails_nothing_is_sent_again() -> None:
     """Not knowing whether the review was made is a failed check, never a second review."""
     hub = Hub(["lost"], ["fail"])
-    with pytest.raises(ReviewError, match="refused to list reviews"):
+    with pytest.raises(ReviewError, match="refused to list reviews.*may have been posted"):
         _post(hub)
     assert hub.calls == ["POST", "GET"] and len(hub.stored) == 1
 
@@ -164,7 +193,7 @@ def test_only_the_workflow_s_review_on_this_head_counts_as_made(login: str, comm
 
 def test_a_post_that_keeps_failing_fails_the_check() -> None:
     hub = Hub(["502"] * 9)
-    with pytest.raises(ReviewError, match=r"failed to post the review \(502\)"):
+    with pytest.raises(ReviewError, match=r"failed to post the review \(502\).*may have been"):
         _post(hub)
     assert hub.calls.count("POST") == 3 and hub.stored == []
 
@@ -211,6 +240,53 @@ def test_the_retry_is_said_in_the_log_and_taken_from_the_budget() -> None:
     budget, _ = _budget()
     gh.post_review(SETTINGS, PROVIDER, SUMMARY, [], Hub(["lost"]), budget, said.append)
     assert said == [
-        "GitHub did not confirm the review (no reply); checking in 15 s whether it was made"
+        "GitHub did not confirm the review, part 1 of 1 (no reply); "
+        "checking in 15 s whether it was made",
+        "The review, part 1 of 1, was made; it is not sent again",
     ]
     assert budget.used == 1 and budget.spent == 15.0
+
+
+def test_the_log_says_when_a_post_is_sent_again_and_when_no_retry_is_left() -> None:
+    said: list[str] = []
+    budget, _ = _budget(retries=1)
+    with pytest.raises(ReviewError, match="may have been posted"):
+        gh.post_review(SETTINGS, PROVIDER, SUMMARY, [], Hub(["dropped"] * 2), budget, said.append)
+    assert [line.split(" (")[0].split("; ")[-1] for line in said] == [
+        "GitHub did not confirm the review, part 1 of 1",
+        "sending it again",
+        "GitHub did not confirm the review, part 1 of 1",
+    ]
+    assert said[-1].endswith("(no reply); no retry is left")
+
+
+def test_a_refusal_does_not_say_the_review_may_be_there() -> None:
+    with pytest.raises(ReviewError) as caught:
+        _post(Hub(["422"]))
+    assert str(caught.value) == "GitHub refused the review (422)"
+
+
+def test_the_post_s_retries_fit_the_run_s_seconds() -> None:
+    """Failed posts take time too: a retry starts only if a listing and a post still fit."""
+    hub = Hub(["dropped"] * 9)
+    budget, slept = _budget()
+    budget.spent = 45.0  # what the run's reads used
+    hub.takes, hub.failure_seconds = budget.sleep, float(gh.TIMEOUT_SECONDS)
+    with pytest.raises(ReviewError):
+        gh.post_review(SETTINGS, PROVIDER, SUMMARY, [], gh.retrying(hub, budget), budget, print)
+    assert hub.calls == ["POST", "GET", "POST"]
+    assert budget.spent == 45.0 + 30.0 + 15.0 + 30.0 <= gh.RETRY_SECONDS
+
+
+def test_a_marker_quoted_inside_another_review_is_not_this_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a review that starts with the marker is the batch: a quote of it is not."""
+    monkeypatch.setattr(secrets, "token_hex", lambda size: "ab" * size)
+    marker = f"<!-- {PROVIDER.summary_marker} batch={'ab' * 8}.1 -->"
+    hub = Hub(["dropped"])
+    hub.stored.append(
+        {"id": 9, "user": {"login": BOT_LOGIN}, "commit_id": HEAD, "body": f"quoted: {marker}\n"}
+    )
+    _post(hub)
+    assert hub.calls == ["POST", "GET", "POST"] and len(hub.parts()) == 2

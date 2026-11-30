@@ -13,7 +13,8 @@ import pytest
 from review_helpers import PROVIDER
 
 from devloop import metrics
-from devloop.review.model import DiffLines, Finding
+from devloop.review import github
+from devloop.review.model import DiffLines, Finding, ReviewError, Settings
 from devloop.review.threads import anchor
 
 GEMINI = replace(
@@ -351,3 +352,41 @@ def test_a_pull_request_on_a_bucket_boundary_is_in_exactly_one_bucket() -> None:
     sizes = metrics.summarise([_from(_node(1, additions=200))], NAMES)["sizes"]
     assert [s["lines"] for s in sizes if s["prs"]] == ["200-799"]
     assert sum(s["prs"] for s in sizes) == 1
+
+
+def _posted(summary_fails: bool) -> list[dict[str, Any]]:
+    """Return the reviews a real three-part post leaves, as the metrics query gives them."""
+    stored: list[dict[str, Any]] = []
+
+    def send(method: str, url: str, token: str, body: object) -> github.Reply:
+        assert isinstance(body, dict)
+        if summary_fails and len(stored) == 2:
+            return github.Reply(422, {})
+        stored.append({"author": {"login": "github-actions"}, "body": body["body"]})
+        return github.Reply(200, {"id": len(stored)})
+
+    usage = "<!-- model-usage: requests=1 input=1000 output=200 unreported=0 failed=0 -->"
+    summary = f"S\n{usage}\n<!-- gemini-review findings=120 posted=120 not_posted=0 -->"
+    comments = [{"path": "a.py", "line": n, "body": f"b{n}"} for n in range(120)]
+    settings = Settings("k", "t", "o/r", "7", "c" * 40, "d" * 40)
+    try:
+        github.post_review(settings, GEMINI, summary, comments, send)
+    except ReviewError:
+        assert summary_fails
+    return [{**review, "commit": {"oid": "d" * 40}} for review in stored]
+
+
+def test_a_review_s_other_batches_are_not_read_as_summaries() -> None:
+    """Three posts, one summary: one round, its tokens counted, nothing unmeasured."""
+    reviews = _posted(summary_fails=False)
+    assert len(reviews) == 3
+    pr = metrics.pull_request_from(_node(2, reviews=reviews), NAMES)
+    assert pr.rounds == 1 and pr.tokens == {"Gemini": [1000, 200, 0, 0]}
+    assert pr.unmeasured_summaries == {}
+
+
+def test_a_review_that_stopped_before_its_summary_is_not_a_round() -> None:
+    reviews = _posted(summary_fails=True)
+    assert len(reviews) == 2
+    pr = metrics.pull_request_from(_node(2, reviews=reviews), NAMES)
+    assert pr.rounds == 0 and pr.tokens == {} and pr.unmeasured_summaries == {}

@@ -46,9 +46,11 @@ request ([a cap on reviews](review.md#a-cap-on-reviews)). It does not bound:
 - the number of pull requests, or of reviewers;
 - runs that fail before they post, such as a model error: they post no review, so they
   are not counted, though the provider may bill their tokens. The summary is
-  posted last, so a run whose post fails part-way is not counted either, and its
-  re-run is billed again. A read from GitHub, or the post, that fails in passing is
-  retried before it fails the run ([model reviews](review.md));
+  posted last, so a run whose post stops before the summary is not counted either,
+  and its re-run is billed again. A run whose summary GitHub made, but whose check
+  still failed because the reply was lost and could not be confirmed, is counted, and
+  its re-run is billed again. A read from GitHub, or the post, that fails in passing
+  is retried before it fails the run ([model reviews](review.md));
 - reviews a maintainer asks for with the `review-again` label.
 
 ## GitHub API reads per run
