@@ -203,10 +203,34 @@ def _to_stderr(line: str) -> None:
     print(line, file=sys.stderr)
 
 
-#: A GraphQL document that is one query and nothing else: ``query`` with an optional
-#: name and variables, or the bare ``{`` shorthand.
-_ONE_QUERY = re.compile(r"\s*(query\b[^{]*)?\{")
+#: How a GraphQL document that is one query starts: ``query`` with an optional name and
+#: variables, or the bare ``{`` shorthand.
+_QUERY_START = re.compile(r"\s*(query\b[^{]*)?\{")
 _WRITES = re.compile(r"\b(mutation|subscription)\b")
+
+
+def _ends_with_its_first_operation(text: str, start: int) -> bool:
+    """Return whether nothing follows the block that opens just before ``start``.
+
+    Braces inside a quoted string are not counted. A document that never closes its
+    block, or has anything after it (a second operation, a fragment), is not one query.
+    """
+    depth, quoted, skip = 1, False, False
+    for index in range(start, len(text)):
+        char = text[index]
+        if skip:
+            skip = False
+        elif quoted:
+            skip, quoted = char == "\\", char != '"'
+        elif char == '"':
+            quoted = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if not depth:
+                return not text[index + 1 :].strip()
+    return False
 
 
 def _is_query(body: object) -> bool:
@@ -214,14 +238,18 @@ def _is_query(body: object) -> bool:
 
     Anything else is treated as a write, which is sent once: a body that is not a
     record, one that names an operation to run (``operationName``), a text that does
-    not start with a query, or one that has the word ``mutation`` or ``subscription``
-    anywhere in it. That last rule can call a harmless query a write; the cost is a
-    retry not made. GitHub may have done a write before its reply was lost.
+    not start with a query or has anything after its first operation, or one that has
+    the word ``mutation`` or ``subscription`` anywhere in it. These rules can call a
+    harmless query a write; the cost is a retry not made. GitHub may have done a write
+    before its reply was lost.
     """
     if not isinstance(body, dict) or body.get("operationName") is not None:
         return False
     text = body.get("query")
-    return isinstance(text, str) and bool(_ONE_QUERY.match(text)) and not _WRITES.search(text)
+    if not isinstance(text, str) or _WRITES.search(text):
+        return False
+    opened = _QUERY_START.match(text)
+    return opened is not None and _ends_with_its_first_operation(text, opened.end())
 
 
 def retrying(send: Http, budget: Budget, say: Callable[[str], None] = _to_stderr) -> Http:
