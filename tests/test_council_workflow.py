@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 import yaml
 from test_gate_workflow import _find_head
+from workflow_install import INSTALL
 from workflow_retry import GH_API
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
@@ -95,7 +96,7 @@ COUNCIL_JOB: dict[str, Any] = {
         {
             "name": "Install devloop",
             "env": {"DEVLOOP": "${{ inputs.devloop }}"},
-            "run": 'uv tool install "$DEVLOOP"',
+            "run": INSTALL,
         },
         {
             "name": "Post the Council review status for the head",

@@ -7,8 +7,9 @@ A model review needs an API key and a token that can post comments and statuses.
 `pull_request_target`, which runs the **base branch's** copy of the workflow with secrets.
 That is safe only if nothing the pull request controls is executed:
 
-- devloop is installed from a pinned release (or, in dev-loop itself, from the base
-  branch's checkout), never from the pull request.
+- devloop is installed from the source the caller names (a release; in dev-loop
+  itself, the base branch's checkout), never from the pull request. It is built there
+  with build tools fixed by version and hash ([build tools](#build-tools)).
 - `devloop.toml`, the lenses, the feedback store and the reviewer endpoints are read from
   the base branch's checkout. A pull request cannot point a key at another host.
 - The pull request's commit is fetched apart and only read through git, with its
@@ -64,6 +65,57 @@ sends nothing to any reviewer and the check fails
 formats only. A password or a random token has no such format, so one committed in a
 pull request is still sent to every reviewer's vendor. Turn on secret scanning with push
 protection, and leave secret-bearing files out of `review.files`.
+
+## Build tools
+
+The shared workflows that use devloop install it from source, so a run builds it. The
+build backend (hatchling) and everything it needs are listed in `build-constraints.txt`,
+each at one version with the hash of one wheel. Every workflow step that installs
+devloop writes its own copy of that list and builds under it with hashes required: a
+build tool whose file changed, or one that is not on the list, fails the step. No step
+falls back to an unpinned build, and none reuses a cache, because a wheel of devloop
+already in the cache can be used as it is, with no build and so no check. A workflow
+called from another repository has no checkout of dev-loop, which is why each step
+carries a copy.
+
+A test holds this in place: any workflow step that names an installer (uv, pip, pipx,
+`python -m pip` or `build`, and a few more, by any path) must be, word for word, one of
+the four known install steps, and each step that is not is named. The test goes by
+the command's name, so a step that hides the name, or an action that installs, is for
+review to catch.
+
+To renew the list, run `uv run python scripts/renew_build_constraints.py`. It resolves
+the tools again, keeps the wheel's hash for each, writes the file and updates every
+step's copy. The tests then build devloop under the new list.
+
+If PyPI stops serving a listed file, every install fails, and so does every check that
+needs devloop, in every project that calls these workflows. The list travels with the
+workflow, not with the `devloop` input, so the fix is a devloop release with a renewed
+list and then moving the workflow's ref in each project. In dev-loop itself the
+reviews of that renewal run the base branch's copy and fail for the same reason, so
+the owner has to merge it past them.
+
+### What is not pinned
+
+- **The `anthropic` extra.** `dev-loop[anthropic]` installs the SDK and what it needs
+  at their newest versions, without hashes, into the job that holds the key. The build
+  constraints cover build tools, not these.
+- **The replay job's packages.** `replay.yml`, which only dev-loop runs, by hand,
+  installs `google-genai`, `openai` and `requests` by version range, without hashes,
+  into a job that holds model keys and a read token.
+- **dev-loop's own CI.** `ci.yml` installs with `uv sync` and builds devloop without
+  the constraints. That job holds no secret and runs the pull request's own code.
+- **A tag.** `@<tag>` names whatever the tag points at, and a tag can be moved. Only a
+  full commit is fixed, for the `devloop` input and for the workflow you call.
+- **uv, Python and the runner image.** uv and Python are fixed by version, not by
+  hash, and the runner is `ubuntu-24.04` as GitHub provides it that day.
+- **PyPI must serve the listed files** (above).
+- **The hash check is a uv preview feature** (`--require-build-hashes`) in the pinned
+  uv 0.13.7. dev-loop's CI runs real builds with that version on every pull request,
+  so a change of uv version is tested against it there.
+- **Another source for the `devloop` input.** A fork that builds with other tools
+  fails to install until its tools are on the list.
+- **Installs outside the workflows**, such as `uv tool install` on your machine.
 
 ## What a failed post leaves on the run page
 

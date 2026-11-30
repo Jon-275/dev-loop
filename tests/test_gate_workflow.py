@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 import yaml
+from workflow_install import INSTALL
 from workflow_retry import GH_API
 
 from devloop.config import load_config
@@ -76,7 +77,7 @@ GATE_JOB: dict[str, Any] = {
         {
             "name": "Install devloop",
             "env": {"DEVLOOP": "${{ inputs.devloop }}"},
-            "run": 'uv tool install "$DEVLOOP"',
+            "run": INSTALL,
         },
         {
             "name": "Decide and post the status",

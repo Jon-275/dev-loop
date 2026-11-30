@@ -47,7 +47,9 @@ An incomplete review fails its status.
 
 The `anthropic` reviewer needs the SDK, so install devloop with its extra, for example
 `devloop: "dev-loop[anthropic] @ git+https://github.com/Jon-275/dev-loop@<tag>"` in
-`review.yml`'s caller. Requests stream, ask for JSON in the review schema at the run's
+`review.yml`'s caller. The extra's packages are not pinned: the newest SDK and what it
+needs are installed in the job that holds the key
+([what is not pinned](security.md#what-is-not-pinned)). Requests stream, ask for JSON in the review schema at the run's
 effort, and use the API's server-side fallback (`fallbacks: "default"`): a request the
 model declines is re-run on a fallback model in the same call. Set `model` in
 `[review.reviewers.anthropic]` to use another Claude model.

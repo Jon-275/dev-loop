@@ -100,15 +100,17 @@ could not check" steps of [`gate.yml`][gate].
 ## 6. Trusted code from the default branch, pinned; the pull request is data
 
 A job whose token can write a status checks out the default branch and installs the tool
-from a pinned release. It reads the pull request through the API or as git objects. It
+from a release the caller names. It reads the pull request through the API or as git objects. It
 never installs, imports or runs anything from it, and shares no cache with it.
 
 **What goes wrong without it.** A pull request edits the check, or a script the check
 calls, and passes itself. An action pinned by tag, or a tool installed from a branch, is
 changed under you by someone else.
 
-See [trusted reviews](security.md#trusted-reviews-on-pull_request_target). Every action
-in the shared workflows is pinned by commit, and uv and Python by version.
+See [trusted reviews](security.md#trusted-reviews-on-pull_request_target). In the shared
+workflows every action is fixed by commit, uv and Python by version, and the tools that
+build devloop by version and hash. [What is not pinned](security.md#what-is-not-pinned)
+lists the rest.
 
 ## 7. Decide from the changed files, read by commit
 
