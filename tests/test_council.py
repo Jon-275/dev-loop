@@ -195,12 +195,19 @@ def test_plan_prints_the_tier_and_each_reviewer_with_its_roles(
     (root / "devloop.toml").write_text(
         '[framework]\nversion = "0.4"\n[tiers]\n1 = ["src/billing/**"]\n', encoding="utf-8"
     )
-    assert main(["plan", "--root", str(root), "--paths", "src/billing/charge.py"]) == 0
+    assert (
+        main(
+            ["plan", "--root", str(root), "--rules", "worktree", "--paths", "src/billing/charge.py"]
+        )
+        == 0
+    )
     assert capsys.readouterr().out == (
         "Tier 1: 2 reviewer(s), budget 5\n"
         "- money: payments (Payments Engineer)\n"
         "- r: architect (T)\n"
         "Files: 1 path(s) given with --paths.\n"
+        "Rules: the working tree's devloop.toml and role cards: a preview, "
+        "not what CI judges by.\n"
     )
 
 
@@ -229,7 +236,7 @@ def test_plan_without_git_or_with_an_unreadable_config_exits_two(
         raise FileNotFoundError("git")
 
     monkeypatch.setattr(devloop.council, "every_changed", no_git)  # the lister plan uses
-    assert main(["plan", "--root", str(root)]) == 2
+    assert main(["plan", "--root", str(root), "--rules", "worktree"]) == 2
     assert len(asked) == 1 and "Tier" not in capsys.readouterr().out
     (root / "devloop.toml").write_bytes(b"\xff\xfe")
     assert main(["check", "--root", str(root)]) == 2

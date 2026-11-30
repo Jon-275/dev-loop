@@ -179,7 +179,8 @@ def test_the_command_judges_a_report_on_this_checkout(
     head = git(root, "rev-parse", "HEAD").strip()
     report = tmp_path / "review-pr12.md"
     report.write_text(_text(head=f'"{head}"', reviewers='["core"]'), encoding="utf-8")
-    argv = ["report", "--root", str(root), "--report", str(report), "--paths", "src/app.py"]
+    argv = ["report", "--root", str(root), "--report", str(report), "--base", "main"]
+    argv += ["--paths", "src/app.py"]
     assert main(argv) == 0
     assert "success" in capsys.readouterr().out
     report.write_text(_text(reviewers='["core"]'), encoding="utf-8")  # a stale head

@@ -31,16 +31,41 @@ Known false positives: "missing retry" where the queue already retries.
 - `Out of scope` and `Known false positives` come from the role's rejected findings, and
   cut repeat noise.
 
-`devloop council plan` shows which roles and reviewers a change summons. Its last
-line, and the first line of `devloop council report`, says how many paths were counted
+`devloop council plan` shows which roles and reviewers a change summons. A `Files:`
+line, in `plan` and in `devloop council report`, says how many paths were counted
 and where the list came from: the branch's committed change since `--base`, or the
 paths given with `--paths`. A moved file counts where it came from and where it went,
 in `plan`, `report` and `report --post` alike, so moving code out of a tier-1 folder
 does not lower a tier; so does a submodule's pointer, whatever `.gitmodules` says.
 `--paths` takes files relative to the project root, and knows nothing about moves:
-name each file, and for a file the change will move, its old path too. The tier globs
-and the role cards are read from `--root`, the checkout the command is pointed at.
-Listing a branch's change needs git 2.40 or later.
+name each file, and for a file the change will move, its old path too. Listing a branch's change needs git 2.40 or later.
+
+`plan` and `report` judge a change by the base's rules as the base is now:
+`devloop.toml` and the role cards are read from the `--base` commit, not from the
+working tree, so a branch that edits its own tier globs, its required tiers or its role
+cards is still judged by the rules on the base. A `Rules:` line names the base and its
+commit, and a further line says when the change's paths include `devloop.toml` or a
+role card. The base is the local copy, so the rules are as fresh as the last `git fetch`.
+For a project kept in a folder of its repository, the files are read from that folder
+at the base, the `Rules:` line names them with it, and the branch's changed paths are
+matched from that folder, as `--paths` are; a changed file outside the folder keeps its
+path from the top of the repository. `--rules worktree` and `report --post` do
+not do that yet: they match such a project's globs against paths from the top of the
+repository.
+
+If the rules cannot be read at the base, the command exits 2 and says why; it never
+falls back to the working tree. A base that is not fetched needs a fetch, or `--base`
+where the default branch is not `main`. A base that was read but has no `devloop.toml`,
+an invalid card, or a rules file or roles folder that is a link, is fixed on the base:
+until then no branch can be planned by it, the branch that fixes it included.
+
+`--rules worktree` reads the working tree's rules instead, to preview an edit to them,
+to see who a project's first council will summon, or to plan in a folder with no git
+history yet. Its `Rules:` line says it is a preview, `report` marks its verdict line
+`Council review (a preview, not the verdict)`, and a preview cannot be posted:
+`report --post --rules worktree` exits 2.
+`report --post` itself still reads the rules from the checkout it runs in, which in CI
+is the default branch's. Run by hand on a branch, it judges by that branch's files.
 
 ## The role library
 

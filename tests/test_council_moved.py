@@ -74,7 +74,8 @@ def test_plan_counts_a_moved_file_where_it_came_from(
     out = capsys.readouterr().out
     assert out.startswith("Tier 1: 1 reviewer(s)")
     assert "- core: architect (Architect)" in out
-    assert "from git diff main...HEAD, a moved file counted at both paths" in out.splitlines()[-1]
+    listed = [line for line in out.splitlines() if line.startswith("Files: ")]
+    assert "from git diff main...HEAD, a moved file counted at both paths" in listed[0]
 
 
 def test_report_judges_a_moved_file_where_it_came_from(
@@ -89,7 +90,8 @@ def test_report_judges_a_moved_file_where_it_came_from(
     report.write_text(_text(head=f'"{head}"', tier="2", reviewers="[]"), encoding="utf-8")
     argv = ["report", "--root", str(root), "--base", "main", "--report", str(report)]
     assert main(argv) == 1
-    first, verdict = capsys.readouterr().out.splitlines()
+    first, rules, verdict = capsys.readouterr().out.splitlines()
+    assert rules.startswith("Rules: devloop.toml and 1 role card(s) at main (")
     assert first == (
         f"Files: 2 path(s) from git diff main...{head[:12]}, a moved file counted at both paths."
     )
@@ -114,8 +116,11 @@ def test_paths_given_by_hand_are_named_as_such(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = _repo(tmp_path)
-    assert main(["plan", "--root", str(root), "--paths", "src/app.py", "docs/x.md"]) == 0
-    assert capsys.readouterr().out.splitlines()[-1] == "Files: 2 path(s) given with --paths."
+    assert (
+        main(["plan", "--root", str(root), "--base", "main", "--paths", "src/app.py", "docs/x.md"])
+        == 0
+    )
+    assert capsys.readouterr().out.splitlines()[-2] == "Files: 2 path(s) given with --paths."
 
 
 @pytest.mark.parametrize("previous", [7, ["a.py"], {"x": 1}, True, 0, False])
@@ -188,7 +193,7 @@ def test_paths_that_no_tier_glob_could_match_are_refused(
 ) -> None:
     """A folder, an absolute path or one that climbs out reads as a lower tier: not judged."""
     root = _repo(tmp_path)
-    assert main(["plan", "--root", str(root), "--paths", given]) == 2
+    assert main(["plan", "--root", str(root), "--base", "main", "--paths", given]) == 2
     printed = capsys.readouterr()
     assert "Tier" not in printed.out and "--paths takes files relative" in printed.err
 
@@ -199,7 +204,7 @@ def test_a_path_written_loosely_is_the_same_file(
 ) -> None:
     """Also a file that does not exist yet: a plan is made before the change."""
     root = _repo(tmp_path)
-    assert main(["plan", "--root", str(root), "--paths", given]) == 0
+    assert main(["plan", "--root", str(root), "--base", "main", "--paths", given]) == 0
     assert capsys.readouterr().out.startswith("Tier 1:")
 
 

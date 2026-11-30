@@ -14,8 +14,16 @@ skill.
 
 1. Run `devloop council plan --base <base>` (default base `origin/main`). It prints the
    change's tier and each reviewer with the roles it runs. No roles means no council round.
+   Run `git fetch` first: the tiers and role cards are the base's as your clone has it,
+   and the `Rules:` line names the commit. A change that edits them is judged by the
+   base's. If the command says the base is not a commit here, fetch it or pass the
+   default branch with `--base`. If it says the base's rules are missing or invalid,
+   stop and tell the owner: they are fixed on the base first. `--rules worktree` is a
+   preview, never the plan a review follows.
 2. Read each summoned role's card: its mandate, checks, severity anchors, proof methods,
-   the decisions it enforces, what is out of scope and its known false positives.
+   the decisions it enforces, what is out of scope and its known false positives. Read
+   it at the commit the `Rules:` line names (`git show <commit>:<card path>`), not in
+   the working tree, which may be older than the base or edited.
 3. Read the decision files the cards name. A change that contradicts a decision is a
    finding, unless the PR records a new decision.
 4. **Full review or delta.** A full review reads the whole change. A delta check reads only
@@ -66,7 +74,9 @@ in step with it. `findings` gives a count for every severity, zero included; `re
 lists every reviewer that ran. A report
 passes only for that exact head, so after a new push run a delta check and write a new
 report. Run `devloop council report --report <file>` to see the verdict, and add
-`--post --pr <N>` to post it as the `Council review` status. Then each
+`--post --pr <N>` to post it as the `Council review` status. `--post` reads the rules
+from the checkout it runs in: when `plan` said the change edits the rules, post from a
+checkout of the default branch, not from the branch. Then each
 finding: location (`file:line`), proof (command and output), impact, expected fix; in
 severity order. Then what was checked and held, so the next delta check knows what to
 re-run. Write the full notes to `review-pr<number>.md` in the notes folder, where
