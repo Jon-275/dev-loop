@@ -327,10 +327,14 @@ def finding(thread: Mapping[str, Any], reviewers: Mapping[str, str]) -> dict[str
         return None
     first = comments[0]
     login = (first.get("author") or {}).get("login")
-    body = str(first.get("body") or "").replace("​", "")
+    posted = str(first.get("body") or "")
+    # A mention is posted as "@" and a zero-width space; the title is read without it.
+    body = posted.replace("\u200b", "")
     path = str(thread.get("path") or "")
     if login in BOT_LOGINS:
-        marker, heading = MARKER_RE.search(body), HEADING_RE.search(body)
+        # The marker is read in the text as posted. With the spaces taken out first, a
+        # title holding "<", a zero-width space and "!--" would become a marker.
+        marker, heading = MARKER_RE.search(posted), HEADING_RE.search(body)
         if marker is None or heading is None:
             return None
         reviewer = reviewers.get(f"{marker.group(1)}-finding")
