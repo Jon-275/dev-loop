@@ -85,7 +85,13 @@ class Api:
         url: str | None = f"{GITHUB_API}/repos/{self.repo}/pulls/{number}/files?per_page=100"
         found: list[str] = []
         listed = 0  # GitHub's limit counts its entries, not the paths a rename adds
+        pages = MAX_FILES // 100 + 1  # the limit's pages, and one to see that it ended
         while url:
+            if not pages:
+                raise fb.FeedbackError(
+                    f"the pull request has more than {MAX_FILES // 100 + 1} pages of files"
+                )
+            pages -= 1
             reply = self._get(url)
             if not isinstance(reply.data, list):
                 raise fb.FeedbackError("GitHub's list of the pull request's files is not a list")

@@ -35,11 +35,11 @@ from devloop.review.github import (
     GITHUB_API,
     GITHUB_GRAPHQL,
     RETRY_WAITS,
-    TRANSIENT_STATUS,
+    Budget,
     Http,
     Reply,
-    Unavailable,
     http,
+    retrying,
 )
 from devloop.review.model import (
     BOT_LOGIN,
@@ -68,6 +68,8 @@ MAX_PRS = 50
 REJECTION_THRESHOLD = 3
 #: The most records the store keeps, newest last.
 MAX_RECORDS = 5000
+#: The most pages of one listing that are read (100 threads, or 100 comments, a page).
+MAX_PAGES = 50
 #: A repository's ``owner/name`` and a full commit (SHA-1 or SHA-256), as a status's
 #: URL takes them. Neither part of the name may be ``.`` or ``..``.
 _REPO = re.compile(r"(?!\.{1,2}/)[A-Za-z0-9_.-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+")
@@ -115,35 +117,35 @@ class FeedbackError(RuntimeError):
 
 
 def request(
-    method: str, url: str, token: str, body: object = None, *, send: Http = http, sleep: Sleep
+    method: str,
+    url: str,
+    token: str,
+    body: object = None,
+    *,
+    send: Http = http,
+    sleep: Sleep,
+    repeat: bool = False,
 ) -> Reply:
-    """Return a GitHub reply, retried after 15 and 30 s on a failure that may pass.
+    """Return a GitHub reply, or raise: a reply of 400 or more is an error here.
 
-    That is a 429, 500, 502, 503 or 504, or a lost connection
-    (``github.TRANSIENT_STATUS``, ``github.RETRY_WAITS``). Every method is tried again
-    here, a POST included, so the only write that may come through is one that is safe
-    to send again without checking: a commit status (:func:`post_status`).
+    The call goes through the one retry loop (``github.retrying``): a read is tried
+    again after 15 and 30 s on a 429, 500, 502, 503 or 504, or a lost connection; a
+    write is sent once, unless ``repeat`` says it is safe to send again, which only a
+    commit status is (:func:`post_status`). Each retry is a line on standard error.
 
     Raises:
-        FeedbackError: the last attempt still failed.
+        FeedbackError: GitHub refused the call, could not be reached, or still failed
+            after the retries.
 
     """
-    for attempt in range(len(RETRY_WAITS) + 1):
-        last = attempt == len(RETRY_WAITS)
-        try:
-            reply = send(method, url, token, body)
-        except Unavailable as error:  # unreachable, or a gateway's page for a 5xx
-            if last:
-                raise FeedbackError(f"GitHub could not be read: {error}") from None
-        except ReviewError as error:  # a refused URL, a redirect: asking again cannot help
-            raise FeedbackError(f"GitHub could not be read: {error}") from None
-        else:
-            if reply.status < 400:
-                return reply
-            if reply.status not in TRANSIENT_STATUS or last:
-                raise FeedbackError(f"GitHub refused {method} {url.split('?')[0]} ({reply.status})")
-        sleep(RETRY_WAITS[attempt])
-    raise AssertionError("unreachable: the last attempt returns or raises")
+    budget = Budget(retries=len(RETRY_WAITS), seconds=float("inf"), sleep=sleep)
+    try:
+        reply = retrying(send, budget, repeat=repeat)(method, url, token, body)
+    except ReviewError as error:  # unreachable, a refused URL, a redirect, not JSON
+        raise FeedbackError(f"GitHub could not be read: {error}") from None
+    if reply.status >= 400:
+        raise FeedbackError(f"GitHub refused {method} {url.split('?')[0]} ({reply.status})")
+    return reply
 
 
 def post_status(
@@ -164,7 +166,7 @@ def post_status(
     if not _REPO.fullmatch(repo) or not _COMMIT.fullmatch(sha):
         raise FeedbackError("a status needs a repository (owner/name) and a full commit")
     url = f"{GITHUB_API}/repos/{repo}/statuses/{sha}"
-    request("POST", url, token, dict(body), send=send, sleep=sleep)
+    request("POST", url, token, dict(body), send=send, sleep=sleep, repeat=True)
 
 
 def graphql(
@@ -217,10 +219,16 @@ def recent_merged_prs(
 def pr_threads(
     token: str, owner: str, name: str, number: int, *, send: Http = http, sleep: Sleep
 ) -> list[dict[str, Any]]:
-    """Return every review thread of a pull request, each with all its comments."""
+    """Return every review thread of a pull request, each with all its comments.
+
+    Raises:
+        FeedbackError: a listing could not be read, or has more than ``MAX_PAGES``
+            pages: it is never read as the whole list.
+
+    """
     threads: list[dict[str, Any]] = []
     after: str | None = None
-    while True:
+    for _ in range(MAX_PAGES):
         variables = {"owner": owner, "repo": name, "pr": number, "after": after}
         data = graphql(token, THREADS_QUERY, variables, send=send, sleep=sleep)
         pr = (data.get("repository") or {}).get("pullRequest")
@@ -230,7 +238,9 @@ def pr_threads(
         for thread in page["nodes"]:
             comments = thread["comments"]
             nodes, info = list(comments["nodes"]), comments["pageInfo"]
-            while info.get("hasNextPage"):
+            for _ in range(MAX_PAGES):
+                if not info.get("hasNextPage"):
+                    break
                 more = graphql(
                     token,
                     COMMENTS_QUERY,
@@ -240,10 +250,13 @@ def pr_threads(
                 )["node"]["comments"]
                 nodes += more["nodes"]
                 info = more["pageInfo"]
+            else:
+                raise FeedbackError(f"a review thread has more than {MAX_PAGES} pages of comments")
             threads.append({**thread, "comments": nodes})
         if not page["pageInfo"].get("hasNextPage"):
             return threads
         after = page["pageInfo"]["endCursor"]
+    raise FeedbackError(f"the pull request has more than {MAX_PAGES} pages of review threads")
 
 
 def title_fingerprint(severity: str, path: str, title: str) -> str:

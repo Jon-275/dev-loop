@@ -71,7 +71,9 @@ A call that still fails after the third try fails its step as before.
 
 - The token is sent only to `https://api.github.com/`, and no redirect is followed.
   The gate, the labels check and the council status send through the same code, so
-  this holds for them too; their retries are their own.
+  this holds for them too. They retry by the same rule (a read up to three times; of
+  their writes only the commit status, which is safe to send twice), but each call
+  on its own: there is no limit per run for them yet. Each retry is a line in the log.
 - A read (a listing, or a GraphQL query) that fails in passing is tried up to three
   times: again after 15 seconds, then 30, on HTTP 429, 500, 502, 503 or 504, or a lost
   connection. One run makes at most 6 such retries, and starts one only while its wait
