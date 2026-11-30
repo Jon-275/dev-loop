@@ -14,6 +14,9 @@ skill.
 
 1. Run `devloop council plan --base <base>` (default base `origin/main`). It prints the
    change's tier and each reviewer with the roles it runs. No roles means no council round.
+   The tiers and role cards are the base's, as the `Rules:` line says: a change that edits
+   them is judged by the rules it started from. If the rules cannot be read at the base,
+   fetch it; do not switch to `--rules worktree`, which is a preview and cannot be posted.
 2. Read each summoned role's card: its mandate, checks, severity anchors, proof methods,
    the decisions it enforces, what is out of scope and its known false positives.
 3. Read the decision files the cards name. A change that contradicts a decision is a

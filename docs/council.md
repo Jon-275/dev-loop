@@ -31,16 +31,27 @@ Known false positives: "missing retry" where the queue already retries.
 - `Out of scope` and `Known false positives` come from the role's rejected findings, and
   cut repeat noise.
 
-`devloop council plan` shows which roles and reviewers a change summons. Its last
-line, and the first line of `devloop council report`, says how many paths were counted
+`devloop council plan` shows which roles and reviewers a change summons. A `Files:`
+line, in `plan` and in `devloop council report`, says how many paths were counted
 and where the list came from: the branch's committed change since `--base`, or the
 paths given with `--paths`. A moved file counts where it came from and where it went,
 in `plan`, `report` and `report --post` alike, so moving code out of a tier-1 folder
 does not lower a tier; so does a submodule's pointer, whatever `.gitmodules` says.
 `--paths` takes files relative to the project root, and knows nothing about moves:
-name each file, and for a file the change will move, its old path too. The tier globs
-and the role cards are read from `--root`, the checkout the command is pointed at.
-Listing a branch's change needs git 2.40 or later.
+name each file, and for a file the change will move, its old path too. Listing a branch's change needs git 2.40 or later.
+
+`plan` and `report` judge a change by the rules it started from: `devloop.toml` and the
+role cards are read from the `--base` commit, not from the working tree, so a branch
+that edits its own tier globs, its required tiers or its role cards is still judged by
+the rules on the base. A `Rules:` line names the base and its commit, and a second line
+says so when the change edits the rules. If the rules cannot be read at the base (it is
+not fetched, it has no `devloop.toml`, or a rules file there is a link), the command
+exits 2 and says what to fetch; it never falls back to the working tree.
+`--rules worktree` reads the working tree's rules instead, to preview an edit to them or
+to plan in a project with no git history yet. Its `Rules:` line says it is a preview,
+and a preview cannot be posted: `report --post --rules worktree` exits 2.
+`report --post` itself still reads the rules from the checkout it runs in, which in CI
+is the base branch's.
 
 ## The role library
 
