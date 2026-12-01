@@ -12,12 +12,14 @@ skill.
 
 ## Plan the review
 
-1. Run `devloop council plan --base <base>` (default base `origin/main`). It prints the
+1. Run `devloop council plan --base <base>`, where `<base>` is the pull request's base
+   branch as fetched (`origin/<its base branch>`; the default is `origin/main`, and for
+   a stacked pull request it is the parent branch). It prints the
    change's tier and each reviewer with the roles it runs. No roles means no council round.
    Run `git fetch` first: the tiers and role cards are the base's as your clone has it,
    and the `Rules:` line names the commit. A change that edits them is judged by the
-   base's. If the command says the base is not a commit here, fetch it or pass the
-   default branch with `--base`. If it says the base's rules are missing or invalid,
+   base's. If the command says the base is not a commit here, fetch it, and check the
+   name is the pull request's base branch. If it says the base's rules are missing or invalid,
    stop and tell the owner: they are fixed on the base first. `--rules worktree` is a
    preview, never the plan a review follows.
 2. Read each summoned role's card: its mandate, checks, severity anchors, proof methods,
@@ -27,7 +29,7 @@ skill.
 3. Read the decision files the cards name. A change that contradicts a decision is a
    finding, unless the PR records a new decision.
 4. **Full review or delta.** A full review reads the whole change. A delta check reads only
-   the commits since the review that judged it safe: name that base commit, and re-run the
+   the commits since the review that judged it safe: name the commit it starts from, and re-run the
    earlier proofs so a fix has not broken what held.
 
 ## Run it
@@ -66,15 +68,43 @@ tier: 1
 reviewers: ["core", "security"]
 verdict: "safe"
 findings: {"P0": 0, "P1": 0, "P2": 2, "P3": 1}
+base: "<the full commit on the Merge base line of devloop council plan>"
 ---
 ```
 
 `verdict` is `"safe"` or `"not safe"`, and it is the verdict that counts: keep the prose
 in step with it. `findings` gives a count for every severity, zero included; `reviewers`
-lists every reviewer that ran. A report
+lists every reviewer that ran. `base` is the merge base you read the change against:
+the commit on the `Merge base:` line when you planned the review. Always write it: a
+report without it is not held to a base, and its verdict says "base not named". A report
 passes only for that exact head, so after a new push run a delta check and write a new
-report. Run `devloop council report --report <file>` to see the verdict, and add
-`--post --pr <N>` to post it as the `Council review` status. `--post` judges by the
+report. It passes only for that merge base too.
+
+If the status answers "the report judged against base…", the change's merge base is not
+the one in the report:
+
+- Why: the pull request was retargeted, or its base branch moved and was merged in,
+  after your review; or you planned against another branch than the pull request's
+  base, or before a fetch; or you ran `report` without the `--base` you planned with.
+- Run `git fetch`, then `devloop council plan --base origin/<the pull request's base branch>`.
+- Read every file in its `Files:` list that your review did not read (compare
+  `git diff --name-only <old base>...HEAD` with `<new base>...HEAD`); run a full review
+  if you cannot tell. The head may be the same commit while the files are not.
+- Write a new report with the current `head` and the new `base`. Never edit or remove
+  `base` to make a report pass.
+- If `--post` still answers the same after that, the head may have more than one merge
+  base with its base branch: merge the base branch in, then review again.
+
+If a verdict you posted is pending again with "no council report" and the run shows
+the notice "was not a council's verdict for this change", the status did not say it
+judged this pull request, merge base and tier: an older devloop posted it, or the base
+or the tier changed. When your report names `base` and `devloop council plan` still
+prints that merge base and the tier you reviewed, post the same report again with the
+current devloop. Otherwise, and whenever the report names no `base` and your notes do
+not show which one you read, treat the base as changed and follow the list above.
+
+Run `devloop council report --base <the base you planned with> --report <file>` to see
+the verdict, and add `--post --pr <N>` to post it as the `Council review` status. `--post` judges by the
 default branch's rules at its tip on GitHub, from any checkout: if it says the tip is
 not in this clone, run `git fetch` and post again. If it answers "reviewed as tier…"
 or "not reviewed by…", the rules moved: run `devloop council plan` again after the

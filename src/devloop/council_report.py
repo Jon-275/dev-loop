@@ -10,7 +10,13 @@ whose frontmatter records what was judged::
     reviewers: ["core", "security"]
     verdict: "safe"
     findings: {"P0": 0, "P1": 0, "P2": 2, "P3": 1}
+    base: "<the merge base the council read: the commit devloop council plan prints>"
     ---
+
+``base`` is optional: a report that names it is held to it wherever the change's merge
+base is known (not with ``--paths``, which compares nothing), so a review read against
+one base is not a verdict for the change against another. A verdict from a report that
+names none says so: its counts start "base not named".
 
 :func:`judge` turns a report into a verdict for a pull request's current head. Only a
 report on that head, at the change's tier or a riskier one, from every reviewer the
@@ -33,6 +39,10 @@ from typing import TypeGuard
 from devloop.council import Plan
 
 KEYS = ("pr", "head", "tier", "reviewers", "verdict", "findings")
+#: What a verdict from a report that names no base says first, where one was known.
+UNNAMED = "base not named, "
+#: Keys a report may leave out.
+OPTIONAL = ("base",)
 SEVERITIES = ("P0", "P1", "P2", "P3")
 VERDICTS = ("safe", "not safe")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -63,6 +73,8 @@ class Report:
     reviewers: tuple[str, ...]
     verdict: str
     findings: dict[str, int]
+    #: The merge base of the head the council read the change against, when the report says.
+    base: str | None = None
 
 
 @dataclass(frozen=True)
@@ -136,8 +148,8 @@ def _fields(text: str) -> dict[str, object]:
             continue
         key, _, value = line.partition(":")
         key = key.strip()
-        if key not in KEYS:
-            raise ReportError(f"{key} is not a report key ({', '.join(KEYS)})")
+        if key not in (*KEYS, *OPTIONAL):
+            raise ReportError(f"{key} is not a report key ({', '.join((*KEYS, *OPTIONAL))})")
         if key in fields:
             raise ReportError(f"{key} appears twice in the report")
         try:
@@ -174,8 +186,13 @@ def parse_report(text: str) -> Report:
         raise ReportError(f"findings must give a count for each of {', '.join(SEVERITIES)}")
     if not all(_count(n) for n in findings.values()):
         raise ReportError("findings must be whole, non-negative counts")
+    base = fields.get("base")
+    if "base" in fields and (not isinstance(base, str) or not _SHA.fullmatch(base)):
+        raise ReportError("base must be the full 40-character merge base the council read")
     counts = {severity: int(findings[severity]) for severity in SEVERITIES}
-    return Report(pr, head, tier, tuple(reviewers), verdict, counts)
+    return Report(
+        pr, head, tier, tuple(reviewers), verdict, counts, base if isinstance(base, str) else None
+    )
 
 
 def judge(
@@ -184,11 +201,14 @@ def judge(
     plan: Plan,
     required: Sequence[int],
     pr: int | None = None,
+    base: str | None = None,
 ) -> Verdict:
     """Return the Council review verdict for ``head``, whose change ``plan`` describes.
 
     ``pr``, when known, is the pull request being judged: a report for another one is
-    pending, since one pull request's review never stands for another's. The text is
+    pending, since one pull request's review never stands for another's. ``base``, when
+    known, is the merge base of ``head`` as it is now: a report that names another one
+    read other files, and is pending. The text is
     whole: :func:`bind` cuts it to fit a status.
     """
     if plan.tier not in required:
@@ -202,6 +222,11 @@ def judge(
             "pending",
             f"the report judged {report.head[:7]}, not the head {head[:7]}: run a delta check",
         )
+    if base is not None and report.base is not None and report.base != base:
+        return Verdict(
+            "pending",
+            f"the report judged against base {report.base[:7]}, not {base[:7]}: run a delta check",
+        )
     if report.tier > plan.tier:
         return Verdict(
             "pending", f"reviewed as tier {report.tier}, but the change is tier {plan.tier}"
@@ -210,6 +235,8 @@ def judge(
     if missing:
         return Verdict("pending", f"not reviewed by: {', '.join(missing)}")
     counts = ", ".join(f"{s} {report.findings[s]}" for s in SEVERITIES)
+    if base is not None and report.base is None:  # first, so it is never cut off
+        counts = UNNAMED + counts
     if report.verdict != "safe" or report.findings["P0"] or report.findings["P1"]:
         return Verdict("failure", f"{VERDICT_STARTS['failure']}{counts}")
     return Verdict("success", f"{VERDICT_STARTS['success']}{counts}")

@@ -703,8 +703,12 @@ def _given(root: Path, paths: Sequence[str]) -> list[str]:
     return given
 
 
-def _report(args: argparse.Namespace, head: str, chosen: Plan, required: Sequence[int]) -> int:
+def _report(
+    args: argparse.Namespace, head: str, chosen: Plan, required: Sequence[int], base: str | None
+) -> int:
     """Judge ``args.report`` for ``head``: 0 success, 1 failure or pending, 2 unreadable.
+
+    ``base`` is the merge base the files were read against, or None with ``--paths``.
 
     By the working tree's rules the line says it is a preview, so it cannot pass for the
     verdict where only the last line is read.
@@ -716,7 +720,7 @@ def _report(args: argparse.Namespace, head: str, chosen: Plan, required: Sequenc
     except (ReportError, OSError, UnicodeDecodeError) as error:
         print(f"devloop council report: {error}", file=sys.stderr)
         return 2
-    verdict = judge(report, head, chosen, required, args.pr)
+    verdict = judge(report, head, chosen, required, args.pr, base)
     label = " (a preview, not the verdict)" if args.rules == "worktree" else ""
     print(f"Council review{label}: {verdict.state}: {verdict.description}")
     return 0 if verdict.state == "success" else 1
@@ -804,6 +808,7 @@ def main(argv: Sequence[str]) -> int:
                 "--end-of-options",  # a head is a revision, never an option of git's
                 f"{args.head or 'HEAD'}^{{commit}}",
             ).strip()
+        merge: str | None = None
         if args.paths is not None:
             own = paths = _given(root, args.paths)
             listed = f"Files: {len(paths)} path(s) given with --paths."
@@ -814,6 +819,9 @@ def main(argv: Sequence[str]) -> int:
                 f"Files: {len(paths)} path(s) from git diff {args.base}...{shown}, "
                 "a moved file counted at both paths."
             )
+            merge = git(root, "merge-base", "--end-of-options", args.base, head).strip()
+            whose = "this change's" if args.action == "report" else "the report's `base`"
+            listed += f"\nMerge base: {merge} ({whose})"
     except (
         ConfigError,
         CouncilError,
@@ -828,7 +836,7 @@ def main(argv: Sequence[str]) -> int:
     chosen = plan(cards, paths, pr_tier(paths, config.tiers))
     if args.action == "report":
         print("\n".join([listed, *ruled]))
-        return _report(args, head, chosen, config.council.require_status)
+        return _report(args, head, chosen, config.council.require_status, merge)
     budget = config.council.max_reviewers.get(chosen.tier)
     print(
         f"Tier {chosen.tier}: {len(chosen.reviewers)} reviewer(s), "

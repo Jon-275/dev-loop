@@ -58,6 +58,7 @@ from devloop.council import (
 )
 from devloop.council_report import (
     NOT_REQUIRED,
+    UNNAMED,
     VERDICT_STARTS,
     Binding,
     Report,
@@ -90,6 +91,12 @@ JUDGED_AGAIN = (
     "The {state} that stood on this head was not a council's verdict for this change "
     "(#{pr}, merge base {base}, tier {tier}), so it was judged again. If a council "
     "reviewed this change, post its report again with a devloop later than 0.13.0"
+)
+#: The log line for a posted report that does not say what it was read against.
+NO_BASE = (
+    "The report names no `base` (the merge base the council read), so it was not held "
+    'to this change\'s ({base}), and the status says "base not named". A report written '
+    "with `base` at review time is held to it; do not add it to this report afterwards"
 )
 #: Words of CI's own statuses, which need no such notice when they are judged again.
 OWN = (NOT_REQUIRED, "could not")
@@ -507,7 +514,10 @@ def publish(
         chosen = _plan(found, change)
         tier = chosen.tier
         judged = Binding(number, base, tier)
-        verdict = judge(report, head, chosen, found.config.council.require_status, pr=number)
+        required = found.config.council.require_status
+        verdict = judge(report, head, chosen, required, pr=number, base=base)
+        if UNNAMED in verdict.description:  # only where the status says it too
+            print(NO_BASE.format(base=base[:12]))
         if not change.complete:
             print(TOO_LARGE.format(tier=chosen.tier, reviewers=", ".join(chosen.reviewers)))
             if report is None and verdict.state == "pending":

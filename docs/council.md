@@ -85,18 +85,28 @@ security, operations, claims, domain) and two for tier 2 (core, security).
 The `council-review` skill writes its report to `review-pr<N>.md` in the notes folder,
 starting with frontmatter that records what was judged: the pull request, the full
 `head` commit reviewed, the `tier`, the `reviewers` that ran, the `verdict` (`"safe"` or
-`"not safe"`) and the `findings` per severity. `devloop council report --report <file>`
+`"not safe"`) and the `findings` per severity. It may also name `base`, the merge base
+the council read the change against, which `devloop council plan` prints as its
+`Merge base:` line. `devloop council report --report <file>`
 judges it for the checkout's head:
 
 | The report | Council review |
 |---|---|
 | The change's tier is not in `council.require_status` | success: not required |
-| Missing, for another commit, at a lower tier, or missing a summoned reviewer | pending |
+| Missing, for another commit, for another merge base than the `base` it names, at a lower tier, or missing a summoned reviewer | pending |
 | `not safe`, or any P0 or P1 | failure |
 | Safe, no P0 or P1, every reviewer, this head, this tier or riskier | success |
 
 Pending is never a pass: a report on an older commit judged that commit, so a new push
-needs a delta check and a new report. A report that cannot be read is an error (exit 2).
+needs a delta check and a new report. A report that names its `base` is held to it in
+the same way: when a retarget, or merging the base branch in, changes the merge base,
+the files between the head and the new one are not the ones the council read. Plan with
+the pull request's own base branch (`--base origin/<branch>`), or the merge base
+recorded is not the one GitHub compares. `base` is optional, and nothing requires it
+yet: a report that names none is not held to one, so it can still be posted as safe
+after a retarget. Its verdict says "base not named", on the status too, and the post
+says so in its log. With `--paths` there is no comparison, so no merge base is printed
+or checked. A report that cannot be read is an error (exit 2).
 
 ## The Council review status
 

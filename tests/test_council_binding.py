@@ -104,6 +104,8 @@ def test_devloop_s_own_texts_fit_beside_the_binding() -> None:
         "no council report for aaaaaaa (tier 1)",
         f"no council report for aaaaaaa: {UNLISTED}",
         "the report judged aaaaaaa, not the head bbbbbbb: run a delta check",
+        "the report judged against base aaaaaaa, not bbbbbbb: run a delta check",
+        "not safe: base not named, P0 100, P1 100, P2 100, P3 100",
         "the report is for #9999998, not #9999999",
         "reviewed as tier 3, but the change is tier 1",
         "tier 3: council review not required",
@@ -294,6 +296,46 @@ def test_a_pass_that_is_not_required_is_posted_when_the_statuses_cannot_be_read(
     """That read only saves a second post: it never costs a docs change its pass."""
     fake = Fake(["docs/a.md"], fail=f"/commits/{HEAD}/status")
     assert _publish(fake, None) == "success" and len(fake.posted) == 1
+
+
+@pytest.mark.parametrize(
+    ("line", "state", "noted"),
+    [
+        (f'base: "{MERGE}"\n', "success", False),
+        (f'base: "{"e" * 40}"\n', "pending", False),
+        ("", "success", True),
+    ],
+    ids=["this-base", "another-base", "no-base"],
+)
+def test_a_posted_report_is_held_to_the_merge_base_it_names(
+    line: str, state: str, noted: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A report read against a parent branch is not a verdict for the change against main."""
+    fake = Fake(["src/app.py"])
+    assert _publish(fake, _report().replace("tier: 1\n", f"tier: 1\n{line}")) == state
+    read = bound(fake.posted[0]["description"])
+    assert read is not None and read[1] == J
+    if state == "pending":
+        assert read[0] == "the report judged against base eeeeeee, not ddddddd: run a delta check"
+    else:
+        assert read[0] == SAFE.replace("safe: ", "safe: " + noted * "base not named, ")
+    out = capsys.readouterr().out
+    assert ("names no `base`" in out and "this change's (dddddddddddd)" in out) == noted
+
+
+@pytest.mark.parametrize(
+    ("files", "pr", "state"),
+    [(["src/app.py"], 8, "pending"), (["docs/a.md"], 7, "success")],
+    ids=["another-pull-request", "no-council-needed"],
+)
+def test_a_report_that_is_no_verdict_gets_no_note_about_its_base(
+    files: list[str], pr: int, state: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The note says the status carries the words: it is printed only where it does."""
+    fake = Fake(files)
+    assert _publish(fake, _report(pr=pr)) == state
+    assert "base not named" not in fake.posted[0]["description"]
+    assert "names no `base`" not in capsys.readouterr().out
 
 
 class World:
