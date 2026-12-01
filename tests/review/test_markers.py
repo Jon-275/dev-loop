@@ -14,9 +14,11 @@ generated corpus, and holds that no other module holds an HTML comment in its co
 from __future__ import annotations
 
 import ast
+import functools
 import importlib.util
 import itertools
 import random
+import re
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
@@ -131,9 +133,7 @@ def test_a_baseline_is_the_last_thing_in_the_comment_and_findings_come_in_order(
 
 
 def test_a_parser_takes_the_text_as_it_is_and_guesses_nothing() -> None:
-    """Today's behaviour, kept: any digit the regex takes, and "0" alone means complete."""
-    arabic = f"<!-- testbot-finding:{KEY} line=\u0663 -->"
-    assert markers.findings(arabic) == [markers.FindingMark("testbot-finding", KEY, "\u0663", 0)]
+    """The digits are kept as written, and "0" alone means complete."""
     zero = markers.findings(f"<!-- testbot-finding:{KEY} line=0 -->")
     assert [mark.line for mark in zero] == ["0"]  # a line of 0 is a line, not "no line"
     long = "9" * 5000  # too long for int(): the parser converts nothing, so it reads it
@@ -146,7 +146,7 @@ def test_a_parser_takes_the_text_as_it_is_and_guesses_nothing() -> None:
         "<!-- model-usage: requests=1 input=2 output=3 unreported=0 failed=0 run=007 -->"
     ) == markers.UsageMark(1, 2, 3, 0, 0, "007")
     opening = "<!-- testbot-review findings=2 posted=1 not_posted=1"
-    for count, complete in (("0", True), ("00", False), ("\u0660", False), ("1", False)):
+    for count, complete in (("0", True), ("00", False), ("1", False)):
         read = markers.full_summary(f"{opening} unreviewed={count} base={BASE} -->")
         assert read == markers.FullSummary("testbot-review", complete, BASE), count
     written = markers.summary(
@@ -163,6 +163,8 @@ def test_what_a_parser_returns_cannot_be_changed() -> None:
 
 _FULL = f"<!-- testbot-review findings=2 posted=1 not_posted=1 unreviewed=0 base={BASE} -->"
 _USED = "<!-- model-usage: requests=2 input=10 output=5 unreported=1"
+_COUNTS = ("findings", "posted", "not_posted", "unreviewed")
+_USAGE_COUNTS = ("requests", "input", "output", "unreported")
 #: Where a looser or tighter pattern would differ from the readers' and the pinned
 #: forms would not show it: one-letter and double-hyphen names, spacing, digits from
 #: other scripts in each field, what may follow a whole summary, a run id's zeros.
@@ -209,34 +211,43 @@ def _corpus() -> list[str]:
     return pairs + ["".join(rng.choices(pieces, k=rng.randint(3, 6))) for _ in range(3000)]
 
 
+@functools.cache
+def _ascii(pattern: re.Pattern[str]) -> re.Pattern[str]:
+    """Return a released pattern with ASCII digit and space classes, and nothing else changed."""
+    return re.compile(pattern.pattern, re.ASCII)
+
+
 def test_the_parsers_agree_with_the_readers_own_patterns() -> None:
-    """Over the corpus: the same markers, the same values, in the same order."""
-    own = _PINNED.OWN
+    """Over the corpus: the same markers, the same values, in the same order.
+
+    The readers' patterns with ASCII classes: that is the one difference, and it is meant.
+    """
+    own = _ascii(_PINNED.OWN)
     for body in _corpus():
         found = markers.findings(body)
         assert [
             (m.prefix.removesuffix("-finding"), m.key, m.line is not None, m.start) for m in found
         ] == [
             (m.group(1), m.group(2), bool(m.group(3)), m.start())
-            for m in feedback.MARKER_RE.finditer(body)
+            for m in _ascii(feedback.MARKER_RE).finditer(body)
         ], body
-        assert [m.prefix for m in found] == _PINNED.ANY_BOT_MARKER.findall(body), body
+        assert [m.prefix for m in found] == _ascii(_PINNED.ANY_BOT_MARKER).findall(body), body
         mine = [(m.key, m.line or "") for m in found if m.prefix == PROVIDER.marker_prefix]
         assert mine == own.findall(body), body
-        any_summary = _PINNED.ANY_SUMMARY.search(body)
+        any_summary = _ascii(_PINNED.ANY_SUMMARY).search(body)
         assert markers.summary_name(body) == (any_summary.group(1) if any_summary else None), body
-        counted = metrics.SUMMARY_RE.search(body)
+        counted = _ascii(metrics.SUMMARY_RE).search(body)
         named = markers.summary_name(body)
         assert (named.removesuffix("-review") if named else None) == (
             counted.group(1) if counted else None
         ), body
-        last = _PINNED.FULL_SUMMARY.search(body)
+        last = _ascii(_PINNED.FULL_SUMMARY).search(body)
         assert markers.full_summary(body) == (
             markers.FullSummary(last.group(1), last.group(2) == "0", last.group(3))
             if last
             else None
         ), body
-        usage = metrics.USAGE_RE.search(body)
+        usage = _ascii(metrics.USAGE_RE).search(body)
         if usage is None:
             assert markers.usage_of(body) is None, body
             continue
@@ -335,6 +346,47 @@ def test_each_reader_tells_its_own_reviewer_s_marker_from_a_longer_or_later_one(
     node = _PINNED._node([{"author": _PINNED.BOT, "body": body, "commit": {"oid": "a" * 40}}])
     read = metrics.pull_request_from(node, named)
     assert (read.rounds, read.unmeasured_summaries) == (1, {"CR": 1})
+
+
+#: A digit and a space from outside ASCII, which the regex classes take unless told not to.
+_THREE, _NBSP = "\u0663", "\u00a0"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"<!-- testbot-finding:{KEY} line={_THREE} -->",
+        *(_FULL.replace(f"{field}=", f"{field}={_THREE}", 1) for field in _COUNTS),
+        f"{_FULL}{_NBSP}",
+        f"{_FULL}\u2028",
+        f"{_FULL}\x1c",
+        *(f"{_USED.replace(f'{field}=', f'{field}={_THREE}', 1)} -->" for field in _USAGE_COUNTS),
+        f"{_USED} failed={_THREE} -->",
+        f"{_USED} failed=4 run={_THREE} -->",
+    ],
+)
+def test_a_digit_or_a_space_from_outside_ascii_makes_no_marker(text: str) -> None:
+    """The writers produce ASCII digits only, so a marker with any other is none of theirs.
+
+    A summary still names its round, but it is no whole summary: nothing builds on it.
+    """
+    assert markers.findings(text) == [] and markers.usage_of(text) is None
+    assert markers.full_summary(text) is None
+
+
+def test_the_readers_take_no_marker_with_a_digit_from_another_script() -> None:
+    """Through the readers: no thread mark, no finding to label, no baseline, no tokens."""
+    marker = f"<!-- testbot-finding:{KEY} line={_THREE} -->"
+    assert threads.mark_for(PROVIDER, _PINNED._comment(marker), _PINNED.REVIEWERS) == []
+    assert feedback.finding(_PINNED._thread(marker), _PINNED.REVIEWERS) is None
+    body = _FULL.replace("findings=2", f"findings={_THREE}")
+    review = {"id": 1, "user": _PINNED.API_BOT, "commit_id": "a" * 40, "body": body}
+    history = gh.History(_PINNED.SETTINGS, PROVIDER, _PINNED._api([review]))
+    assert history.rounds() == 1 and history.previous() is None
+    usage = f"{TEXTS['summary-1']}\n{_USED.replace('input=10', f'input={_THREE}')} -->"
+    node = _PINNED._node([{"author": _PINNED.BOT, "body": usage, "commit": {"oid": "a" * 40}}])
+    read = metrics.pull_request_from(node, _PINNED.NAMES)
+    assert (read.tokens, read.unmeasured_summaries) == ({}, {"Testbot": 1})
 
 
 def test_the_released_names_are_still_importable_for_one_release() -> None:

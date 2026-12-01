@@ -29,9 +29,8 @@ model text would become a marker.
 Comments on pull requests also carry forms no writer here produces: older ones (a
 finding with no ``line``, which reads as ``None``; a summary with fewer fields, which has
 a name and is no whole summary; a usage marker without ``failed`` or ``run``, read as 0
-and ""). The patterns use the regex digit and space classes, as the readers' own did, so a
-digit from another script is read as a digit; making the classes ASCII is a change of
-behaviour and is not made here.
+and ""). The patterns are ASCII: a digit or a space from outside ASCII, which the
+readers' own patterns took, makes no marker.
 
 A new count cannot simply be added to the usage marker: released readers take the
 marker as a whole and would stop reading it. It goes in a marker of its own, or readers
@@ -45,23 +44,28 @@ from dataclasses import dataclass
 
 #: A reviewer's name, as configuration allows it.
 _NAME = r"[a-z][a-z0-9-]*"
-_FINDING = re.compile(rf"<!-- ({_NAME}-finding):([0-9a-f]{{16}})(?: line=(\d+))? -->")
-_SUMMARY = re.compile(rf"<!-- ({_NAME}-review) findings=")
+#: Every parser's pattern is ASCII: ``\d`` is 0 to 9 and ``\s`` the six ASCII spaces. The
+#: writers produce nothing else, so a digit from another script is no marker of theirs.
+_FINDING = re.compile(rf"<!-- ({_NAME}-finding):([0-9a-f]{{16}})(?: line=(\d+))? -->", re.ASCII)
+_SUMMARY = re.compile(rf"<!-- ({_NAME}-review) findings=", re.ASCII)
 #: The whole summary, as the last thing in the comment: only that names a base to build on.
 _FULL_SUMMARY = re.compile(
     rf"<!-- ({_NAME}-review) findings=\d+ posted=\d+ not_posted=\d+ unreviewed=(\d+) "
-    r"base=([0-9a-f]{40})(?: since=[0-9a-f]{40})? -->\s*\Z"
+    r"base=([0-9a-f]{40})(?: since=[0-9a-f]{40})? -->\s*\Z",
+    re.ASCII,
 )
-_USAGE = re.compile(
+_USAGE_TEXT = (
     r"<!-- model-usage: requests=(\d+) input=(\d+) output=(\d+) unreported=(\d+)"
     r"(?: failed=(\d+))?(?: run=(\d+))? -->"
 )
+_USAGE = re.compile(_USAGE_TEXT, re.ASCII)
 #: The patterns earlier releases exported as ``feedback.MARKER_RE``, ``metrics.SUMMARY_RE``
 #: and ``metrics.USAGE_RE``, with the groups they had. devloop no longer reads with them:
-#: they stay importable under those names for one release and are then removed.
+#: they stay importable under those names for one release and are then removed. They are
+#: as released, so they still take a digit from any script.
 MARKER_RE = re.compile(rf"<!-- ({_NAME})-finding:([0-9a-f]{{16}})( line=\d+)? -->")
 SUMMARY_RE = re.compile(rf"<!-- ({_NAME})-review findings=")
-USAGE_RE = _USAGE
+USAGE_RE = re.compile(_USAGE_TEXT)
 
 
 def finding(prefix: str, key: str, line: int) -> str:
