@@ -348,7 +348,7 @@ def test_each_reader_tells_its_own_reviewer_s_marker_from_a_longer_or_later_one(
     assert (read.rounds, read.unmeasured_summaries) == (1, {"CR": 1})
 
 
-#: A digit and a space from outside ASCII, which the regex classes take unless told not to.
+#: A digit and a space the writers never produce, which the regex classes take unless told not to.
 _THREE, _NBSP = "\u0663", "\u00a0"
 
 
@@ -365,7 +365,7 @@ _THREE, _NBSP = "\u0663", "\u00a0"
         f"{_USED} failed=4 run={_THREE} -->",
     ],
 )
-def test_a_digit_or_a_space_from_outside_ascii_makes_no_marker(text: str) -> None:
+def test_a_digit_or_a_space_the_writers_never_produce_is_not_read(text: str) -> None:
     """The writers produce ASCII digits only, so a marker with any other is none of theirs.
 
     A summary still names its round, but it is no whole summary: nothing builds on it.

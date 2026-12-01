@@ -29,8 +29,9 @@ model text would become a marker.
 Comments on pull requests also carry forms no writer here produces: older ones (a
 finding with no ``line``, which reads as ``None``; a summary with fewer fields, which has
 a name and is no whole summary; a usage marker without ``failed`` or ``run``, read as 0
-and ""). The patterns are ASCII: a digit or a space from outside ASCII, which the
-readers' own patterns took, makes no marker.
+and ""). The patterns are ASCII: a digit other than 0 to 9, or after a
+whole summary a space other than the six ASCII ones (space, tab, line feed, carriage
+return, form feed, vertical tab), which the readers' own patterns took, is not read.
 
 A new count cannot simply be added to the usage marker: released readers take the
 marker as a whole and would stop reading it. It goes in a marker of its own, or readers
@@ -61,8 +62,8 @@ _USAGE_TEXT = (
 _USAGE = re.compile(_USAGE_TEXT, re.ASCII)
 #: The patterns earlier releases exported as ``feedback.MARKER_RE``, ``metrics.SUMMARY_RE``
 #: and ``metrics.USAGE_RE``, with the groups they had. devloop no longer reads with them:
-#: they stay importable under those names for one release and are then removed. They are
-#: as released, so they still take a digit from any script.
+#: they stay importable under those names for one release and are then removed. This
+#: module's ASCII rule does not reach them: they still take a digit from any script.
 MARKER_RE = re.compile(rf"<!-- ({_NAME})-finding:([0-9a-f]{{16}})( line=\d+)? -->")
 SUMMARY_RE = re.compile(rf"<!-- ({_NAME})-review findings=")
 USAGE_RE = re.compile(_USAGE_TEXT)
