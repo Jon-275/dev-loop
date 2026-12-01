@@ -7,7 +7,7 @@
 # A file of its own, not a job beside the model reviews: a label there starts a run,
 # and a label changes nothing the council judges.
 #
-# The status is a required check here (decision 0007). Pending means a council review
+# The status is a required check here (decision 0010). Pending means a council review
 # is owed on this head, and blocks the merge; the job passing means the status was
 # written, not that a council reviewed anything. `edited` is among the events because a
 # change of base changes the files judged. See docs/council.md, "In dev-loop itself".

@@ -35,17 +35,21 @@ Each is an error that names the link, and nothing is changed until you act:
 - **`council.yml`.** Move the workflow reference and its `devloop` input to the new
   release in the same commit. The workflow now passes only when devloop reports what it
   did, which an older devloop does not: the new workflow with an older devloop fails every
-  run and writes a failure on the head. The caller's triggers and permissions need no change.
+  run and writes a failure on the head. The caller's permissions need no change; its
+  triggers gain `edited` (next item).
 - **`council.yml` callers: add `edited`.** Add `edited` to the `pull_request_target`
   types of the workflow that calls `council.yml`, so a pull request whose base changes
   is judged against the new base at once and not at its next push. `devloop doctor`
   warns about a caller without it. A new title or description also starts a run, which
-  posts nothing when nothing changed.
+  posts nothing when nothing changed. When GitHub moves a pull request to another base
+  itself, after its base branch is deleted, it has sent the same event; if no run
+  starts, re-run the job.
 - **`Council review` verdicts posted before the upgrade.** A status now ends with what
   it judged, and CI keeps only a council's verdict that names this pull request, merge
   base and tier ([the status](council.md#the-council-review-status)). A verdict posted
   by 0.13 or earlier, or by hand, has no such ending: the next time the job runs on that
-  head with no new push (a re-run, a reopened pull request, or a draft marked ready),
+  head with no new push (a re-run, a reopened pull request, a draft marked ready, or an
+  edit of the pull request),
   the status goes back to pending, with a notice on the run. Post the report again with
   the new release. Whoever posts reports needs the new release installed too: a verdict
   posted by an older one is dropped the same way. A new push needed a new report already.

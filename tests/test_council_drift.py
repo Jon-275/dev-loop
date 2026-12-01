@@ -125,6 +125,7 @@ jobs:
     uses: {uses}
 """
 SHARED = "Jon-275/dev-loop/.github/workflows/council.yml@v0.14.0"
+OTHER_EVENT = "  pull_request_review:\n    types: [submitted, edited, dismissed]\n"
 PUSHES = "opened, synchronize, reopened, ready_for_review"
 
 
@@ -141,10 +142,17 @@ PUSHES = "opened, synchronize, reopened, ready_for_review"
         (CALLER.format(types=PUSHES, uses="o/r/.github/workflows/my-council.yml@v1"), False),
         (CALLER.format(types=PUSHES, uses="o/r/.github/workflows/council.yml.old@v1"), False),
         (f"# uses: {SHARED}\n" + CALLER.format(types=PUSHES, uses="o/r/.github/x.yml@v1"), False),
+        (CALLER.format(types=PUSHES, uses=SHARED).replace("jobs:", OTHER_EVENT + "jobs:"), True),
+        (CALLER.format(types=PUSHES, uses=SHARED) + "    name: not on edited titles\n", True),
+        (CALLER.format(types=PUSHES, uses=SHARED).replace(
+            "  council:\n    uses: " + SHARED, "  council: {uses: " + SHARED + "}"), True),
+        (CALLER.format(types=PUSHES, uses=SHARED).replace(
+            f"types: [{PUSHES}]", "types:\n      - opened\n      - edited"), False),
     ],
     ids=[
         "no-edited", "edited", "local-call", "quoted", "edited-in-a-comment", "default-types",
         "another-workflow", "another-name", "a-longer-name", "call-in-a-comment",
+        "edited-under-another-event", "edited-in-a-job-name", "job-on-one-line", "types-as-a-list",
     ],
 )  # fmt: skip
 def test_a_caller_of_the_council_workflow_without_edited_is_named(
@@ -159,6 +167,16 @@ def test_a_caller_of_the_council_workflow_without_edited_is_named(
         "event: no run starts when a pull request's base changes, so a verdict judged "
         "against the old base stands until the next push. Add `edited` to its "
         "pull_request_target types (docs/council.md)"
+    ]
+
+
+def test_a_workflow_that_cannot_be_read_is_passed_over(tmp_path: Path) -> None:
+    """It is not judged, and it does not stop the caller beside it from being named."""
+    text = CALLER.format(types=PUSHES, uses=SHARED)
+    root = _project(tmp_path, {".github/workflows/z.yml": text}, council="require_status = [1]")
+    (root / ".github" / "workflows" / "a.yml").write_bytes(b"uses: x/council.yml\xff\n")
+    assert [w.split(" ")[0] for w in _warnings(root) if "edited" in w] == [
+        ".github/workflows/z.yml"
     ]
 
 

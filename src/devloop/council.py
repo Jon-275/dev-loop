@@ -620,16 +620,39 @@ def gate_warnings(config: Config) -> list[str]:
 
 
 #: A job that calls the shared council workflow, by any reference to a file of that name.
-_CALLS_COUNCIL = re.compile(r"""^\s*uses:\s*["']?[^\s"'#]*/council\.yml(?:@|["']|\s|$)""", re.M)
+_CALLS_COUNCIL = re.compile(r"""\buses:\s*["']?[^\s"'#]*/council\.yml(?:@|["']|[\s,}]|$)""", re.M)
+
+
+def _target_entry(lines: Sequence[str]) -> str:
+    """Return the lines of a workflow's ``pull_request_target`` entry, or an empty string.
+
+    The line that names the event and the lines indented below it: where its types
+    are, whether written on that line or as a list under it.
+    """
+    for at, line in enumerate(lines):
+        if "pull_request_target" in line:
+            depth = len(line) - len(line.lstrip())
+            entry = [line]
+            for later in lines[at + 1 :]:
+                if later.strip() and len(later) - len(later.lstrip()) <= depth:
+                    break
+                entry.append(later)
+            return "\n".join(entry)
+    return ""
 
 
 def caller_warnings(root: Path) -> list[str]:
     """Return a warning for each workflow that calls ``council.yml`` without ``edited``.
 
     A pull request's files are those between its head and its merge base, so a change of
-    base changes what is judged. Only the ``edited`` event says the base changed. The
-    workflow's text is read, comments left out, for the word: enough for a warning, and
-    it needs no YAML reader. A workflow that cannot be read is not judged here.
+    base changes what is judged. Only the ``edited`` event says the base changed.
+
+    The workflow's text is read, comments left out, with no YAML reader: a call is
+    ``uses:`` with a path that ends in ``/council.yml``, and the word is looked for in
+    the ``pull_request_target`` entry (:func:`_target_entry`). That is enough for a
+    warning, and it has limits: an ``on:`` written on one line counts every event on
+    that line, and only the workflows under ``root`` are read, so a project in a folder
+    of its repository is not judged. A workflow that cannot be read is not judged here.
     """
     found = []
     for path in sorted((root / ".github" / "workflows").glob("*.y*ml")):
@@ -637,8 +660,10 @@ def caller_warnings(root: Path) -> list[str]:
             lines = path.read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeDecodeError):
             continue
-        text = "\n".join(line.split("#", 1)[0] for line in lines)
-        if _CALLS_COUNCIL.search(text) and not re.search(r"\bedited\b", text):
+        bare = [line.split("#", 1)[0] for line in lines]
+        if _CALLS_COUNCIL.search("\n".join(bare)) and not re.search(
+            r"\bedited\b", _target_entry(bare)
+        ):
             found.append(
                 f"{path.relative_to(root).as_posix()} calls council.yml without the `edited` "
                 "event: no run starts when a pull request's base changes, so a verdict "

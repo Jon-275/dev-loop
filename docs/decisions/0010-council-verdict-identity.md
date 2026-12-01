@@ -8,8 +8,10 @@ A `Council review` verdict stands only for the change the council judged: one pu
 request, one head commit and one merge base. A status on the head that does not say it
 is a council's verdict for exactly that is judged again, and goes back to pending where
 the tier needs a council. This includes verdicts posted by devloop 0.13 or earlier, or
-by hand, which say nothing of what they judged: the owner decided on 1 December 2026
-that they go back to pending and are posted again.
+by hand, which say nothing of what they judged: asked on 1 December 2026 "May CI set a
+verdict with no binding (older devloop, or posted by hand) back to pending?", the owner
+answered "Yes, go ahead". On dev-loop itself, `main` has required the `Council review`
+status since 30 November 2026, the owner's change to branch protection.
 
 ## Why
 
@@ -21,12 +23,17 @@ Not judged is never a pass (decision 0003).
 
 ## How to apply
 
+The decision is the section above. What follows is how the code keeps it: the
+author's choices, checked by the council, which can change without a new decision.
+
 - Every pending, pass and verdict devloop posts ends with what was judged
   (`[#<number> base <merge base> tier <tier>]`); one pair of functions writes and
   reads it. CI keeps a standing status only when it matches this run's.
 - A report may name the merge base the council read (`base`) and is then held to it.
   The key is optional for now: requiring it is a later decision of the owner's.
-- A caller of `council.yml` runs on `edited`, so a change of base is judged at once.
+- A caller of `council.yml` that names the `edited` event is run when the base
+  changes, so the change is judged at once; `devloop doctor` warns about one that does
+  not.
 - Not covered, and said in `docs/council.md`: anyone with write access can post a
   status that says what it likes; two pull requests on one commit share the status.
 

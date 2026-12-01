@@ -346,16 +346,14 @@ def test_the_docs_say_what_a_pending_council_status_does_not_mean() -> None:
     for sentence in [
         "A pending `Council review` means a council review is owed on this head and none is "
         "recorded.",
-        "It blocks the merge: the status has been a required check on `main` since 30 "
-        "November 2026 (decision 0007).",
+        "It blocks the merge: `main` requires the status (decision 0010).",
         "`Merge gate` does not count it.",
         'The job named "Council review run" passing means the status was written, not that a '
         "council reviewed anything.",
-        "It is a record that someone with write access posted, not proof of the review: "
-        "read the report.",
         "Not fixed: when GitHub itself moves a pull request to another base (its base "
-        "branch was deleted after a merge), we do not know that an `edited` event is sent: "
-        "re-run the job, or push.",
+        "branch was deleted after a merge), it has sent `edited` each time we looked "
+        "(three pull requests here), but its documentation does not say so: if no run "
+        "starts, re-run the job.",
         "A verdict that says it judged this change is kept whoever posted it; after a run "
         "that could not read the change, a verdict for this pull request is left whatever "
         "base and tier it names; a role card changed at the same tier does not drop a "
@@ -369,6 +367,7 @@ def test_the_docs_say_what_a_pending_council_status_does_not_mean() -> None:
         "fork's pull request on a commit that a branch here heads.",
     ]:
         assert sentence in section, sentence
+    assert "not proof of the review: read the report." in " ".join(text.split())
     contributing = " ".join((root / "CONTRIBUTING.md").read_text(encoding="utf-8").split())
     assert "merged when the required checks pass and every comment is settled." in contributing
     assert "`Council review` is one of them" in contributing
