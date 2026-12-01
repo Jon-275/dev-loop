@@ -79,7 +79,9 @@ default branch's rules at its tip on GitHub, from any checkout: if it says the t
 not in this clone, run `git fetch` and post again. If it answers "reviewed as tier…"
 or "not reviewed by…", the rules moved: run `devloop council plan` again after the
 fetch, run the reviewers it adds and write a new report; never edit the frontmatter to
-match. Then each
+match. If the run's log says GitHub did not list every file, the rules did not move:
+it names the reviewers to run, and `devloop council plan` will not add them; run
+those, or split the pull request. Then each
 finding: location (`file:line`), proof (command and output), impact, expected fix; in
 severity order. Then what was checked and held, so the next delta check knows what to
 re-run. Write the full notes to `review-pr<number>.md` in the notes folder, where

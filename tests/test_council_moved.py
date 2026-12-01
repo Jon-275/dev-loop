@@ -14,9 +14,10 @@ from conftest import git
 from test_council_report import _repo, _text
 
 from devloop.council import main
-from devloop.council_status import Api
+from devloop.council_status import Api, Pull
 from devloop.review import feedback as fb
 from devloop.review.github import Reply
+from devloop.review.status_guard import Head
 
 BODY = "".join(f"line_{n} = {n}\n" for n in range(40))
 
@@ -123,33 +124,35 @@ def test_paths_given_by_hand_are_named_as_such(
     assert capsys.readouterr().out.splitlines()[-2] == "Files: 2 path(s) given with --paths."
 
 
+def _change(record: dict[str, object]) -> tuple[str, ...]:
+    """Return the paths of a pull request whose comparison lists the one file ``record``."""
+    compared = {"total_commits": 1, "merge_base_commit": {"sha": "d" * 40}, "files": [record]}
+
+    def send(method: str, url: str, token: str, body: object) -> Reply:
+        return Reply(200, compared)
+
+    pull = Pull(7, Head("a" * 40, due=True), "c" * 40, 1, 1)
+    return Api("t", "o/r", send=send, sleep=lambda seconds: None).change(pull).paths
+
+
 @pytest.mark.parametrize("previous", [7, ["a.py"], {"x": 1}, True, 0, False])
 def test_a_previous_name_that_is_not_text_is_not_judged(previous: object) -> None:
     """Read as a path it would be judged as some file called "7": the list is refused."""
-
-    def send(method: str, url: str, token: str, body: object) -> Reply:
-        return Reply(200, [{"filename": "docs/a.py", "previous_filename": previous}])
-
     with pytest.raises(fb.FeedbackError, match="earlier name is not text"):
-        Api("t", "o/r", send=send, sleep=lambda seconds: None).files(7)
+        _change({"filename": "docs/a.py", "previous_filename": previous})
 
 
 def test_a_previous_name_that_is_text_counts() -> None:
-    def send(method: str, url: str, token: str, body: object) -> Reply:
-        return Reply(200, [{"filename": "docs/a.py", "previous_filename": "src/a.py"}])
-
-    api = Api("t", "o/r", send=send, sleep=lambda seconds: None)
-    assert api.files(7) == ["docs/a.py", "src/a.py"]
+    assert _change({"filename": "docs/a.py", "previous_filename": "src/a.py"}) == (
+        "docs/a.py",
+        "src/a.py",
+    )
 
 
 @pytest.mark.parametrize("record", [{}, {"previous_filename": None}, {"previous_filename": ""}])
 def test_a_file_that_was_not_moved_is_one_path(record: dict[str, object]) -> None:
     """GitHub leaves the earlier name out, or null: either way the file is judged."""
-
-    def send(method: str, url: str, token: str, body: object) -> Reply:
-        return Reply(200, [{"filename": "docs/a.py", **record}])
-
-    assert Api("t", "o/r", send=send, sleep=lambda seconds: None).files(7) == ["docs/a.py"]
+    assert _change({"filename": "docs/a.py", **record}) == ("docs/a.py",)
 
 
 @pytest.mark.parametrize("hidden_by", ["gitmodules", "config"])

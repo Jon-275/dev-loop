@@ -106,8 +106,17 @@ needs a delta check and a new report. A report that cannot be read is an error (
 while the head's tier needs a council, success where none is required. Where a council
 is needed, CI leaves in place a success or failure already on that head that reads as a
 verdict (a verdict posted while CI is running can be set back to pending; post it again).
-The files are GitHub's list for the pull request, a renamed file counted at both its
-old and new path.
+The pull request is read once, and its files are GitHub's comparison of the two commits
+that read names (the base and the head), so a push during a run cannot put one head's
+files under another head's status. A renamed file counts at both its old and new path.
+
+GitHub compares at most 300 files. A pull request that changes 300 or more, or whose
+comparison lists another number of files or commits than the pull request reports,
+cannot be listed whole, so it is not judged by its files: it is judged as the strictest
+tier that needs a council, with every reviewer named by a role card of any tier that
+needs one. Its pending status says "GitHub did not list every file", and the run's log
+names the tier and the reviewers. Split a large pull request to have it judged by its
+files; for a small one, re-run the job.
 
 The rules that judge a post are the default branch's: `devloop.toml` and the role cards
 are read, as git objects, at the commit GitHub names as that branch's tip, wherever the
@@ -126,13 +135,14 @@ the whole pull request by that project's rules at the tip: post from the project
 owns the change.
 
 A change that cannot be read is not judged, and not judged is never a pass: a GitHub
-read that fails, a file list that is empty or cut short, a record with no file name
-or with an earlier name that is not text, or rules that cannot be read as above.
+read that fails, a pull request that changes no file, a record with no file name
+or with an earlier name that is not text, a comparison that names no merge base, a
+head whose first 1,000 differently named statuses hold no `Council review` or whose
+list of them is not whole, or rules that cannot be read as above.
 The job fails, and CI writes a failure on the head, "Council review could not check this
 head; see the run", unless it can read that a verdict stands there, which it leaves. That
 failure is not a verdict, so the next run judges again: re-run the job after a passing
-fault. A pull request that really changes no file, or more files than GitHub lists,
-stays that way until it changes. A maintainer's post (`--report`) that cannot read the
+fault. A pull request that really changes no file stays that way until it changes. A maintainer's post (`--report`) that cannot read the
 change writes nothing. If the head itself cannot be read there is no commit to write
 on, and the job fails.
 

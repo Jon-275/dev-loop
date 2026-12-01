@@ -445,17 +445,38 @@ def add(root: Path, names: Sequence[str]) -> list[str]:
     return [f"{folder}/{name}.md" for name in names]
 
 
-def plan(cards: Mapping[str, RoleCard], paths: Sequence[str], tier: int) -> Plan:
-    """Return the roles a tier-``tier`` change to ``paths`` summons, grouped by reviewer."""
-    roles = tuple(
-        card
-        for _, card in sorted(cards.items())
-        if tier in card.tiers and any(fnmatchcase(p, g) for p in paths for g in card.summoned_by)
-    )
+def _grouped(tier: int, roles: tuple[RoleCard, ...]) -> Plan:
+    """Return the plan of a tier-``tier`` change that summons ``roles``, grouped by reviewer."""
     reviewers: dict[str, tuple[str, ...]] = {}
     for card in roles:
         reviewers[card.reviewer] = (*reviewers.get(card.reviewer, ()), card.name)
     return Plan(tier=tier, roles=roles, reviewers=dict(sorted(reviewers.items())))
+
+
+def plan(cards: Mapping[str, RoleCard], paths: Sequence[str], tier: int) -> Plan:
+    """Return the roles a tier-``tier`` change to ``paths`` summons, grouped by reviewer."""
+    return _grouped(
+        tier,
+        tuple(
+            card
+            for _, card in sorted(cards.items())
+            if tier in card.tiers
+            and any(fnmatchcase(p, g) for p in paths for g in card.summoned_by)
+        ),
+    )
+
+
+def plan_unlisted(cards: Mapping[str, RoleCard], required: Sequence[int]) -> Plan:
+    """Return the plan for a change whose files are not known.
+
+    Its tier is the strictest of ``required`` (the tiers that need a council; tier 1
+    where none does), and it summons every role of any tier in ``required``: whatever
+    the files are, listed whole they would summon no role this leaves out.
+    """
+    return _grouped(
+        min(required, default=1),
+        tuple(card for _, card in sorted(cards.items()) if set(card.tiers) & set(required)),
+    )
 
 
 def project_files(root: Path) -> list[str]:
