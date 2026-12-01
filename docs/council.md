@@ -164,8 +164,9 @@ owns the change.
 A change that cannot be read is not judged, and not judged is never a pass: a GitHub
 read that fails, a pull request that changes no file, a record with no file name
 or with an earlier name that is not text, a comparison that names no merge base, a
-head whose first 1,000 differently named statuses hold no `Council review` or whose
-list of them is not whole, or rules that cannot be read as above.
+head with more than 1,000 differently named statuses and no `Council review` among the
+first 1,000, or whose list of them is not whole or has no count, or rules that cannot
+be read as above.
 The job fails, and CI writes a failure on the head, "Council review could not check this
 head; see the run", unless it can read that a council's verdict for this pull request
 stands there, which it leaves. The verdict must also name the merge base and the tier
@@ -180,11 +181,12 @@ report, or a change or rules that could not be read. A fork's pull request whose
 due (see [the security model](security.md)) is exit 0 with nothing written.
 
 Call the shared `council.yml` on every push to a pull request, so a new head never keeps
-an old verdict, then make `Council review` a required check:
+an old verdict, and on `edited`, so a pull request whose base changed is judged against
+the new one. Then make `Council review` a required check:
 
 ```yaml
 on:
-  pull_request_target: { types: [opened, synchronize, reopened, ready_for_review] }
+  pull_request_target: { types: [opened, synchronize, reopened, ready_for_review, edited] }
 jobs:
   council:
     uses: Jon-275/dev-loop/.github/workflows/council.yml@<tag>
@@ -212,14 +214,25 @@ alongside branch protection that limits who can push.
 dev-loop calls `council.yml` on its own pull requests, on each push
 ([`council-trusted.yml`](https://github.com/Jon-275/dev-loop/blob/main/.github/workflows/council-trusted.yml)).
 A pending `Council review` means a council review is owed on this head and none is
-recorded. It does not block the merge: the status is not a required check here, and
-`Merge gate` does not count it. The job named "Council review run" passing means the
-status was written, not that a council reviewed anything. Only a success whose
-description starts "safe:" is a council's verdict; "council review not required" says
-only that the change's tier needs none. Whoever merges checks this by hand.
+recorded. It blocks the merge: the status has been a required check on `main` since
+30 November 2026 (decision 0007). `Merge gate` does not count it. The job named
+"Council review run" passing means the status was written, not that a council reviewed
+anything. Only a success whose description starts "safe:" is a council's verdict;
+"council review not required" says only that the change's tier needs none.
 
-Not fixed: no run starts when a pull request's base changes, so a verdict judged
-against the old base stands until the next run (a push, or a re-run of the job); a
+### What the status proves
+
+A `Council review` success on a commit says one of two things, and its description says
+which: the change's tier needs no council, or a report was posted that says a council
+found this pull request, head and merge base safe. It is a record that someone with
+write access posted, not proof of the review: read the report. It is a verdict for one
+pull request, one head and one merge base (decision 0010), and each run checks all
+three against GitHub.
+
+Not fixed: when GitHub itself moves a pull request to another base (its base branch
+was deleted after a merge), we do not know that an `edited` event is sent: re-run the
+job, or push. A caller without `edited` starts no run on a change of base, and
+`devloop doctor` warns about it. A
 verdict that says it judged this change is kept whoever posted it; after a run that
 could not read the change, a verdict for this pull request is left whatever base and
 tier it names; a role card changed at the same tier does not drop a verdict; two pull requests on one commit share the
@@ -243,6 +256,10 @@ when the council may no longer fit the project:
 - **A decision no role enforces:** a file in `docs/decisions/` that no card names under
   "Decisions enforced". Name it in a card if a review should check it.
 
+- **A caller of `council.yml` without `edited`:** a workflow in `.github/workflows/` calls
+  the shared workflow and does not name the `edited` event, so no run starts when a
+  pull request's base changes. Add it to the `pull_request_target` types. Only where a
+  tier needs the council (`council.require_status`).
 - **A merge gate told to wait for `Council review`:** `gate.statuses` names it, or takes it
   from `labels.wait_for`, while a tier in `council.require_status` needs the council. A
   maintainer posts the verdict and the gate counts only the workflow account's statuses,

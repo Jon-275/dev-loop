@@ -619,18 +619,51 @@ def gate_warnings(config: Config) -> list[str]:
     ]
 
 
+#: A job that calls the shared council workflow, by any reference to a file of that name.
+_CALLS_COUNCIL = re.compile(r"""^\s*uses:\s*["']?[^\s"'#]*/council\.yml(?:@|["']|\s|$)""", re.M)
+
+
+def caller_warnings(root: Path) -> list[str]:
+    """Return a warning for each workflow that calls ``council.yml`` without ``edited``.
+
+    A pull request's files are those between its head and its merge base, so a change of
+    base changes what is judged. Only the ``edited`` event says the base changed. The
+    workflow's text is read, comments left out, for the word: enough for a warning, and
+    it needs no YAML reader. A workflow that cannot be read is not judged here.
+    """
+    found = []
+    for path in sorted((root / ".github" / "workflows").glob("*.y*ml")):
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
+        text = "\n".join(line.split("#", 1)[0] for line in lines)
+        if _CALLS_COUNCIL.search(text) and not re.search(r"\bedited\b", text):
+            found.append(
+                f"{path.relative_to(root).as_posix()} calls council.yml without the `edited` "
+                "event: no run starts when a pull request's base changes, so a verdict "
+                "judged against the old base stands until the next push. Add `edited` to "
+                "its pull_request_target types (docs/council.md)"
+            )
+    return found
+
+
 def warnings(root: Path, config: Config | None = None) -> list[str]:
     """Return what the council may not cover (plan 7.5); warnings never fail a check.
 
     A signal (a dependency or file) that calls for a library pack no card covers and the
     owner did not decline, a decision file no role enforces, an unknown declined pack,
-    and a merge gate told to wait for the council's status (:func:`gate_warnings`).
+    a merge gate told to wait for the council's status (:func:`gate_warnings`), and,
+    where a tier needs the council, a caller of ``council.yml`` that does not run when a
+    pull request's base changes (:func:`caller_warnings`).
     """
     try:
         config = config or load_config(root / CONFIG_FILE)
     except (ConfigError, OSError, UnicodeDecodeError):
         return []  # a broken config is a problem, reported by diagnose()
     found = gate_warnings(config)  # needs no card, so a broken card does not hide it
+    if config.council.require_status:
+        found += caller_warnings(root)
     try:
         label = config.council.roles_dir
         cards = load_cards(root / label, label)

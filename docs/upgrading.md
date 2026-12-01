@@ -36,6 +36,11 @@ Each is an error that names the link, and nothing is changed until you act:
   release in the same commit. The workflow now passes only when devloop reports what it
   did, which an older devloop does not: the new workflow with an older devloop fails every
   run and writes a failure on the head. The caller's triggers and permissions need no change.
+- **`council.yml` callers: add `edited`.** Add `edited` to the `pull_request_target`
+  types of the workflow that calls `council.yml`, so a pull request whose base changes
+  is judged against the new base at once and not at its next push. `devloop doctor`
+  warns about a caller without it. A new title or description also starts a run, which
+  posts nothing when nothing changed.
 - **`Council review` verdicts posted before the upgrade.** A status now ends with what
   it judged, and CI keeps only a council's verdict that names this pull request, merge
   base and tier ([the status](council.md#the-council-review-status)). A verdict posted

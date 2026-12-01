@@ -116,6 +116,62 @@ def test_an_unknown_declined_pack_is_named(tmp_path: Path) -> None:
     assert _warnings(root) == ["council.declined names payment, which is not a library pack"]
 
 
+CALLER = """name: Council
+on:
+  pull_request_target:
+    types: [{types}]
+jobs:
+  council:
+    uses: {uses}
+"""
+SHARED = "Jon-275/dev-loop/.github/workflows/council.yml@v0.14.0"
+PUSHES = "opened, synchronize, reopened, ready_for_review"
+
+
+@pytest.mark.parametrize(
+    ("text", "warned"),
+    [
+        (CALLER.format(types=PUSHES, uses=SHARED), True),
+        (CALLER.format(types=f"{PUSHES}, edited", uses=SHARED), False),
+        (CALLER.format(types=PUSHES, uses="./.github/workflows/council.yml"), True),
+        (CALLER.format(types=PUSHES, uses=f'"{SHARED}"'), True),
+        (CALLER.format(types=f"{PUSHES}  # not edited", uses=SHARED), True),
+        ("on: pull_request_target\njobs:\n  c:\n    uses: " + SHARED + "\n", True),
+        (CALLER.format(types=PUSHES, uses="o/r/.github/workflows/review.yml@v1"), False),
+        (CALLER.format(types=PUSHES, uses="o/r/.github/workflows/my-council.yml@v1"), False),
+        (f"# uses: {SHARED}\n" + CALLER.format(types=PUSHES, uses="o/r/.github/x.yml@v1"), False),
+    ],
+    ids=[
+        "no-edited", "edited", "local-call", "quoted", "edited-in-a-comment", "default-types",
+        "another-workflow", "another-name", "call-in-a-comment",
+    ],
+)  # fmt: skip
+def test_a_caller_of_the_council_workflow_without_edited_is_named(
+    tmp_path: Path, text: str, warned: bool
+) -> None:
+    """With no run on a change of base, a verdict for the old base stands until a push."""
+    council = "require_status = [1]"
+    root = _project(tmp_path, {".github/workflows/council-status.yaml": text}, council=council)
+    found = [w for w in _warnings(root) if "edited" in w]
+    assert found == warned * [
+        ".github/workflows/council-status.yaml calls council.yml without the `edited` "
+        "event: no run starts when a pull request's base changes, so a verdict judged "
+        "against the old base stands until the next push. Add `edited` to its "
+        "pull_request_target types (docs/council.md)"
+    ]
+
+
+def test_a_caller_is_not_judged_where_no_tier_needs_a_council(tmp_path: Path) -> None:
+    text = CALLER.format(types=PUSHES, uses=SHARED)
+    root = _project(tmp_path, {".github/workflows/c.yml": text}, council="require_status = []")
+    assert _warnings(root) == []
+    (root / "devloop" / "council" / "architect.md").unlink()  # needs no card to be said
+    (root / "devloop.toml").write_text(
+        f'[framework]\nversion = "{MINOR}"\n\n[council]\nrequire_status = [1]\n', "utf-8"
+    )
+    assert len(_warnings(root)) == 1
+
+
 def test_a_project_without_a_council_gets_no_warnings(tmp_path: Path) -> None:
     """No role cards, no council to drift from."""
     root = _project(tmp_path, {"pyproject.toml": '[project]\ndependencies = ["stripe"]\n'})
