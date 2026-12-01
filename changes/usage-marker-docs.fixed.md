@@ -1,0 +1,1 @@
+- **`docs/review.md` describes the usage marker as it is.** It said every summary ends with the marker, with the same counts as the sentence above it and the run's id. A review that sent no request has none; the summary marker comes after it; it always carries `unreported` and `failed`; and `run` is there only for a review that ran in GitHub Actions.
