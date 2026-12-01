@@ -747,7 +747,7 @@ def _gate_checks(value: object) -> tuple[GateCheck, ...]:
 
 
 #: Statuses other devloop jobs post, whatever the configuration.
-OTHER_STATUSES = ("Review labels", "Council review")
+OTHER_STATUSES = ("Review labels", "Council review", "Base check")
 
 
 def _gate(
