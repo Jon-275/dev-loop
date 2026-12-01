@@ -4,11 +4,17 @@ Two writers keep it current (decision 0003: not judged is never a pass):
 
 - **CI** (``council.yml``, on every push) posts without a report: pending while the
   head's tier needs a council, or success where none is required. Where a council is
-  needed, it leaves in place a success or failure already on that head that reads as a
-  verdict, and judges again a status that says it is not one: its own "not required"
-  pass, and a failure that says the head could not be checked.
+  needed, it leaves in place a council's verdict for exactly this change, and judges
+  again anything else.
 - **A maintainer** posts a council report's verdict (``--report``) after the
   ``council-review`` skill ran, whatever stands on the head.
+
+Every status posted for a change that was read ends with what was judged: the pull
+request's number, the merge base of its head and the tier (``council_report.bind``); the
+commit the status sits on is the head. A council's verdict for this change is a success
+that starts "safe:" or a failure that starts "not safe:", bound to this number, merge
+base and tier. So a status with no binding (an older devloop's, or one posted by hand),
+another pull request's, or one judged before the base or the tier changed, is not kept.
 
 The head and the changed files are read from GitHub, never from a local checkout: one
 read of the pull request, then the files by its two commits, so the files judged are that
@@ -47,10 +53,13 @@ from devloop.council import (
     rules_at,
 )
 from devloop.council_report import (
-    NOT_REQUIRED,
+    SAYS,
+    Binding,
     Report,
     ReportError,
     Verdict,
+    bind,
+    bound,
     judge,
     parse_report,
 )
@@ -66,16 +75,17 @@ CONTEXT = "Council review"
 COMPARE_FILES = 300
 #: The pages of a head's statuses that are read, 100 contexts each, before giving up.
 STATUS_PAGES = 10
-#: The states a verdict has; CI leaves one in place on the same head.
-VERDICT_STATES = ("success", "failure")
-#: CI's failure for a head it could not check. Not a verdict: the next run judges again.
+#: CI's failure for a head it could not check. It has no binding, like the failure
+#: ``council.yml`` writes for a run that broke: the next run judges again.
 COULD_NOT_CHECK = "Council review could not check this head; see the run"
-#: Words in a status that say it is not a council's verdict: CI's own pass, CI's own
-#: failure above, and the failure ``council.yml`` writes for a run that broke
-#: ("Council review could not run; re-run the job").
-NOT_A_VERDICT = (NOT_REQUIRED, "could not")
 #: What CI's pending says of a change GitHub cannot list whole, and the log line for it.
-UNLISTED = "GitHub did not list every file (tier {tier}, every reviewer): see the run"
+UNLISTED = "GitHub did not list every file: see the run"
+#: The log line for a success or failure on the head that CI does not keep.
+JUDGED_AGAIN = (
+    "The {state} on this head is not a council's verdict for this change (#{pr}, merge "
+    "base {base}, tier {tier}): judged again. If a council reviewed this change, post its "
+    "report again with this release of devloop"
+)
 TOO_LARGE = (
     "GitHub did not list every file of this change (it changes 300 files or more, or the "
     "comparison lists another number of files or commits than the pull request reports): "
@@ -316,24 +326,48 @@ class Api:
         fb.post_status(self.repo, sha, body, self.token, send=self.send, sleep=self.sleep)
 
 
-def _is_verdict(standing: Verdict | None) -> bool:
-    """Return whether a status on the head reads as a verdict.
+def _council_s(standing: Verdict | None, number: int) -> Binding | None:
+    """Return what a council's verdict for pull request ``number`` says it judged, or None.
 
-    That is a success or failure that does not say it is CI's own (``NOT_A_VERDICT``).
+    None unless ``standing`` is a success that starts "safe:" or a failure that starts
+    "not safe:" and ends with a binding that names this pull request.
     """
-    return (
-        standing is not None
-        and standing.state in VERDICT_STATES
-        and not any(words in standing.description for words in NOT_A_VERDICT)
-    )
+    start = SAYS.get(standing.state) if standing is not None else None
+    read = bound(standing.description) if standing is not None else None
+    if start is None or read is None or not read[0].startswith(start) or read[1].pr != number:
+        return None
+    return read[1]
 
 
-def _stands(api: Api, head: str) -> bool:
-    """Return whether a verdict stands on ``head``; False when that cannot be read either."""
+def _stands(api: Api, head: str, number: int) -> bool:
+    """Return whether a council's verdict for this pull request stands on ``head``.
+
+    False when that cannot be read either. With no change read there is no merge base
+    or tier to compare, so the number decides.
+    """
     try:
-        return _is_verdict(api.current(head))
+        return _council_s(api.current(head), number) is not None
     except fb.FeedbackError:
         return False
+
+
+def _standing(api: Api, head: str, verdict: Verdict) -> Verdict | None:
+    """Return the status on ``head`` before CI posts ``verdict`` there, or None.
+
+    Where a council is needed the read decides whether a verdict is kept, so it must
+    succeed. Where none is, it only saves posting the same pass twice: a failed read
+    is no status.
+
+    Raises:
+        FeedbackError: ``verdict`` is pending and the statuses cannot be read.
+
+    """
+    try:
+        return api.current(head)
+    except fb.FeedbackError:
+        if verdict.state == "pending":
+            raise
+        return None
 
 
 def _plan(found: Rules, change: Change) -> Plan:
@@ -417,11 +451,13 @@ def publish(
     commits of that read: the commit judged is the one posted on, and the files are its.
     A change GitHub cannot list whole is judged as the strictest tier (:func:`_plan`).
 
-    With no ``report`` (CI), where the head's tier needs a council, a success or failure
-    already on the head that reads as a verdict is kept and nothing is posted; a status
-    that says it is not one (``NOT_A_VERDICT``) is judged again. Where the tier needs no
-    council, CI posts its "not required" pass whatever stands. A verdict posted while CI
-    runs can be overwritten with pending: post it again.
+    Every status posted here ends with what was judged: this number, the merge base and
+    the tier. With no ``report`` (CI), where the head's tier needs a council, a council's
+    verdict for exactly that change already on the head is kept and nothing is posted;
+    any other success or failure is judged again, and the log says so. Where the tier
+    needs no council, CI posts its "not required" pass whatever stands. CI posts nothing
+    when the head already says what it would post. A verdict posted while CI runs can be
+    overwritten with pending: post it again.
 
     ``outputs`` is ``$GITHUB_OUTPUT``. The workflow is told the head (``sha``) as soon as
     it is known, and then what was done (``result``): ``posted``, ``kept``, ``not-due``
@@ -435,8 +471,9 @@ def publish(
         FeedbackError, CouncilError: GitHub or the rules could not be read, or a reply
             could not be judged. Before the head is known nothing is posted. After it,
             CI posts a failure that says
-            the head could not be checked, unless a verdict stands on the head, which is
-            left as it is; a maintainer's post writes nothing. The run fails either way.
+            the head could not be checked, unless a council's verdict for this pull
+            request stands on the head, which is left as it is; a maintainer's post
+            writes nothing. The run fails either way.
 
     """
     pull = api.pull(number)
@@ -451,22 +488,33 @@ def publish(
         print(found.source)
         change = api.change(pull)
         chosen = _plan(found, change)
+        judged = Binding(number, change.merge_base, chosen.tier)
         verdict = judge(report, head, chosen, found.config.council.require_status, pr=number)
         if not change.complete:
             print(TOO_LARGE.format(tier=chosen.tier, reviewers=", ".join(chosen.reviewers)))
             if report is None and verdict.state == "pending":
-                said = UNLISTED.format(tier=chosen.tier)
-                verdict = Verdict("pending", f"no council report for {head[:7]}: {said}")
-        standing = api.current(head) if report is None and verdict.state == "pending" else None
+                verdict = Verdict("pending", f"no council report for {head[:7]}: {UNLISTED}")
+        verdict = bind(verdict, judged)
+        standing = _standing(api, head, verdict) if report is None else None
     except (fb.FeedbackError, CouncilError):
         if report is None:  # CI's status must say something on every head it was asked about
-            if not _stands(api, head):  # a verdict is not replaced by "could not check"
+            if not _stands(api, head, number):  # a verdict is not replaced by "could not check"
                 api.post(head, Verdict("failure", COULD_NOT_CHECK), run_url)
             write_outputs(outputs, result="could-not-check")
         raise
-    if standing is not None and _is_verdict(standing):
+    if standing is not None and verdict.state == "pending":
+        if _council_s(standing, number) == judged:
+            write_outputs(outputs, result="kept")
+            return Verdict(standing.state, "kept the verdict already on this head")
+        if standing.state in SAYS:  # what it says is not echoed: anyone may have written it
+            print(
+                JUDGED_AGAIN.format(
+                    state=standing.state, pr=number, base=judged.base[:12], tier=judged.tier
+                )
+            )
+    if standing == verdict:
         write_outputs(outputs, result="kept")
-        return Verdict(standing.state, "kept the verdict already on this head")
+        return verdict
     api.post(head, verdict, run_url)
     write_outputs(outputs, result="posted")
     return verdict

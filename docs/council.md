@@ -103,9 +103,25 @@ needs a delta check and a new report. A report that cannot be read is an error (
 `devloop council report --post --pr <N> --report <file>` posts the verdict above as the
 `Council review` commit status on the pull request's head, read from GitHub with
 `GITHUB_TOKEN` (or `gh auth token`). Without `--report`, it posts what CI knows: pending
-while the head's tier needs a council, success where none is required. Where a council
-is needed, CI leaves in place a success or failure already on that head that reads as a
-verdict (a verdict posted while CI is running can be set back to pending; post it again).
+while the head's tier needs a council, success where none is required.
+
+Every status posted for a change that was read ends with what was judged, for example
+`safe: P0 0, P1 0, P2 1, P3 0 [#12 base 3f2a…(40 characters) tier 1]`: the pull request's
+number, the merge base of its head with its base branch, and the tier. The commit the
+status sits on is the head. The text before it is cut to fit GitHub's 140 characters;
+the binding never is.
+
+Where a council is needed, CI leaves in place only a council's verdict for exactly this
+change: a success that starts "safe:" or a failure that starts "not safe:", whose binding
+names this pull request, the merge base as it is now and the tier as it is now. Any
+other success or failure on the head is judged again, so the status goes back to
+pending and the run's log says so: a status with no binding (posted by devloop 0.13 or
+earlier, or by hand), one posted for another pull request on the same commit, and one
+judged before the pull request's base or the tier of its files changed. Post the report
+again, after a delta check if the files changed. CI posts nothing when the head already
+says what it would post. A verdict posted while CI is running can be set back to
+pending; post it again.
+
 The pull request is read once, and its files are GitHub's comparison of the two commits
 that read names (the base and the head), so a push during a run cannot put one head's
 files under another head's status. A renamed file counts at both its old and new path.
@@ -140,7 +156,9 @@ or with an earlier name that is not text, a comparison that names no merge base,
 head whose first 1,000 differently named statuses hold no `Council review` or whose
 list of them is not whole, or rules that cannot be read as above.
 The job fails, and CI writes a failure on the head, "Council review could not check this
-head; see the run", unless it can read that a verdict stands there, which it leaves. That
+head; see the run", unless it can read that a council's verdict for this pull request
+stands there, which it leaves (with no change read there is no merge base or tier to
+compare, so the number decides). That
 failure is not a verdict, so the next run judges again: re-run the job after a passing
 fault. A pull request that really changes no file stays that way until it changes. A maintainer's post (`--report`) that cannot read the
 change writes nothing. If the head itself cannot be read there is no commit to write
@@ -172,9 +190,10 @@ verdict, post the report again. One run per pull request at a time, and a run th
 started is never cancelled. The workflow and the `devloop` input must be the same
 release.
 
-The status is an attestation: anyone who can write statuses can post one, and CI keeps
-whichever success or failure stands on the head without knowing who posted it. Require
-it alongside branch protection that limits who can push.
+The status is an attestation: anyone who can write statuses can post one, with any
+text, and CI cannot know who posted it. The binding stops a verdict from standing for a
+change it did not judge; it does not prove a council wrote it. Require the status
+alongside branch protection that limits who can push.
 
 ## In dev-loop itself
 
@@ -187,9 +206,11 @@ status was written, not that a council reviewed anything. Only a success whose
 description starts "safe:" is a council's verdict; "council review not required" says
 only that the change's tier needs none. Whoever merges checks this by hand.
 
-Not fixed: the status is not judged again when a pull request's base changes, only on
-its next push; a success or failure on the head is kept whoever posted it; two pull
-requests on one commit share it; a run that times out or is cancelled writes nothing;
+Not fixed: no run starts when a pull request's base changes, so a verdict judged
+against the old base stands until the next run (a push, or a re-run of the job); a
+verdict that says it judged this change is kept whoever posted it; a role card changed
+at the same tier does not drop a verdict; two pull requests on one commit share the
+status, and each one's run replaces the other's verdict with its own status; a run that times out or is cancelled writes nothing;
 and where the tier needs no council the status is a pass whatever a posted report
 says, a "not safe" one included. No status is written for a pull request that was open
 before the workflow existed, until its next push; for one whose base branch does not

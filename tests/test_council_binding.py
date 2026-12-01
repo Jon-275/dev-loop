@@ -1,0 +1,310 @@
+"""Tests that every Council review status says what it judged, and CI keeps only a match.
+
+The identity: a judged change is a pull request's number, its head and the merge base of
+that head with its base. The head is the commit the status sits on; the description ends
+with the rest, ``[#<number> base <merge base> tier <tier>]``, written and read by one
+pair of functions. CI keeps a success or failure on a head only when it is a council's
+verdict for the change CI computes now. Anything else is judged again: a status with no
+binding, another pull request's, one judged against another merge base or tier.
+"""
+
+from __future__ import annotations
+
+import random
+
+import pytest
+from review_helpers import pull
+from test_council_status import CARDS, HEAD, MERGE, TIERED, Fake, _publish, _report
+
+from devloop.council import Rules
+from devloop.council_report import (
+    DESCRIPTION_LIMIT,
+    Binding,
+    Verdict,
+    bind,
+    bound,
+    parse_report,
+)
+from devloop.council_status import COULD_NOT_CHECK, UNLISTED, Api, publish
+from devloop.review import feedback as fb
+from devloop.review.github import Reply
+
+J = Binding(7, MERGE, 1)
+TAIL = f" [#7 base {MERGE} tier 1]"
+SAFE = "safe: P0 0, P1 0, P2 0, P3 0"
+
+
+def test_a_description_ends_with_what_was_judged_and_reads_back() -> None:
+    said = bind(Verdict("success", SAFE), J)
+    assert said == Verdict("success", SAFE + TAIL)
+    assert bound(said.description) == (SAFE, J)
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_the_text_is_cut_to_fit_and_the_binding_never(seed: int) -> None:
+    """Whatever the text holds, a look-alike binding included, the last one is the judge's."""
+    rng = random.Random(seed)
+    forged = f" [#{rng.randint(1, 99)} base {'e' * 40} tier {rng.randint(1, 3)}]"
+    text = "".join(rng.choice(["safe: ", "é", "x" * rng.randint(1, 90), forged]) for _ in range(4))
+    judged = Binding(rng.choice([1, 7, 10**9]), rng.choice([MERGE, "0" * 40]), rng.randint(1, 3))
+    said = bind(Verdict("pending", text), judged).description
+    assert len(said) <= DESCRIPTION_LIMIT
+    read = bound(said)
+    assert read is not None and read[1] == judged
+    assert text.startswith(read[0].removesuffix("…"))
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        SAFE,
+        "",
+        TAIL.strip(),  # no text before it
+        SAFE + TAIL + " and more",
+        SAFE + TAIL + "\n",
+        SAFE + TAIL.replace("#7", "#07"),
+        SAFE + TAIL.replace("#7", "#0"),
+        SAFE + TAIL.replace("#7", "#٧"),  # a digit, but not an ASCII one
+        SAFE + TAIL.replace("#7", "7"),
+        SAFE + TAIL.replace(MERGE, MERGE[:39]),
+        SAFE + TAIL.replace(MERGE, MERGE.upper()),
+        SAFE + TAIL.replace(MERGE, "main"),
+        SAFE + TAIL.replace("tier 1", "tier 4"),
+        SAFE + TAIL.replace("tier 1", "tier １"),
+        SAFE + TAIL.replace(" [", "[", 1),
+    ],
+)
+def test_a_description_that_is_not_exactly_text_and_binding_says_nothing(said: str) -> None:
+    assert bound(said) is None
+
+
+def test_devloop_s_own_texts_fit_beside_the_binding() -> None:
+    """Only a list of reviewers can be cut: any other text is whole up to pull request 9,999,999."""
+    texts = [
+        "no council report for aaaaaaa (tier 1)",
+        f"no council report for aaaaaaa: {UNLISTED}",
+        "the report judged aaaaaaa, not the head bbbbbbb: run a delta check",
+        "the report is for #9999998, not #9999999",
+        "reviewed as tier 3, but the change is tier 1",
+        "tier 3: council review not required",
+        "not safe: P0 100, P1 100, P2 100, P3 100",
+    ]
+    for text in texts:
+        said = bind(Verdict("pending", text), Binding(9_999_999, MERGE, 1)).description
+        assert bound(said) == (text, Binding(9_999_999, MERGE, 1)), text
+
+
+@pytest.mark.parametrize(
+    ("files", "text"),
+    [(["src/app.py"], None), (["docs/a.md"], None), (["src/app.py"], _report())],
+    ids=["pending", "not-required", "report"],
+)
+def test_every_status_devloop_posts_for_a_change_it_read_says_what_it_judged(
+    files: list[str], text: str | None
+) -> None:
+    fake = Fake(files)
+    _publish(fake, text)
+    tier = 1 if files == ["src/app.py"] else 3
+    [body] = fake.posted
+    read = bound(body["description"])
+    assert read is not None and read[1] == Binding(7, MERGE, tier)
+
+
+def test_a_change_github_cannot_list_whole_says_so_in_full() -> None:
+    fake = Fake(["docs/a.md"])
+    fake.total_commits = 2
+    assert _publish(fake, None) == "pending"
+    assert bound(fake.posted[0]["description"]) == (
+        f"no council report for aaaaaaa: {UNLISTED}",
+        J,
+    )
+
+
+KEPT = [("success", SAFE + TAIL), ("failure", "not safe: P0 1, P1 0, P2 0, P3 0" + TAIL)]
+NOT_KEPT = [
+    ("success", "lgtm"),
+    ("success", ""),
+    ("success", SAFE),  # v0.13.0 and earlier, or by hand: no binding
+    ("failure", "not safe: P0 1, P1 0, P2 0, P3 0"),
+    ("success", SAFE + TAIL.replace("#7", "#8")),
+    ("success", SAFE + TAIL.replace(MERGE, "e" * 40)),
+    ("success", SAFE + TAIL.replace("tier 1", "tier 2")),
+    ("success", "not safe: P0 1, P1 0, P2 0, P3 0" + TAIL),
+    ("failure", SAFE + TAIL),
+    ("success", "tier 1: council review not required" + TAIL),
+    ("success", "unsafe: no" + TAIL),
+    ("success", "safe" + TAIL),
+    ("success", SAFE + TAIL + " (posted for #8)"),
+    ("failure", COULD_NOT_CHECK),
+]
+
+
+@pytest.mark.parametrize(("state", "said"), KEPT)
+def test_ci_keeps_a_council_s_verdict_for_exactly_this_change(state: str, said: str) -> None:
+    fake = Fake(["src/app.py"], current=state, said=said)
+    assert _publish(fake, None) == state and fake.posted == []
+
+
+@pytest.mark.parametrize(("state", "said"), NOT_KEPT)
+def test_ci_judges_again_whatever_is_not_a_council_s_verdict_for_this_change(
+    state: str, said: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Any other success would be a pass nobody gave this pull request, base and tier."""
+    fake = Fake(["src/app.py"], current=state, said=said)
+    assert _publish(fake, None) == "pending"
+    assert [(p["state"], bound(p["description"])) for p in fake.posted] == [
+        ("pending", ("no council report for aaaaaaa (tier 1)", J))
+    ]
+    out = capsys.readouterr().out
+    assert f"The {state} on this head" in out and "post its report again" in out
+    assert said not in out or not said  # what the status said is never echoed to the log
+
+
+@pytest.mark.parametrize(("state", "said"), [*KEPT, *NOT_KEPT[:9]])
+def test_a_failed_read_leaves_only_a_council_s_verdict_for_this_pull_request(
+    state: str, said: str
+) -> None:
+    """With no merge base to compare, the number decides; a status with none is replaced."""
+    fake = Fake(["src/app.py"], current=state, said=said, fail="/compare/")
+    with pytest.raises(fb.FeedbackError):
+        _publish(fake, None)
+    read = bound(said)
+    stands = (
+        read is not None
+        and read[1].pr == 7
+        and read[0].startswith("safe: " if state == "success" else "not safe: ")
+    )
+    assert [p["description"] for p in fake.posted] == ([] if stands else [COULD_NOT_CHECK])
+
+
+@pytest.mark.parametrize("files", [["src/app.py"], ["docs/a.md"]], ids=["pending", "pass"])
+def test_ci_posts_nothing_when_the_head_already_says_it(files: list[str]) -> None:
+    """A run for an edited title must not add a status: a commit holds 1,000 of a name."""
+    first = Fake(files)
+    state = _publish(first, None)
+    again = Fake(files, current=state, said=first.posted[0]["description"])
+    assert _publish(again, None) == state and again.posted == []
+
+
+def test_a_pass_that_is_not_required_is_posted_when_the_statuses_cannot_be_read() -> None:
+    """That read only saves a second post: it never costs a docs change its pass."""
+    fake = Fake(["docs/a.md"], fail=f"/commits/{HEAD}/status")
+    assert _publish(fake, None) == "success" and len(fake.posted) == 1
+
+
+class World:
+    """A fake GitHub with one pull request (#7) that is pushed to and retargeted.
+
+    ``files`` gives the change of each (head, merge base). A status posted on a commit
+    replaces the one there, as the newest of a name does.
+    """
+
+    def __init__(self, rng: random.Random) -> None:
+        """Start on the first head and base; every pair gets code or documents."""
+        self.heads = [f"{n:x}" * 40 for n in range(1, 4)]
+        self.bases = [f"{n:x}" * 40 for n in range(7, 10)]
+        self.files = {
+            (h, b): rng.choice([["src/app.py"], ["docs/a.md"]])
+            for h in self.heads
+            for b in self.bases
+        }
+        self.head, self.base = self.heads[0], self.bases[0]
+        self.statuses: dict[str, tuple[str, str]] = {}
+        self.posted: list[tuple[str, str, str]] = []
+
+    def __call__(self, method: str, url: str, token: str, body: object) -> Reply:
+        """Answer one request."""
+        if method == "POST":
+            assert isinstance(body, dict)
+            sha = url.rsplit("/", 1)[1]
+            self.statuses[sha] = (body["state"], body["description"])
+            self.posted.append((sha, body["state"], body["description"]))
+            return Reply(201, {})
+        if url.endswith("/pulls/7"):
+            count = len(self.files[self.head, self.base])
+            at = {"sha": self.base, "repo": {"full_name": "o/r"}}
+            return Reply(200, {**pull(self.head), "base": at, "commits": 1, "changed_files": count})
+        if "/branches-where-head" in url:
+            return Reply(200, [])
+        if "/compare/" in url:
+            old, new = url.split("/compare/")[1].split("?")[0].split("...")
+            listed = [{"filename": f} for f in self.files[new, old]]
+            reply = {"total_commits": 1, "merge_base_commit": {"sha": old}, "files": listed}
+            return Reply(200, reply)
+        if "/status" in url:
+            at_sha = self.statuses.get(url.split("/commits/")[1].split("/")[0])
+            found = [
+                {"context": "Council review", "state": s, "description": d}
+                for s, d in ([at_sha] if at_sha else [])
+            ]
+            return Reply(200, {"statuses": found, "total_count": len(found)})
+        raise AssertionError(url)
+
+    def tier(self) -> int:
+        """Return the tier of the change as it is now."""
+        return 1 if self.files[self.head, self.base] == ["src/app.py"] else 3
+
+
+def _act(world: World, rng: random.Random, api: Api) -> None:
+    """Do one thing to the pull request: a push, a retarget, a run, a post, a forged status."""
+    rules = lambda: Rules(TIERED, CARDS, "Rules: fixed")  # noqa: E731
+    step = rng.randrange(6)
+    if step == 0:
+        world.head = rng.choice(world.heads)
+    elif step == 1:
+        world.base = rng.choice(world.bases)
+    elif step == 2:
+        publish(api, 7, rules, None)
+    elif step == 3:  # a council's report on this head, or on an earlier one
+        head = rng.choice([world.head, world.head, *world.heads])
+        publish(api, 7, rules, parse_report(_report(head=head)))
+    elif step == 4:  # by hand, or by an older devloop: no binding
+        world.statuses[world.head] = ("success", rng.choice([SAFE, "lgtm", ""]))
+    else:  # a pass copied from another pull request, or one judged against another base
+        other = Binding(8, rng.choice(world.bases), rng.choice([1, 3]))
+        if rng.random() < 0.5:
+            other = Binding(7, "e" * 40, world.tier())
+        text = rng.choice([SAFE, "tier 3: council review not required"])
+        copied = bind(Verdict("success", text), other)
+        world.statuses[world.head] = (copied.state, copied.description)
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_after_a_run_a_pass_on_the_head_was_given_to_this_change(seed: int) -> None:
+    """Whatever came before: pushes, retargets, runs, posts, statuses nobody judged.
+
+    Every success devloop posts says the pull request, merge base and tier it read with
+    that head. After a clean run, a success on the head is CI's own for a change that
+    needs no council, or a council's for exactly this number, merge base and tier.
+    """
+    rng = random.Random(seed)
+    world = World(rng)
+    api = Api("t", "o/r", send=world, sleep=lambda _: None)
+    reports: set[tuple[str, Binding]] = set()
+    for _ in range(rng.randrange(1, 12)):
+        before = len(world.posted)
+        _act(world, rng, api)
+        for sha, state, said in world.posted[before:]:
+            read = bound(said)
+            assert read is not None, said
+            if state == "success":
+                assert read[1].base in world.bases and read[1].pr == 7
+                assert read[1].tier == (
+                    1 if world.files[sha, read[1].base][0] == "src/app.py" else 3
+                )
+                if read[0].startswith("safe: "):
+                    reports.add((sha, read[1]))
+    forged = seed % 2 == 0  # half the time the last act is a pass copied onto the head
+    if forged:
+        other = Binding(7, rng.choice(world.bases[1:]), 1)
+        world.base = world.bases[0]
+        world.statuses[world.head] = ("success", bind(Verdict("success", SAFE), other).description)
+    publish(api, 7, lambda: Rules(TIERED, CARDS, "Rules: fixed"), None)
+    state, said = world.statuses[world.head]
+    now = Binding(7, world.base, world.tier())
+    read = bound(said)
+    assert read is not None and read[1] == now
+    if state == "success" and world.tier() == 1:
+        assert (world.head, now) in reports and read[0].startswith("safe: ")
+    if state == "success" and world.tier() == 3:
+        assert read[0] == "tier 3: council review not required"
