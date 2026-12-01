@@ -235,7 +235,6 @@ POST_HINTS = Hints(
     "Fix them on the default branch; re-running will not help until then",
 )
 #: A commit's full name. A shorter or longer run of hex digits can be a branch's name.
-FULL_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 def project_paths(listing: Sequence[str], below: str) -> tuple[list[str], list[str]]:

@@ -45,7 +45,6 @@ from pathlib import Path
 
 from devloop import job_log
 from devloop.council import (
-    FULL_ID,
     POST_HINTS,
     CouncilError,
     Plan,
@@ -68,7 +67,7 @@ from devloop.council_report import (
     judge,
     parse_report,
 )
-from devloop.git import git
+from devloop.git import FULL_ID, git
 from devloop.pull_reader import COMPARE_FILES, Change, PullReader
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard

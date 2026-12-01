@@ -1,7 +1,7 @@
 """Read a pull request as GitHub has it now: its head, its change and a status on it.
 
-Shared by the checks that judge a pull request from GitHub and never from a checkout
-(the council's status, the base check). One read of the pull request gives the head and
+For a check that judges a pull request from GitHub and never from a checkout, as the
+council's status does. One read of the pull request gives the head and
 the base, so they describe the same moment; the files are those between that read's two
 commits, never a list by number, which is the list of whatever head it has when asked.
 """
@@ -12,7 +12,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from devloop.council import FULL_ID
+from devloop.git import FULL_ID
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
 from devloop.review.github import GITHUB_API, Http, Reply, http
@@ -25,12 +25,13 @@ STATUS_PAGES = 10
 
 @dataclass(frozen=True)
 class Status:
-    """One commit status as GitHub lists it: its state, its text and who posted it."""
+    """One commit status as GitHub's combined list gives it: its state and its text.
+
+    That list does not say who posted a status.
+    """
 
     state: str
     description: str
-    #: The login of the account that posted it, or an empty string when GitHub names none.
-    creator: str
 
 
 @dataclass(frozen=True)
@@ -40,7 +41,7 @@ class Pull:
     number: int
     head: guard.Head
     #: The base branch's commit, the commits the pull request has and the files it
-    #: changes, as GitHub gave them: not yet checked (:meth:`Api.change` does).
+    #: changes, as GitHub gave them: not yet checked (:meth:`PullReader.change` does).
     base: object
     commits: object
     changed_files: object
@@ -52,7 +53,7 @@ class Change:
 
     ``complete`` is False when GitHub could not list every file (too many to compare, or
     a comparison that is not of this pull request's commits): the paths are then not the
-    whole change, and it is judged as the strictest tier (:func:`_plan`).
+    whole change, and the caller must not judge it by them.
     """
 
     merge_base: str
@@ -74,7 +75,7 @@ class PullReader:
         return fb.request("GET", url, self.token, send=self.send, sleep=self.sleep)
 
     def pull(self, number: int) -> Pull:
-        """Return pull request ``number`` as it is now, and whether its status is due.
+        """Return pull request ``number`` as it is now, and whether a status is due on it.
 
         One read gives the head, the guard's answer and the base the files are compared
         with, so they describe the same moment.
@@ -199,13 +200,7 @@ class PullReader:
                 if isinstance(found, dict) and found.get("context") == context:
                     if not isinstance(found.get("state"), str):
                         raise fb.FeedbackError(f"GitHub's {context} status has no state")
-                    by = found.get("creator")
-                    login = by.get("login") if isinstance(by, dict) else None
-                    return Status(
-                        found["state"],
-                        str(found.get("description") or ""),
-                        login if isinstance(login, str) else "",
-                    )
+                    return Status(found["state"], str(found.get("description") or ""))
             seen, total, url = seen + len(statuses), data.get("total_count"), reply.next_url
         if url is not None:
             raise fb.TooLong(f"the head has more than {STATUS_PAGES} pages of statuses")
