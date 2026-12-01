@@ -230,8 +230,23 @@ It prints the summary and each finding and posts nothing.
 
 ## Token usage
 
-Each summary ends with the requests and tokens the review used, and a hidden
-`<!-- model-usage: ... -->` marker with the same counts and the run's id.
+A review that sent a request to the model, or tried to, says near the end of its
+summary how many requests it made and how many input and output tokens they used. A
+review that sent none says nothing.
+
+Under that sentence is a hidden marker for scripts, which `devloop metrics` reads:
+
+```text
+<!-- model-usage: requests=2 input=10 output=5 unreported=1 failed=4 run=77 -->
+```
+
+- `unreported` is the number of requests whose usage the provider did not report, and
+  `failed` the number of attempts that failed. The marker always has both; the sentence
+  mentions each only when it is not zero.
+- `run` is the GitHub Actions run id. It is left out when the review did not run in
+  Actions.
+- The marker is not the last line of the summary: the review's summary marker comes
+  after it.
 
 ## Replaying gtm_toolkit's reviews
 
