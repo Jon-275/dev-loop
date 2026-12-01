@@ -104,7 +104,7 @@ the files between the head and the new one are not the ones the council read. Pl
 the pull request's own base branch (`--base origin/<branch>`), or the merge base
 recorded is not the one GitHub compares. `base` is optional, and nothing requires it
 yet: a report that names none is not held to one, so it can still be posted as safe
-after a retarget. Its verdict ends "base not named", on the status too, and the post
+after a retarget. Its verdict says "base not named", on the status too, and the post
 says so in its log. With `--paths` there is no comparison, so no merge base is printed
 or checked. A report that cannot be read is an error (exit 2).
 

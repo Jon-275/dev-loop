@@ -185,9 +185,11 @@ def test_a_report_judged_against_another_merge_base_is_pending(
         )
     else:
         unnamed = said is None and now is not None
-        assert verdict.description == "safe: P0 0, P1 0, P2 2, P3 1" + unnamed * ", base not named"
+        assert verdict.description == f"safe: {unnamed * 'base not named, '}P0 0, P1 0, P2 2, P3 1"
     failed = judge(_report(verdict='"not safe"'), HEAD, PLAN, required=(1,), base=HEAD)
-    assert failed.description == "not safe: P0 0, P1 0, P2 2, P3 1, base not named"
+    assert failed.description == "not safe: base not named, P0 0, P1 0, P2 2, P3 1"
+    # With no merge base known (--paths), nothing was left unchecked: no such words.
+    assert judge(_report(), HEAD, PLAN, required=(1,)).description == "safe: P0 0, P1 0, P2 2, P3 1"
 
 
 def test_a_report_on_another_head_says_so_before_its_base() -> None:

@@ -16,7 +16,7 @@ whose frontmatter records what was judged::
 ``base`` is optional: a report that names it is held to it wherever the change's merge
 base is known (not with ``--paths``, which compares nothing), so a review read against
 one base is not a verdict for the change against another. A verdict from a report that
-names none says so: it ends "base not named".
+names none says so: its counts start "base not named".
 
 :func:`judge` turns a report into a verdict for a pull request's current head. Only a
 report on that head, at the change's tier or a riskier one, from every reviewer the
@@ -39,8 +39,8 @@ from typing import TypeGuard
 from devloop.council import Plan
 
 KEYS = ("pr", "head", "tier", "reviewers", "verdict", "findings")
-#: What a verdict from a report that names no base ends with, where one was known.
-UNNAMED = ", base not named"
+#: What a verdict from a report that names no base says first, where one was known.
+UNNAMED = "base not named, "
 #: Keys a report may leave out.
 OPTIONAL = ("base",)
 SEVERITIES = ("P0", "P1", "P2", "P3")
@@ -235,8 +235,8 @@ def judge(
     if missing:
         return Verdict("pending", f"not reviewed by: {', '.join(missing)}")
     counts = ", ".join(f"{s} {report.findings[s]}" for s in SEVERITIES)
-    if base is not None and report.base is None:
-        counts += UNNAMED
+    if base is not None and report.base is None:  # first, so it is never cut off
+        counts = UNNAMED + counts
     if report.verdict != "safe" or report.findings["P0"] or report.findings["P1"]:
         return Verdict("failure", f"{VERDICT_STARTS['failure']}{counts}")
     return Verdict("success", f"{VERDICT_STARTS['success']}{counts}")
