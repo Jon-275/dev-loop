@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from typing import Any
 
+from devloop import job_log
 from devloop.review.body import review_body
 from devloop.review.gitread import (
     changed_files,
@@ -365,8 +366,7 @@ def annotation(provider: Provider, message: str) -> str:
     ``%``, carriage returns and newlines are percent-encoded as GitHub requires, so text
     from a model or an API cannot start a second workflow command.
     """
-    escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-    return f"::error title={provider.status_context}::{escaped}"
+    return job_log.error(provider.status_context, message)
 
 
 def write_status(description: str, env: Mapping[str, str] | None = None) -> None:

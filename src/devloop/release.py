@@ -37,6 +37,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from devloop import job_log
 from devloop.config import CONFIG_FILE, load_config
 from devloop.git import file_at, git
 
@@ -252,10 +253,10 @@ def main_due(root: Path, output: Path, environ: Mapping[str, str]) -> int:
             return 0
         output.write_text(release.notes, encoding="utf-8")
     except ReleaseError as error:
-        print(f"::error title=Release::{error}; nothing was created", file=sys.stderr)
+        print(job_log.error("Release", f"{error}; nothing was created"), file=sys.stderr)
         return 1
     except (ReadError, OSError) as error:
-        print(f"::error title=Release::could not check: {error}", file=sys.stderr)
+        print(job_log.error("Release", f"could not check: {error}"), file=sys.stderr)
         return 2
     print(f"Release {release.tag} is due on this commit (the version was {previous}).")
     _write_outputs(outputs, {"release": "true", "version": release.version, "tag": release.tag})
