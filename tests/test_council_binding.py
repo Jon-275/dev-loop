@@ -323,10 +323,18 @@ def test_a_posted_report_is_held_to_the_merge_base_it_names(
     assert ("names no `base`" in out and "this change's (dddddddddddd)" in out) == noted
 
 
+@pytest.mark.parametrize(
+    ("files", "pr", "state"),
+    [(["src/app.py"], 8, "pending"), (["docs/a.md"], 7, "success")],
+    ids=["another-pull-request", "no-council-needed"],
+)
 def test_a_report_that_is_no_verdict_gets_no_note_about_its_base(
-    capsys: pytest.CaptureFixture[str],
+    files: list[str], pr: int, state: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert _publish(Fake(["src/app.py"]), _report(pr=8)) == "pending"
+    """The note says the status carries the words: it is printed only where it does."""
+    fake = Fake(files)
+    assert _publish(fake, _report(pr=pr)) == state
+    assert "base not named" not in fake.posted[0]["description"]
     assert "names no `base`" not in capsys.readouterr().out
 
 

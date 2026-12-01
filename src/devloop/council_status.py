@@ -58,6 +58,7 @@ from devloop.council import (
 )
 from devloop.council_report import (
     NOT_REQUIRED,
+    UNNAMED,
     VERDICT_STARTS,
     Binding,
     Report,
@@ -515,7 +516,7 @@ def publish(
         judged = Binding(number, base, tier)
         required = found.config.council.require_status
         verdict = judge(report, head, chosen, required, pr=number, base=base)
-        if report is not None and report.base is None and verdict.state in VERDICT_STARTS:
+        if UNNAMED in verdict.description:  # only where the status says it too
             print(NO_BASE.format(base=base[:12]))
         if not change.complete:
             print(TOO_LARGE.format(tier=chosen.tier, reviewers=", ".join(chosen.reviewers)))
