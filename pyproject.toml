@@ -9,7 +9,7 @@ requires-python = ">=3.12"
 dependencies = []
 
 [project.scripts]
-devloop = "devloop.cli:main"
+devloop = "devloop.cli:entry"
 
 [project.optional-dependencies]
 anthropic = [

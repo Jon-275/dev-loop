@@ -12,7 +12,8 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Sequence
+import traceback
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from devloop import changelog, changes, job_log, main_health, pr_open
@@ -341,5 +342,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def entry(argv: list[str] | None = None, environ: Mapping[str, str] | None = None) -> int:
+    """Run the command line as a process does, and return its exit code.
+
+    In GitHub Actions everything written is guarded (:func:`devloop.job_log.guard`),
+    an error's traceback and an exit's message included, so text from a pull request
+    cannot reach the job log as a workflow command. The exit codes are ``main``'s own;
+    an uncaught error is 1 and an interrupt 130.
+    """
+    with job_log.guard(os.environ if environ is None else environ):
+        try:
+            return main(argv)
+        except SystemExit as stop:
+            if stop.code is None or isinstance(stop.code, int):
+                return stop.code or 0
+            print(stop.code, file=sys.stderr)
+            return 1
+        except KeyboardInterrupt:
+            traceback.print_exc()
+            return 130
+        except BaseException:  # main's own failure is never left for the interpreter to print
+            traceback.print_exc()
+            return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(entry())

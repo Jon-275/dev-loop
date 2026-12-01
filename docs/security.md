@@ -134,6 +134,44 @@ command, and it is never the model's raw reply. File names and model text are sh
 there as code, not rendered, so neither can add a heading or HTML to the page
 ([decision 0008](decisions/0008-unposted-review-on-the-run-page.md)).
 
+## Nothing a pull request names becomes a command in the job log
+
+A GitHub Actions runner reads a line of a job's output as a command when it starts with
+`::`, and also when `##[` appears anywhere in it. That is read from the runner's source
+(`actions/runner`, 30 November 2026), not tried on a real run. A pull request chooses
+its file names and, where a check reads them, the values in its own `devloop.toml`, and
+devloop prints both. So when `GITHUB_ACTIONS` is `true`, the `devloop` command judges
+every line it writes to standard output and standard error before writing it:
+
+- `##[` is shown as `# #[`;
+- a line whose first text is `::` gets `> ` in front;
+- a control or format character (Unicode Cc and Cf, zero-width ones included) or a lone
+  surrogate is shown as its escape (`\x1b`, `\u200b`), and so is a character the output
+  cannot encode;
+- characters outside ASCII between `#`, `#` and `[`, or before a leading `::`, do not
+  hide them.
+
+devloop's own `::error` and `::notice` lines pass. When a line was altered and the run
+ends normally, one last line on standard error says how many. Output sent to a file or a
+pipe in a workflow is judged the same way, so it is safe to print later; a line that was
+altered is not byte-exact there. devloop has no option to turn this off: the variable
+is the switch, and a step that unsets it is not guarded.
+
+Outside GitHub Actions what a run prints is unchanged, with three differences: devloop's
+own `::error` and `::notice` lines show a control or format character as its escape
+everywhere, an error's traceback now starts in `entry`, and an interrupt exits with
+code 130 instead of dying of the signal.
+
+Not covered:
+
+- a program that imports `devloop.cli.main` and calls it, and `scripts/replay.py`;
+- the workflows' own shell lines (they print `gh`'s answers, not devloop's) and the
+  output of `uv` while it installs devloop;
+- an editable install made before this release, which keeps the old entry until it is
+  reinstalled;
+- a process that is killed: complete lines are already out, a line it had not finished
+  is lost, and nothing unjudged is written.
+
 ## Statuses any workflow can post
 
 Any workflow in a same-repository pull request can post any commit status, including a

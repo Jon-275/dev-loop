@@ -12,9 +12,11 @@ The working directory is the pull request's checkout, which is untrusted data:
 
 from __future__ import annotations
 
+import locale
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -36,11 +38,30 @@ def git_environment() -> dict[str, str]:
 def run_git(args: list[str], cwd: str | Path | None = None) -> str:
     """Run git with ``args`` in ``cwd`` (default: the working directory) and return stdout.
 
-    It only reads (``diff``, ``ls-tree``, ``cat-file``); it never writes config.
+    It only reads (``diff``, ``ls-tree``, ``cat-file``); it never writes config. What git
+    says on standard error is captured and printed through ``sys.stderr``, never left to
+    the inherited descriptor: git names paths there, and in a job log that text is guarded.
+
+    Raises:
+        subprocess.CalledProcessError: git failed.
+
     """
-    return subprocess.check_output(  # nosec B603 - fixed git arguments
-        ["git", *args], text=True, cwd=Path.cwd() if cwd is None else cwd, env=git_environment()
+    done = subprocess.run(  # nosec B603 - fixed git arguments
+        ["git", *args],
+        capture_output=True,
+        check=False,
+        cwd=Path.cwd() if cwd is None else cwd,
+        env=git_environment(),
     )
+    if done.stderr:  # git quotes paths as bytes: a name that is not UTF-8 is still shown
+        sys.stderr.write(done.stderr.decode("utf-8", "backslashreplace"))
+    # Standard output as text mode read it: the locale's encoding, strictly, and every
+    # line end a line feed.
+    encoding = locale.getpreferredencoding(False)
+    out = done.stdout.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+    if done.returncode:
+        raise subprocess.CalledProcessError(done.returncode, done.args, out)
+    return out
 
 
 #: The working directory is the pull request's checkout, so its ``.gitattributes``
