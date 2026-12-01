@@ -116,7 +116,7 @@ class Fake:
                 "description": self.said,
             }
             found = [status] if self.current else []
-            return Reply(200, {"statuses": found})
+            return Reply(200, {"statuses": found, "total_count": len(found)})
         raise AssertionError(f"unexpected {method} {url}")
 
     def _compared(self) -> object:

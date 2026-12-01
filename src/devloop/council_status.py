@@ -42,6 +42,7 @@ from devloop.council import (
     Plan,
     Rules,
     plan,
+    plan_unlisted,
     project_paths,
     rules_at,
 )
@@ -74,10 +75,12 @@ COULD_NOT_CHECK = "Council review could not check this head; see the run"
 #: ("Council review could not run; re-run the job").
 NOT_A_VERDICT = (NOT_REQUIRED, "could not")
 #: What CI's pending says of a change GitHub cannot list whole, and the log line for it.
-UNLISTED = "too many files to list, so every reviewer of the strictest tier"
+UNLISTED = "GitHub did not list every file (tier {tier}, every reviewer): see the run"
 TOO_LARGE = (
-    "GitHub cannot list every file of this change (300 or more, or a comparison that is "
-    "not of its commits): judged as tier {tier} with every reviewer of that tier"
+    "GitHub did not list every file of this change (it changes 300 files or more, or the "
+    "comparison lists another number of files or commits than the pull request reports): "
+    "judged as tier {tier}, to be reviewed by: {reviewers}. Split a large pull request; "
+    "re-run this job for a small one"
 )
 
 
@@ -208,6 +211,8 @@ class Api:
                 )
             if previous:
                 found.append(previous)
+        # The commit count also guards a base commit that is not the pull request's any
+        # more: the comparison would then cover other commits than the pull request has.
         complete = (
             pull.changed_files < COMPARE_FILES
             and len(files) == pull.changed_files
@@ -273,9 +278,10 @@ class Api:
 
         Raises:
             FeedbackError: the statuses cannot be read, a reply is not a list of them,
-                that status has no state, or the list does not end within
-                ``STATUS_PAGES`` pages or is not as long as GitHub says: read as "no
-                status", a verdict would be lost.
+                that status has no state, or the status is not found and the list
+                does not end within ``STATUS_PAGES`` pages, is not as long as GitHub
+                says, or comes with no count: read as "no status", a verdict would be
+                lost.
 
         """
         url: str | None = f"{GITHUB_API}/repos/{self.repo}/commits/{sha}/status?per_page=100"
@@ -296,9 +302,9 @@ class Api:
             seen, total, url = seen + len(statuses), data.get("total_count"), reply.next_url
         if url is not None:
             raise fb.TooLong(f"the head has more than {STATUS_PAGES} pages of statuses")
-        if type(total) is int and total != seen:
+        if type(total) is not int or total != seen:
             raise fb.FeedbackError(
-                f"GitHub listed {seen} of the head's {total} statuses: the list is not whole"
+                f"GitHub listed {seen} of the head's {total!r} statuses: the list is not whole"
             )
         return None
 
@@ -335,10 +341,11 @@ def _plan(found: Rules, change: Change) -> Plan:
 
     A change that is not complete cannot be given a tier by its files. It is judged as
     the strictest tier that needs a council (tier 1 where none does), with every
-    reviewer a card of that tier names: never lighter than the files would be.
+    reviewer a card of any tier that needs one names: never lighter than the files
+    would be.
     """
     if not change.complete:
-        return plan(found.cards, None, min(found.config.council.require_status, default=1))
+        return plan_unlisted(found.cards, found.config.council.require_status)
     paths = project_paths(list(change.paths), found.below)[1]
     return plan(found.cards, paths, pr_tier(paths, found.config.tiers))
 
@@ -446,9 +453,10 @@ def publish(
         chosen = _plan(found, change)
         verdict = judge(report, head, chosen, found.config.council.require_status, pr=number)
         if not change.complete:
-            print(TOO_LARGE.format(tier=chosen.tier))
+            print(TOO_LARGE.format(tier=chosen.tier, reviewers=", ".join(chosen.reviewers)))
             if report is None and verdict.state == "pending":
-                verdict = Verdict("pending", f"no council report for {head[:7]}: {UNLISTED}")
+                said = UNLISTED.format(tier=chosen.tier)
+                verdict = Verdict("pending", f"no council report for {head[:7]}: {said}")
         standing = api.current(head) if report is None and verdict.state == "pending" else None
     except (fb.FeedbackError, CouncilError):
         if report is None:  # CI's status must say something on every head it was asked about

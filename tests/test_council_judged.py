@@ -16,18 +16,19 @@ import pytest
 from review_helpers import pull
 from test_council_status import BASE, CARD, CARDS, HEAD, MERGE, TIERED, Fake, _publish, _report
 
-from devloop.council import Rules, parse_card, plan
+from devloop.council import RoleCard, Rules, parse_card, plan, plan_unlisted
 from devloop.council_report import parse_report
 from devloop.council_status import (
     CONTEXT,
     COULD_NOT_CHECK,
-    STATUS_PAGES,
     UNLISTED,
     Api,
+    Pull,
     publish,
 )
 from devloop.review import feedback as fb
 from devloop.review.github import Http, Reply
+from devloop.review.status_guard import Head
 
 #: A second tier-1 card that no path of these tests summons, under another reviewer.
 QUIET = parse_card(
@@ -37,7 +38,14 @@ QUIET = parse_card(
     "security",
 )
 BOTH = {**CARDS, "security": QUIET}
-ONLY_TIER_1 = replace(TIERED, council=replace(TIERED.council, require_status=(1,)))
+#: A card for tier 2 alone, under a third reviewer.
+SECOND = parse_card(
+    CARD.replace("name: architect", "name: gtm")
+    .replace("tiers: [1, 2]", "tiers: [2]")
+    .replace("reviewer: core", "reviewer: gtm"),
+    "gtm",
+)
+_SAID = UNLISTED.format(tier=1)
 
 
 def _api(fake: Fake) -> Api:
@@ -148,9 +156,9 @@ def test_a_change_github_cannot_list_whole_is_the_strictest_tier(
     for name, value in limit.items():
         setattr(fake, name, value)
     assert _publish(fake, None) == "pending"
-    assert fake.posted[0]["description"] == f"no council report for aaaaaaa: {UNLISTED}"
+    assert fake.posted[0]["description"] == f"no council report for aaaaaaa: {_SAID}"
     assert len(fake.posted[0]["description"]) <= 140
-    assert "judged as tier 1 with every reviewer of that tier" in capsys.readouterr().out
+    assert "judged as tier 1, to be reviewed by: core. Split" in capsys.readouterr().out
 
 
 def test_a_change_under_the_limit_that_is_listed_whole_is_judged_by_its_files() -> None:
@@ -160,13 +168,18 @@ def test_a_change_under_the_limit_that_is_listed_whole_is_judged_by_its_files() 
     assert _publish(full, None) == "pending"
 
 
-def _unlisted(text: str | None, required: tuple[int, ...] = (1, 2)) -> tuple[str, str]:
+def _unlisted(
+    text: str | None,
+    required: tuple[int, ...] = (1, 2),
+    cards: dict[str, RoleCard] | None = None,
+) -> tuple[str, str]:
     """Return the state and words for a change that cannot be listed, under two cards."""
     fake = Fake(["docs/a.md"])
     fake.total_commits = 2
     config = replace(TIERED, council=replace(TIERED.council, require_status=required))
     parsed = parse_report(text) if text is not None else None
-    verdict = publish(_api(fake), 7, lambda: Rules(config, BOTH, "Rules: fixed"), parsed)
+    found = Rules(config, BOTH if cards is None else cards, "Rules: fixed")
+    verdict = publish(_api(fake), 7, lambda: found, parsed)
     assert verdict is not None
     return verdict.state, verdict.description
 
@@ -178,17 +191,54 @@ def test_a_change_that_cannot_be_listed_summons_every_reviewer_of_its_tier() -> 
     assert _unlisted(both)[0] == "success"
 
 
+def test_a_change_that_cannot_be_listed_is_never_lighter_than_its_files_would_be() -> None:
+    """A card for tier 2 alone is summoned too: listed whole, a tier-2 file would summon it."""
+    cards = {**CARDS, "gtm": SECOND}
+    assert _unlisted(_report(), cards=cards) == ("pending", "not reviewed by: gtm")
+    assert _unlisted(_report().replace('["core"]', '["core", "gtm"]'), cards=cards)[0] == "success"
+    # The tier is the strictest: a report written for tier 2 did not judge it as tier 1.
+    lighter = _report().replace("tier: 1", "tier: 2").replace('["core"]', '["core", "gtm"]')
+    assert _unlisted(lighter, cards=cards) == (
+        "pending",
+        "reviewed as tier 2, but the change is tier 1",
+    )
+
+
 def test_the_strictest_tier_is_the_strictest_one_that_needs_a_council() -> None:
     """Tier 2 where only tier 2 does; where none does, nothing is required of any change."""
-    assert _unlisted(None, (2,)) == ("pending", f"no council report for aaaaaaa: {UNLISTED}")
+    said = f"no council report for aaaaaaa: {UNLISTED.format(tier=2)}"
+    assert _unlisted(None, (2,)) == ("pending", said)
     assert _unlisted(_report(), (2,))[0] == "pending"  # the tier-2 plan has both reviewers
     assert _unlisted(None, ()) == ("success", "tier 1: council review not required")
 
 
-def test_a_plan_with_no_paths_summons_every_role_of_the_tier() -> None:
-    assert [r.name for r in plan(BOTH, None, 1).roles] == ["architect", "security"]
-    assert [r.name for r in plan(BOTH, ["docs/a.md"], 1).roles] == ["architect"]
-    assert plan(BOTH, None, 3).roles == ()
+def test_the_plan_of_an_unlisted_change() -> None:
+    cards = {**BOTH, "gtm": SECOND}
+    assert [r.name for r in plan_unlisted(cards, (1, 2)).roles] == ["architect", "gtm", "security"]
+    assert [r.name for r in plan_unlisted(cards, (1,)).roles] == ["architect", "security"]
+    assert plan_unlisted(cards, (1, 2)).tier == 1 and plan_unlisted(cards, (2, 3)).tier == 2
+    assert plan_unlisted(cards, ()).roles == () and plan_unlisted(cards, ()).tier == 1
+    assert plan(cards, [], 1).roles == ()
+
+
+@pytest.mark.parametrize("state", ["success", "failure"])
+def test_ci_keeps_a_verdict_that_stands_on_a_change_it_cannot_list(state: str) -> None:
+    fake = Fake(["docs/a.md"], current=state)
+    fake.total_commits = 2
+    assert _publish(fake, None) == state and fake.posted == []
+
+
+@pytest.mark.parametrize(
+    ("listed", "reported"), [([], 4), (["docs/a.md"], 0)], ids=["none-of-four", "one-of-none"]
+)
+def test_a_list_that_differs_from_the_reported_count_is_the_strictest_tier(
+    listed: list[str], reported: int
+) -> None:
+    """Fewer or more files than the pull request reports: not "could not check", and no pass."""
+    fake = Fake(listed)
+    fake.changed_files = reported
+    assert _publish(fake, None) == "pending"
+    assert fake.posted[0]["description"].endswith(_SAID)
 
 
 @pytest.mark.parametrize(
@@ -236,6 +286,13 @@ def test_a_pull_request_that_names_no_base_commit_is_not_judged(base: object) ->
     assert [p["description"] for p in fake.posted] == [COULD_NOT_CHECK]
 
 
+def test_a_head_that_is_not_a_full_commit_is_compared_with_nothing() -> None:
+    fake = Fake(["docs/a.md"])
+    with pytest.raises(fb.FeedbackError, match="names no two full commits"):
+        _api(fake).change(Pull(7, Head("a" * 39, due=True), BASE, 1, 1))
+    assert fake.gets == []
+
+
 def _statuses(*pages: list[str], total: object = None) -> tuple[Http, list[str]]:
     """Return a sender that answers a head's statuses over ``pages`` of context names."""
     sent: list[str] = []
@@ -266,15 +323,9 @@ def test_a_head_with_no_council_status_is_read_to_the_end_of_its_list() -> None:
     assert len(sent) == 3
 
 
-@pytest.mark.parametrize("total", [3, 1, 0])
-def test_a_list_of_statuses_that_is_not_whole_is_not_judged(total: int) -> None:
-    """Fewer or more than GitHub counts: a verdict may be among those not listed."""
-    send, _ = _statuses(["a", "b"], total=total)
+@pytest.mark.parametrize("total", [2, 0, None, "1", True, 1.0])
+def test_a_list_of_statuses_that_is_not_whole_is_not_judged(total: object) -> None:
+    """Fewer or more than GitHub counts, or no count: a verdict may be among those not listed."""
+    send, _ = _statuses(["a"], total=total)
     with pytest.raises(fb.FeedbackError, match="the list is not whole"):
         Api("t", "o/r", send=send, sleep=lambda _: None).current(HEAD)
-
-
-def test_the_bound_on_the_pages_of_statuses_is_ten() -> None:
-    send, sent = _statuses(*[["a"]] * STATUS_PAGES, total=10)
-    assert Api("t", "o/r", send=send, sleep=lambda _: None).current(HEAD) is None
-    assert len(sent) == STATUS_PAGES == 10
