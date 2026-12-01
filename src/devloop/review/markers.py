@@ -15,8 +15,9 @@ A review leaves four kinds of HTML comment in what it posts, for later runs to r
 
 There is a writer for each, and a parser for each one that is parsed: a finding's, a
 summary's (two: any form, and the whole form) and a usage's. A batch marker is only
-compared whole, by the retry that wrote it. Until the readers move over they keep
-patterns of their own, and a test holds these parsers to them.
+compared whole, by the retry that wrote it. No other module of the review holds the text
+of an HTML comment in its code, but the one that strips comments from model text
+(``markdown.py``), and a test holds that.
 
 This module is a leaf: text and numbers in; text, or frozen values in a list, out. It knows nothing
 of accounts. devloop strips HTML comments from model text before posting it, so model
@@ -28,7 +29,7 @@ model text would become a marker.
 Comments on pull requests also carry forms no writer here produces: older ones (a
 finding with no ``line``, which reads as ``None``; a summary with fewer fields, which has
 a name and is no whole summary; a usage marker without ``failed`` or ``run``, read as 0
-and ""). The patterns use the regex digit and space classes, as the readers do, so a
+and ""). The patterns use the regex digit and space classes, as the readers' own did, so a
 digit from another script is read as a digit; making the classes ASCII is a change of
 behaviour and is not made here.
 
@@ -55,6 +56,12 @@ _USAGE = re.compile(
     r"<!-- model-usage: requests=(\d+) input=(\d+) output=(\d+) unreported=(\d+)"
     r"(?: failed=(\d+))?(?: run=(\d+))? -->"
 )
+#: The patterns earlier releases exported as ``feedback.MARKER_RE``, ``metrics.SUMMARY_RE``
+#: and ``metrics.USAGE_RE``, with the groups they had. devloop no longer reads with them:
+#: they stay importable under those names for one release and are then removed.
+MARKER_RE = re.compile(rf"<!-- ({_NAME})-finding:([0-9a-f]{{16}})( line=\d+)? -->")
+SUMMARY_RE = re.compile(rf"<!-- ({_NAME})-review findings=")
+USAGE_RE = _USAGE
 
 
 def finding(prefix: str, key: str, line: int) -> str:
@@ -115,8 +122,10 @@ class FindingMark:
     #: The reviewer's marker prefix, ``<name>-finding``.
     prefix: str
     key: str
-    #: The line the finding was reported at; ``None`` for a thread from before lines were kept.
-    line: int | None
+    #: The line the finding was reported at, as its digits are written; ``None`` for a thread
+    #: from before lines were kept. Left as text: a reader that only asks whether there is
+    #: one never converts it, and a number too long to convert is the converting caller's.
+    line: str | None
     #: Where the marker starts in the text: what is above it in a comment is its heading.
     start: int
 
@@ -128,12 +137,7 @@ def findings(text: str) -> list[FindingMark]:
     wants one reviewer's filters by ``prefix``.
     """
     return [
-        FindingMark(
-            found.group(1),
-            found.group(2),
-            int(found.group(3)) if found.group(3) else None,
-            found.start(),
-        )
+        FindingMark(found.group(1), found.group(2), found.group(3), found.start())
         for found in _FINDING.finditer(text)
     ]
 

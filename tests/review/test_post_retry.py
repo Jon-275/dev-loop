@@ -308,7 +308,7 @@ def test_no_reader_released_or_current_takes_a_batch_marker_for_another_marker()
     read each comment batch as one: the batch marker does not start that way.
     """
     from devloop import metrics
-    from devloop.review import feedback, threads
+    from devloop.review import feedback, markers
 
     marker = gh._batch_marker(PROVIDER, "ab" * 8, 2)
     released_summary = re.compile(r"<!-- ([a-z][a-z0-9-]*)-review ")
@@ -316,10 +316,9 @@ def test_no_reader_released_or_current_takes_a_batch_marker_for_another_marker()
         released_summary,
         metrics.SUMMARY_RE,
         metrics.USAGE_RE,
-        gh._ANY_SUMMARY,
-        gh._SUMMARY,
         feedback.MARKER_RE,
-        threads._ANY_BOT_MARKER,
     ]
     assert [reader.pattern for reader in readers if reader.search(marker)] == []
+    assert markers.findings(marker) == [] and markers.usage_of(marker) is None
+    assert markers.summary_name(marker) is None and markers.full_summary(marker) is None
     assert MARKER.fullmatch(marker) is not None

@@ -10,6 +10,7 @@ from review_helpers import PROVIDER, commit, run
 
 from devloop.config import REVIEWED_FILES, parse_config
 from devloop.review import github as gh
+from devloop.review import markers
 from devloop.review import run as r
 from devloop.review.body import review_body
 from devloop.review.gitread import run_git_diff
@@ -74,7 +75,7 @@ def test_reviewer_names_with_digits_and_hyphens_keep_their_markers(name: str) ->
     summary = (
         f"<!-- {name}-review findings=0 posted=0 not_posted=0 unreviewed=0 base={'b' * 40} -->"
     )
-    assert gh._SUMMARY.search(summary) and gh._ANY_SUMMARY.search(summary)
+    assert markers.full_summary(summary) is not None and markers.summary_name(summary)
 
 
 def test_a_moved_tier_one_file_keeps_its_tier(repo: Path) -> None:

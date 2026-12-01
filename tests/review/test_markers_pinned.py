@@ -1,15 +1,17 @@
-"""The hidden markers in review comments, as they are written and read today.
+"""The hidden markers in review comments, as they were written and read before one module.
 
 Pinned before one module takes over every marker (``design-one-markers-module.md``):
 that refactor must change no text that is written and no value that is read. Four
 markers are written: a finding's, a review's summary, a review's model usage, and a
-comment batch's. Seven patterns read them, at different strictness (an eighth reader,
+comment batch's. Seven patterns read them then, at different strictness (an eighth reader,
 the retry's check that a batch was made, compares the whole marker and is held by
 ``test_post_retry.py``), and comments on real pull requests carry older forms of each
 that are still read.
 
-Two layers. The first states what each pattern takes from each form: it holds while the
-writers move, and is re-pointed when the patterns themselves move. The second states
+Two layers. The first states what each pattern takes from each form. Three of the seven
+are still importable; the other four left the source when the readers moved to
+``review.markers``, and are kept in this file, as released, as the reference the parsers
+are held to. The second states
 the same through the functions that outlive the patterns (``fb.finding``,
 ``threads.mark_for``, ``gh.History``, ``metrics.pull_request_from``): that one must not
 be edited by the refactor. Expected values are literals throughout.
@@ -71,12 +73,23 @@ TEXTS = {
     "batch-unreleased": "<!-- testbot-review batch=abababababababab.2 -->",
 }
 
+#: The four patterns the readers had of their own until they moved to ``review.markers``,
+#: as released. They are the reference now: this layer holds them to the literals below,
+#: and ``test_markers.py`` holds the parsers to them over a corpus.
+OWN = re.compile(r"<!-- testbot\-finding:([0-9a-f]{16})(?: line=(\d+))? -->")
+ANY_BOT_MARKER = re.compile(r"<!-- ([a-z][a-z0-9-]*-finding):[0-9a-f]{16}(?: line=\d+)? -->")
+FULL_SUMMARY = re.compile(
+    r"<!-- ([a-z][a-z0-9-]*-review) findings=\d+ posted=\d+ not_posted=\d+ unreviewed=(\d+) "
+    r"base=([0-9a-f]{40})(?: since=[0-9a-f]{40})? -->\s*\Z"
+)
+ANY_SUMMARY = re.compile(r"<!-- ([a-z][a-z0-9-]*-review) findings=")
+
 READERS: dict[str, re.Pattern[str]] = {
     "feedback.MARKER_RE": feedback.MARKER_RE,
-    "threads.own": threads._marker_pattern(PROVIDER.marker_prefix),
-    "threads.any": threads._ANY_BOT_MARKER,
-    "github._SUMMARY": gh._SUMMARY,
-    "github._ANY_SUMMARY": gh._ANY_SUMMARY,
+    "threads.own": OWN,
+    "threads.any": ANY_BOT_MARKER,
+    "github._SUMMARY": FULL_SUMMARY,
+    "github._ANY_SUMMARY": ANY_SUMMARY,
     "metrics.SUMMARY_RE": metrics.SUMMARY_RE,
     "metrics.USAGE_RE": metrics.USAGE_RE,
 }
@@ -153,7 +166,7 @@ def test_a_summary_s_marker_is_written_exactly_so() -> None:
         f"<!-- testbot-review findings=1 posted=1 not_posted=0 unreviewed=1 base={BASE} "
         f"since={SINCE} -->"
     )
-    assert gh._SUMMARY.search(whole) is not None and gh._SUMMARY.search(since) is not None
+    assert FULL_SUMMARY.search(whole) is not None and FULL_SUMMARY.search(since) is not None
 
 
 def test_a_usage_marker_is_written_exactly_so() -> None:
@@ -175,11 +188,11 @@ def test_a_batch_s_marker_is_written_exactly_so() -> None:
 def test_a_summary_is_a_baseline_only_as_the_last_thing_in_the_comment() -> None:
     """Three strictnesses stay apart: a round is any summary; a baseline is the full form, last."""
     full = TEXTS["summary-4"]
-    assert gh._SUMMARY.search(f"text\n{full}\n\n") is not None  # blank lines after it are fine
-    assert gh._SUMMARY.search(f"{full}\ntext after") is None
-    assert gh._ANY_SUMMARY.search(f"{full}\ntext after") is not None
+    assert FULL_SUMMARY.search(f"text\n{full}\n\n") is not None  # blank lines after it are fine
+    assert FULL_SUMMARY.search(f"{full}\ntext after") is None
+    assert ANY_SUMMARY.search(f"{full}\ntext after") is not None
     assert metrics.SUMMARY_RE.search(f"{full}\ntext after") is not None
-    assert gh._SUMMARY.search(TEXTS["summary-3"]) is None  # no base: never a baseline
+    assert FULL_SUMMARY.search(TEXTS["summary-3"]) is None  # no base: never a baseline
 
 
 def test_a_finding_marker_is_read_three_ways() -> None:
@@ -190,9 +203,9 @@ def test_a_finding_marker_is_read_three_ways() -> None:
     both = f"{TEXTS['finding-other']}\n{TEXTS['finding']}\n{TEXTS['finding-no-line']}"
     first = feedback.MARKER_RE.search(both)
     assert first is not None and first.group(1) == "gemini"
-    own = threads._marker_pattern(PROVIDER.marker_prefix)
+    own = OWN
     assert own.findall(both) == [(KEY, "3"), (KEY, "")]
-    assert threads._ANY_BOT_MARKER.findall(both) == [
+    assert ANY_BOT_MARKER.findall(both) == [
         "gemini-finding",
         "testbot-finding",
         "testbot-finding",
@@ -233,14 +246,14 @@ def test_a_marker_that_is_nearly_one_is_read_by_nobody(text: str) -> None:
 def test_a_summary_that_is_nearly_the_full_form_is_a_round_but_no_baseline(tail: int) -> None:
     """The base it names goes to git: forty lower-case hex digits, or it is not read."""
     text = f"<!-- testbot-review findings=2 posted=1 not_posted=1 {BASELINE_TAILS[tail]}"
-    assert gh._SUMMARY.search(text) is None
-    assert gh._ANY_SUMMARY.search(text) is not None and metrics.SUMMARY_RE.search(text) is not None
+    assert FULL_SUMMARY.search(text) is None
+    assert ANY_SUMMARY.search(text) is not None and metrics.SUMMARY_RE.search(text) is not None
 
 
 def test_a_marker_in_the_middle_of_a_line_is_still_read() -> None:
     text = f"before {TEXTS['finding']} after"
     assert all(READERS[name].search(text) for name in ("feedback.MARKER_RE", "threads.own"))
-    assert threads._ANY_BOT_MARKER.search(text) is not None
+    assert ANY_BOT_MARKER.search(text) is not None
 
 
 def test_digits_from_other_scripts_are_read_as_digits_today() -> None:
@@ -251,15 +264,13 @@ def test_digits_from_other_scripts_are_read_as_digits_today() -> None:
     untrusted reaches them;
     the markers design (I6) makes the classes ASCII.
     """
-    assert threads._marker_pattern("testbot-finding").findall(
-        f"<!-- testbot-finding:{KEY} line=\u0663 -->"
-    ) == [(KEY, "\u0663")]
+    assert OWN.findall(f"<!-- testbot-finding:{KEY} line=\u0663 -->") == [(KEY, "\u0663")]
     assert feedback.MARKER_RE.search(f"<!-- testbot-finding:{KEY} line=\u0663 -->") is not None
     assert metrics.USAGE_RE.search(
         "<!-- model-usage: requests=\u0662 input=10 output=5 unreported=1 -->"
     )
-    assert threads._ANY_BOT_MARKER.search(f"<!-- testbot-finding:{KEY} line=\u0663 -->")
-    assert gh._SUMMARY.search(
+    assert ANY_BOT_MARKER.search(f"<!-- testbot-finding:{KEY} line=\u0663 -->")
+    assert FULL_SUMMARY.search(
         f"<!-- testbot-review findings=\u0663 posted=1 not_posted=1 unreviewed=0 base={BASE} -->"
     )
 

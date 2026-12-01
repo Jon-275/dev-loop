@@ -443,9 +443,9 @@ def test_a_line_below_one_is_read_as_the_first_line(
     A negative line, written into the hidden marker as it came, made a thread no reader
     recognised: posted again on every run and never counted. (Line 0 was recognised.)
     """
-    from devloop.review.feedback import MARKER_RE
+    from devloop.review import markers
     from devloop.review.model import DiffLines
-    from devloop.review.threads import _marker_pattern, anchor
+    from devloop.review.threads import anchor
 
     review = reply.parse_review(PROVIDER, _reply({**_finding(), "line": line}))
     (found,) = review.findings
@@ -453,5 +453,6 @@ def test_a_line_below_one_is_read_as_the_first_line(
     assert f"finding 0 gave line {line}; read as line 1" in capsys.readouterr().err
     comment = anchor(PROVIDER, found, {"app.py": DiffLines(right={2})})
     assert comment is not None and " line=1 -->" in comment["body"]
-    assert _marker_pattern(PROVIDER.marker_prefix).search(comment["body"]) is not None
-    assert MARKER_RE.search(comment["body"]) is not None
+    assert [(m.prefix, m.line) for m in markers.findings(comment["body"])] == [
+        (PROVIDER.marker_prefix, "1")
+    ]
