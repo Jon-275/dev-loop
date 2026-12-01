@@ -47,16 +47,19 @@ def run_git(args: list[str], cwd: str | Path | None = None) -> str:
     """
     done = subprocess.run(  # nosec B603 - fixed git arguments
         ["git", *args],
-        text=True,
         capture_output=True,
         check=False,
         cwd=Path.cwd() if cwd is None else cwd,
         env=git_environment(),
     )
-    if done.stderr:
-        sys.stderr.write(done.stderr)
-    done.check_returncode()
-    return done.stdout
+    if done.stderr:  # git quotes paths as bytes: a name that is not UTF-8 is still shown
+        sys.stderr.write(done.stderr.decode("utf-8", "backslashreplace"))
+    if done.returncode:
+        raise subprocess.CalledProcessError(
+            done.returncode, done.args, done.stdout.decode("utf-8", "replace")
+        )
+    # As text mode read it: strict UTF-8, and every line end a line feed.
+    return done.stdout.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
 #: The working directory is the pull request's checkout, so its ``.gitattributes``

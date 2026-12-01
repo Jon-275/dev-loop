@@ -48,8 +48,11 @@ def _property(text: str) -> str:
 
 
 def _command(name: str, title: str, message: str) -> str:
-    """Return the ``name`` command with its title and message encoded, and remember it."""
-    line = f"::{name} title={_property(title)}::{_data(message)}"
+    """Return the ``name`` command with its title and message encoded, and remember it.
+
+    A control or invisible character in either is shown as its escape, as in any line.
+    """
+    line = "".join(map(_visible, f"::{name} title={_property(title)}::{_data(message)}"))
     _OWN.add(line)
     return line
 
@@ -69,7 +72,18 @@ def _visible(char: str) -> str:
     if char == "\t" or unicodedata.category(char) not in {"Cc", "Cf", "Cs"}:
         return char
     code = ord(char)
-    return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
+    if code < 0x100:
+        return f"\\x{code:02x}"
+    return f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}"
+
+
+#: ``#``, ``#`` and ``[`` with nothing between them but characters outside ASCII. A match
+#: that follows a language's rules can pass over such characters (a variation selector,
+#: a combining mark), so they are taken as not there.
+_OLD_FORM = re.compile(r"#(?=[^\x00-\x7f]*#[^\x00-\x7f]*\[)")
+#: The same for a line's first text being ``::``.
+_NEW_FORM = re.compile(r"[\s\x80-\U0010ffff]*:[^\x00-\x7f]*:")
+_LINE_END = re.compile(r"[\r\n]")
 
 
 def inert(line: str) -> str:
@@ -78,14 +92,12 @@ def inert(line: str) -> str:
     A control character other than a tab, a format character (zero-width ones included)
     or a lone surrogate is shown as its escape, so nothing unseen sits inside what the
     runner matches. Then ``##[`` is shown as ``# #[``, and a line whose first text is
-    ``::`` gets ``> `` in front. Each is one edit from the original, so a file name can
+    ``::`` gets ``> `` in front; characters outside ASCII between those marks, or before
+    the ``::``, do not hide them. Each is one edit from the original, so a file name can
     still be found. Making an inert line inert again changes nothing.
     """
-    shown = "".join(map(_visible, line)).replace("##[", "# #[")
-    return f"> {shown}" if shown.lstrip().startswith("::") else shown
-
-
-_LINE = re.compile(r"[^\r\n]*[\r\n]")
+    shown = _OLD_FORM.sub("# ", "".join(map(_visible, line)))
+    return f"> {shown}" if _NEW_FORM.match(shown) else shown
 
 
 class _Guarded(io.TextIOBase):
@@ -97,10 +109,12 @@ class _Guarded(io.TextIOBase):
     def __init__(self, raw: TextIO) -> None:
         """Guard ``raw``, the real stream."""
         self._raw = raw
-        self._held = ""
+        self._held: list[str] = []
         self._lock = threading.Lock()
         #: How many lines were written altered.
         self.altered = 0
+        #: Whether the last thing written to the real stream left a line unfinished.
+        self.open_line = False
 
     def isatty(self) -> bool:
         """Return whether the real stream is a terminal."""
@@ -111,26 +125,36 @@ class _Guarded(io.TextIOBase):
         return True
 
     def _emit(self, text: str, end: str) -> None:
-        """Write one line and its end to the real stream, inert unless it is devloop's own."""
-        shown = text if text in _OWN else inert(text)
+        """Write one line and its end to the real stream, inert unless it is devloop's own.
+
+        A character the real stream cannot encode is shown as its escape first: left to
+        the stream, an ``ignore`` handler would drop it after the line was judged.
+        """
+        shown = text
+        if text not in _OWN:
+            encoding = getattr(self._raw, "encoding", None)
+            if encoding:
+                shown = text.encode(encoding, "backslashreplace").decode(encoding)
+            shown = inert(shown)
         self.altered += shown != text
         self._raw.write(shown + end)
+        self.open_line = not end
 
     def write(self, text: str) -> int:
-        """Hold ``text`` and write every line it completes; return its length."""
+        """Hold ``text`` and write every line it completes; return its length.
+
+        Only the new text is searched for a line end, so a long line costs its length
+        once. If the real stream fails, the rest of ``text`` is dropped, never held to
+        be written twice.
+        """
         with self._lock:
-            held, self._held = self._held + text, ""
-            end = 0
-            try:
-                for found in _LINE.finditer(held):
-                    end = found.end()
-                    self._emit(found.group()[:-1], found.group()[-1])
-            except BaseException:
-                end = len(held)  # what could not be written is not written twice
-                raise
-            finally:
-                self._held = held[end:]
-            if end:
+            start, wrote = 0, False
+            for found in _LINE_END.finditer(text):
+                line = "".join([*self._held, text[start : found.start()]])
+                self._held, start, wrote = [], found.end(), True
+                self._emit(line, found.group())
+            self._held.append(text[start:])
+            if wrote:
                 self._raw.flush()
         return len(text)
 
@@ -141,9 +165,9 @@ class _Guarded(io.TextIOBase):
     def finish(self) -> None:
         """Write what is still held, judged as a line, and flush."""
         with self._lock:
-            held, self._held = self._held, ""
-            if held:
-                self._emit(held, "")
+            line, self._held = "".join(self._held), []
+            if line:
+                self._emit(line, "")
             self._raw.flush()
 
 
@@ -153,6 +177,8 @@ def guard(environ: Mapping[str, str]) -> Iterator[None]:
 
     Anywhere else this does nothing. On the way out the streams are put back, and when
     any line was altered one line on standard error says how many and how they are shown.
+    A process that is killed says nothing more: a line it had not finished is lost, and
+    so is that count.
     """
     if environ.get("GITHUB_ACTIONS") != "true":
         yield
@@ -164,14 +190,22 @@ def guard(environ: Mapping[str, str]) -> Iterator[None]:
         yield
     finally:
         sys.stdout, sys.stderr = real
+        failed: list[OSError | ValueError] = []
         for stream in guarded:
-            stream.finish()
+            try:  # one stream that cannot be written does not cost the other its last line
+                stream.finish()
+            except (OSError, ValueError) as error:
+                failed.append(error)
         count = guarded[0].altered + guarded[1].altered
         if count:
             lines = "1 output line" if count == 1 else f"{count} output lines"
+            verb = "was" if count == 1 else "were"
             print(
-                f"devloop: {lines} could be read as workflow commands and are shown altered: "
-                "a space inside the doubled '#' before '[', '> ' before a leading '::', "
-                "and a control or invisible character as its escape.",
+                f"{chr(10) if guarded[1].open_line else ''}"
+                f"devloop: {lines} {verb} altered for the job log, so that a runner reads no "
+                "command in them: a space inside the doubled '#' before '[', '> ' before a "
+                "leading '::', and a control or format character as its escape.",
                 file=real[1],
             )
+        if failed:
+            raise failed[0]
