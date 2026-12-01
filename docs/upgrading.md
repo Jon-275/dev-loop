@@ -40,9 +40,10 @@ Each is an error that names the link, and nothing is changed until you act:
   it judged, and CI keeps only a council's verdict that names this pull request, merge
   base and tier ([the status](council.md#the-council-review-status)). A verdict posted
   by 0.13 or earlier, or by hand, has no such ending: the next time the job runs on that
-  head with no new push (a re-run or a reopened pull request), the status goes back to
-  pending. Post the report again with the new release. A new push needed a new report
-  already.
+  head with no new push (a re-run, a reopened pull request, or a draft marked ready),
+  the status goes back to pending, with a notice on the run. Post the report again with
+  the new release. Whoever posts reports needs the new release installed too: a verdict
+  posted by an older one is dropped the same way. A new push needed a new report already.
 
 And one change that needs nothing from you: `.devloop/.gitignore` gains `tmp/` and
 `sync.lock` on the first sync.

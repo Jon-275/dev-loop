@@ -105,17 +105,18 @@ needs a delta check and a new report. A report that cannot be read is an error (
 `GITHUB_TOKEN` (or `gh auth token`). Without `--report`, it posts what CI knows: pending
 while the head's tier needs a council, success where none is required.
 
-Every status posted for a change that was read ends with what was judged, for example
+Every pending, pass and verdict devloop posts ends with what was judged, for example
 `safe: P0 0, P1 0, P2 1, P3 0 [#12 base 3f2a…(40 characters) tier 1]`: the pull request's
 number, the merge base of its head with its base branch, and the tier. The commit the
-status sits on is the head. The text before it is cut to fit GitHub's 140 characters;
-the binding never is.
+status sits on is the head. The text before it is cut to fit GitHub's 140 characters
+(a long list of reviewers; the run's log has it whole); the binding never is. The
+"could not check" failure below has no such ending.
 
 Where a council is needed, CI leaves in place only a council's verdict for exactly this
 change: a success that starts "safe:" or a failure that starts "not safe:", whose binding
 names this pull request, the merge base as it is now and the tier as it is now. Any
 other success or failure on the head is judged again, so the status goes back to
-pending and the run's log says so: a status with no binding (posted by devloop 0.13 or
+pending, with a notice on the run: a status with no binding (posted by devloop 0.13 or
 earlier, or by hand), one posted for another pull request on the same commit, and one
 judged before the pull request's base or the tier of its files changed. Post the report
 again, after a delta check if the files changed. CI posts nothing when the head already
@@ -139,7 +140,7 @@ are read, as git objects, at the commit GitHub names as that branch's tip, where
 command runs and whatever is checked out or edited there (one request, for the commit
 GitHub resolves `HEAD` to). The `Rules:` line names the commit. A clone that does not
 hold it judges nothing and exits 2: with `--report` nothing is posted; without one the
-head gets the "could not check" failure below, unless a verdict stands. Run `git fetch`
+head gets the "could not check" failure below, unless a council's verdict stands. Run `git fetch`
 and run it again. Rules that cannot be read at the tip are fixed on the default branch.
 In CI only, and only for CI's own status, a checkout that lacks the tip is used when
 GitHub says it is behind the tip and no rule file changed between them. So a default
@@ -157,8 +158,8 @@ head whose first 1,000 differently named statuses hold no `Council review` or wh
 list of them is not whole, or rules that cannot be read as above.
 The job fails, and CI writes a failure on the head, "Council review could not check this
 head; see the run", unless it can read that a council's verdict for this pull request
-stands there, which it leaves (with no change read there is no merge base or tier to
-compare, so the number decides). That
+stands there, which it leaves. The verdict must also name the merge base and the tier
+when the run had read them; when it had not, the number decides. That
 failure is not a verdict, so the next run judges again: re-run the job after a passing
 fault. A pull request that really changes no file stays that way until it changes. A maintainer's post (`--report`) that cannot read the
 change writes nothing. If the head itself cannot be read there is no commit to write
@@ -191,8 +192,9 @@ started is never cancelled. The workflow and the `devloop` input must be the sam
 release.
 
 The status is an attestation: anyone who can write statuses can post one, with any
-text, and CI cannot know who posted it. The binding stops a verdict from standing for a
-change it did not judge; it does not prove a council wrote it. Require the status
+text, and CI cannot know who posted it. On each run that reads the change, the binding
+stops a verdict from standing for a change it did not judge; it does not prove a council
+wrote it. Require the status
 alongside branch protection that limits who can push.
 
 ## In dev-loop itself
@@ -208,8 +210,9 @@ only that the change's tier needs none. Whoever merges checks this by hand.
 
 Not fixed: no run starts when a pull request's base changes, so a verdict judged
 against the old base stands until the next run (a push, or a re-run of the job); a
-verdict that says it judged this change is kept whoever posted it; a role card changed
-at the same tier does not drop a verdict; two pull requests on one commit share the
+verdict that says it judged this change is kept whoever posted it; after a run that
+could not read the change, a verdict for this pull request is left whatever base and
+tier it names; a role card changed at the same tier does not drop a verdict; two pull requests on one commit share the
 status, and each one's run replaces the other's verdict with its own status; a run that times out or is cancelled writes nothing;
 and where the tier needs no council the status is a pass whatever a posted report
 says, a "not safe" one included. No status is written for a pull request that was open

@@ -1,9 +1,9 @@
 # The "Council review" status, shared by every project that uses devloop: pending on a
 # pull request's head while its tier needs a council review (council.require_status) and
-# no verdict stands on that head, success where none is required. A maintainer posts the
+# no council's verdict for it stands on that head, success where none is required. A maintainer posts the
 # council's own verdict with `devloop council report --post --report <file>`; where the
-# tier needs a council, this workflow leaves in place a success or failure on the same
-# head that reads as a verdict.
+# tier needs a council, this workflow leaves in place only a council's verdict for
+# exactly this change: its pull request, merge base and tier.
 # See docs/council.md.
 #
 # Call it on every push to a pull request, so a new head never keeps an old verdict:
@@ -25,7 +25,7 @@
 # last paragraph). devloop says what it did (posted, kept, not due), and the job passes
 # on that, not on an exit code. A change that could not be read (a failed read, an
 # empty or malformed list) is not judged: devloop writes a failure on the head that says
-# so, unless a verdict stands there, which it leaves. If devloop itself broke, the last
+# so, unless a council's verdict for the pull request stands there, which it leaves. If devloop itself broke, the last
 # step writes that failure, over whatever stands: post a lost verdict again. Neither
 # failure is a verdict: the next run judges again. One run per pull request at a time; a
 # run that has started is never cancelled.

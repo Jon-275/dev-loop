@@ -340,8 +340,10 @@ def test_the_docs_say_what_a_pending_council_status_does_not_mean() -> None:
         "Whoever merges checks this by hand.",
         "Not fixed: no run starts when a pull request's base changes, so a verdict judged "
         "against the old base stands until the next run (a push, or a re-run of the job); a "
-        "verdict that says it judged this change is kept whoever posted it; a role card "
-        "changed at the same tier does not drop a verdict; two pull requests on one commit "
+        "verdict that says it judged this change is kept whoever posted it; after a run "
+        "that could not read the change, a verdict for this pull request is left whatever "
+        "base and tier it names; a role card changed at the same tier does not drop a "
+        "verdict; two pull requests on one commit "
         "share the status, and each one's run replaces the other's verdict with its own "
         "status; a run that times out or is cancelled writes "
         "nothing; and where the tier needs no council the status is a pass whatever a posted "

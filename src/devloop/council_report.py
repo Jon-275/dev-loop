@@ -41,11 +41,11 @@ NOT_REQUIRED = "council review not required"
 #: GitHub keeps at most this many characters of a status description.
 DESCRIPTION_LIMIT = 140
 #: How a council's verdict starts, for each state it has. No other status starts so.
-SAYS = {"success": "safe: ", "failure": "not safe: "}
-#: A whole description: the text, then the binding. ASCII digits only, nothing after it.
+VERDICT_STARTS = {"success": "safe: ", "failure": "not safe: "}
+#: A whole description: one line of text, then the binding. ASCII digits only, nothing
+#: after it.
 _BOUND = re.compile(
-    r"(?P<text>.+) \[#(?P<pr>[1-9][0-9]*) base (?P<base>[0-9a-f]{40}) tier (?P<tier>[123])\]",
-    re.DOTALL,
+    r"(?P<text>.+) \[#(?P<pr>[1-9][0-9]*) base (?P<base>[0-9a-f]{40}) tier (?P<tier>[123])\]"
 )
 
 
@@ -90,13 +90,22 @@ def bind(verdict: Verdict, judged: Binding) -> Verdict:
     """Return ``verdict`` with ``judged`` at the end of its description.
 
     The text is cut to make room; the binding never is.
+
+    Raises:
+        ReportError: the result would not read back (:func:`bound`) as this text and
+            binding within the limit: an empty or many-line text, a tier outside 1 to 3,
+            a merge base that is not 40 hex characters, a number with no room left.
+
     """
     tail = f" [#{judged.pr} base {judged.base} tier {judged.tier}]"
     room = DESCRIPTION_LIMIT - len(tail)
     text = verdict.description
     if len(text) > room:
         text = text[: room - 1] + "…"
-    return Verdict(verdict.state, text + tail)
+    said = Verdict(verdict.state, text + tail)
+    if len(said.description) > DESCRIPTION_LIMIT or bound(said.description) != (text, judged):
+        raise ReportError("what was judged cannot be written in a status description")
+    return said
 
 
 def bound(description: str) -> tuple[str, Binding] | None:
@@ -206,5 +215,5 @@ def judge(
         return Verdict("pending", _limit(f"not reviewed by: {', '.join(missing)}"))
     counts = ", ".join(f"{s} {report.findings[s]}" for s in SEVERITIES)
     if report.verdict != "safe" or report.findings["P0"] or report.findings["P1"]:
-        return Verdict("failure", _limit(f"{SAYS['failure']}{counts}"))
-    return Verdict("success", _limit(f"{SAYS['success']}{counts}"))
+        return Verdict("failure", _limit(f"{VERDICT_STARTS['failure']}{counts}"))
+    return Verdict("success", _limit(f"{VERDICT_STARTS['success']}{counts}"))
