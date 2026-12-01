@@ -23,9 +23,9 @@ from devloop.council_status import (
     COULD_NOT_CHECK,
     UNLISTED,
     Api,
-    Pull,
     publish,
 )
+from devloop.pull_reader import Pull
 from devloop.review import feedback as fb
 from devloop.review.github import Http, Reply
 from devloop.review.status_guard import Head

@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
+
+#: A full commit id, SHA-1 or SHA-256: what GitHub and git name a commit by.
+FULL_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 def git(root: Path, *args: str) -> str:

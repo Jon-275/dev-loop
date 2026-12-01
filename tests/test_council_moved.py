@@ -14,7 +14,8 @@ from conftest import git
 from test_council_report import _repo, _text
 
 from devloop.council import main
-from devloop.council_status import Api, Pull
+from devloop.council_status import Api
+from devloop.pull_reader import Pull
 from devloop.review import feedback as fb
 from devloop.review.github import Reply
 from devloop.review.status_guard import Head
