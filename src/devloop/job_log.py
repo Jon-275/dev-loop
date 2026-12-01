@@ -11,7 +11,10 @@ from __future__ import annotations
 
 
 def _data(text: str) -> str:
-    """Return ``text`` as a command's message: one line, ``%`` first so it stays readable."""
+    """Return ``text`` as a command's message: one line.
+
+    ``%`` goes first, or the ``%`` of ``%0A`` would be encoded again.
+    """
     return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 

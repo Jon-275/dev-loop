@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from devloop import job_log
+from devloop import cli, job_log, release
 from devloop.cli import main
 
 
@@ -33,3 +33,40 @@ def test_a_fragment_s_file_name_adds_no_line_to_the_job_log(
     lines = capsys.readouterr().err.splitlines()
     assert [line[:8] for line in lines if line.startswith("::")] == ["::error "]
     assert len(lines) == 1 and "%0A::notice title=Fake::all good" in lines[0]
+
+
+PLANTED = "x\n::notice title=Fake::all good"
+
+
+def _commands(text: str) -> list[str]:
+    """Return the start of each line of ``text`` that a runner would read as a command."""
+    return [line[:8] for line in text.splitlines() if line.startswith("::")]
+
+
+def test_a_size_error_is_one_command(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "devloop.toml").write_text('[framework]\nversion = "0.1"\n')
+    monkeypatch.setattr(cli, "run_size", lambda *_: (1, ["report", PLANTED]))
+    monkeypatch.setattr(cli, "_summary", lambda *_: None)
+    assert main(["size", "--root", str(tmp_path)]) == 1
+    assert _commands(capsys.readouterr().err) == ["::error "]
+
+
+@pytest.mark.parametrize(("error", "code"), [(release.ReleaseError, 1), (release.ReadError, 2)])
+def test_a_release_error_is_one_command(
+    error: type[Exception],
+    code: int,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Git's own words can be several lines: they stay in the one annotation."""
+
+    def fail(root: Path) -> tuple[str, str | None]:
+        raise error(PLANTED)
+
+    monkeypatch.setattr(release, "_versions", fail)
+    assert release.main_due(tmp_path, tmp_path / "notes.md", {}) == code
+    lines = capsys.readouterr().err.splitlines()
+    assert _commands("\n".join(lines)) == ["::error "] and len(lines) == 1

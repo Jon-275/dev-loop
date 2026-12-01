@@ -194,7 +194,10 @@ class Budget:
 
 
 def _to_stderr(line: str) -> None:
-    """Print a retry notice where the job log shows it and no workflow command is read."""
+    """Print a retry notice to standard error, where the job log shows it.
+
+    A runner reads workflow commands there too: only statuses and counts are printed.
+    """
     print(line, file=sys.stderr)
 
 
