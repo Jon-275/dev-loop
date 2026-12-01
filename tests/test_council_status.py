@@ -51,12 +51,17 @@ class Fake:
         files: list[str],
         current: str | None = None,
         fail: str = "",
-        said: str = "safe: P0 0, P1 0, P2 0, P3 0",
+        said: str | None = None,
         renamed: dict[str, str] | None = None,
     ) -> None:
-        """Answer with ``files`` as the change, ``current`` as the head's status."""
+        """Answer with ``files`` as the change, ``current`` as the head's status.
+
+        Unless ``said``, that status is a council's verdict for #7 at tier 1.
+        """
         self.files, self.current, self.fail = files, current, fail
-        self.said, self.renamed = said, renamed or {}
+        counts = f"P0 0, P1 0, P2 0, P3 0 [#7 base {MERGE} tier 1]"
+        self.said = f"{'not ' * (current == 'failure')}safe: {counts}" if said is None else said
+        self.renamed = renamed or {}
         self.posted: list[dict[str, Any]] = []
         #: What each read of the pull request answers, in turn (the last one repeats),
         #: the branches of this repository headed by its commit, and every GET made.
@@ -470,13 +475,14 @@ def test_a_fork_whose_head_no_branch_here_shares_gets_its_council_status() -> No
 
 
 def test_a_same_repository_pull_request_is_never_asked_about_branches() -> None:
-    """Same reads and the same one write as before the guard."""
+    """The reads of any run, and one write."""
     fake = Fake(["docs/a.md"])
     fake.shared = [{"name": "its-own-branch"}]
     assert _publish(fake, None) == "success" and len(fake.posted) == 1
     assert [u.removeprefix("https://api.github.com/repos/o/r/") for u in fake.gets] == [
         "pulls/7",
         f"compare/{BASE}...{HEAD}?per_page=1&page=1",
+        f"commits/{HEAD}/status?per_page=100",
     ]
 
 

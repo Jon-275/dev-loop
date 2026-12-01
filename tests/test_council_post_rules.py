@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from conftest import git
 from test_council_rules import LOWERED
-from test_council_status import CARD, Fake, _fork, _report
+from test_council_status import BASE, CARD, Fake, _fork, _report
 
 from devloop import council_status
 from devloop.council import CouncilError, main
@@ -152,7 +152,9 @@ def test_a_report_is_never_posted_by_a_checkout_that_lacks_the_tip(
     world = _world(tmp_path)
     fake = _fake(world, compare=_ahead(world.weak, ["src/app.py"]))
     assert _post(world.old_weak, fake, monkeypatch, tmp_path, ci=ci, report=True) == 2
-    assert fake.posted == [] and not any("/compare/" in url for url in fake.gets)
+    # The one comparison read is the pull request's own; the checkout's is never asked for.
+    assert fake.posted == []
+    assert [BASE in url for url in fake.gets if "/compare/" in url] == [True]
     said = capsys.readouterr().out
     assert "git fetch" in said and world.tip[:12] in said and "--rules worktree" not in said
 

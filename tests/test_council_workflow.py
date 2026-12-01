@@ -232,11 +232,12 @@ def test_a_broken_run_writes_one_failure_on_the_head(tmp_path: Path) -> None:
 
 
 def test_devloop_judges_again_the_failure_this_workflow_writes() -> None:
-    """The shell's text must read as "not a verdict" to devloop, or it would stay for ever."""
-    from devloop.council_status import COULD_NOT_CHECK, NOT_A_VERDICT
+    """The shell's text must not read as a council's verdict, or it would stay for ever."""
+    from devloop.council_report import bound
+    from devloop.council_status import COULD_NOT_CHECK
 
     for text in ("Council review could not run; re-run the job", COULD_NOT_CHECK):
-        assert any(words in text for words in NOT_A_VERDICT)
+        assert bound(text) is None
     assert "description=Council review could not run; re-run the job" in REPORT
 
 
@@ -337,9 +338,14 @@ def test_the_docs_say_what_a_pending_council_status_does_not_mean() -> None:
         'The job named "Council review run" passing means the status was written, not that a '
         "council reviewed anything.",
         "Whoever merges checks this by hand.",
-        "Not fixed: the status is not judged again when a pull request's base changes, only "
-        "on its next push; a success or failure on the head is kept whoever posted it; two "
-        "pull requests on one commit share it; a run that times out or is cancelled writes "
+        "Not fixed: no run starts when a pull request's base changes, so a verdict judged "
+        "against the old base stands until the next run (a push, or a re-run of the job); a "
+        "verdict that says it judged this change is kept whoever posted it; after a run "
+        "that could not read the change, a verdict for this pull request is left whatever "
+        "base and tier it names; a role card changed at the same tier does not drop a "
+        "verdict; two pull requests on one commit "
+        "share the status, and each one's run replaces the other's verdict with its own "
+        "status; a run that times out or is cancelled writes "
         "nothing; and where the tier needs no council the status is a pass whatever a posted "
         'report says, a "not safe" one included.',
         "No status is written for a pull request that was open before the workflow existed, "

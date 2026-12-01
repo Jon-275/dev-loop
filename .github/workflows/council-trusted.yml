@@ -1,6 +1,6 @@
 # dev-loop's own Council review status, through its shared council.yml: pending on a
-# pull request's head while its tier needs a council review and no verdict stands
-# there, success where none is required. pull_request_target runs the base branch's
+# pull request's head while its tier needs a council review and no council's verdict
+# for it stands there, success where none is required. pull_request_target runs the base branch's
 # copy of this file and of council.yml, and devloop is installed from the default
 # branch's checkout (devloop: "."). The job holds no secret.
 #

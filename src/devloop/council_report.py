@@ -17,6 +17,9 @@ report on that head, at the change's tier or a riskier one, from every reviewer 
 change summons, saying safe with no P0 or P1, is a success. Anything not judged (no
 report, another commit, a lower tier, a missing reviewer) is pending, never a pass
 (decision 0003). A tier outside ``council.require_status`` needs no council: success.
+
+A status posted for a pull request ends with what was judged (:func:`bind`), and
+:func:`bound` reads it back: the one pair that writes and reads that binding.
 """
 
 from __future__ import annotations
@@ -37,6 +40,13 @@ _SHA = re.compile(r"^[0-9a-f]{40}$")
 NOT_REQUIRED = "council review not required"
 #: GitHub keeps at most this many characters of a status description.
 DESCRIPTION_LIMIT = 140
+#: How a council's verdict starts, for each state it has. No other status starts so.
+VERDICT_STARTS = {"success": "safe: ", "failure": "not safe: "}
+#: A whole description: one line of text, then the binding. ASCII digits only, nothing
+#: after it.
+_BOUND = re.compile(
+    r"(?P<text>.+) \[#(?P<pr>[1-9][0-9]*) base (?P<base>[0-9a-f]{40}) tier (?P<tier>[123])\]"
+)
 
 
 class ReportError(ValueError):
@@ -61,6 +71,54 @@ class Verdict:
 
     state: str
     description: str
+
+
+@dataclass(frozen=True)
+class Binding:
+    """What a status says it judged, beside the commit it sits on.
+
+    The pull request's number, the merge base of its head with its base (the files are
+    those between the two) and the tier the change was given.
+    """
+
+    pr: int
+    base: str
+    tier: int
+
+
+def bind(verdict: Verdict, judged: Binding) -> Verdict:
+    """Return ``verdict`` with ``judged`` at the end of its description.
+
+    The text is cut to make room; the binding never is.
+
+    Raises:
+        ReportError: the result would not read back (:func:`bound`) as this text and
+            binding within the limit: an empty or many-line text, a tier outside 1 to 3,
+            a merge base that is not 40 hex characters, a number with no room left.
+
+    """
+    tail = f" [#{judged.pr} base {judged.base} tier {judged.tier}]"
+    room = DESCRIPTION_LIMIT - len(tail)
+    text = verdict.description
+    if len(text) > room:
+        text = text[: room - 1] + "…"
+    said = Verdict(verdict.state, text + tail)
+    if len(said.description) > DESCRIPTION_LIMIT or bound(said.description) != (text, judged):
+        raise ReportError("what was judged cannot be written in a status description")
+    return said
+
+
+def bound(description: str) -> tuple[str, Binding] | None:
+    """Return a description's text and what it says was judged, or None.
+
+    None unless the whole description is a text followed by one binding as
+    :func:`bind` writes it: a status with none, or with anything after it, says
+    nothing about what it judged.
+    """
+    found = _BOUND.fullmatch(description)
+    if found is None:
+        return None
+    return found["text"], Binding(int(found["pr"]), found["base"], int(found["tier"]))
 
 
 def _fields(text: str) -> dict[str, object]:
@@ -120,11 +178,6 @@ def parse_report(text: str) -> Report:
     return Report(pr, head, tier, tuple(reviewers), verdict, counts)
 
 
-def _limit(text: str) -> str:
-    """Return ``text`` cut to fit a status description."""
-    return text if len(text) <= DESCRIPTION_LIMIT else text[: DESCRIPTION_LIMIT - 1] + "…"
-
-
 def judge(
     report: Report | None,
     head: str,
@@ -135,7 +188,8 @@ def judge(
     """Return the Council review verdict for ``head``, whose change ``plan`` describes.
 
     ``pr``, when known, is the pull request being judged: a report for another one is
-    pending, since one pull request's review never stands for another's.
+    pending, since one pull request's review never stands for another's. The text is
+    whole: :func:`bind` cuts it to fit a status.
     """
     if plan.tier not in required:
         return Verdict("success", f"tier {plan.tier}: {NOT_REQUIRED}")
@@ -154,8 +208,8 @@ def judge(
         )
     missing = sorted(set(plan.reviewers) - set(report.reviewers))
     if missing:
-        return Verdict("pending", _limit(f"not reviewed by: {', '.join(missing)}"))
+        return Verdict("pending", f"not reviewed by: {', '.join(missing)}")
     counts = ", ".join(f"{s} {report.findings[s]}" for s in SEVERITIES)
     if report.verdict != "safe" or report.findings["P0"] or report.findings["P1"]:
-        return Verdict("failure", _limit(f"not safe: {counts}"))
-    return Verdict("success", _limit(f"safe: {counts}"))
+        return Verdict("failure", f"{VERDICT_STARTS['failure']}{counts}")
+    return Verdict("success", f"{VERDICT_STARTS['success']}{counts}")

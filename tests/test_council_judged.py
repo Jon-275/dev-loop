@@ -17,7 +17,7 @@ from review_helpers import pull
 from test_council_status import BASE, CARD, CARDS, HEAD, MERGE, TIERED, Fake, _publish, _report
 
 from devloop.council import RoleCard, Rules, parse_card, plan, plan_unlisted
-from devloop.council_report import parse_report
+from devloop.council_report import bound, parse_report
 from devloop.council_status import (
     CONTEXT,
     COULD_NOT_CHECK,
@@ -45,7 +45,14 @@ SECOND = parse_card(
     .replace("reviewer: core", "reviewer: gtm"),
     "gtm",
 )
-_SAID = UNLISTED.format(tier=1)
+
+
+def _text(fake: Fake) -> str:
+    """Return the text of the one status posted, without what it says was judged."""
+    [body] = fake.posted
+    read = bound(body["description"])
+    assert read is not None
+    return read[0]
 
 
 def _api(fake: Fake) -> Api:
@@ -156,8 +163,7 @@ def test_a_change_github_cannot_list_whole_is_the_strictest_tier(
     for name, value in limit.items():
         setattr(fake, name, value)
     assert _publish(fake, None) == "pending"
-    assert fake.posted[0]["description"] == f"no council report for aaaaaaa: {_SAID}"
-    assert len(fake.posted[0]["description"]) <= 140
+    assert _text(fake) == f"no council report for aaaaaaa: {UNLISTED}"
     assert "judged as tier 1, to be reviewed by: core. Split" in capsys.readouterr().out
 
 
@@ -180,8 +186,9 @@ def _unlisted(
     parsed = parse_report(text) if text is not None else None
     found = Rules(config, BOTH if cards is None else cards, "Rules: fixed")
     verdict = publish(_api(fake), 7, lambda: found, parsed)
-    assert verdict is not None
-    return verdict.state, verdict.description
+    read = bound(verdict.description) if verdict is not None else None
+    assert verdict is not None and read is not None
+    return verdict.state, read[0]
 
 
 def test_a_change_that_cannot_be_listed_summons_every_reviewer_of_its_tier() -> None:
@@ -206,7 +213,7 @@ def test_a_change_that_cannot_be_listed_is_never_lighter_than_its_files_would_be
 
 def test_the_strictest_tier_is_the_strictest_one_that_needs_a_council() -> None:
     """Tier 2 where only tier 2 does; where none does, nothing is required of any change."""
-    said = f"no council report for aaaaaaa: {UNLISTED.format(tier=2)}"
+    said = f"no council report for aaaaaaa: {UNLISTED}"
     assert _unlisted(None, (2,)) == ("pending", said)
     assert _unlisted(_report(), (2,))[0] == "pending"  # the tier-2 plan has both reviewers
     assert _unlisted(None, ()) == ("success", "tier 1: council review not required")
@@ -238,7 +245,7 @@ def test_a_list_that_differs_from_the_reported_count_is_the_strictest_tier(
     fake = Fake(listed)
     fake.changed_files = reported
     assert _publish(fake, None) == "pending"
-    assert fake.posted[0]["description"].endswith(_SAID)
+    assert _text(fake).endswith(UNLISTED)
 
 
 @pytest.mark.parametrize(
