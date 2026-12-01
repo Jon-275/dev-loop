@@ -1,0 +1,1 @@
+- **dev-loop's own pull requests are reviewed by Gemini only.** The Reflection review no longer runs on them and is no longer a required check on `main` (decision 0009): its account ran out of credit, and a required check that cannot run blocks every merge. The `reflection` provider is unchanged for projects that use it. `replay.yml` now replays Gemini by default.

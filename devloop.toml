@@ -35,7 +35,7 @@ include = ["address-review", "council-build", "council-design", "council-review"
 project = "devloop/skills"
 
 [labels]
-wait_for = ["Gemini review", "Reflection review"]
+wait_for = ["Gemini review"]
 
 [gate]
 control = ["docs/decisions/**"]   # decisions bind the code: a change to one is never in the light lane

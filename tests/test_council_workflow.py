@@ -311,7 +311,7 @@ def test_only_one_workflow_calls_the_council_and_only_the_reviews_hold_keys() ->
             if "secrets" in job:
                 keyed.append(f"{path.name}:{name}")
     assert callers == ["council-trusted.yml"]
-    assert keyed == ["review-trusted.yml:gemini", "review-trusted.yml:reflection"]
+    assert keyed == ["review-trusted.yml:gemini"]
     assert "/council.y" in "Jon-275/dev-loop/.github/workflows/council.yml@main"
 
 

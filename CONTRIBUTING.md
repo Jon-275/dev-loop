@@ -38,11 +38,13 @@ decisions the code must follow, so read the relevant one before you change that 
 
 1. The maintainer reads it first. Workflows do not run on a pull request from outside
    until the maintainer approves the run.
-2. Two outside model reviewers, Gemini and Reflection, receive the changed files and
+2. The model reviewer devloop runs here, Gemini, receives the changed files and
    their diff only after the maintainer has looked and added the label
    `ai-review-approved`. A later push removes the label, so new commits are looked at
-   before they are sent. The [security model](docs/security.md) says what each vendor
-   receives. If you do not want your change sent to them, say so in the pull request
+   before they are sent. The [security model](docs/security.md) says what the vendor
+   receives. Greptile, a hosted reviewer
+   installed on this repository as a GitHub app, also reads pull requests; the label
+   does not control it. If you do not want your change sent to them, say so in the pull request
    before it is reviewed.
 3. Each review comment gets an answer that starts with `accepted:` or `rejected:`, and
    the pull request is merged when the required checks pass and every comment is

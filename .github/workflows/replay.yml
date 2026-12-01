@@ -19,7 +19,7 @@ name: Replay a gtm_toolkit pull request
       providers:
         description: The reviewers to compare
         required: true
-        default: gemini,reflection
+        default: gemini
         type: string
       fake:
         description: Compare prompts only, with no model request

@@ -238,13 +238,22 @@ def test_the_status_always_reports_and_fails_closed() -> None:
 def test_dev_loop_reviews_itself_on_pull_request_target_from_the_base_branch() -> None:
     caller = _load("review-trusted.yml")
     assert list(_on(caller)) == ["pull_request_target"]
-    for name in ("gemini", "reflection"):
-        job = caller["jobs"][name]
-        assert job["uses"] == "./.github/workflows/review.yml"
-        assert job["with"] == {"provider": name, "devloop": "."}  # the default gate: members
+    job = caller["jobs"]["gemini"]
+    assert job["uses"] == "./.github/workflows/review.yml"
+    assert job["with"] == {"provider": "gemini", "devloop": "."}  # the default gate: members
+    # One outside reviewer here (decision 0009): no other job is given a key.
+    keyed = [name for name, other in caller["jobs"].items() if "secrets" in other]
+    text = (WORKFLOWS / "review-trusted.yml").read_text(encoding="utf-8")
+    assert keyed == ["gemini"] and re.findall(r"secrets\.\w+", text) == ["secrets.GEMINI_API_KEY"]
+    # The labels check and the merge gate wait for exactly the reviews that run: a name no
+    # job posts would leave them pending for ever, and no name would pass before a review.
+    from devloop.config import load_config
+
+    config = load_config(WORKFLOWS.parents[1] / "devloop.toml")
+    assert config.labels.wait_for == tuple(f"{name.capitalize()} review" for name in keyed)
     labels = caller["jobs"]["labels"]
     assert labels["uses"] == "./.github/workflows/labels.yml" and "always()" in labels["if"]
-    assert sorted(labels["needs"]) == ["gemini", "reflection"]
+    assert labels["needs"] == ["gemini"]
 
 
 def test_an_outside_pull_request_here_waits_for_a_maintainer_s_label() -> None:
@@ -253,7 +262,7 @@ def test_an_outside_pull_request_here_waits_for_a_maintainer_s_label() -> None:
     types = _on(caller)["pull_request_target"]["types"]
     assert "labeled" in types and "synchronize" in types
     keyed = [name for name, job in caller["jobs"].items() if "secrets" in job]
-    assert sorted(keyed) == ["gemini", "reflection"]
+    assert keyed == ["gemini"]
     for name in keyed:
         assert "gate" not in caller["jobs"][name]["with"]  # so the default applies
     assert _on(_load("review.yml"))["workflow_call"]["inputs"]["gate"]["default"] == "members"
