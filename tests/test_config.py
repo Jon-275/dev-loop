@@ -221,3 +221,20 @@ def test_the_secret_scan_and_the_outside_limit_are_read_and_default_on() -> None
     ).review
     assert review.secret_scan is False and review.secret_allow == ("tests/fixtures/*",)
     assert review.outside_max_chars == 0
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ('[review.reviewers."abc\\n"]\nkind = "gemini"', "a reviewer name is a lower-case word"),
+        ('[review.reviewers.x]\nkind = "gemini"\nkey = "A_KEY\\n"', "must name an environment"),
+        ('[labels]\nprefixes = ["ok\\n"]', "must be a lower-case word"),
+    ],
+)
+def test_a_name_that_ends_in_a_line_break_is_refused(text: str, message: str) -> None:
+    """``$`` matches before a final line break, so each name is matched whole.
+
+    A reviewer named ``abc`` plus a line break wrote markers no reader took as its own.
+    """
+    with pytest.raises(ConfigError, match=message):
+        parse_config(f'[framework]\nversion = "0.1"\n{text}\n')

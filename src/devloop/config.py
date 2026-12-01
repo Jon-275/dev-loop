@@ -580,7 +580,7 @@ def _reviewers(table: Mapping[str, Any]) -> dict[str, Reviewer]:
     reviewers: dict[str, Reviewer] = {}
     for name, entry in table.items():
         where = f"review.reviewers.{name}"
-        if not _NAME.match(name):
+        if not _NAME.fullmatch(name):
             raise ConfigError(f"{where}: a reviewer name is a lower-case word")
         if not isinstance(entry, dict):
             raise ConfigError(f"[{where}] must be a table")
@@ -595,7 +595,7 @@ def _reviewers(table: Mapping[str, Any]) -> dict[str, Reviewer]:
         if url and not url.startswith("https://"):
             raise ConfigError(f"{where}.base_url must be an https:// URL")
         key = _str(entry, f"{where}.key", "key", "-") if "key" in entry else ""
-        if key and not _ENV_NAME.match(key):
+        if key and not _ENV_NAME.fullmatch(key):
             raise ConfigError(f"{where}.key must name an environment variable (A_KEY)")
         dims = entry.get("dimensions", {})
         if not isinstance(dims, dict) or not all(
@@ -622,7 +622,7 @@ def _prefixes(table: Mapping[str, Any], default: tuple[str, ...]) -> tuple[str, 
     """Validate ``labels.prefixes``: lower-case words, written without the colon."""
     values = _strs(table, "labels.prefixes", "prefixes", default)
     for value in values:
-        if not _LABEL.match(value):
+        if not _LABEL.fullmatch(value):
             raise ConfigError(f"labels.prefixes: {value!r} must be a lower-case word, no colon")
     return values
 

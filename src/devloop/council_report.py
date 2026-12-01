@@ -104,7 +104,7 @@ def parse_report(text: str) -> Report:
     reviewers, verdict, findings = fields["reviewers"], fields["verdict"], fields["findings"]
     if not _count(pr) or pr == 0:
         raise ReportError("pr must be the pull request's number")
-    if not isinstance(head, str) or not _SHA.match(head):
+    if not isinstance(head, str) or not _SHA.fullmatch(head):
         raise ReportError("head must be the full 40-character commit the council reviewed")
     if not _count(tier) or tier not in (1, 2, 3):
         raise ReportError("tier must be 1, 2 or 3")

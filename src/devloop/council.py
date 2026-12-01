@@ -158,7 +158,7 @@ def parse_card(text: str, stem: str) -> RoleCard:
         or not all(type(t) is int and t in (1, 2, 3) for t in tiers)
     ):
         raise CouncilError("tiers must be a non-empty list of 1, 2 or 3")
-    if not isinstance(reviewer, str) or not _SLUG.match(reviewer):
+    if not isinstance(reviewer, str) or not _SLUG.fullmatch(reviewer):
         raise CouncilError("reviewer must be lower-case letters, digits and single hyphens")
     return RoleCard(
         name=stem,
