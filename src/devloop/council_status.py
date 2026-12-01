@@ -10,7 +10,9 @@ Two writers keep it current (decision 0003: not judged is never a pass):
 - **A maintainer** posts a council report's verdict (``--report``) after the
   ``council-review`` skill ran, whatever stands on the head.
 
-The head and the changed files are read from GitHub, never from a local checkout. The
+The head and the changed files are read from GitHub, never from a local checkout: one
+read of the pull request, then the files by its two commits, so the files judged are that
+head's whatever is pushed meanwhile. The
 rules (``devloop.toml`` and the role cards) are read as git objects at the default
 branch's tip as GitHub names it, never from working files; CI's own status may use its
 checkout when GitHub says that is behind the tip with no rule file changed between them.
@@ -37,6 +39,7 @@ from devloop.council import (
     FULL_ID,
     POST_HINTS,
     CouncilError,
+    Plan,
     Rules,
     plan,
     project_paths,
@@ -58,10 +61,10 @@ from devloop.review.labels import write_outputs
 from devloop.review.run import pr_tier
 
 CONTEXT = "Council review"
-#: GitHub lists at most 3000 files of a pull request; a longer list is cut short.
-MAX_FILES = 3000
-#: A comparison lists at most 300 files on its first page; that many may be cut short.
+#: A comparison lists at most 300 files, all on its first page; that many may be cut short.
 COMPARE_FILES = 300
+#: The pages of a head's statuses that are read, 100 contexts each, before giving up.
+STATUS_PAGES = 10
 #: The states a verdict has; CI leaves one in place on the same head.
 VERDICT_STATES = ("success", "failure")
 #: CI's failure for a head it could not check. Not a verdict: the next run judges again.
@@ -70,6 +73,39 @@ COULD_NOT_CHECK = "Council review could not check this head; see the run"
 #: failure above, and the failure ``council.yml`` writes for a run that broke
 #: ("Council review could not run; re-run the job").
 NOT_A_VERDICT = (NOT_REQUIRED, "could not")
+#: What CI's pending says of a change GitHub cannot list whole, and the log line for it.
+UNLISTED = "too many files to list, so every reviewer of the strictest tier"
+TOO_LARGE = (
+    "GitHub cannot list every file of this change (300 or more, or a comparison that is "
+    "not of its commits): judged as tier {tier} with every reviewer of that tier"
+)
+
+
+@dataclass(frozen=True)
+class Pull:
+    """One read of a pull request: its head, and what GitHub says of its change."""
+
+    number: int
+    head: guard.Head
+    #: The base branch's commit, the commits the pull request has and the files it
+    #: changes, as GitHub gave them: not yet checked (:meth:`Api.change` does).
+    base: object
+    commits: object
+    changed_files: object
+
+
+@dataclass(frozen=True)
+class Change:
+    """What is judged: the files between a pull request's head and its merge base.
+
+    ``complete`` is False when GitHub could not list every file (too many to compare, or
+    a comparison that is not of this pull request's commits): the paths are then not the
+    whole change, and it is judged as the strictest tier (:func:`_plan`).
+    """
+
+    merge_base: str
+    paths: tuple[str, ...]
+    complete: bool
 
 
 @dataclass
@@ -85,56 +121,101 @@ class Api:
         """Return one GET's reply: its JSON and the next page's URL."""
         return fb.request("GET", url, self.token, send=self.send, sleep=self.sleep)
 
-    def head(self, number: int) -> guard.Head:
-        """Return the pull request's current head commit and whether its status is due."""
-        return guard.read_head(self.repo, number, self.token, send=self.send, sleep=self.sleep)
+    def pull(self, number: int) -> Pull:
+        """Return pull request ``number`` as it is now, and whether its status is due.
 
-    def files(self, number: int) -> list[str]:
-        """Return every file the pull request changes, over every page.
+        One read gives the head, the guard's answer and the base the files are compared
+        with, so they describe the same moment.
 
         Raises:
-            FeedbackError: the list cannot be read, has more pages than GitHub's limit
-                fills, is cut short at GitHub's limit, is
-                empty, or has a record with no file name or with an earlier name that is
-                not text: the change is not judged.
+            FeedbackError: GitHub could not be read, or names no head commit or no base
+                repository.
 
         """
-        url: str | None = f"{GITHUB_API}/repos/{self.repo}/pulls/{number}/files?per_page=100"
+
+        def branches(sha: str) -> object:
+            """Return this repository's branches whose head is ``sha``."""
+            return self._get(
+                f"{GITHUB_API}/repos/{self.repo}/commits/{sha}/branches-where-head"
+            ).data
+
+        data = self._get(f"{GITHUB_API}/repos/{self.repo}/pulls/{number}").data
+        head = guard.head_of(data, number, branches)
+        base = data.get("base") if isinstance(data, dict) else None
+        return Pull(
+            number,
+            head,
+            base.get("sha") if isinstance(base, dict) else None,
+            data.get("commits") if isinstance(data, dict) else None,
+            data.get("changed_files") if isinstance(data, dict) else None,
+        )
+
+    def change(self, pull: Pull) -> Change:
+        """Return what ``pull`` changes: the files between its head and its merge base.
+
+        The files are read by the two commits of that one read of the pull request, not
+        by its number: a list by number is the list of whatever head it has when asked.
+        A file moved counts at both names, so moving code never lowers a tier.
+
+        The change is not complete when the pull request reports ``COMPARE_FILES`` files
+        or more, when the comparison lists another number of files than it reports, or
+        when it covers another number of commits than the pull request has.
+
+        Raises:
+            FeedbackError: the comparison cannot be read or is malformed (a commit id
+                that is not one, a count that is not a number, a record with no file
+                name or with an earlier name that is not text), or the pull request
+                changes no file: the change is not judged.
+
+        """
+        head, base = pull.head.sha, pull.base
+        if not isinstance(base, str) or not FULL_ID.fullmatch(base) or not FULL_ID.fullmatch(head):
+            raise fb.FeedbackError("GitHub's reply for the pull request names no two full commits")
+        if type(pull.commits) is not int or type(pull.changed_files) is not int:
+            raise fb.FeedbackError(
+                "GitHub's reply for the pull request does not count its commits and files"
+            )
+        url = f"{GITHUB_API}/repos/{self.repo}/compare/{base}...{head}?per_page=1&page=1"
+        data = self._get(url).data
+        unreadable = fb.FeedbackError(
+            "GitHub's comparison of the pull request's two commits cannot be read"
+        )
+        if not isinstance(data, dict):
+            raise unreadable
+        merged = data.get("merge_base_commit")
+        merge_base = merged.get("sha") if isinstance(merged, dict) else None
+        total, files = data.get("total_commits"), data.get("files")
+        if (
+            not isinstance(merge_base, str)
+            or not FULL_ID.fullmatch(merge_base)
+            or type(total) is not int
+            or not isinstance(files, list)
+        ):
+            raise unreadable
         found: list[str] = []
-        listed = 0  # GitHub's limit counts its entries, not the paths a rename adds
-        pages = MAX_FILES // 100 + 1  # the limit's pages, and one to see that it ended
-        while url:
-            if not pages:
-                raise fb.TooLong(
-                    f"the pull request has more than {MAX_FILES // 100 + 1} pages of files"
+        for item in files:
+            name = item.get("filename") if isinstance(item, dict) else None
+            if not isinstance(name, str) or not name:
+                raise fb.FeedbackError(
+                    "GitHub's list of the pull request's files has a record with no file name"
                 )
-            pages -= 1
-            reply = self._get(url)
-            if not isinstance(reply.data, list):
-                raise fb.FeedbackError("GitHub's list of the pull request's files is not a list")
-            listed += len(reply.data)
-            for item in reply.data:
-                name = item.get("filename") if isinstance(item, dict) else None
-                if not isinstance(name, str) or not name:
-                    raise fb.FeedbackError(
-                        "GitHub's list of the pull request's files has a record with no file name"
-                    )
-                # A rename counts where it came from too, so moving code never lowers a tier.
-                found.append(name)
-                previous = item.get("previous_filename")  # absent, null or "" : not moved
-                if previous not in (None, "") and not isinstance(previous, str):
-                    raise fb.FeedbackError(
-                        "GitHub's list of the pull request's files has a record whose "
-                        "earlier name is not text"
-                    )
-                if previous:
-                    found.append(previous)
-            url = reply.next_url
-        if listed >= MAX_FILES:
-            raise fb.FeedbackError(f"the pull request lists {listed} files, GitHub's limit")
-        if not found:  # no file is tier 2, which passes where only tier 1 needs a council
+            found.append(name)
+            previous = item.get("previous_filename")  # absent, null or "" : not moved
+            if previous not in (None, "") and not isinstance(previous, str):
+                raise fb.FeedbackError(
+                    "GitHub's list of the pull request's files has a record whose "
+                    "earlier name is not text"
+                )
+            if previous:
+                found.append(previous)
+        complete = (
+            pull.changed_files < COMPARE_FILES
+            and len(files) == pull.changed_files
+            and total == pull.commits
+        )
+        if complete and not found:  # no file is tier 2, which passes where only tier 1 is judged
             raise fb.FeedbackError("the pull request lists no changed file")
-        return found
+        return Change(merge_base, tuple(found), complete)
 
     def default_tip(self) -> str:
         """Return the commit GitHub names as the default branch's tip.
@@ -187,23 +268,39 @@ class Api:
     def current(self, sha: str) -> Verdict | None:
         """Return the head's newest Council review status, or None.
 
+        GitHub lists one status for each name, 100 to a page: every page is read until
+        the status is found or the list ends.
+
         Raises:
-            FeedbackError: the statuses cannot be read, the reply is not a list of
-                them, or that status has no state.
+            FeedbackError: the statuses cannot be read, a reply is not a list of them,
+                that status has no state, or the list does not end within
+                ``STATUS_PAGES`` pages or is not as long as GitHub says: read as "no
+                status", a verdict would be lost.
 
         """
-        data = self._get(f"{GITHUB_API}/repos/{self.repo}/commits/{sha}/status?per_page=100").data
-        statuses = data.get("statuses") if isinstance(data, dict) else None
-        if not isinstance(statuses, list):  # read as "no status", a verdict would be lost
-            raise fb.FeedbackError("GitHub's reply for the head's statuses is not a list")
-        found = next(
-            (s for s in statuses if isinstance(s, dict) and s.get("context") == CONTEXT), None
-        )
-        if found is None:
-            return None
-        if not isinstance(found.get("state"), str):
-            raise fb.FeedbackError("GitHub's Council review status has no state")
-        return Verdict(found["state"], str(found.get("description") or ""))
+        url: str | None = f"{GITHUB_API}/repos/{self.repo}/commits/{sha}/status?per_page=100"
+        seen, total = 0, None
+        for _ in range(STATUS_PAGES):
+            if url is None:
+                break
+            reply = self._get(url)
+            data = reply.data
+            statuses = data.get("statuses") if isinstance(data, dict) else None
+            if not isinstance(data, dict) or not isinstance(statuses, list):
+                raise fb.FeedbackError("GitHub's reply for the head's statuses is not a list")
+            for found in statuses:
+                if isinstance(found, dict) and found.get("context") == CONTEXT:
+                    if not isinstance(found.get("state"), str):
+                        raise fb.FeedbackError("GitHub's Council review status has no state")
+                    return Verdict(found["state"], str(found.get("description") or ""))
+            seen, total, url = seen + len(statuses), data.get("total_count"), reply.next_url
+        if url is not None:
+            raise fb.TooLong(f"the head has more than {STATUS_PAGES} pages of statuses")
+        if type(total) is int and total != seen:
+            raise fb.FeedbackError(
+                f"GitHub listed {seen} of the head's {total} statuses: the list is not whole"
+            )
+        return None
 
     def post(self, sha: str, verdict: Verdict, url: str) -> None:
         """Post ``verdict`` as the Council review status on ``sha``."""
@@ -231,6 +328,19 @@ def _stands(api: Api, head: str) -> bool:
         return _is_verdict(api.current(head))
     except fb.FeedbackError:
         return False
+
+
+def _plan(found: Rules, change: Change) -> Plan:
+    """Return the roles ``change`` summons under the rules ``found``.
+
+    A change that is not complete cannot be given a tier by its files. It is judged as
+    the strictest tier that needs a council (tier 1 where none does), with every
+    reviewer a card of that tier names: never lighter than the files would be.
+    """
+    if not change.complete:
+        return plan(found.cards, None, min(found.config.council.require_status, default=1))
+    paths = project_paths(list(change.paths), found.below)[1]
+    return plan(found.cards, paths, pr_tier(paths, found.config.tiers))
 
 
 def default_rules(api: Api, root: Path, *, fallback: bool) -> Rules:
@@ -296,7 +406,9 @@ def publish(
 
     Returns None, and posts nothing, for a fork's pull request whose head is also the head
     of a branch in this repository (:mod:`devloop.review.status_guard`); that holds for a
-    maintainer's report too. The head is read once: the commit judged is the one posted on.
+    maintainer's report too. The pull request is read once, and its files by the two
+    commits of that read: the commit judged is the one posted on, and the files are its.
+    A change GitHub cannot list whole is judged as the strictest tier (:func:`_plan`).
 
     With no ``report`` (CI), where the head's tier needs a council, a success or failure
     already on the head that reads as a verdict is kept and nothing is posted; a status
@@ -320,19 +432,23 @@ def publish(
             left as it is; a maintainer's post writes nothing. The run fails either way.
 
     """
-    pull = api.head(number)
-    head = pull.sha
+    pull = api.pull(number)
+    head = pull.head.sha
     write_outputs(outputs, sha=head)
-    if not pull.due:
+    if not pull.head.due:
         print(guard.notice(CONTEXT, number, head))
         write_outputs(outputs, result="not-due")
         return None
     try:
         found = rules()
         print(found.source)
-        paths = project_paths(api.files(number), found.below)[1]
-        chosen = plan(found.cards, paths, pr_tier(paths, found.config.tiers))
+        change = api.change(pull)
+        chosen = _plan(found, change)
         verdict = judge(report, head, chosen, found.config.council.require_status, pr=number)
+        if not change.complete:
+            print(TOO_LARGE.format(tier=chosen.tier))
+            if report is None and verdict.state == "pending":
+                verdict = Verdict("pending", f"no council report for {head[:7]}: {UNLISTED}")
         standing = api.current(head) if report is None and verdict.state == "pending" else None
     except (fb.FeedbackError, CouncilError):
         if report is None:  # CI's status must say something on every head it was asked about

@@ -445,12 +445,16 @@ def add(root: Path, names: Sequence[str]) -> list[str]:
     return [f"{folder}/{name}.md" for name in names]
 
 
-def plan(cards: Mapping[str, RoleCard], paths: Sequence[str], tier: int) -> Plan:
-    """Return the roles a tier-``tier`` change to ``paths`` summons, grouped by reviewer."""
+def plan(cards: Mapping[str, RoleCard], paths: Sequence[str] | None, tier: int) -> Plan:
+    """Return the roles a tier-``tier`` change to ``paths`` summons, grouped by reviewer.
+
+    With no ``paths`` (None: the files are not known), every role of that tier is summoned.
+    """
     roles = tuple(
         card
         for _, card in sorted(cards.items())
-        if tier in card.tiers and any(fnmatchcase(p, g) for p in paths for g in card.summoned_by)
+        if tier in card.tiers
+        and (paths is None or any(fnmatchcase(p, g) for p in paths for g in card.summoned_by))
     )
     reviewers: dict[str, tuple[str, ...]] = {}
     for card in roles:

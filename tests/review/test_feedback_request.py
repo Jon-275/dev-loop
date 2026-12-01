@@ -183,21 +183,13 @@ def test_the_two_limits_do_not_multiply() -> None:
     assert len(sent) == fb.MAX_THREAD_REQUESTS == 200
 
 
-def test_a_file_listing_that_never_ends_is_an_error() -> None:
-    """One file a page, for ever: the count never reaches GitHub's limit, the pages do."""
-    page = gh.Reply(200, [{"filename": "a.py"}], "https://api.github.com/next")
+def test_a_listing_of_statuses_that_never_ends_is_an_error() -> None:
+    """One status a page, for ever: the pages are bounded, and "no status" is never the answer."""
+    page = gh.Reply(200, {"statuses": [{"context": "ci"}]}, "https://api.github.com/next")
     send, sent = _sender(page)
-    with pytest.raises(fb.TooLong, match="more than 31 pages of files"):
-        Api("t", "o/r", send=send, sleep=lambda seconds: None).files(7)
-    assert len(sent) == 31
-
-
-def test_a_file_listing_of_thirty_full_pages_less_one_file_is_read_whole() -> None:
-    full = gh.Reply(200, [{"filename": "a.py"}] * 100, "https://api.github.com/next")
-    last = gh.Reply(200, [{"filename": "a.py"}] * 99)
-    send, sent = _sender(*[full] * 29, last)
-    assert len(Api("t", "o/r", send=send, sleep=lambda seconds: None).files(7)) == 2999
-    assert len(sent) == 30
+    with pytest.raises(fb.TooLong, match="more than 10 pages of statuses"):
+        Api("t", "o/r", send=send, sleep=lambda seconds: None).current("a" * 40)
+    assert len(sent) == 10
 
 
 def test_the_listing_of_closed_pull_requests_has_an_end() -> None:

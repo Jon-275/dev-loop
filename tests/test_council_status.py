@@ -9,7 +9,6 @@ there, and a maintainer's post writes nothing. With no head, nothing is posted.
 
 from __future__ import annotations
 
-import re
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -25,6 +24,8 @@ from devloop.review import feedback as fb
 from devloop.review.github import Reply
 
 HEAD = "a" * 40
+#: The base branch's commit the pull request names, and the merge base GitHub answers.
+BASE, MERGE = "c" * 40, "d" * 40
 CARD = (
     '---\nname: architect\ntitle: Architect\nsummoned_by: ["**"]\ntiers: [1, 2]\n'
     "reviewer: core\n---\nMandate: m\nChecks: c\nSeverity anchors: s\nProof methods: p\n"
@@ -50,12 +51,11 @@ class Fake:
         files: list[str],
         current: str | None = None,
         fail: str = "",
-        pages: int = 1,
         said: str = "safe: P0 0, P1 0, P2 0, P3 0",
         renamed: dict[str, str] | None = None,
     ) -> None:
-        """Answer with ``files`` over ``pages`` pages, ``current`` as the head's status."""
-        self.files, self.current, self.fail, self.pages = files, current, fail, pages
+        """Answer with ``files`` as the change, ``current`` as the head's status."""
+        self.files, self.current, self.fail = files, current, fail
         self.said, self.renamed = said, renamed or {}
         self.posted: list[dict[str, Any]] = []
         #: What each read of the pull request answers, in turn (the last one repeats),
@@ -63,8 +63,15 @@ class Fake:
         self.pulls: list[dict[str, object]] = [pull(HEAD)]
         self.shared: list[dict[str, str]] = []
         self.gets: list[str] = []
-        #: When set, the files listing answered as it is, and the head's status as it is.
+        #: When set, the comparison's files answered as they are, and the head's status as it is.
         self.listing: list[object] | None = None
+        #: What the pull request reports (files: as many as are listed, unless set), what
+        #: the comparison covers, and when set the whole reply to the comparison.
+        self.commits: object = 1
+        self.changed_files: object = None
+        self.total_commits: object = 1
+        self.merge_base: object = {"sha": MERGE}
+        self.raw_compare: object | None = None
         self.raw_status: dict[str, object] | None = None
         #: When set, the whole reply to the read of the head's statuses.
         self.raw_reply: object | None = None
@@ -83,27 +90,23 @@ class Fake:
         self.gets.append(url)
         if url.endswith("/commits/HEAD"):
             return Reply(200, self.tip)
+        if f"/compare/{BASE}..." in url:
+            return Reply(200, self._compared())
         if "/compare/" in url:
             return Reply(200, self.compare)
         if url.endswith("/pulls/7"):
-            return Reply(200, self.pulls.pop(0) if len(self.pulls) > 1 else self.pulls[0])
+            record = dict(self.pulls.pop(0) if len(self.pulls) > 1 else self.pulls[0])
+            base = record["base"]
+            assert isinstance(base, dict)
+            record["base"] = {"sha": BASE, **base}
+            record.setdefault("commits", self.commits)
+            listed = len(self.listing if self.listing is not None else self.files)
+            record.setdefault(
+                "changed_files", listed if self.changed_files is None else self.changed_files
+            )
+            return Reply(200, record)
         if url.endswith(f"/commits/{HEAD}/branches-where-head"):
             return Reply(200, self.shared)
-        if "/pulls/7/files" in url:
-            asked = re.search(r"[?&]page=(\d+)", url)
-            page = int(asked.group(1)) if asked else 1
-            share = [f for i, f in enumerate(self.files) if i % self.pages == page - 1]
-            more = f"https://api.github.com/repos/o/r/pulls/7/files?page={page + 1}"
-            if self.listing is not None:
-                return Reply(200, self.listing)
-            listed = [
-                {
-                    "filename": f,
-                    **({"previous_filename": self.renamed[f]} if f in self.renamed else {}),
-                }
-                for f in share
-            ]
-            return Reply(200, listed, more if page < self.pages else None)
         if f"/commits/{HEAD}/status" in url:
             if self.raw_reply is not None:
                 return Reply(200, self.raw_reply)
@@ -115,6 +118,20 @@ class Fake:
             found = [status] if self.current else []
             return Reply(200, {"statuses": found})
         raise AssertionError(f"unexpected {method} {url}")
+
+    def _compared(self) -> object:
+        """Return the comparison of the pull request's two commits."""
+        if self.raw_compare is not None:
+            return self.raw_compare
+        listed: list[object] = [
+            {"filename": f, **({"previous_filename": self.renamed[f]} if f in self.renamed else {})}
+            for f in self.files
+        ]
+        return {
+            "total_commits": self.total_commits,
+            "merge_base_commit": self.merge_base,
+            "files": self.listing if self.listing is not None else listed,
+        }
 
 
 def _publish(fake: Fake, text: str | None, config: Config = TIERED) -> str:
@@ -166,12 +183,6 @@ def test_a_report_for_another_pull_request_or_commit_is_posted_as_pending() -> N
     assert "#8" in other_pr.posted[0]["description"]
 
 
-def test_the_change_is_read_from_every_page_of_its_files() -> None:
-    """A tier-1 file on a later page still makes the change tier 1."""
-    files = [f"docs/{n}.md" for n in range(5)] + ["src/app.py"]
-    assert _publish(Fake(files, pages=3), None) == "pending"
-
-
 def _outputs(tmp_path: Path) -> tuple[str, Any]:
     """Return a ``$GITHUB_OUTPUT`` path, and a function that reads what was written to it."""
     path = tmp_path / "output"
@@ -196,7 +207,7 @@ def test_a_head_that_cannot_be_read_gets_no_status(tmp_path: Path) -> None:
     assert fake.posted == [] and read() == {}
 
 
-@pytest.mark.parametrize("part", ["/pulls/7/files", "/commits/"])
+@pytest.mark.parametrize("part", ["/compare/", "/commits/"])
 def test_ci_that_cannot_check_a_head_says_so_on_it(tmp_path: Path, part: str) -> None:
     """Not judged is never a pass and never silence: the head gets a failure that says why.
 
@@ -257,7 +268,7 @@ def test_ci_that_cannot_check_leaves_a_verdict_that_stands_on_the_head(
     tmp_path: Path, state: str
 ) -> None:
     """One failed read must not cost a head its council verdict: the run fails, no more."""
-    fake = Fake(["src/app.py"], current=state, fail="/pulls/7/files")
+    fake = Fake(["src/app.py"], current=state, fail="/compare/")
     outputs, read = _outputs(tmp_path)
     with pytest.raises(fb.FeedbackError):
         _run(fake, None, outputs)
@@ -279,14 +290,14 @@ def test_ci_that_cannot_check_replaces_a_status_that_is_not_a_verdict(
     state: str, said: str
 ) -> None:
     """Only a verdict is left standing: CI's own stale pass must not outlive a failed read."""
-    fake = Fake(["src/app.py"], current=state, said=said, fail="/pulls/7/files")
+    fake = Fake(["src/app.py"], current=state, said=said, fail="/compare/")
     with pytest.raises(fb.FeedbackError):
         _publish(fake, None)
     assert [(p["state"], p["description"]) for p in fake.posted] == [("failure", COULD_NOT_CHECK)]
 
 
 def test_ci_s_failure_links_to_its_run() -> None:
-    fake = Fake(["src/app.py"], fail="/pulls/7/files")
+    fake = Fake(["src/app.py"], fail="/compare/")
     with pytest.raises(fb.FeedbackError):
         _publish(fake, None)
     assert fake.posted[0]["target_url"] == "run"
@@ -331,7 +342,7 @@ def test_the_command_tells_the_workflow_through_github_output(
 
 def test_a_maintainer_s_post_that_cannot_check_posts_nothing() -> None:
     """The status on the head stays as it was: never a new pass, and no CI failure in its name."""
-    fake = Fake(["src/app.py"], fail="/pulls/7/files")
+    fake = Fake(["src/app.py"], fail="/compare/")
     with pytest.raises(fb.FeedbackError):
         _publish(fake, _report())
     assert fake.posted == []
@@ -406,20 +417,6 @@ def test_a_renamed_file_is_tiered_by_where_it_came_from_too() -> None:
     assert _publish(fake, None) == "pending"
 
 
-def test_renames_count_once_against_github_s_file_limit(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A PR of renames under the limit is judged; one at the limit is not."""
-    from devloop import council_status
-
-    monkeypatch.setattr(council_status, "MAX_FILES", 4)
-    moved = {f"docs/{n}.md": f"src/{n}.py" for n in range(3)}
-    assert _publish(Fake(list(moved), renamed=moved), None) == "pending"
-    full = {f"docs/{n}.md": f"src/{n}.py" for n in range(4)}
-    with pytest.raises(fb.FeedbackError, match="lists 4 files"):
-        _publish(Fake(list(full), renamed=full), None)
-
-
 FORK = "stranger/r"
 
 
@@ -479,7 +476,7 @@ def test_a_same_repository_pull_request_is_never_asked_about_branches() -> None:
     assert _publish(fake, None) == "success" and len(fake.posted) == 1
     assert [u.removeprefix("https://api.github.com/repos/o/r/") for u in fake.gets] == [
         "pulls/7",
-        "pulls/7/files?per_page=100",
+        f"compare/{BASE}...{HEAD}?per_page=1&page=1",
     ]
 
 
