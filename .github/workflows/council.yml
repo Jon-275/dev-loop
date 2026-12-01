@@ -6,10 +6,11 @@
 # exactly this change: its pull request, merge base and tier.
 # See docs/council.md.
 #
-# Call it on every push to a pull request, so a new head never keeps an old verdict:
+# Call it on every push to a pull request, so a new head never keeps an old verdict, and
+# on `edited`, so a pull request whose base changed is judged against the new one:
 #
 #   on:
-#     pull_request_target: { types: [opened, synchronize, reopened, ready_for_review] }
+#     pull_request_target: { types: [opened, synchronize, reopened, ready_for_review, edited] }
 #   jobs:
 #     council:
 #       uses: Jon-275/dev-loop/.github/workflows/council.yml@<tag>

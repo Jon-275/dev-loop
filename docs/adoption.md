@@ -34,7 +34,7 @@ the job to copy.
 | `unapprove.yml` | the same `pull_request_target` workflow as the reviews | removes the approval label from an outside pull request on every push ([outside pull requests](review.md#outside-pull-requests)) |
 | `labels.yml` | after the review jobs, and on review replies | the `Review labels` status |
 | `gate.yml` | last job of the review and labels callers | the `Merge gate` status: one required status in place of one per reviewer ([merge gate](gate.md)) |
-| `council.yml` | `pull_request_target`, on every push to a pull request | the `Council review` status, for projects with a council ([the council](council.md#the-council-review-status)) |
+| `council.yml` | `pull_request_target`, on every push to a pull request and every edit of it | the `Council review` status, for projects with a council ([the council](council.md#the-council-review-status)) |
 | `main-health.yml` | `push` to the default branch, last job | opens and closes a "main is red" issue |
 | `metrics.yml` | `schedule`, weekly | the weekly report, per authoring tool |
 | `settings-check.yml` | `schedule`, weekly, and `workflow_dispatch` | compares the repository's GitHub settings with `[github]`; opens one issue when they differ and closes it when they match ([GitHub settings](github-settings.md#check-the-settings)) |

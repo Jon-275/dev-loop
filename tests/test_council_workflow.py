@@ -274,18 +274,31 @@ def _flow(name: str) -> dict[Any, Any]:
     return loaded
 
 
+def test_every_caller_shown_runs_when_a_pull_request_s_base_changes() -> None:
+    """The snippet in the workflow, the one in the docs and dev-loop's own caller agree."""
+    root = WORKFLOWS.parents[1]
+    types = "types: [opened, synchronize, reopened, ready_for_review, edited]"
+    assert types in (WORKFLOWS / "council.yml").read_text(encoding="utf-8")
+    assert types in (WORKFLOWS / "council-trusted.yml").read_text(encoding="utf-8")
+    assert types in (root / "docs" / "council.md").read_text(encoding="utf-8")
+    from devloop.council import caller_warnings
+
+    assert caller_warnings(root) == []
+
+
 def test_dev_loops_own_council_caller_is_exactly_this() -> None:
     """The whole file: no secret, no other job, no other trigger, no wider permission.
 
-    Not ``labeled`` (a label changes nothing the council judges, and each extra run can
-    set a verdict posted during it back to pending) and not ``edited``.
+    Not ``labeled``: a label changes nothing the council judges. ``edited`` is there
+    because a change of base changes the files judged; it also fires for a new title or
+    description, where devloop posts nothing new.
     """
     asked = _flow("council.yml")["jobs"]["council"]["permissions"]
     assert _flow("council-trusted.yml") == {
         "name": "Council status",
         "on": {
             "pull_request_target": {
-                "types": ["opened", "synchronize", "reopened", "ready_for_review"]
+                "types": ["opened", "synchronize", "reopened", "ready_for_review", "edited"]
             }
         },
         "permissions": {"contents": "read"},
@@ -333,14 +346,15 @@ def test_the_docs_say_what_a_pending_council_status_does_not_mean() -> None:
     for sentence in [
         "A pending `Council review` means a council review is owed on this head and none is "
         "recorded.",
-        "It does not block the merge: the status is not a required check here, and `Merge "
-        "gate` does not count it.",
+        "It blocks the merge: `main` requires the status (decision 0010).",
+        "`Merge gate` does not count it.",
         'The job named "Council review run" passing means the status was written, not that a '
         "council reviewed anything.",
-        "Whoever merges checks this by hand.",
-        "Not fixed: no run starts when a pull request's base changes, so a verdict judged "
-        "against the old base stands until the next run (a push, or a re-run of the job); a "
-        "verdict that says it judged this change is kept whoever posted it; after a run "
+        "Not fixed: when GitHub itself moves a pull request to another base (its base "
+        "branch was deleted after a merge), it has sent `edited` each time we looked "
+        "(three pull requests here), but its documentation does not say so: if no run "
+        "starts, re-run the job.",
+        "A verdict that says it judged this change is kept whoever posted it; after a run "
         "that could not read the change, a verdict for this pull request is left whatever "
         "base and tier it names; a role card changed at the same tier does not drop a "
         "verdict; two pull requests on one commit "
@@ -353,6 +367,7 @@ def test_the_docs_say_what_a_pending_council_status_does_not_mean() -> None:
         "fork's pull request on a commit that a branch here heads.",
     ]:
         assert sentence in section, sentence
+    assert "not proof of the review: read the report." in " ".join(text.split())
     contributing = " ".join((root / "CONTRIBUTING.md").read_text(encoding="utf-8").split())
     assert "merged when the required checks pass and every comment is settled." in contributing
-    assert "`Council review` is not one of them" in contributing
+    assert "`Council review` is one of them" in contributing

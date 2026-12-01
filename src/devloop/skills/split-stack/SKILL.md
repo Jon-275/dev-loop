@@ -26,7 +26,8 @@ stack before writing code, not after.
    up into the later branches once, before their next round.
 6. **Merge in order** with a merge commit. Before deleting a merged branch, move the next
    PR's base to the default branch (`gh pr edit <next> --base main`): deleting a PR's base
-   branch closes that PR.
+   branch closes that PR. Moving the base starts a new `Council review` run; if the
+   status goes pending, the merge base changed (`council-review` says what to do).
 
 ## When not to use
 
