@@ -15,7 +15,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from devloop import changelog, changes, main_health, pr_open
+from devloop import changelog, changes, job_log, main_health, pr_open
 from devloop.config import CONFIG_FILE, Config, ConfigError, load_config
 from devloop.doctor import diagnose
 from devloop.init import init
@@ -199,7 +199,7 @@ def _changelog(args: argparse.Namespace, root: Path) -> int:
     log = _rules(root, args.config_from).changelog
     errors = changelog.check(root, log)
     for error in errors:
-        print(f"::error title=Changelog fragment::{error}", file=sys.stderr)
+        print(job_log.error("Changelog fragment", error), file=sys.stderr)
     if not errors:
         print(f"devloop changelog: {len(changelog.fragment_files(root, log))} fragment(s) valid.")
     if args.pr:
@@ -209,10 +209,11 @@ def _changelog(args: argparse.Namespace, root: Path) -> int:
             changed = None
             print(f"devloop changelog: cannot read the change ({exc}); skipping the note.")
         if changed is not None and changelog.needs_entry(changed, log):
-            print(
-                "::notice title=Changelog::This pull request changes code but adds no "
+            note = (
+                "This pull request changes code but adds no "
                 f"{log.dir}/<slug>.<section>.md fragment (see {log.dir}/README.md)."
             )
+            print(job_log.notice("Changelog", note))
     return 1 if errors else 0
 
 
@@ -232,7 +233,7 @@ def _size(args: argparse.Namespace, root: Path) -> int:
     )
     print("\n".join(lines))
     if code:
-        print(f"::error title=PR size::{lines[-1]}", file=sys.stderr)
+        print(job_log.error("PR size", lines[-1]), file=sys.stderr)
     _summary("PR size", lines)
     return code
 
