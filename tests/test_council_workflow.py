@@ -371,4 +371,4 @@ def test_the_docs_say_what_a_pending_council_status_does_not_mean() -> None:
         assert sentence in section, sentence
     contributing = " ".join((root / "CONTRIBUTING.md").read_text(encoding="utf-8").split())
     assert "merged when the required checks pass and every comment is settled." in contributing
-    assert "`Council review` is not one of them" in contributing
+    assert "`Council review` is one of them" in contributing

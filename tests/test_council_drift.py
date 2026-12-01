@@ -139,11 +139,12 @@ PUSHES = "opened, synchronize, reopened, ready_for_review"
         ("on: pull_request_target\njobs:\n  c:\n    uses: " + SHARED + "\n", True),
         (CALLER.format(types=PUSHES, uses="o/r/.github/workflows/review.yml@v1"), False),
         (CALLER.format(types=PUSHES, uses="o/r/.github/workflows/my-council.yml@v1"), False),
+        (CALLER.format(types=PUSHES, uses="o/r/.github/workflows/council.yml.old@v1"), False),
         (f"# uses: {SHARED}\n" + CALLER.format(types=PUSHES, uses="o/r/.github/x.yml@v1"), False),
     ],
     ids=[
         "no-edited", "edited", "local-call", "quoted", "edited-in-a-comment", "default-types",
-        "another-workflow", "another-name", "call-in-a-comment",
+        "another-workflow", "another-name", "a-longer-name", "call-in-a-comment",
     ],
 )  # fmt: skip
 def test_a_caller_of_the_council_workflow_without_edited_is_named(
