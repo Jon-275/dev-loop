@@ -256,13 +256,11 @@ def test_a_marker_in_the_middle_of_a_line_is_still_read() -> None:
     assert ANY_BOT_MARKER.search(text) is not None
 
 
-def test_digits_from_other_scripts_are_read_as_digits_today() -> None:
-    """Known behaviour, stated so that tightening it is one deliberate edit of this test.
+def test_the_released_patterns_took_digits_from_other_scripts() -> None:
+    """What the readers' own patterns did, and the three kept names still do.
 
-    The patterns use the regex digit class, which takes any Unicode digit. Only the
-    workflow's account is read and model text has its comments stripped, so nothing
-    untrusted reaches them;
-    the markers design (I6) makes the classes ASCII.
+    They use the regex digit class, which takes any Unicode digit. The parsers that
+    replaced them are ASCII (the markers design, I6): ``test_markers.py`` holds that.
     """
     assert OWN.findall(f"<!-- testbot-finding:{KEY} line=\u0663 -->") == [(KEY, "\u0663")]
     assert feedback.MARKER_RE.search(f"<!-- testbot-finding:{KEY} line=\u0663 -->") is not None
