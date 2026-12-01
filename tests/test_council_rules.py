@@ -323,7 +323,7 @@ def test_a_change_to_a_card_is_named_in_plan_and_in_report(
     report = tmp_path / "review-pr12.md"
     report.write_text(_text(head=f'"{head}"', reviewers='["core"]'), encoding="utf-8")
     assert main(["report", "--root", str(root), "--base", "main", "--report", str(report)]) == 0
-    files, rules, edits, verdict = capsys.readouterr().out.splitlines()
+    files, _merge, rules, edits, verdict = capsys.readouterr().out.splitlines()
     assert files.startswith("Files: ") and rules.startswith("Rules: devloop.toml and 1 role")
     assert edits.startswith("This change edits the rules;")
     assert verdict.startswith("Council review: success")

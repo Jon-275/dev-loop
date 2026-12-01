@@ -66,14 +66,26 @@ tier: 1
 reviewers: ["core", "security"]
 verdict: "safe"
 findings: {"P0": 0, "P1": 0, "P2": 2, "P3": 1}
+base: "<the Merge base line of devloop council plan>"
 ---
 ```
 
 `verdict` is `"safe"` or `"not safe"`, and it is the verdict that counts: keep the prose
 in step with it. `findings` gives a count for every severity, zero included; `reviewers`
-lists every reviewer that ran. A report
+lists every reviewer that ran. `base` is the merge base you read the change against, as
+`devloop council plan` printed it. A report
 passes only for that exact head, so after a new push run a delta check and write a new
-report. Run `devloop council report --report <file>` to see the verdict, and add
+report. It also passes only for that merge base: if the status answers "the report
+judged against base…", the pull request's base changed after your review (it was
+retargeted, or its base branch moved and was merged in), so its files may differ. Run
+`devloop council plan` again, run a delta check of what is new against the new base,
+and write a new report with the new `head` and `base`; never edit `base` to match.
+If a verdict you posted is pending again with "no council report" and the run shows
+the notice "was not a council's verdict for this change", the status did not say it
+judged this pull request, merge base and tier: an older devloop posted it, or the base
+or the tier changed. When `devloop council plan` still gives the merge base and tier
+you reviewed, post the same report again with the current devloop; otherwise run the
+delta check first. Run `devloop council report --report <file>` to see the verdict, and add
 `--post --pr <N>` to post it as the `Council review` status. `--post` judges by the
 default branch's rules at its tip on GitHub, from any checkout: if it says the tip is
 not in this clone, run `git fetch` and post again. If it answers "reviewed as tier…"

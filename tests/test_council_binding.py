@@ -296,6 +296,28 @@ def test_a_pass_that_is_not_required_is_posted_when_the_statuses_cannot_be_read(
     assert _publish(fake, None) == "success" and len(fake.posted) == 1
 
 
+@pytest.mark.parametrize(
+    ("line", "state", "noted"),
+    [
+        (f'base: "{MERGE}"\n', "success", False),
+        (f'base: "{"e" * 40}"\n', "pending", False),
+        ("", "success", True),
+    ],
+    ids=["this-base", "another-base", "no-base"],
+)
+def test_a_posted_report_is_held_to_the_merge_base_it_names(
+    line: str, state: str, noted: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A report read against a parent branch is not a verdict for the change against main."""
+    fake = Fake(["src/app.py"])
+    assert _publish(fake, _report().replace("tier: 1\n", f"tier: 1\n{line}")) == state
+    read = bound(fake.posted[0]["description"])
+    assert read is not None and read[1] == J
+    if state == "pending":
+        assert read[0] == "the report judged against base eeeeeee, not ddddddd: run a delta check"
+    assert ("names no `base`" in capsys.readouterr().out) == noted
+
+
 class World:
     """A fake GitHub with one pull request (#7) that is pushed to and retargeted.
 

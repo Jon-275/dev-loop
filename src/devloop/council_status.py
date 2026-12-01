@@ -91,6 +91,12 @@ JUDGED_AGAIN = (
     "(#{pr}, merge base {base}, tier {tier}), so it was judged again. If a council "
     "reviewed this change, post its report again with a devloop later than 0.13.0"
 )
+#: The log line for a posted report that does not say what it was read against.
+NO_BASE = (
+    "The report names no `base` (the merge base the council read), so it is taken to "
+    "have read this one ({base}). Name it in the report: one read against another base "
+    "is then never posted as this change's verdict"
+)
 #: Words of CI's own statuses, which need no such notice when they are judged again.
 OWN = (NOT_REQUIRED, "could not")
 TOO_LARGE = (
@@ -507,7 +513,10 @@ def publish(
         chosen = _plan(found, change)
         tier = chosen.tier
         judged = Binding(number, base, tier)
-        verdict = judge(report, head, chosen, found.config.council.require_status, pr=number)
+        required = found.config.council.require_status
+        verdict = judge(report, head, chosen, required, pr=number, base=base)
+        if report is not None and report.base is None:
+            print(NO_BASE.format(base=base[:12]))
         if not change.complete:
             print(TOO_LARGE.format(tier=chosen.tier, reviewers=", ".join(chosen.reviewers)))
             if report is None and verdict.state == "pending":

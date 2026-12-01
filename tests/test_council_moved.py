@@ -91,7 +91,8 @@ def test_report_judges_a_moved_file_where_it_came_from(
     report.write_text(_text(head=f'"{head}"', tier="2", reviewers="[]"), encoding="utf-8")
     argv = ["report", "--root", str(root), "--base", "main", "--report", str(report)]
     assert main(argv) == 1
-    first, rules, verdict = capsys.readouterr().out.splitlines()
+    first, merge, rules, verdict = capsys.readouterr().out.splitlines()
+    assert merge.startswith("Merge base: ")
     assert rules.startswith("Rules: devloop.toml and 1 role card(s) at main (")
     assert first == (
         f"Files: 2 path(s) from git diff main...{head[:12]}, a moved file counted at both paths."
