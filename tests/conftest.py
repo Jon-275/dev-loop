@@ -102,3 +102,9 @@ def _no_real_github(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError("a test tried to reach GitHub: fake the sender")
 
     monkeypatch.setattr(github._OPENER, "open", refuse)
+
+
+@pytest.fixture(autouse=True)
+def _not_in_actions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Remove ``GITHUB_ACTIONS``: a test behaves the same in a workflow as on a laptop."""
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)

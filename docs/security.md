@@ -134,6 +134,26 @@ command, and it is never the model's raw reply. File names and model text are sh
 there as code, not rendered, so neither can add a heading or HTML to the page
 ([decision 0008](decisions/0008-unposted-review-on-the-run-page.md)).
 
+## Nothing a pull request names becomes a command in the job log
+
+A GitHub Actions runner reads a line of a job's output as a command when it starts with
+`::`, and also when `##[` appears anywhere in it. A pull request chooses its file names
+and, where a check reads them, the values in its own `devloop.toml`, and devloop prints
+both. So in GitHub Actions (`GITHUB_ACTIONS=true`) the `devloop` command judges every
+line it writes to standard output and standard error before writing it:
+
+- `##[` is shown as `# #[`;
+- a line whose first text is `::` gets `> ` in front;
+- a control or invisible character is shown as its escape (`\x1b`, `\u200b`).
+
+devloop's own `::error` and `::notice` lines pass unchanged. When a line was altered, one
+last line on standard error says how many. Output sent to a file or a pipe in a workflow
+is treated the same, so it is safe to print later, but it is not byte-exact there.
+Outside GitHub Actions nothing is changed, and there is no switch to turn this off.
+
+Not covered: `scripts/replay.py`, the workflows' own shell lines (which print `gh`'s
+answers, not devloop's), and the output of `uv` while it installs devloop.
+
 ## Statuses any workflow can post
 
 Any workflow in a same-repository pull request can post any commit status, including a
