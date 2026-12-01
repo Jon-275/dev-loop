@@ -277,27 +277,36 @@ def _strings(path: Path) -> list[tuple[int, str]]:
     ]
 
 
-#: Modules whose code holds an HTML comment that is no review marker: the lessons block's
-#: and the managed blocks' own markers, and the code that strips comments from model text.
-_OTHER_COMMENTS = {"lessons.py", "agents_md.py", "review/markdown.py"}
+#: Every other string in the source that opens an HTML comment, by file: the lessons
+#: block's and the managed blocks' own markers, and the code that strips comments from
+#: model text. Exact strings, so a marker pattern added to one of these files is seen.
+_OTHER_COMMENTS = {
+    "lessons.py": {"<!-- lessons:start -->", "<!-- lessons:end -->", "<!--"},
+    "agents_md.py": {
+        "^<!-- devloop:(begin|end) ([a-z][a-z0-9-]*) -->$",
+        "<!-- devloop:begin ",
+        "<!-- devloop:end ",
+    },
+    "review/markdown.py": {"<!--.*?(?:-->|$)", "<!--"},
+}
 
 
 def test_no_other_module_holds_an_html_comment_in_its_code() -> None:
     """One place writes and reads a marker: a second pattern is how the readers drifted apart.
 
     Any string or bytes in code that opens an HTML comment counts, whatever follows: a
-    pattern can take its marker's name from a variable. An opening built from parts
-    (``"<!" + "--"``) is not seen.
+    pattern can take its marker's name from a variable. An opening that is not written
+    whole is not seen: built from parts (``"<!" + "--"``), by ``.replace``, or with its
+    first character written as an escape.
     """
     source = Path(markers.__file__).parents[1]
-    found = [
-        f"{path.relative_to(source)}:{line}"
-        for path in sorted(source.rglob("*.py"))
-        if path.name != "markers.py" and str(path.relative_to(source)) not in _OTHER_COMMENTS
-        for line, text in _strings(path)
-        if "<!--" in text
-    ]
-    assert found == []
+    found: dict[str, set[str]] = {}
+    for path in sorted(source.rglob("*.py")):
+        name = str(path.relative_to(source))
+        for _, text in _strings(path):
+            if "<!--" in text and name != "review/markers.py":
+                found.setdefault(name, set()).add(text)
+    assert found == _OTHER_COMMENTS
 
 
 def test_a_line_too_long_to_be_a_number_stops_no_reader_that_never_needed_it() -> None:
