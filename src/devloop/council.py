@@ -646,6 +646,26 @@ def _target_entry(lines: Sequence[str]) -> str:
     return ""
 
 
+def _types(entry: str) -> str:
+    """Return the text of the ``types`` list in an event's entry, or an empty string.
+
+    A list in brackets up to its closing bracket, or the ``-`` items on the lines below
+    the key: a path or branch filter of the same entry is not part of it.
+    """
+    found = re.search(r"""["']?\btypes["']?\s*:(.*)""", entry, re.S)
+    if found is None:
+        return ""
+    if found[1].lstrip().startswith("["):
+        return found[1].split("]", 1)[0]
+    first, *below = found[1].splitlines() or [""]
+    items = [first]
+    for line in below:
+        if line.strip() and not line.strip().startswith("-"):
+            break
+        items.append(line)
+    return "\n".join(items)
+
+
 def caller_warnings(root: Path) -> list[str]:
     """Return a warning for each workflow that calls ``council.yml`` without ``edited``.
 
@@ -654,7 +674,8 @@ def caller_warnings(root: Path) -> list[str]:
 
     The workflow's text is read, comments left out, with no YAML reader: a call is
     ``uses:`` with a path that ends in ``/council.yml``, and the word is looked for in
-    the ``pull_request_target`` entry (:func:`_target_entry`). That is enough for a
+    the ``types`` of the ``pull_request_target`` entry (:func:`_target_entry`,
+    :func:`_types`). That is enough for a
     warning, and it has limits: an ``on:`` written on one line counts every event on
     that line, and only the workflows under ``root`` are read, so a project in a folder
     of its repository is not judged. A workflow that cannot be read is not judged here.
@@ -667,7 +688,7 @@ def caller_warnings(root: Path) -> list[str]:
             continue
         bare = [line.split("#", 1)[0] for line in lines]
         if _CALLS_COUNCIL.search("\n".join(bare)) and not re.search(
-            r"\bedited\b", _target_entry(bare)
+            r"\bedited\b", _types(_target_entry(bare))
         ):
             found.append(
                 f"{path.relative_to(root).as_posix()} calls council.yml without the `edited` "
