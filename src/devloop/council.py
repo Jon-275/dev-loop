@@ -623,14 +623,19 @@ def gate_warnings(config: Config) -> list[str]:
 _CALLS_COUNCIL = re.compile(r"""\buses:\s*["']?[^\s"'#]*/council\.yml(?:@|["']|[\s,}]|$)""", re.M)
 
 
+#: A line that names the event as a key, or as the first value of ``on:``.
+_TARGET_KEY = re.compile(r"""\s*(?:on:\s*)?[\[{]?\s*["']?pull_request_target["']?\s*(?::|\]|,|$)""")
+
+
 def _target_entry(lines: Sequence[str]) -> str:
     """Return the lines of a workflow's ``pull_request_target`` entry, or an empty string.
 
-    The line that names the event and the lines indented below it: where its types
-    are, whether written on that line or as a list under it.
+    The line that names the event as a key (or first after ``on:``) and the lines
+    indented below it: where its types are, whether written on that line or as a list
+    under it. A line that only mentions the event, such as a workflow's name, is not it.
     """
     for at, line in enumerate(lines):
-        if "pull_request_target" in line:
+        if _TARGET_KEY.match(line):
             depth = len(line) - len(line.lstrip())
             entry = [line]
             for later in lines[at + 1 :]:

@@ -148,11 +148,15 @@ PUSHES = "opened, synchronize, reopened, ready_for_review"
             "  council:\n    uses: " + SHARED, "  council: {uses: " + SHARED + "}"), True),
         (CALLER.format(types=PUSHES, uses=SHARED).replace(
             f"types: [{PUSHES}]", "types:\n      - opened\n      - edited"), False),
+        ("run-name: on pull_request_target\n" + CALLER.format(
+            types=f"{PUSHES}, edited", uses=SHARED), False),
+        ("run-name: pull_request_target edited\n" + CALLER.format(types=PUSHES, uses=SHARED), True),
     ],
     ids=[
         "no-edited", "edited", "local-call", "quoted", "edited-in-a-comment", "default-types",
         "another-workflow", "another-name", "a-longer-name", "call-in-a-comment",
         "edited-under-another-event", "edited-in-a-job-name", "job-on-one-line", "types-as-a-list",
+        "event-in-the-name-with-edited", "event-and-edited-in-the-name-only",
     ],
 )  # fmt: skip
 def test_a_caller_of_the_council_workflow_without_edited_is_named(
