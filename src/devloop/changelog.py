@@ -55,7 +55,7 @@ def check(root: Path, log: Changelog) -> list[str]:
     """Return one error per bad fragment name, unknown section or empty fragment."""
     errors: list[str] = []
     for path in fragment_files(root, log):
-        match = NAME.match(path.name)
+        match = NAME.fullmatch(path.name)
         if path.is_symlink():  # a symlink could pull any file's text into the changelog
             errors.append(f"{path.name}: is a symlink; a fragment must be a file")
         elif match is None:
@@ -194,7 +194,7 @@ def build(root: Path, log: Changelog, dry_run: bool = False) -> str:
 def is_fragment(path: str, log: Changelog) -> bool:
     """Return whether ``path`` is a validly named fragment directly in the fragment folder."""
     folder, _, name = path.rpartition("/")
-    match = NAME.match(name)
+    match = NAME.fullmatch(name)
     return folder == log.dir and match is not None and match["section"] in log.sections
 
 

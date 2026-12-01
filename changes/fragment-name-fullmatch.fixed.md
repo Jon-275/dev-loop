@@ -1,0 +1,1 @@
+- **A changelog fragment whose file name ends in a line break is refused.** `devloop changelog check` took `a.added.md` followed by a line break as a valid name, because the name was checked with a pattern whose `$` matches before a final line break. The name is now matched whole, like the names in #139.

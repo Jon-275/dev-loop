@@ -72,6 +72,7 @@ def test_check_accepts_good_names(tmp_path: Path, name: str) -> None:
         ("a.md", "- x\n", "name must be"),
         ("Bad.added.md", "- x\n", "name must be"),
         ("a.added.txt", "- x\n", "name must be"),
+        ("a.added.md\n", "- x\n", "name must be"),  # ``$`` alone matches before a line break
         ("a.removed.md", "- x\n", "unknown section 'removed'"),
         ("a.added.md", " \n\n", "empty fragment"),
     ],
@@ -222,3 +223,8 @@ def test_a_symlinked_fragment_is_refused_and_never_read(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="symlink"):
         changelog.build(root, LOG)
     assert "private" not in _log(root)
+
+
+def test_a_path_that_ends_in_a_line_break_is_no_fragment() -> None:
+    assert changelog.is_fragment("changes/a.added.md", LOG)
+    assert not changelog.is_fragment("changes/a.added.md\n", LOG)
