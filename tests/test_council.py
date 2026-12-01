@@ -241,3 +241,12 @@ def test_plan_without_git_or_with_an_unreadable_config_exits_two(
     (root / "devloop.toml").write_bytes(b"\xff\xfe")
     assert main(["check", "--root", str(root)]) == 2
     assert "devloop council:" in capsys.readouterr().err
+
+
+def test_a_role_card_s_reviewer_that_ends_in_a_line_break_is_refused() -> None:
+    """A quoted value is decoded, so a reviewer written with an escape can end in a line break.
+
+    Read as a second reviewer beside ``core``, it made a report naming ``core`` one short.
+    """
+    with pytest.raises(CouncilError, match="reviewer must be lower-case"):
+        parse_card(_card("architect", reviewer='"core\\n"'), "architect")
