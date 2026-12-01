@@ -279,15 +279,16 @@ def _strings(path: Path) -> list[tuple[int, str]]:
 
 #: Every other string in the source that opens an HTML comment, by file: the lessons
 #: block's and the managed blocks' own markers, and the code that strips comments from
-#: model text. Exact strings, so a marker pattern added to one of these files is seen.
+#: model text. Exact strings, each as many times as it is written, in sorted order: a
+#: marker pattern added to one of these files is seen, a second use of a listed string too.
 _OTHER_COMMENTS = {
-    "lessons.py": {"<!-- lessons:start -->", "<!-- lessons:end -->", "<!--"},
-    "agents_md.py": {
-        "^<!-- devloop:(begin|end) ([a-z][a-z0-9-]*) -->$",
+    "lessons.py": ["<!--", "<!-- lessons:end -->", "<!-- lessons:start -->"],
+    "agents_md.py": [
         "<!-- devloop:begin ",
         "<!-- devloop:end ",
-    },
-    "review/markdown.py": {"<!--.*?(?:-->|$)", "<!--"},
+        "^<!-- devloop:(begin|end) ([a-z][a-z0-9-]*) -->$",
+    ],
+    "review/markdown.py": ["<!--", "<!--.*?(?:-->|$)"],
 }
 
 
@@ -297,16 +298,17 @@ def test_no_other_module_holds_an_html_comment_in_its_code() -> None:
     Any string or bytes in code that opens an HTML comment counts, whatever follows: a
     pattern can take its marker's name from a variable. An opening that is not written
     whole is not seen: built from parts (``"<!" + "--"``), by ``.replace``, or with its
-    first character written as an escape.
+    first character written as a regex escape in a raw string.
     """
     source = Path(markers.__file__).parents[1]
-    found: dict[str, set[str]] = {}
+    found: dict[str, list[str]] = {}
     for path in sorted(source.rglob("*.py")):
         name = str(path.relative_to(source))
         for _, text in _strings(path):
             if "<!--" in text and name != "review/markers.py":
-                found.setdefault(name, set()).add(text)
-    assert found == _OTHER_COMMENTS
+                found.setdefault(name, []).append(text)
+    listed = {name: sorted(texts) for name, texts in found.items()}
+    assert listed == _OTHER_COMMENTS, "read a marker through review/markers.py, or list the string"
 
 
 def test_a_line_too_long_to_be_a_number_stops_no_reader_that_never_needed_it() -> None:
