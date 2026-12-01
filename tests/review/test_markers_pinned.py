@@ -1,15 +1,17 @@
-"""The hidden markers in review comments, as they are written and read today.
+"""The hidden markers in review comments, as they were written and read before one module.
 
 Pinned before one module takes over every marker (``design-one-markers-module.md``):
 that refactor must change no text that is written and no value that is read. Four
 markers are written: a finding's, a review's summary, a review's model usage, and a
-comment batch's. Seven patterns read them, at different strictness (an eighth reader,
+comment batch's. Seven patterns read them then, at different strictness (an eighth reader,
 the retry's check that a batch was made, compares the whole marker and is held by
 ``test_post_retry.py``), and comments on real pull requests carry older forms of each
 that are still read.
 
-Two layers. The first states what each pattern takes from each form: it holds while the
-writers move, and is re-pointed when the patterns themselves move. The second states
+Two layers. The first states what each pattern takes from each form. Three of the seven
+are still importable; the other four left the source when the readers moved to
+``review.markers``, and are kept in this file, as released, as the reference the parsers
+are held to. The second states
 the same through the functions that outlive the patterns (``fb.finding``,
 ``threads.mark_for``, ``gh.History``, ``metrics.pull_request_from``): that one must not
 be edited by the refactor. Expected values are literals throughout.

@@ -454,5 +454,5 @@ def test_a_line_below_one_is_read_as_the_first_line(
     comment = anchor(PROVIDER, found, {"app.py": DiffLines(right={2})})
     assert comment is not None and " line=1 -->" in comment["body"]
     assert [(m.prefix, m.line) for m in markers.findings(comment["body"])] == [
-        (PROVIDER.marker_prefix, 1)
+        (PROVIDER.marker_prefix, "1")
     ]

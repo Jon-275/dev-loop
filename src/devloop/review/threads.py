@@ -351,7 +351,9 @@ def mark_for(
         cid = comment.get("id") if isinstance(comment.get("id"), int) else None
         found = markers.findings(text)
         own = [
-            ThreadMark(provider.name, key=mark.key, line=mark.line, title=title, comment_id=cid)
+            ThreadMark(
+                provider.name, key=mark.key, line=int(mark.line), title=title, comment_id=cid
+            )
             if mark.line is not None
             else ThreadMark(provider.name, legacy=mark.key, comment_id=cid)
             for mark in found

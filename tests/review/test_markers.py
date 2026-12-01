@@ -24,7 +24,9 @@ import pytest
 from review_helpers import PROVIDER
 
 from devloop import metrics
-from devloop.review import feedback, markers
+from devloop.review import feedback, markers, threads
+from devloop.review import github as gh
+from devloop.review.model import BOT_LOGIN
 
 # The forms pinned before this module existed, read from that file as it stands: the
 # same texts, never a second copy that could drift from them.
@@ -75,10 +77,10 @@ def test_each_writer_returns_the_pinned_text() -> None:
 
 FOUND = markers.FindingMark
 READS = {
-    "finding": [FOUND("testbot-finding", KEY, 3, 15)],  # after "A line before.\n"
+    "finding": [FOUND("testbot-finding", KEY, "3", 15)],  # after "A line before.\n"
     "finding-no-line": [FOUND("testbot-finding", KEY, None, 15)],
-    "finding-other": [FOUND("gemini-finding", KEY, 12, 15)],
-    "finding-digit-name": [FOUND("gpt-5-finding", KEY, 3, 15)],
+    "finding-other": [FOUND("gemini-finding", KEY, "12", 15)],
+    "finding-digit-name": [FOUND("gpt-5-finding", KEY, "3", 15)],
 }
 
 
@@ -122,8 +124,8 @@ def test_a_baseline_is_the_last_thing_in_the_comment_and_findings_come_in_order(
     assert markers.full_summary(f"{full}\ntext after") is None
     three = f"{TEXTS['finding-other']}\n{TEXTS['finding']} mid-line {TEXTS['finding-no-line']}"
     assert [(m.prefix, m.line) for m in markers.findings(three)] == [
-        ("gemini-finding", 12),
-        ("testbot-finding", 3),
+        ("gemini-finding", "12"),
+        ("testbot-finding", "3"),
         ("testbot-finding", None),
     ]
 
@@ -131,9 +133,13 @@ def test_a_baseline_is_the_last_thing_in_the_comment_and_findings_come_in_order(
 def test_a_parser_takes_the_text_as_it_is_and_guesses_nothing() -> None:
     """Today's behaviour, kept: any digit the regex takes, and "0" alone means complete."""
     arabic = f"<!-- testbot-finding:{KEY} line=\u0663 -->"
-    assert markers.findings(arabic) == [markers.FindingMark("testbot-finding", KEY, 3, 0)]
+    assert markers.findings(arabic) == [markers.FindingMark("testbot-finding", KEY, "\u0663", 0)]
     zero = markers.findings(f"<!-- testbot-finding:{KEY} line=0 -->")
-    assert [mark.line for mark in zero] == [0]  # a line of 0 is a line, not "no line"
+    assert [mark.line for mark in zero] == ["0"]  # a line of 0 is a line, not "no line"
+    long = "9" * 5000  # too long for int(): the parser converts nothing, so it reads it
+    assert [m.line for m in markers.findings(f"<!-- testbot-finding:{KEY} line={long} -->")] == [
+        long
+    ]
     spaced = f"<\u200b!-- testbot-finding:{KEY} line=3 --\u200b>"
     assert markers.findings(spaced) == []  # read as posted: never with the spaces taken out
     assert markers.usage_of(
@@ -215,8 +221,8 @@ def test_the_parsers_agree_with_the_readers_own_patterns() -> None:
             for m in feedback.MARKER_RE.finditer(body)
         ], body
         assert [m.prefix for m in found] == _PINNED.ANY_BOT_MARKER.findall(body), body
-        mine = [(m.key, m.line) for m in found if m.prefix == PROVIDER.marker_prefix]
-        assert mine == [(key, int(line) if line else None) for key, line in own.findall(body)], body
+        mine = [(m.key, m.line or "") for m in found if m.prefix == PROVIDER.marker_prefix]
+        assert mine == own.findall(body), body
         any_summary = _PINNED.ANY_SUMMARY.search(body)
         assert markers.summary_name(body) == (any_summary.group(1) if any_summary else None), body
         counted = metrics.SUMMARY_RE.search(body)
@@ -252,28 +258,83 @@ def _strings(path: Path) -> list[tuple[int, str]]:
         and isinstance(node.body[0], ast.Expr)
     }
     return [
-        (node.lineno, node.value)
+        (node.lineno, node.value if isinstance(node.value, str) else node.value.decode("latin-1"))
         for node in ast.walk(tree)
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str | bytes)
+        and id(node) not in docs
     ]
 
 
-def test_no_other_module_holds_a_marker_s_text() -> None:
+#: Modules whose code holds an HTML comment that is no review marker: the lessons block's
+#: and the managed blocks' own markers, and the code that strips comments from model text.
+_OTHER_COMMENTS = {"lessons.py", "agents_md.py", "review/markdown.py"}
+
+
+def test_no_other_module_holds_an_html_comment_in_its_code() -> None:
     """One place writes and reads a marker: a second pattern is how the readers drifted apart.
 
-    Any string in code that opens an HTML comment and names a marker counts, a pattern
-    split over lines included.
+    Any string or bytes in code that opens an HTML comment counts, whatever follows: a
+    pattern can take its marker's name from a variable. An opening built from parts
+    (``"<!" + "--"``) is not seen.
     """
     source = Path(markers.__file__).parents[1]
-    words = ("-finding", "-review", "model-usage", "-batch")
     found = [
         f"{path.relative_to(source)}:{line}"
         for path in sorted(source.rglob("*.py"))
-        if path.name != "markers.py"
+        if path.name != "markers.py" and str(path.relative_to(source)) not in _OTHER_COMMENTS
         for line, text in _strings(path)
-        if "<!--" in text and any(word in text for word in words)
+        if "<!--" in text
     ]
     assert found == []
+
+
+def test_a_line_too_long_to_be_a_number_stops_no_reader_that_never_needed_it() -> None:
+    """The feedback loop asks only whether a marker has a line; a review converts only its own."""
+    long = "9" * 5000
+    other = {
+        "comments": [
+            {
+                "author": {"login": BOT_LOGIN},
+                "body": (f"**P2 \u2014 Stale field**\n<!-- testbot-finding:{KEY} line={long} -->"),
+            }
+        ],
+        "path": "a.py",
+    }
+    record = feedback.finding(other, {"testbot-finding": "Testbot"})
+    assert record is not None and record["reviewer"] == "Testbot"
+    comment = {
+        "user": {"login": BOT_LOGIN},
+        "body": f"<!-- testbot-finding:{KEY} line=3 -->\n<!-- zz-finding:{KEY} line={long} -->",
+        "path": "a.py",
+    }
+    assert [mark.line for mark in threads.mark_for(PROVIDER, comment, {})] == [3]
+
+
+def test_each_reader_tells_its_own_reviewer_s_marker_from_a_longer_or_later_one() -> None:
+    """Where a reader compares names or picks among markers, held through the reader itself."""
+    comment, api = _PINNED._comment, _PINNED._api
+    zero = f"<!-- testbot-finding:{KEY} line=0 -->"  # line 0 is a line: the key is the marker's
+    (mark,) = threads.mark_for(PROVIDER, comment(zero), _PINNED.REVIEWERS)
+    assert (mark.line, mark.key, mark.legacy) == (0, KEY, "")
+    record = feedback.finding(_PINNED._thread(zero), _PINNED.REVIEWERS)
+    assert record is not None and record["fingerprint"] == _PINNED.TITLE_KEY
+    two = comment(TEXTS["finding-other"], f"<!-- cr-finding:{KEY} line=3 -->")
+    names = {**_PINNED.REVIEWERS, "cr-finding": "CR"}
+    assert [m.reviewer for m in threads.mark_for(PROVIDER, two, names)] == ["Gemini"]
+
+    def review(body: str) -> dict[str, object]:
+        return {"id": 1, "user": _PINNED.API_BOT, "commit_id": "a" * 40, "body": body}
+
+    longer = TEXTS["summary-4"].replace("testbot-review", "xtestbot-review")
+    assert gh.History(_PINNED.SETTINGS, PROVIDER, api([review(longer)])).rounds() == 0
+    mixed = gh.History(_PINNED.SETTINGS, PROVIDER, api([review(f"{TEXTS['summary-1']}\n{longer}")]))
+    assert mixed.rounds() == 1 and mixed.previous() is None  # the full summary is another's
+    named = metrics.Names({"code-review-finding": "CR"}, {})
+    body = TEXTS["summary-1"].replace("testbot-review", "code-review-review")
+    node = _PINNED._node([{"author": _PINNED.BOT, "body": body, "commit": {"oid": "a" * 40}}])
+    read = metrics.pull_request_from(node, named)
+    assert (read.rounds, read.unmeasured_summaries) == (1, {"CR": 1})
 
 
 def test_the_released_names_are_still_importable_for_one_release() -> None:

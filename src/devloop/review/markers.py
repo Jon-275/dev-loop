@@ -15,8 +15,8 @@ A review leaves four kinds of HTML comment in what it posts, for later runs to r
 
 There is a writer for each, and a parser for each one that is parsed: a finding's, a
 summary's (two: any form, and the whole form) and a usage's. A batch marker is only
-compared whole, by the retry that wrote it. No other module compiles a marker pattern,
-and a test holds that.
+compared whole, by the retry that wrote it. No other module of the review holds the text
+of an HTML comment in its code, and a test holds that.
 
 This module is a leaf: text and numbers in; text, or frozen values in a list, out. It knows nothing
 of accounts. devloop strips HTML comments from model text before posting it, so model
@@ -121,8 +121,10 @@ class FindingMark:
     #: The reviewer's marker prefix, ``<name>-finding``.
     prefix: str
     key: str
-    #: The line the finding was reported at; ``None`` for a thread from before lines were kept.
-    line: int | None
+    #: The line the finding was reported at, as its digits are written; ``None`` for a thread
+    #: from before lines were kept. Left as text: a reader that only asks whether there is
+    #: one never converts it, and a number too long to convert is the converting caller's.
+    line: str | None
     #: Where the marker starts in the text: what is above it in a comment is its heading.
     start: int
 
@@ -134,12 +136,7 @@ def findings(text: str) -> list[FindingMark]:
     wants one reviewer's filters by ``prefix``.
     """
     return [
-        FindingMark(
-            found.group(1),
-            found.group(2),
-            int(found.group(3)) if found.group(3) else None,
-            found.start(),
-        )
+        FindingMark(found.group(1), found.group(2), found.group(3), found.start())
         for found in _FINDING.finditer(text)
     ]
 
