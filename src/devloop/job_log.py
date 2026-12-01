@@ -23,6 +23,16 @@ def _property(text: str) -> str:
     return _data(text).replace(":", "%3A").replace(",", "%2C")
 
 
+def _command(name: str, title: str, message: str) -> str:
+    """Return the ``name`` command with its title and message encoded."""
+    return f"::{name} title={_property(title)}::{_data(message)}"
+
+
 def error(title: str, message: str) -> str:
     """Return the ``::error`` command that shows ``message`` under ``title`` on the run."""
-    return f"::error title={_property(title)}::{_data(message)}"
+    return _command("error", title, message)
+
+
+def notice(title: str, message: str) -> str:
+    """Return the ``::notice`` command that shows ``message`` under ``title`` on the run."""
+    return _command("notice", title, message)

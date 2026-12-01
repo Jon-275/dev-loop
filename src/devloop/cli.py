@@ -209,10 +209,11 @@ def _changelog(args: argparse.Namespace, root: Path) -> int:
             changed = None
             print(f"devloop changelog: cannot read the change ({exc}); skipping the note.")
         if changed is not None and changelog.needs_entry(changed, log):
-            print(
-                "::notice title=Changelog::This pull request changes code but adds no "
+            note = (
+                "This pull request changes code but adds no "
                 f"{log.dir}/<slug>.<section>.md fragment (see {log.dir}/README.md)."
             )
+            print(job_log.notice("Changelog", note))
     return 1 if errors else 0
 
 

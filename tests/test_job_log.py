@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from conftest import MergeRepo
 
 from devloop import cli, job_log, release
 from devloop.cli import main
@@ -70,3 +71,19 @@ def test_a_release_error_is_one_command(
     assert release.main_due(tmp_path, tmp_path / "notes.md", {}) == code
     lines = capsys.readouterr().err.splitlines()
     assert _commands("\n".join(lines)) == ["::error "] and len(lines) == 1
+
+
+def test_a_notice_is_one_command_too() -> None:
+    assert job_log.notice("Status, guard", "a\n::error::b") == (
+        "::notice title=Status%2C guard::a%0A::error::b"
+    )
+
+
+def test_the_changelog_note_is_one_command_whatever_the_folder_is_called(
+    merge_repo: MergeRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The folder's name is configuration: a line break in it starts no second command."""
+    config = '[framework]\nversion = "0.1"\n[changelog]\ndir = "ch\\n::warning::planted"\n'
+    repo = merge_repo({"src/a.py": "x\n"}, base={"devloop.toml": config})
+    assert main(["changelog", "--root", str(repo), "check", "--pr"]) == 0
+    assert _commands(capsys.readouterr().out) == ["::notice"]

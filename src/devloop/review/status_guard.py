@@ -29,6 +29,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
+from devloop import job_log
 from devloop.review import feedback as fb
 from devloop.review.github import GITHUB_API, Http, http
 
@@ -100,10 +101,11 @@ def notice(context: str, number: int, sha: str) -> str:
     """Return the log line that says why no ``context`` status was written on ``sha``.
 
     Built from the check's name, the number and the commit only: no text a pull request
-    controls reaches the log command.
+    controls reaches the log command, and what does is encoded onto one line.
     """
-    return (
-        f"::notice title={context}::No status written for pull request #{number}: it comes "
+    return job_log.notice(
+        context,
+        f"No status written for pull request #{number}: it comes "
         f"from a fork and its head {sha[:12]} is also the head of a branch in this "
-        "repository, whose status it would replace"
+        "repository, whose status it would replace",
     )
