@@ -16,7 +16,8 @@ A review leaves four kinds of HTML comment in what it posts, for later runs to r
 There is a writer for each, and a parser for each one that is parsed: a finding's, a
 summary's (two: any form, and the whole form) and a usage's. A batch marker is only
 compared whole, by the retry that wrote it. No other module of the review holds the text
-of an HTML comment in its code, and a test holds that.
+of an HTML comment in its code, but the one that strips comments from model text
+(``markdown.py``), and a test holds that.
 
 This module is a leaf: text and numbers in; text, or frozen values in a list, out. It knows nothing
 of accounts. devloop strips HTML comments from model text before posting it, so model

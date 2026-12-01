@@ -8,7 +8,7 @@ keeps its own check of who wrote the comment beside the parse.
 
 The readers use these parsers. This file holds the parsers to the patterns the readers
 had of their own (kept in the pinned file, as released), over every pinned form and a
-generated corpus, and holds that no other module compiles a marker pattern.
+generated corpus, and holds that no other module holds an HTML comment in its code.
 """
 
 from __future__ import annotations
