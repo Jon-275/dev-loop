@@ -207,3 +207,9 @@ def test_head_judges_that_commit_s_change_not_the_checkout_s(
     argv = ["report", "--root", str(root), "--report", str(report), "--base", "main"]
     assert main([*argv, "--head", tier1[:10]]) == 1
     assert "change is tier 1" in capsys.readouterr().out
+
+
+def test_a_head_that_ends_in_a_line_break_is_refused() -> None:
+    """``$`` matches before a final line break; the head is matched whole."""
+    with pytest.raises(ReportError, match="head must be the full 40-character commit"):
+        _report(head=f'"{HEAD}\\n"')

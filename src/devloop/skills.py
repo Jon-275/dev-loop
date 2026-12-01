@@ -81,7 +81,7 @@ def _validate(meta: dict[str, str], folder: str) -> tuple[str, str]:
         raise SkillError(f"{folder}: frontmatter needs a description")
     if len(name) > 64:
         raise SkillError(f"{folder}: name is longer than 64 characters")
-    if not _NAME.match(name):
+    if not _NAME.fullmatch(name):
         raise SkillError(f"{folder}: name must be lower-case letters, digits and single hyphens")
     if name != folder:
         raise SkillError(f"{folder}: name {name!r} must match its folder")
