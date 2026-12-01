@@ -9,6 +9,7 @@ from conftest import MergeRepo
 
 from devloop import cli, job_log, release
 from devloop.cli import main
+from devloop.review import status_guard
 
 
 def test_an_error_s_message_cannot_start_a_second_command() -> None:
@@ -87,3 +88,10 @@ def test_the_changelog_note_is_one_command_whatever_the_folder_is_called(
     repo = merge_repo({"src/a.py": "x\n"}, base={"devloop.toml": config})
     assert main(["changelog", "--root", str(repo), "check", "--pr"]) == 0
     assert _commands(capsys.readouterr().out) == ["::notice"]
+
+
+def test_the_status_guard_s_notice_is_one_command() -> None:
+    """The check's name is configuration: it cannot end the title or start a line."""
+    line = status_guard.notice("a,b\n::error::x", 1, "a" * 40)
+    assert line.startswith("::notice title=a%2Cb%0A%3A%3Aerror%3A%3Ax::No status written")
+    assert "\n" not in line
