@@ -820,7 +820,8 @@ def main(argv: Sequence[str]) -> int:
                 "a moved file counted at both paths."
             )
             merge = git(root, "merge-base", "--end-of-options", args.base, head).strip()
-            listed += f"\nMerge base: {merge} (the report's `base`)"
+            whose = "this change's" if args.action == "report" else "the report's `base`"
+            listed += f"\nMerge base: {merge} ({whose})"
     except (
         ConfigError,
         CouncilError,

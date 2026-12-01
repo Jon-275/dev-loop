@@ -93,9 +93,9 @@ JUDGED_AGAIN = (
 )
 #: The log line for a posted report that does not say what it was read against.
 NO_BASE = (
-    "The report names no `base` (the merge base the council read), so it is taken to "
-    "have read this one ({base}). Name it in the report: one read against another base "
-    "is then never posted as this change's verdict"
+    "The report names no `base` (the merge base the council read), so it was not held "
+    'to this change\'s ({base}), and the status says "base not named". A report written '
+    "with `base` at review time is held to it; do not add it to this report afterwards"
 )
 #: Words of CI's own statuses, which need no such notice when they are judged again.
 OWN = (NOT_REQUIRED, "could not")
@@ -515,7 +515,7 @@ def publish(
         judged = Binding(number, base, tier)
         required = found.config.council.require_status
         verdict = judge(report, head, chosen, required, pr=number, base=base)
-        if report is not None and report.base is None:
+        if report is not None and report.base is None and verdict.state in VERDICT_STARTS:
             print(NO_BASE.format(base=base[:12]))
         if not change.complete:
             print(TOO_LARGE.format(tier=chosen.tier, reviewers=", ".join(chosen.reviewers)))

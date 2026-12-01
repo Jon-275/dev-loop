@@ -167,7 +167,7 @@ def test_a_report_may_name_the_merge_base_the_council_read() -> None:
     [
         (OTHER, OTHER, "success"),
         (OTHER, HEAD, "pending"),
-        (None, HEAD, "success"),  # a report that names none is not held to one
+        (None, HEAD, "success"),  # a report that names none is not held to one, and says so
         (OTHER, None, "success"),  # nor is a judge that was given none (--paths)
     ],
     ids=["same", "another", "report-names-none", "judge-given-none"],
@@ -183,6 +183,11 @@ def test_a_report_judged_against_another_merge_base_is_pending(
         assert verdict.description == (
             "the report judged against base bbbbbbb, not aaaaaaa: run a delta check"
         )
+    else:
+        unnamed = said is None and now is not None
+        assert verdict.description == "safe: P0 0, P1 0, P2 2, P3 1" + unnamed * ", base not named"
+    failed = judge(_report(verdict='"not safe"'), HEAD, PLAN, required=(1,), base=HEAD)
+    assert failed.description == "not safe: P0 0, P1 0, P2 2, P3 1, base not named"
 
 
 def test_a_report_on_another_head_says_so_before_its_base() -> None:
@@ -210,11 +215,20 @@ def test_plan_names_the_merge_base_and_report_holds_a_report_to_it(
     argv = ["report", "--root", str(root), "--report", str(report), "--base", "main"]
     report.write_text(_text(head=f'"{head}"', reviewers='["core"]', base=f'"{first}"'), "utf-8")
     assert main(argv) == 0
-    assert f"Merge base: {first}" in capsys.readouterr().out
+    assert f"Merge base: {first} (this change's)\n" in capsys.readouterr().out
     report.write_text(_text(head=f'"{head}"', reviewers='["core"]', base=f'"{head}"'), "utf-8")
     assert main(argv) == 1
     assert f"judged against base {head[:7]}, not {first[:7]}" in capsys.readouterr().out
     assert main([*argv, "--paths", "src/app.py"]) == 0  # nothing to hold it to
+    # With --head, the merge base is that commit's, not the checkout's.
+    git(root, "checkout", "-q", "main")
+    (root / "docs.md").write_text("d\n", encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "main moves")
+    report.write_text(_text(head=f'"{head}"', reviewers='["core"]', base=f'"{first}"'), "utf-8")
+    capsys.readouterr()
+    assert main([*argv, "--head", head]) == 0
+    assert f"Merge base: {first} (this change's)\n" in capsys.readouterr().out
 
 
 def _repo(tmp_path: Path) -> Path:

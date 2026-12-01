@@ -104,6 +104,8 @@ def test_devloop_s_own_texts_fit_beside_the_binding() -> None:
         "no council report for aaaaaaa (tier 1)",
         f"no council report for aaaaaaa: {UNLISTED}",
         "the report judged aaaaaaa, not the head bbbbbbb: run a delta check",
+        "the report judged against base aaaaaaa, not bbbbbbb: run a delta check",
+        "not safe: P0 100, P1 100, P2 100, P3 100, base not named",
         "the report is for #9999998, not #9999999",
         "reviewed as tier 3, but the change is tier 1",
         "tier 3: council review not required",
@@ -315,7 +317,17 @@ def test_a_posted_report_is_held_to_the_merge_base_it_names(
     assert read is not None and read[1] == J
     if state == "pending":
         assert read[0] == "the report judged against base eeeeeee, not ddddddd: run a delta check"
-    assert ("names no `base`" in capsys.readouterr().out) == noted
+    else:
+        assert read[0] == SAFE + noted * ", base not named"
+    out = capsys.readouterr().out
+    assert ("names no `base`" in out and "this change's (dddddddddddd)" in out) == noted
+
+
+def test_a_report_that_is_no_verdict_gets_no_note_about_its_base(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _publish(Fake(["src/app.py"]), _report(pr=8)) == "pending"
+    assert "names no `base`" not in capsys.readouterr().out
 
 
 class World:

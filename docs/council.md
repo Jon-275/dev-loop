@@ -99,10 +99,14 @@ judges it for the checkout's head:
 
 Pending is never a pass: a report on an older commit judged that commit, so a new push
 needs a delta check and a new report. A report that names its `base` is held to it in
-the same way: after a pull request is retargeted, or its base branch is merged in, the
-files between the head and the new merge base are not the ones the council read. A
-report that names no `base` is not held to one; a post of it says so in its log. With
-`--paths` there is no comparison, so no merge base is printed or checked. A report that cannot be read is an error (exit 2).
+the same way: when a retarget, or merging the base branch in, changes the merge base,
+the files between the head and the new one are not the ones the council read. Plan with
+the pull request's own base branch (`--base origin/<branch>`), or the merge base
+recorded is not the one GitHub compares. `base` is optional, and nothing requires it
+yet: a report that names none is not held to one, so it can still be posted as safe
+after a retarget. Its verdict ends "base not named", on the status too, and the post
+says so in its log. With `--paths` there is no comparison, so no merge base is printed
+or checked. A report that cannot be read is an error (exit 2).
 
 ## The Council review status
 
