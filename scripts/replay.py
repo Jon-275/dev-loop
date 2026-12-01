@@ -12,7 +12,7 @@ Nothing is posted: both sides run with no known threads, no earlier review and a
 step that only records. Run it from a checkout of the pull request's head, with gtm's
 review scripts and data copied from its ``main`` into ``--gtm`` (``scripts/``, ``data/``):
 
-    python scripts/replay.py --gtm DIR --base SHA --providers gemini,reflection --out DIR
+    python scripts/replay.py --gtm DIR --base SHA --providers gemini --out DIR
 
 ``--fake`` answers every request with an empty review and uses no key, so the prompt
 comparison runs with no model at all. ``--public`` reports only counts and prompt hashes
@@ -277,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gtm", type=Path, required=True, help="gtm_toolkit's scripts/ and data/")
     parser.add_argument("--base", required=True, help="the pull request's base commit")
-    parser.add_argument("--providers", default="gemini,reflection")
+    parser.add_argument("--providers", default="gemini")
     parser.add_argument("--out", type=Path, required=True, help="where the report goes")
     parser.add_argument("--fake", action="store_true", help="no model: compare prompts only")
     parser.add_argument("--public", action="store_true", help="counts and hashes only")

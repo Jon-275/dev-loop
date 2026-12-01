@@ -242,7 +242,15 @@ def test_dev_loop_reviews_itself_on_pull_request_target_from_the_base_branch() -
     assert job["uses"] == "./.github/workflows/review.yml"
     assert job["with"] == {"provider": "gemini", "devloop": "."}  # the default gate: members
     # One outside reviewer here (decision 0009): no other job is given a key.
-    assert [name for name, other in caller["jobs"].items() if "secrets" in other] == ["gemini"]
+    keyed = [name for name, other in caller["jobs"].items() if "secrets" in other]
+    text = (WORKFLOWS / "review-trusted.yml").read_text(encoding="utf-8")
+    assert keyed == ["gemini"] and re.findall(r"secrets\.\w+", text) == ["secrets.GEMINI_API_KEY"]
+    # The labels check and the merge gate wait for exactly the reviews that run: a name no
+    # job posts would leave them pending for ever, and no name would pass before a review.
+    from devloop.config import load_config
+
+    config = load_config(WORKFLOWS.parents[1] / "devloop.toml")
+    assert config.labels.wait_for == tuple(f"{name.capitalize()} review" for name in keyed)
     labels = caller["jobs"]["labels"]
     assert labels["uses"] == "./.github/workflows/labels.yml" and "always()" in labels["if"]
     assert labels["needs"] == ["gemini"]

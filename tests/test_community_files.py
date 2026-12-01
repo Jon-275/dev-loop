@@ -44,8 +44,9 @@ def test_contributing_says_when_a_pull_request_reaches_the_model_reviewers() -> 
     assert f"`{label}`" in page
     assert "only after the maintainer has looked" in " ".join(page.split())
     # The vendors named are the ones dev-loop's own reviews send to (decision 0009).
-    assert "One outside model reviewer, Gemini, receives" in " ".join(page.split())
-    assert "Reflection" not in page
+    said = " ".join(page.split())
+    assert "The model reviewer devloop runs here, Gemini, receives" in said
+    assert "Greptile" in said and "Reflection" not in said
 
 
 def test_every_code_owner_path_exists_and_the_workflows_are_owned() -> None:
