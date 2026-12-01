@@ -157,9 +157,10 @@ pipe in a workflow is judged the same way, so it is safe to print later; a line 
 altered is not byte-exact there. devloop has no option to turn this off: the variable
 is the switch, and a step that unsets it is not guarded.
 
-Outside GitHub Actions what a run prints is unchanged, with two differences in how it
-ends: an error's traceback now starts in `entry`, and an interrupt exits with code 130
-instead of dying of the signal.
+Outside GitHub Actions what a run prints is unchanged, with three differences: devloop's
+own `::error` and `::notice` lines show a control or format character as its escape
+everywhere, an error's traceback now starts in `entry`, and an interrupt exits with
+code 130 instead of dying of the signal.
 
 Not covered:
 

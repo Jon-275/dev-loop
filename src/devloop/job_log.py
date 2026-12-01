@@ -50,7 +50,7 @@ def _property(text: str) -> str:
 def _command(name: str, title: str, message: str) -> str:
     """Return the ``name`` command with its title and message encoded, and remember it.
 
-    A control or invisible character in either is shown as its escape, as in any line.
+    A control or format character in either is shown as its escape, in a job log or not.
     """
     line = "".join(map(_visible, f"::{name} title={_property(title)}::{_data(message)}"))
     _OWN.add(line)
@@ -199,11 +199,11 @@ def guard(environ: Mapping[str, str]) -> Iterator[None]:
         count = guarded[0].altered + guarded[1].altered
         if count:
             lines = "1 output line" if count == 1 else f"{count} output lines"
-            verb = "was" if count == 1 else "were"
+            verb, them = ("was", "it") if count == 1 else ("were", "them")
             print(
                 f"{chr(10) if guarded[1].open_line else ''}"
                 f"devloop: {lines} {verb} altered for the job log, so that a runner reads no "
-                "command in them: a space inside the doubled '#' before '[', '> ' before a "
+                f"command in {them}: a space inside the doubled '#' before '[', '> ' before a "
                 "leading '::', and a control or format character as its escape.",
                 file=real[1],
             )

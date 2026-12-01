@@ -88,6 +88,10 @@ def test_no_text_however_it_is_cut_up_comes_out_as_a_command() -> None:
         ("\u3164 :\u00e9:x", "> \u3164 :\u00e9:x"),
         ("\u2028::error::x", "> \u2028::error::x"),
         ("tag \U000e0067", "tag \\U000e0067"),
+        ("#\U000e0100#[x", "# \U000e0100#[x"),  # a selector above U+FFFF hides nothing either
+        ("\U000e0100::error::x", "> \U000e0100::error::x"),
+        (": note", ": note"),
+        ("caf\u00e9: x: y", "caf\u00e9: x: y"),
         ("docs/caf\u00e9 #1 [draft].md", "docs/caf\u00e9 #1 [draft].md"),
     ],
 )
@@ -374,15 +378,18 @@ def test_a_failed_git_raises_as_before_whatever_bytes_it_wrote(
 ) -> None:
     """A path that is not UTF-8 in git's error is shown escaped, and the error is git's."""
     fake = tmp_path / "git"
-    script = "#!/bin/sh\nprintf 'fatal: caf\\351\\n' >&2\nprintf 'a\\r\\nb'\nexit \"$1\"\n"
+    script = '#!/bin/sh\nprintf \'fatal: caf\\351\\n\' >&2\nprintf "$2"\nexit "$1"\n'
     fake.write_text(script)
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
-    assert gitread.run_git(["0"], tmp_path) == "a\nb"  # line ends as text mode read them
+    out = "a\\r\\nb\\rc"
+    assert gitread.run_git(["0", out], tmp_path) == "a\nb\nc"  # line ends as text mode read them
     with pytest.raises(subprocess.CalledProcessError) as failed:
-        gitread.run_git(["3"], tmp_path)
-    assert failed.value.returncode == 3 and failed.value.output == "a\r\nb"
-    assert capsys.readouterr().err == "fatal: caf\\xe9\n" * 2
+        gitread.run_git(["3", out], tmp_path)
+    assert failed.value.returncode == 3 and failed.value.output == "a\nb\nc"
+    with pytest.raises(UnicodeDecodeError):  # as before: output that is not text is refused
+        gitread.run_git(["0", "a\\377"], tmp_path)
+    assert capsys.readouterr().err == "fatal: caf\\xe9\n" * 3
 
 
 class _Slow(io.StringIO):

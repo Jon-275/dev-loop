@@ -12,6 +12,7 @@ The working directory is the pull request's checkout, which is untrusted data:
 
 from __future__ import annotations
 
+import locale
 import os
 import re
 import subprocess
@@ -54,12 +55,13 @@ def run_git(args: list[str], cwd: str | Path | None = None) -> str:
     )
     if done.stderr:  # git quotes paths as bytes: a name that is not UTF-8 is still shown
         sys.stderr.write(done.stderr.decode("utf-8", "backslashreplace"))
+    # Standard output as text mode read it: the locale's encoding, strictly, and every
+    # line end a line feed.
+    encoding = locale.getpreferredencoding(False)
+    out = done.stdout.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
     if done.returncode:
-        raise subprocess.CalledProcessError(
-            done.returncode, done.args, done.stdout.decode("utf-8", "replace")
-        )
-    # As text mode read it: strict UTF-8, and every line end a line feed.
-    return done.stdout.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        raise subprocess.CalledProcessError(done.returncode, done.args, out)
+    return out
 
 
 #: The working directory is the pull request's checkout, so its ``.gitattributes``

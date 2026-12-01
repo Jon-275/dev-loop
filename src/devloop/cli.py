@@ -361,7 +361,7 @@ def entry(argv: list[str] | None = None, environ: Mapping[str, str] | None = Non
         except KeyboardInterrupt:
             traceback.print_exc()
             return 130
-        except BaseException:  # nothing leaves unguarded for the interpreter to print
+        except BaseException:  # main's own failure is never left for the interpreter to print
             traceback.print_exc()
             return 1
 
