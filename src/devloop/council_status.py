@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
-from devloop import __version__, job_log
+from devloop import job_log
 from devloop.council import (
     FULL_ID,
     POST_HINTS,
@@ -89,7 +89,7 @@ UNLISTED = "GitHub did not list every file: see the run"
 JUDGED_AGAIN = (
     "The {state} that stood on this head was not a council's verdict for this change "
     "(#{pr}, merge base {base}, tier {tier}), so it was judged again. If a council "
-    f"reviewed this change, post its report again with devloop {__version__} or later"
+    "reviewed this change, post its report again with a devloop later than 0.13.0"
 )
 #: Words of CI's own statuses, which need no such notice when they are judged again.
 OWN = (NOT_REQUIRED, "could not")
@@ -480,8 +480,9 @@ def publish(
     on the head like a change that cannot be read. Its rules line is printed.
 
     Raises:
-        FeedbackError, CouncilError: GitHub or the rules could not be read, or a reply
-            could not be judged. Before the head is known nothing is posted. After it,
+        FeedbackError, CouncilError, ReportError: GitHub or the rules could not be read,
+            a reply could not be judged, or what was judged cannot be written in a status.
+            Before the head is known nothing is posted. After it,
             CI posts a failure that says
             the head could not be checked, unless a council's verdict for this pull
             request stands on the head (and for this merge base and tier, when they
@@ -516,7 +517,7 @@ def publish(
         if not verdict.description.startswith(full):  # cut to fit: the log has it whole
             print(f"In full: {full}")
         standing = _standing(api, head, verdict) if report is None else None
-    except (fb.FeedbackError, CouncilError):
+    except (fb.FeedbackError, CouncilError, ReportError):
         if report is None:  # CI's status must say something on every head it was asked about
             if not _stands(api, head, number, base, tier):  # a verdict is not replaced
                 api.post(head, Verdict("failure", COULD_NOT_CHECK), run_url)

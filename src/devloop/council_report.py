@@ -178,11 +178,6 @@ def parse_report(text: str) -> Report:
     return Report(pr, head, tier, tuple(reviewers), verdict, counts)
 
 
-def _limit(text: str) -> str:
-    """Return ``text`` cut to fit a status description."""
-    return text if len(text) <= DESCRIPTION_LIMIT else text[: DESCRIPTION_LIMIT - 1] + "…"
-
-
 def judge(
     report: Report | None,
     head: str,
@@ -193,7 +188,8 @@ def judge(
     """Return the Council review verdict for ``head``, whose change ``plan`` describes.
 
     ``pr``, when known, is the pull request being judged: a report for another one is
-    pending, since one pull request's review never stands for another's.
+    pending, since one pull request's review never stands for another's. The text is
+    whole: :func:`bind` cuts it to fit a status.
     """
     if plan.tier not in required:
         return Verdict("success", f"tier {plan.tier}: {NOT_REQUIRED}")
@@ -212,8 +208,8 @@ def judge(
         )
     missing = sorted(set(plan.reviewers) - set(report.reviewers))
     if missing:
-        return Verdict("pending", _limit(f"not reviewed by: {', '.join(missing)}"))
+        return Verdict("pending", f"not reviewed by: {', '.join(missing)}")
     counts = ", ".join(f"{s} {report.findings[s]}" for s in SEVERITIES)
     if report.verdict != "safe" or report.findings["P0"] or report.findings["P1"]:
-        return Verdict("failure", _limit(f"{VERDICT_STARTS['failure']}{counts}"))
-    return Verdict("success", _limit(f"{VERDICT_STARTS['success']}{counts}"))
+        return Verdict("failure", f"{VERDICT_STARTS['failure']}{counts}")
+    return Verdict("success", f"{VERDICT_STARTS['success']}{counts}")

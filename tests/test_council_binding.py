@@ -178,7 +178,7 @@ def test_ci_judges_again_whatever_is_not_a_council_s_verdict_for_this_change(
     out = capsys.readouterr().out
     own = "not required" in said or "could not" in said  # CI's own: nothing to post again
     assert (f"::notice title=Council review::The {state} that stood on this head" in out) != own
-    assert ("post its report again with devloop " in out) != own
+    assert ("post its report again with a devloop later than 0.13.0" in out) != own
     assert said not in out or not said  # what the status said is never echoed to the log
 
 
@@ -254,18 +254,21 @@ def test_a_failed_read_leaves_only_a_council_s_verdict_for_this_pull_request(
 
 
 @pytest.mark.parametrize("files", [["src/app.py"], ["docs/a.md"]], ids=["pending", "pass"])
-def test_ci_posts_nothing_when_the_head_already_says_it(files: list[str]) -> None:
+def test_ci_posts_nothing_when_the_head_already_says_it(
+    files: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
     """A run for an edited title must not add a status: a commit holds 1,000 of a name."""
     first = Fake(files)
     state = _publish(first, None)
     again = Fake(files, current=state, said=first.posted[0]["description"])
     assert _publish(again, None) == state and again.posted == []
+    assert "Nothing posted: the head already says this" in capsys.readouterr().out
 
 
 def test_a_list_of_reviewers_cut_to_fit_is_whole_in_the_log(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    names = [f"reviewer-{n:02}" for n in range(9)]
+    names = [f"reviewer-{n:02}" for n in range(12)]
     cards = {
         name: parse_card(CARD.replace("architect", name).replace("core", name), name)
         for name in names
@@ -273,7 +276,18 @@ def test_a_list_of_reviewers_cut_to_fit_is_whole_in_the_log(
     api = Api("t", "o/r", send=Fake(["src/app.py"]), sleep=lambda _: None)
     verdict = publish(api, 7, lambda: Rules(TIERED, cards, "Rules: fixed"), parse_report(_report()))
     assert verdict is not None and "…" in verdict.description
-    assert f"In full: not reviewed by: {', '.join(names)}" in capsys.readouterr().out
+    assert f"In full: not reviewed by: {', '.join(names)}\n" in capsys.readouterr().out
+    assert _publish(Fake(["src/app.py"]), None) == "pending"
+    assert "In full" not in capsys.readouterr().out  # only when something was cut
+
+
+def test_ci_says_so_on_the_head_when_what_it_judged_cannot_be_written() -> None:
+    """A commit id of another length than a status can name: not judged, and said."""
+    fake = Fake(["src/app.py"])
+    fake.merge_base = {"sha": "d" * 64}
+    with pytest.raises(ReportError):
+        _publish(fake, None)
+    assert [p["description"] for p in fake.posted] == [COULD_NOT_CHECK]
 
 
 def test_a_pass_that_is_not_required_is_posted_when_the_statuses_cannot_be_read() -> None:
