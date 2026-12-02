@@ -85,7 +85,7 @@ class Hub:
         return [(m.group(1), int(m.group(2))) for m in found if m]
 
 
-def _budget(retries: int = gh.MAX_RETRIES) -> tuple[gh.Budget, list[float]]:
+def _budget(retries: int = hc.MAX_RETRIES) -> tuple[hc.Budget, list[float]]:
     """Return a budget on a fake clock, and the sleeps it took."""
     now, slept = [0.0], []  # type: list[float], list[float]
 
@@ -93,7 +93,7 @@ def _budget(retries: int = gh.MAX_RETRIES) -> tuple[gh.Budget, list[float]]:
         slept.append(seconds)
         now[0] += seconds
 
-    return gh.Budget(retries=retries, clock=lambda: now[0], sleep=sleep), slept
+    return hc.Budget(retries=retries, clock=lambda: now[0], sleep=sleep), slept
 
 
 def _comments(count: int) -> list[dict[str, Any]]:
@@ -101,7 +101,7 @@ def _comments(count: int) -> list[dict[str, Any]]:
     return [{"path": "a.py", "line": n + 1, "body": f"finding {n}"} for n in range(count)]
 
 
-def _post(hub: Hub, count: int = 0, retries: int = gh.MAX_RETRIES) -> list[float]:
+def _post(hub: Hub, count: int = 0, retries: int = hc.MAX_RETRIES) -> list[float]:
     """Post a review of ``count`` comments through ``hub``; return the sleeps taken."""
     budget, slept = _budget(retries)
     gh.post_review(SETTINGS, PROVIDER, SUMMARY, _comments(count), hub, budget, lambda line: None)
@@ -120,11 +120,11 @@ def test_after_any_faults_nothing_is_stored_twice(seed: int) -> None:
     )
     # As a run has it: one budget for the reads and the post, part-used by the reads,
     # and failed requests that take time.
-    budget, _ = _budget(rng.randrange(gh.MAX_RETRIES + 1))
+    budget, _ = _budget(rng.randrange(hc.MAX_RETRIES + 1))
     budget.spent = rng.choice([0.0, 0.0, 45.0, 120.0])
     start = budget.spent
     hub.takes, hub.failure_seconds = budget.sleep, rng.choice([0.0, 1.0, float(hc.TIMEOUT_SECONDS)])
-    send = gh.retrying(hub, budget, lambda line: None)
+    send = hc.retrying(hub, budget, lambda line: None)
     try:
         gh.post_review(
             SETTINGS, PROVIDER, SUMMARY, _comments(count), send, budget, lambda line: None
@@ -134,7 +134,7 @@ def test_after_any_faults_nothing_is_stored_twice(seed: int) -> None:
         posted = False
     assert budget.used <= budget.retries
     # At most one failed request after the last retry the budget allowed.
-    assert budget.spent <= max(start, gh.RETRY_SECONDS) + hc.TIMEOUT_SECONDS
+    assert budget.spent <= max(start, hc.RETRY_SECONDS) + hc.TIMEOUT_SECONDS
     parts = hub.parts()
     assert len(parts) == len(hub.stored) == len(set(parts))
     assert len({nonce for nonce, _ in parts}) <= 1
@@ -275,9 +275,9 @@ def test_the_post_s_retries_fit_the_run_s_seconds() -> None:
     budget.spent = 45.0  # what the run's reads used
     hub.takes, hub.failure_seconds = budget.sleep, float(hc.TIMEOUT_SECONDS)
     with pytest.raises(ReviewError):
-        gh.post_review(SETTINGS, PROVIDER, SUMMARY, [], gh.retrying(hub, budget), budget, print)
+        gh.post_review(SETTINGS, PROVIDER, SUMMARY, [], hc.retrying(hub, budget), budget, print)
     assert hub.calls == ["POST", "GET", "POST"]
-    assert budget.spent == 45.0 + 30.0 + 15.0 + 30.0 <= gh.RETRY_SECONDS
+    assert budget.spent == 45.0 + 30.0 + 15.0 + 30.0 <= hc.RETRY_SECONDS
 
 
 def test_a_marker_quoted_inside_another_review_is_not_this_batch(

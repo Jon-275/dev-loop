@@ -33,14 +33,17 @@ from typing import Any
 from devloop.github_client import (
     GITHUB_API,
     GITHUB_GRAPHQL,
+    RETRY_WAITS,
     TRANSIENT_STATUS,
+    Budget,
     Http,
     Reply,
     Unavailable,
     http,
+    retrying,
+    to_stderr,
 )
 from devloop.review import markers
-from devloop.review.github import RETRY_WAITS, Budget, retrying, to_stderr
 from devloop.review.markdown import clean_title, has_words, read_heading
 from devloop.review.model import (
     BOT_LOGIN,

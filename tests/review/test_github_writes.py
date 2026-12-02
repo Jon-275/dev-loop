@@ -34,8 +34,8 @@ def _retrying(replies: list[hc.Reply]) -> tuple[hc.Http, list[str], list[float]]
         sent.append(method)
         return replies.pop(0) if len(replies) > 1 else replies[0]
 
-    budget = gh.Budget(clock=lambda: 0.0, sleep=slept.append)
-    return gh.retrying(send, budget, lambda line: None), sent, slept
+    budget = hc.Budget(clock=lambda: 0.0, sleep=slept.append)
+    return hc.retrying(send, budget, lambda line: None), sent, slept
 
 
 @pytest.mark.parametrize(
@@ -141,11 +141,11 @@ def test_a_request_that_cannot_be_sent_is_refused_not_retried(
 
     monkeypatch.setattr(hc._OPENER, "open", refuse)
     slept: list[float] = []
-    budget = gh.Budget(clock=lambda: 0.0, sleep=slept.append)
+    budget = hc.Budget(clock=lambda: 0.0, sleep=slept.append)
     with pytest.raises(
         ReviewError, match="this request cannot be sent to GitHub as written"
     ) as caught:
-        gh.retrying(hc.http, budget)("GET", "https://api.github.com/x y", "t", None)
+        hc.retrying(hc.http, budget)("GET", "https://api.github.com/x y", "t", None)
     assert not isinstance(caught.value, hc.Unavailable) and slept == [] and budget.used == 0
 
 
@@ -172,10 +172,10 @@ def _stores(name: str) -> list[str]:
 def test_what_may_pass_is_defined_once_for_github() -> None:
     """One set of statuses and one list of waits, whatever a second one were called."""
     assert _stores("TRANSIENT_STATUS") == ["github_client.py"]
-    assert _stores("RETRY_WAITS") == ["review/github.py"]
+    assert _stores("RETRY_WAITS") == ["github_client.py"]
     assert _stores("MODEL_TRANSIENT_STATUS") == ["review/model.py"]
-    for name, home in (("TRANSIENT_STATUS", hc), ("RETRY_WAITS", gh)):  # feedback's is github's
-        assert vars(fb).get(name, getattr(home, name)) is getattr(home, name)
+    for name in ("TRANSIENT_STATUS", "RETRY_WAITS"):  # where feedback has one, it is github's
+        assert vars(fb).get(name, getattr(hc, name)) is getattr(hc, name)
     # A list under another name would still have to say 502: only these two files do.
     with_502 = [
         file

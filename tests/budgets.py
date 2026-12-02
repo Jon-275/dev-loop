@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from devloop.review.github import Budget, JobBudget, job_budget
+from devloop.github_client import Budget, JobBudget, job_budget
 
 
 def quiet(sleep: Callable[[float], None] = lambda _: None) -> JobBudget:

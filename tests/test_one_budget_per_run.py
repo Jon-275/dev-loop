@@ -21,13 +21,11 @@ from devloop.base_record import Api as BaseApi
 from devloop.config import Gate
 from devloop.council_report import Binding, Verdict, bind
 from devloop.gate import reader as gate
-from devloop.github_client import TIMEOUT_SECONDS, Reply, Unavailable
+from devloop.github_client import TIMEOUT_SECONDS, JobBudget, Reply, Unavailable, job_budget
 from devloop.pull_reader import PullReader
 from devloop.repo_read import Reader
 from devloop.review import feedback as fb
-from devloop.review import github as gh
 from devloop.review import labels as lb
-from devloop.review.github import JobBudget, job_budget
 
 API = "https://api.github.com"
 HEAD, BASE = "a" * 40, "b" * 40
@@ -73,7 +71,7 @@ def test_the_reads_of_one_run_share_its_four_retries(
     down = Down()
     api = make(down)  # one object, as one run has; its budget is the default
     budget = api.budget
-    assert (budget.work.retries, budget.closing.retries) == (gh.JOB_RETRIES, gh.CLOSING_RETRIES)
+    assert (budget.work.retries, budget.closing.retries) == (hc.JOB_RETRIES, hc.CLOSING_RETRIES)
     budget.work.sleep = budget.closing.sleep = lambda seconds: None
     for number in range(4):
         with pytest.raises(fb.FeedbackError):
@@ -85,7 +83,7 @@ def test_the_reads_of_one_run_share_its_four_retries(
 def test_the_settings_reads_share_one_budget_and_stay_not_judged() -> None:
     down = Down()
     reader = Reader("t", down)
-    assert (reader.budget.retries, reader.budget.seconds) == (gh.JOB_RETRIES, gh.JOB_SECONDS)
+    assert (reader.budget.retries, reader.budget.seconds) == (hc.JOB_RETRIES, hc.JOB_SECONDS)
     reader.budget.sleep = lambda seconds: None
     answers = [reader.get(f"repos/o/r/x/{number}") for number in range(4)]
     assert len(down.sent) == 8 and all(answer.status == 502 for answer in answers)
@@ -98,7 +96,7 @@ def test_the_settings_reads_share_one_budget_and_stay_not_judged() -> None:
 class Spending:
     """Answers the pull request, uses up the run's work budget, then counts what follows."""
 
-    def __init__(self, work: gh.Budget, statuses: list[dict[str, Any]] | None = None) -> None:
+    def __init__(self, work: hc.Budget, statuses: list[dict[str, Any]] | None = None) -> None:
         """Keep the budget to spend and the statuses the head has."""
         self.work, self.statuses = work, statuses or []
         self.sent: list[tuple[str, str, object]] = []
@@ -177,7 +175,7 @@ def test_the_base_check_marks_from_its_reserve_when_its_work_budget_is_spent() -
 class SpentAfter:
     """Answers every request, and uses up the work budget once ``when`` has been answered."""
 
-    def __init__(self, work: gh.Budget, when: Callable[[str, str], bool]) -> None:
+    def __init__(self, work: hc.Budget, when: Callable[[str, str], bool]) -> None:
         """Keep the budget to spend, and which request spends it."""
         self.work, self.when = work, when
         self.sent: list[tuple[str, str, object]] = []
@@ -278,7 +276,7 @@ def test_every_failure_status_is_paid_from_the_reserve(
 
 def test_the_feedback_loop_shares_six_retries_over_its_reads() -> None:
     down = Down()
-    budget = gh.Budget(sleep=lambda seconds: None)
+    budget = hc.Budget(sleep=lambda seconds: None)
     for _ in range(5):
         with pytest.raises(fb.FeedbackError):
             fb.recent_merged_prs("t", "o/r", send=down, budget=budget)
@@ -286,9 +284,9 @@ def test_the_feedback_loop_shares_six_retries_over_its_reads() -> None:
 
 
 def test_collect_makes_one_budget_for_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[gh.Budget] = []
+    seen: list[hc.Budget] = []
 
-    def listing(*args: object, budget: gh.Budget, **more: object) -> list[int]:
+    def listing(*args: object, budget: hc.Budget, **more: object) -> list[int]:
         seen.append(budget)
         return [1] if len(seen) == 1 else []
 
@@ -302,9 +300,9 @@ def test_collect_makes_one_budget_for_the_run(monkeypatch: pytest.MonkeyPatch) -
 def test_metrics_makes_one_budget_for_the_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    seen: list[gh.Budget] = []
+    seen: list[hc.Budget] = []
 
-    def graphql(token: str, text: str, variables: object, *, budget: gh.Budget) -> dict[str, Any]:
+    def graphql(token: str, text: str, variables: object, *, budget: hc.Budget) -> dict[str, Any]:
         seen.append(budget)
         raise fb.FeedbackError("stop here") if len(seen) > 1 else fb.TooLong("once more")
 

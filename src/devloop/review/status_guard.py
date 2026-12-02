@@ -30,9 +30,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from devloop import job_log
-from devloop.github_client import GITHUB_API, Http, http
+from devloop.github_client import GITHUB_API, Budget, Http, http
 from devloop.review import feedback as fb
-from devloop.review.github import Budget
 
 
 @dataclass(frozen=True)

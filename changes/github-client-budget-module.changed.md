@@ -1,0 +1,1 @@
+- **The retry rules live with the one GitHub sender.** The run's budget, the retry loop and their numbers moved to `devloop.github_client` with the sender, and a test now fails if any module but the client opens a connection (the model providers' own sender, which never carries a GitHub token, is the named exception). Nothing changes for a caller.
