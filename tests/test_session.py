@@ -107,6 +107,44 @@ def test_an_agent_that_left_nothing_running_is_said_to_have_left_nothing(tmp_pat
     assert session.launch(request(tmp_path, "")).children_killed is False
 
 
+def test_the_time_limit_is_kept_to_within_a_slice(tmp_path: Path) -> None:
+    """A session stopped at 0.5 seconds has not run a second past it."""
+    result = session.launch(request(tmp_path, "import time; time.sleep(60)", timeout=0.5))
+    assert result.state == "timed_out" and result.seconds < 1.3
+
+
+def test_a_group_that_refuses_the_kill_says_its_children_are_not_known(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On macOS a group of only the unreaped agent refuses SIGKILL: that is not "none left"."""
+
+    def refused(pgid: int, number: int) -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    asked = request(tmp_path, "")
+    monkeypatch.setattr(os, "killpg", refused)
+    assert session.launch(asked).children_killed is None
+
+
+def test_an_agent_still_there_after_the_kill_is_not_confirmed_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kill that did not take within the reap time is reported, never assumed."""
+    kill, pgids = os.killpg, []
+    monkeypatch.setattr(os, "killpg", lambda pgid, number: pgids.append(pgid))
+    monkeypatch.setattr(session, "_REAP", 0.2)
+    try:
+        result = session.launch(request(tmp_path, "import time; time.sleep(60)", timeout=0.2))
+    finally:
+        for pgid in pgids:
+            kill(pgid, signal.SIGKILL)
+    assert (result.state, result.kill_confirmed, result.children_killed) == (
+        "timed_out",
+        False,
+        None,
+    )
+
+
 HARNESS = """
 import signal, sys
 from pathlib import Path
@@ -134,6 +172,48 @@ def test_a_harness_that_is_stopped_stops_its_agent_first(
     harness.send_signal(number)
     assert harness.wait(timeout=20) == -number
     end_state(tmp_path)
+
+
+@pytest.mark.parametrize("number", [signal.SIGHUP, signal.SIGINT])
+def test_a_signal_the_harness_was_started_ignoring_stays_ignored(
+    tmp_path: Path, number: signal.Signals
+) -> None:
+    """Under ``nohup`` (or SIGINT for a background job) the signal does not stop the session."""
+    go = tmp_path / "go"
+    then = f"while not os.path.exists({str(go)!r}):\n    time.sleep(0.01)\nprint('done')"
+    asked = request(tmp_path, with_child(tmp_path, then))
+    keeping = "\n".join(line for line in HARNESS.splitlines() if not line.startswith("signal."))
+    harness = subprocess.Popen(
+        [sys.executable, "-c", keeping, str(asked.cwd), str(asked.log.parent), asked.argv[1]],
+        env={**os.environ, "PYTHONPATH": str(Path(session.__file__).parents[1])},
+        preexec_fn=lambda: signal.signal(number, signal.SIG_IGN),
+    )
+    written(asked.log)
+    harness.send_signal(number)
+    with pytest.raises(subprocess.TimeoutExpired):  # a handled signal ends it within 0.1 s
+        harness.wait(timeout=1)
+    go.write_text("go", encoding="utf-8")
+    assert harness.wait(timeout=20) == 0
+    assert asked.log.read_text(encoding="utf-8") == "child started\ndone\n"
+
+
+def test_the_caller_s_own_handlers_are_put_back(tmp_path: Path) -> None:
+    """A handler the caller installed is in place again after the session, not the default."""
+
+    def mine(number: int, frame: object) -> None:
+        """Stand for the caller's own handler."""
+
+    before = {number: signal.getsignal(number) for number in session.STOPPING}
+    for number in session.STOPPING:
+        signal.signal(number, mine)
+    try:
+        session.launch(request(tmp_path, ""))
+        assert {number: signal.getsignal(number) for number in session.STOPPING} == {
+            number: mine for number in session.STOPPING
+        }
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
 
 
 def test_a_session_started_off_the_main_thread_still_runs_and_stops_its_group(

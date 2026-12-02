@@ -189,7 +189,8 @@ def _noting(pending: list[int]) -> Iterator[bool]:
 
     The handlers only note the signal, so there is no moment when the agent has started
     and an exception keeps it from being stopped. Signals can be handled only on the main
-    thread; elsewhere nothing is installed and False is yielded.
+    thread; elsewhere nothing is installed and False is yielded. A signal the caller
+    ignores (SIGHUP under ``nohup``, SIGINT for a background job) stays ignored.
     """
     if threading.current_thread() is not threading.main_thread():
         yield False
@@ -200,8 +201,9 @@ def _noting(pending: list[int]) -> Iterator[bool]:
         pending.append(number)
 
     before = {number: signal.getsignal(number) for number in STOPPING}
-    for number in STOPPING:
-        signal.signal(number, note)
+    for number, handler in before.items():
+        if handler != signal.SIG_IGN:
+            signal.signal(number, note)
     try:
         yield True
     finally:
