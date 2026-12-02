@@ -71,8 +71,9 @@ Which callers a project has is its own choice: init writes only the ones named, 
 without `--callers`.
 
 - **The default branch.** `validation` and `drift` run on pushes to the default branch
-  and name it, so they need `--default-branch`, up to 100 characters. Today it has no
-  default, because a wrong name is a check that never runs.
+  and name it, so they need `--default-branch`, up to 100 characters. It has no
+  default, because a wrong name is a check that never runs
+  ([decision 0016](decisions/0016-init-callers-refusals.md)).
 - **The reviewers.** `--reviewers gemini,reflection=REFLECTION_KEY` names each model
   reviewer and, after `=`, the secret that holds its key (`<NAME>_API_KEY` when left
   out). Each gets one job, which is passed that one secret by name. A reviewer's name is
@@ -80,8 +81,8 @@ without `--callers`.
   the caller's other jobs, and its secret cannot be one of GitHub's own (`GITHUB_TOKEN`
   would be sent to the model's vendor). Init does not check that the reviewer exists in
   `devloop.toml` or that the secret is set: a review whose key is missing fails closed.
-  `reviews` holds the keys, so for now init pins it to a commit and refuses a tag
-  ([security model](security.md)). The labels check and the merge
+  `reviews` holds the keys, so init pins it to a commit and refuses a tag
+  ([security model](security.md), [decision 0016](decisions/0016-init-callers-refusals.md)). The labels check and the merge
   gate may be called from other workflows of yours too (when an app's check finishes,
   or by hand): those are left alone. Another caller of `review.yml` or `unapprove.yml`
   refuses the run.
