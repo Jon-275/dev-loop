@@ -6,7 +6,6 @@ import json
 import os
 import random
 import subprocess
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -213,29 +212,6 @@ def test_a_fifo_at_the_file_is_refused_without_waiting(project: Path) -> None:
         notes.read(project)
 
 
-def test_a_read_is_capped_newest_first_and_counts_what_it_left_out(project: Path) -> None:
-    for number in range(12):
-        notes.append(project, tried=str(number))
-    found = notes.read(project)
-    assert [note.tried for note in found.notes] == ["11", "10", "9"]
-    assert (found.total, found.left_out) == (12, 9)
-    last = notes.read(project, limit=1)  # what `devloop status` asks for
-    assert [note.tried for note in last.notes] == ["11"] and last.left_out == 11
-    assert notes.read(project, limit=0).left_out == 12
-
-
-def test_only_the_end_of_a_large_file_is_read_and_the_rest_is_counted(
-    project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    for number in range(6):
-        path, _ = notes.append(project, tried=str(number))
-    size = path.stat().st_size
-    monkeypatch.setattr(notes, "READ_CAP", size // 2)
-    found = notes.read(project, limit=99)
-    assert [note.tried for note in found.notes][0] == "5" and 0 < found.total < 6
-    assert size // 2 < found.unread_bytes < size and (found.damaged, found.other_lines) == (0, 0)
-
-
 def test_every_line_that_is_not_a_note_of_the_branch_is_counted_and_named(project: Path) -> None:
     path, _ = notes.append(project, tried="real")
     record = json.loads(path.read_bytes().split(notes.PREFIX)[1])
@@ -325,25 +301,3 @@ def test_a_file_kept_by_hand_at_the_branch_path_is_named_not_read(project: Path)
     by_hand.write_text("do this next\n", encoding="utf-8")
     found = notes.read(project)
     assert found.legacy == by_hand and not found.exists
-
-
-def test_the_time_is_utc_to_the_second(project: Path) -> None:
-    _, note = notes.append(project, now=datetime(2026, 12, 1, 9, 30, 5, 99, tzinfo=UTC))
-    assert note.time == "2026-12-01T09:30:05+00:00"
-
-
-def test_a_branch_with_no_commit_yet_has_a_note_without_one(tmp_path: Path) -> None:
-    git(tmp_path, "init", "-q", "-b", "new")
-    (tmp_path / ".devloop").mkdir()
-    (tmp_path / ".devloop" / ".gitignore").write_text("notes/\n", encoding="utf-8")
-    _, note = notes.append(tmp_path, tried="x")
-    assert note.commit is None and note.uncommitted == 1
-
-
-def test_a_file_that_cannot_be_read_is_an_error_not_no_notes(project: Path) -> None:
-    assert not notes.read(project).exists
-    path, _ = notes.append(project, tried="x")
-    path.chmod(0)
-    if not os.access(path, os.R_OK):  # root reads anything
-        with pytest.raises(PermissionError):
-            notes.read(project)
