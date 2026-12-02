@@ -7,7 +7,8 @@ task's checks judge what the agent left. Runs are local only (decision 0006): th
 uses the maintainer's own login.
 
 Exit codes: 0 every check passed, 1 a check failed, 2 the benchmark could not run (the
-agent CLI is not installed, or an unknown task).
+agent CLI is not installed, or an unknown task), 3 no check failed but a task was not
+judged.
 """
 
 from __future__ import annotations
@@ -49,6 +50,8 @@ DEFAULT_TIMEOUT = 900
 #: The most agentic turns one task may take.
 MAX_TURNS = 50
 INSTALL = {"claude": "install Claude Code and sign in: https://code.claude.com/docs"}
+#: Why a task is not judged when its killed agent was still there after the wait.
+STILL_RUNNING = "the agent was still running after it was killed, so its files could still change"
 
 
 def claude_command(binary: str) -> AgentCommand:
@@ -79,6 +82,8 @@ class Run:
     #: The agent's exit code, or None when it was stopped at the time limit.
     agent_exit: int | None
     log: Path
+    #: Why the task was not judged (then ``results`` is empty), or None when it was.
+    not_judged: str | None = None
 
 
 def run_task(
@@ -86,7 +91,8 @@ def run_task(
 ) -> Run:
     """Run the agent on ``task`` in a fresh fixture under ``out`` and judge the result.
 
-    Raises FileNotFoundError when the agent's binary does not exist.
+    A task whose agent was not confirmed stopped is not judged, since its files could
+    still change. Raises FileNotFoundError when the agent's binary does not exist.
     """
     work = out / task.name / "work"
     log = out / task.name / "agent.log"
@@ -105,6 +111,8 @@ def run_task(
         raise InterruptedError(f"{task.name}: the benchmark was stopped; the task is not judged")
     # As before the launcher moved: a negative exit is the signal that ended the agent.
     agent_exit = -ended.signal if ended.signal is not None else ended.exit_code
+    if not ended.kill_confirmed:
+        return Run(task.name, [], ended.seconds, agent_exit, log, STILL_RUNNING)
     return Run(task.name, checks.run(task, work, base), ended.seconds, agent_exit, log)
 
 
@@ -129,7 +137,7 @@ def _not_run(runs: Sequence[Run], chosen: Sequence[str] | None) -> list[str]:
 
 
 def scorecard(runs: Sequence[Run], tool: str, chosen: Sequence[str] | None = None) -> str:
-    """Return the Markdown scorecard: a row per task, then every failed check and why.
+    """Return the Markdown scorecard: a row per task, then each unjudged task and failed check.
 
     ``chosen`` names the tasks the run was asked for. A task among them with no run (the
     benchmark was stopped first) is counted and named, and the headline says the figures
@@ -138,6 +146,7 @@ def scorecard(runs: Sequence[Run], tool: str, chosen: Sequence[str] | None = Non
     total = sum(len(run.results) for run in runs)
     passed = sum(result.passed for run in runs for result in run.results)
     missing = _not_run(runs, chosen)
+    unjudged = [run for run in runs if run.not_judged is not None]
     lines = [f"## Conformance benchmark: {tool}", ""]
     if missing:
         lines += [
@@ -148,11 +157,17 @@ def scorecard(runs: Sequence[Run], tool: str, chosen: Sequence[str] | None = Non
         ]
     else:
         lines.append(f"{passed} of {total} checks passed.")
+    if unjudged:
+        lines[-1] = f"{lines[-1][:-1]}; {len(unjudged)} of {len(runs)} tasks not judged."
     lines += ["", "| Task | Checks passed | Agent |", "|---|---|---|"]
     for run in runs:
         ok = sum(result.passed for result in run.results)
-        lines.append(f"| {run.task} | {ok} of {len(run.results)} | {_ending(run)} |")
+        judged = "not judged" if run.not_judged else f"{ok} of {len(run.results)}"
+        lines.append(f"| {run.task} | {judged} | {_ending(run)} |")
     lines += [f"| {name} | not run | not run |" for name in missing]
+    if unjudged:
+        lines += ["", f"Not judged ({len(unjudged)}):", ""]
+        lines += [f"- {run.task}: {run.not_judged}" for run in unjudged]
     failed = [(run.task, r) for run in runs for r in run.results if not r.passed]
     if failed:
         lines += ["", f"Failed ({len(failed)}):", ""]
@@ -176,6 +191,7 @@ def _save(runs: Sequence[Run], tool: str, out: Path, chosen: Sequence[str]) -> N
                 "task": run.task,
                 "agent_exit": run.agent_exit,
                 "seconds": round(run.seconds, 1),
+                "not_judged": run.not_judged,
                 "checks": [asdict(result) for result in run.results],
             }
             for run in runs
@@ -237,4 +253,6 @@ def main(argv: Sequence[str]) -> int:
         _save(runs, args.tool, out, names)  # after each task: a stopped run keeps its results
     print(scorecard(runs, args.tool), end="")
     print(f"Runs, agent logs and the scorecard: {out}")
-    return 0 if all(r.passed for run in runs for r in run.results) else 1
+    if not all(r.passed for run in runs for r in run.results):
+        return 1
+    return 3 if any(run.not_judged for run in runs) else 0
