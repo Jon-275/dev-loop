@@ -125,8 +125,9 @@ block per finding, beside the prose that explains it.
 ````
 
 - The first line is three or more backticks, `proof`, the severity, `open` or `fixed`,
-  and an id that is the finding's alone in this report (letters, digits, dots, hyphens
-  and underscores, 32 at most), with spaces between them and no tab. It is on a line
+  and an id that is the finding's alone in this report (an ASCII letter or digit first,
+  then ASCII letters, digits, dots, hyphens or underscores, 32 characters at most),
+  with spaces between them and no tab. It is on a line
   of its own: spaces may come before it, a list marker, a bullet or `>` may not.
 - Inside, first the command on a line that starts with `$ `, then what it printed, at
   least one line. For a command that prints nothing, add `; echo exit=$?`. More `$ `
