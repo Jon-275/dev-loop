@@ -35,12 +35,6 @@ Each is an error that names the link, and nothing is changed until you act:
   alone. Two other adapters that are one file on disk with different contents are refused.
 - **`.devloop`.** `.devloop` or `.devloop/tmp` reached through a link is refused. A linked
   `.devloop/sync.lock` is refused by a sync that has something to do.
-- **GitHub Enterprise Server.** It is no longer supported
-  ([decision 0012](decisions/0012-github-budget.md)). `devloop size` was the one command
-  that read `GITHUB_API_URL`; it now reads labels only from `https://api.github.com/`, and
-  on a server that names another API it sends nothing and uses the event payload's
-  labels, as when the read fails. A label added after the push then counts only on a new
-  push.
 
 - **`council.yml`.** Move the workflow reference and its `devloop` input to the new
   release in the same commit. The workflow now passes only when devloop reports what it
@@ -90,6 +84,16 @@ Each is an error that names the link, and nothing is changed until you act:
   `dev-loop`, or `dev-loop==X.Y.Z` with no hash) now fails the step and says so, as
   does a relative path such as `./`. The name `dev-loop` is not registered on PyPI, so
   such an input either failed or installed whatever someone registered under it.
+
+GitHub Enterprise Server is no longer supported
+([decision 0012](decisions/0012-github-budget.md)). Do not run devloop's commands or
+shared workflows on a GitHub Enterprise Server runner: every command that calls GitHub,
+in this version and before it, sends its token to `https://api.github.com/`, whatever
+`GITHUB_API_URL` names. Only `devloop size` read `GITHUB_API_URL`; it now reads labels
+only from `https://api.github.com/`, and where `GITHUB_API_URL` names another host it
+sends nothing and uses the event payload's labels, as when the read fails, so a label
+added after the push counts only on a new push. If a repository is on GitHub Enterprise
+Server, take devloop's shared workflows out of it.
 
 And one change that needs nothing from you: `.devloop/.gitignore` gains `tmp/` and
 `sync.lock` on the first sync.

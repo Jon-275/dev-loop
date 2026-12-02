@@ -230,6 +230,19 @@ def test_a_read_that_fails_in_passing_is_tried_again_within_a_short_job_s_budget
     assert len(api.calls) == 3 and waits == list(hc.RETRY_WAITS)
 
 
+def test_the_label_read_makes_a_short_job_s_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not the review's longer default: the size check runs in a 5-minute job."""
+    made: list[hc.Budget] = []
+
+    def short() -> hc.Budget:
+        made.append(work())
+        return made[-1]
+
+    monkeypatch.setattr(github, "job_reads", short)
+    assert github.api_labels("o/r", 7, "tok", FakeApi([[]])) == set()
+    assert len(made) == 1
+
+
 @pytest.mark.parametrize(
     ("env", "reason"),
     [
