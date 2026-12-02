@@ -246,7 +246,7 @@ def post_status(
         if reply is not None and reply.status not in TRANSIENT_STATUS:
             _accepted("POST", url, reply)
             return "posted"
-        budget.spent += budget.clock() - started
+        budget.charge(started)
         what = "no reply" if reply is None else str(reply.status)
         if wait is None or not budget.allows(wait):
             if wait is not None:

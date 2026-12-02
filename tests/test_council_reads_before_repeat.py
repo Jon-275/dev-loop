@@ -17,7 +17,7 @@ from budgets import quiet
 from test_council_status import CARDS, MERGE, TIERED, Fake, _outputs, _report
 
 from devloop.council import Rules
-from devloop.council_report import parse_report
+from devloop.council_report import NOT_REQUIRED, parse_report
 from devloop.council_status import COULD_NOT_CHECK, Api, publish
 from devloop.review import feedback as fb
 from devloop.review.github import Reply, Unavailable
@@ -41,6 +41,8 @@ class Flaky(Fake):
         self.sends: list[dict[str, object]] = []
         self.status_reads = 0
         self.fail_reads_after: int | None = None
+        #: The verdict the maintainer posts: a council's, for #7 at tier 1.
+        self.verdict = VERDICT
 
     def __call__(self, method: str, url: str, token: str, body: object) -> Reply:
         """Answer one request, posts by the script."""
@@ -57,7 +59,7 @@ class Flaky(Fake):
             super().__call__(method, url, token, body)
             self.current, self.said = str(body["state"]), str(body["description"])
         if len(self.sends) == self.verdict_after:
-            self.current, self.said = "success", VERDICT
+            self.current, self.said = "success", self.verdict
         if word == "ok":
             return Reply(201, {})
         if word == "502":
@@ -145,3 +147,15 @@ def test_could_not_check_lost_and_not_made_is_sent_again(tmp_path: Path) -> None
         _ci(fake, tmp_path)
     assert [s["description"] for s in fake.sends] == [COULD_NOT_CHECK] * 2
     assert fake.current == "failure"
+
+
+def test_a_lost_pass_where_no_council_is_needed_is_sent_again_over_a_verdict(
+    tmp_path: Path,
+) -> None:
+    """CI keeps a verdict only instead of its pending; its "not required" pass is posted."""
+    fake = Flaky(["lost"], verdict_after=1)
+    fake.files = ["docs/guide.md"]  # tier 3: no council needed
+    fake.verdict = f"safe: P0 0, P1 0, P2 0, P3 0 [#7 base {MERGE} tier 3]"
+    state, outputs = _ci(fake, tmp_path)
+    assert len(fake.sends) == 2 and NOT_REQUIRED in fake.said
+    assert state == "success" and outputs["result"] == "posted"

@@ -55,8 +55,12 @@ choices, checked by the council, which can change without a new decision.
 - The council's CI posts are not sent again blind: after a failure that may have
   passed, the run reads the head's status and sends the post again only when the head
   shows neither it nor a council's verdict it would keep; a failed read sends nothing
-  more. This is how the code reads "re-read": a read before the repeat, so CI never
-  becomes the author of a verdict. A maintainer's report is still sent again blind.
+  more. This is the author's reading of "re-read": a read before the repeat, so CI
+  never becomes the author of a verdict. It leaves a window: a verdict posted after
+  that read and before the repeat lands is still overwritten, and must be posted
+  again. Asked whether this reading was acceptable, with that window stated, the owner
+  answered "Accept read-before" (2 December 2026). A maintainer's report is still sent
+  again blind.
 - The base check, added after the questions were asked, is built with the short jobs'
   numbers, and so is the one label read `devloop size` makes. Neither was the owner's
   answer: both are open to them.

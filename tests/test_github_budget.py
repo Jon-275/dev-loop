@@ -269,3 +269,18 @@ def test_a_status_is_not_sent_again_when_the_read_before_it_used_the_time() -> N
     with pytest.raises(fb.FeedbackError, match="not sent again"):
         fb.post_status("o/r", SHA, {}, "t", send=_down(world), budget=budget, look=look)
     assert sum(world.sent.values()) == 1 and budget.spent <= gh.JOB_SECONDS
+
+
+def test_a_status_that_looks_before_it_repeats_counts_its_retry() -> None:
+    """The read before a repeat is a retry of the run, as a read's own retry is."""
+    world = World(0, down=0.0)
+    budget = gh.job_reads(world.clock, world.sleep)
+    replies = iter([gh.Reply(502, None), gh.Reply(201, {})])
+
+    def flaky(method: str, url: str, token: str, body: object) -> gh.Reply:
+        world.now += gh.TIMEOUT_SECONDS + 0.2
+        return next(replies)
+
+    done = fb.post_status("o/r", SHA, {}, "t", send=flaky, budget=budget, look=lambda: None)
+    assert done == "posted" and budget.used == 1
+    assert budget.spent == gh.TIMEOUT_SECONDS + gh.RETRY_WAITS[0]  # not 30.2 s
