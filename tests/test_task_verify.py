@@ -327,8 +327,10 @@ def test_the_command_runs_without_git_variables_and_its_group_dies_at_the_timeou
     os.write(writer, b"a line the command must not be able to read\n")
     mine = os.dup(0)
     os.dup2(reader, 0)
+    started = time.monotonic()
     try:
         report = tv.verify(world.root, rev="HEAD")
+        assert time.monotonic() - started < 30  # not held until `sleep 60` ends by itself
     finally:
         os.dup2(mine, 0)
         for descriptor in (reader, writer, mine):
