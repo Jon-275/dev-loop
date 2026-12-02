@@ -174,9 +174,13 @@ def launch(request: Request) -> Result:
     pending: list[int] = []
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        os.close(os.open(request.record, _NEW, _PRIVATE))
-        sink = os.open(request.log, _NEW | os.O_APPEND, _PRIVATE)
         try:
+            sink = os.open(request.log, _NEW | os.O_APPEND, _PRIVATE)
+        except OSError:  # no record exists yet, so the lock is nobody's: a retry can start
+            _lock_path(request.record).unlink()
+            raise
+        try:
+            os.close(os.open(request.record, _NEW, _PRIVATE))
             with _noting(pending) as handled:
                 result = _run(request, sink, pending, _facts(request, handled))
         finally:
@@ -192,11 +196,18 @@ def read_record(record: Path) -> dict[str, object]:
     """Return a session's record; ``running`` with no live harness reads ``abandoned``.
 
     An abandoned session was not judged: its harness died without writing how it ended,
-    and its agent may still be running.
+    and its agent may still be running. A record that is empty or not JSON (the harness
+    was stopped before its first write) reads ``abandoned`` too, with the reason, or
+    ``running`` while its harness is still there.
     """
-    data = json.loads(record.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError(f"{record}: not a session record")
+    try:
+        parsed: object = json.loads(record.read_bytes())
+        unread = "" if isinstance(parsed, dict) else "not a JSON object"
+    except (ValueError, RecursionError) as error:  # empty, not UTF-8 or not JSON
+        parsed, unread = None, f"empty or not JSON ({type(error).__name__})"
+    data: dict[str, object] = {"state": "running", "reason": f"the record is {unread}"}
+    if isinstance(parsed, dict):
+        data = {str(key): value for key, value in parsed.items()}
     if data.get("state") == "running" and not _live(record):
         data["state"] = "abandoned"
     return data

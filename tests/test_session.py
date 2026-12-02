@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import signal
@@ -317,13 +318,52 @@ def test_a_record_that_cannot_be_written_still_stops_the_agent_and_raises(
         session.launch(asked)
     monkeypatch.undo()
     assert not list(asked.record.parent.glob("*.part"))
-    if failing == 1:  # before the agent started
+    if failing == 1:  # before the agent started: the record was never written
         assert not asked.log.read_text(encoding="utf-8")
-        assert asked.record.read_text(encoding="utf-8") == ""
+        record = session.read_record(asked.record)
+        assert record == {
+            "state": "abandoned",
+            "reason": "the record is empty or not JSON (JSONDecodeError)",
+        }
         return
     record = session.read_record(asked.record)
     assert record["state"] == {2: "interrupted", 3: "abandoned"}[failing]
     assert isinstance(record["pgid"], int) and group_gone(record["pgid"])
+
+
+def test_a_log_that_cannot_be_opened_leaves_nothing_and_a_retry_starts(tmp_path: Path) -> None:
+    """No empty record and no lock are left behind, so the same session can be started again."""
+    asked = request(tmp_path, "print('x')")
+    asked = session.Request(**{**asked.__dict__, "log": tmp_path / "absent" / "agent.log"})
+    with pytest.raises(FileNotFoundError):
+        session.launch(asked)
+    assert list(asked.record.parent.iterdir()) == []
+    asked.log.parent.mkdir()
+    assert session.launch(asked).exit_code == 0
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        (b"", "empty or not JSON (JSONDecodeError)"),
+        (b'{"state": "runn', "empty or not JSON (JSONDecodeError)"),
+        (b"\xff", "empty or not JSON (UnicodeDecodeError)"),
+        (b"[1]", "not a JSON object"),
+    ],
+)
+def test_a_record_that_was_never_written_reads_abandoned_with_the_reason(
+    tmp_path: Path, text: bytes, reason: str
+) -> None:
+    """A harness stopped before its first write leaves an empty record: not judged, no error."""
+    record = tmp_path / "session.json"
+    record.write_bytes(text)
+    assert session.read_record(record) == {
+        "state": "abandoned",
+        "reason": f"the record is {reason}",
+    }
+    with open(tmp_path / "session.json.lock", "w") as lock:  # a harness about to write it
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert session.read_record(record)["state"] == "running"
 
 
 @pytest.mark.parametrize("timeout", [0, -1, True, float("inf"), float("nan"), "60"])
