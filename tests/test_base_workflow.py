@@ -5,7 +5,8 @@ Only devloop posts pending or success, and the job passes on devloop's word (``r
 never on an exit code alone. Runs for one pull request wait in a queue that drops none.
 The shell posts one thing, the failure of a run that could not say what it did, and that
 text is devloop's own (:func:`devloop.base_check.fallback`): a mark of the event's base
-on the event's own head where a check ran, never on a branch's commit for a fork.
+on the event's own head where a check ran, and for a fork never on a commit a branch here
+is known to head.
 """
 
 from __future__ import annotations
@@ -37,8 +38,9 @@ POST = (
     '    echo "::error title=Base check::the status was not judged (exit ${code}, result '
     "'${result}')\"\n"
     '    if [ -z "$result" ]; then\n'
-    '      echo "::error title=Base check::devloop reported no result. A devloop older than '
-    'this workflow reports none: the devloop input and the workflow must be the same release"\n'
+    '      echo "::error title=Base check::devloop reported no result. If it printed no error '
+    "above, it is older than this workflow: the devloop input and the workflow must be the same "
+    'release"\n'
     "    fi\n"
     "    exit 1\n"
     "    ;;\n"
@@ -112,7 +114,12 @@ BASE_JOB: dict[str, Any] = {
             "uses": "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d",
             "with": {"version": "0.13.7", "python-version": "3.12.14", "enable-cache": False},
         },
-        {"name": "Install devloop", "env": {"DEVLOOP": "${{ inputs.devloop }}"}, "run": INSTALL},
+        {
+            "name": "Install devloop",
+            "timeout-minutes": 4,
+            "env": {"DEVLOOP": "${{ inputs.devloop }}"},
+            "run": INSTALL,
+        },
         {
             "name": "Post the Base check status for the head",
             "id": "base",
@@ -121,7 +128,7 @@ BASE_JOB: dict[str, Any] = {
         },
         {
             "name": "Report a run that could not check",
-            "if": "failure()",
+            "if": "failure() || cancelled()",
             "env": {"SHA": "${{ steps.base.outputs.sha }}"},
             "run": REPORT,
         },
@@ -139,6 +146,7 @@ def test_the_base_job_is_exactly_the_job_written_above() -> None:
     """Called, never triggered; one input; one job; no secret; nothing skipped by a condition."""
     workflow = _flow("base.yml")
     triggers = workflow["on"] if "on" in workflow else workflow[True]
+    assert set(workflow) - {"on", True} == {"name", "permissions", "jobs"}  # no other key
     assert set(triggers) == {"workflow_call"}
     assert set(triggers["workflow_call"]["inputs"]) == {"devloop"}
     assert workflow["permissions"] == {"contents": "read"}
@@ -251,7 +259,9 @@ def _posted(on: str, text: str) -> str:
 
 
 @pytest.mark.parametrize("event", EVENTS)
-@pytest.mark.parametrize("base", [BASE, "main", ""], ids=["commit", "name", "none"])
+@pytest.mark.parametrize(
+    "base", [BASE, "main", "", "g" * 40], ids=["commit", "name", "none", "not-hex"]
+)
 def test_the_last_step_posts_what_devloop_s_fallback_says(
     tmp_path: Path, event: str, base: str
 ) -> None:
@@ -277,7 +287,9 @@ def test_a_fork_s_failure_never_lands_on_a_commit_a_branch_here_heads(
     assert ("No status written" in said) is not posts
 
 
-@pytest.mark.parametrize("env", [{"PR_NUMBER": "7; rm"}, {"HEAD_SHA": "x", "SHA": ""}])
+@pytest.mark.parametrize(
+    "env", [{"PR_NUMBER": "7; rm"}, {"HEAD_SHA": "x", "SHA": ""}, {"HEAD_SHA": "g" * 40, "SHA": ""}]
+)
 def test_the_last_step_posts_nothing_it_cannot_name(tmp_path: Path, env: dict[str, str]) -> None:
     code, _, asked = _report(tmp_path, EVENT="edited", **env)
     assert code == 1 and asked == ""
