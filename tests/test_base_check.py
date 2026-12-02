@@ -293,12 +293,20 @@ def test_a_late_run_for_an_earlier_base_or_head_spoils_nothing() -> None:
     _mixed(world)
     stale = world.events[-1]
     world.base, world.base_sha = "main", world.branches["main"]
-    earlier = world.head
     world.push(**{"app.py": "new head"})
     assert world.run(*stale) == "kept" and world.said()[0] == "success"  # it names another head
-    world.head, world.base_sha = earlier, world.branches["main"]  # a push back to that head
+
+
+def test_a_late_job_keeps_what_ran_on_its_own_head_should_that_head_come_back() -> None:
+    world = _start()
+    first = world.head
+    side = world.branches["side"] = world.commit(world.parents[world.base_sha][0], **{"s.py": "1"})
+    world.stamps[first].add(side)  # a review ran there on the first head; its job waits
+    world.push(**{"app.py": "new head"})
+    assert world.run("labeled", first, side) == "kept" and world.said()[0] == "success"
+    world.head = first  # a push back to the first head, against main
     world.event("synchronize")
-    assert world.said() == ("failure", write(MIXED, Record(7, NONE)))  # what ran there was kept
+    assert world.said() == ("failure", write(MIXED, Record(7, NONE)))
 
 
 def test_another_pull_request_on_the_head_does_not_erase_the_record() -> None:
