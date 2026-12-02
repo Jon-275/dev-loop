@@ -114,23 +114,26 @@ def record_problems(record: Record) -> list[str]:
     return found
 
 
-def standing(task: Task, record: Record) -> str:
+def standing(task: Task, record: Record, in_history: bool = True) -> str:
     """Return what ``record`` means for ``task`` as it is written now.
 
-    It is the record's state, except that a pass of an older text of the task is
-    ``stale``: an old verdict, not judged for this text. Nobody else compares hashes.
+    It is the record's state, except that a pass is ``stale`` (an old verdict, not judged
+    here) when it was of an older text of the task, or when ``in_history`` is false: its
+    commit is not in the history being looked at, as when another worktree recorded it.
+    Nobody else compares hashes.
     """
     current = record.passed_at is not None and record.passed_at.definition == definition_hash(task)
-    return "stale" if record.state == "passed" and not current else record.state
+    return "stale" if record.state == "passed" and not (current and in_history) else record.state
 
 
 def move(task: Task, record: Record, event: Passed | Failed) -> Record:
     """Return ``record`` after a judged run of ``task``: the only changes a run may make.
 
     A pass is recorded against the task's current text and clears a regression; a merged
-    task stays merged. A fail is recorded only as a regression, against a pass of the
-    current text (or one already regressed): otherwise ``record`` itself is returned, and
-    there is nothing to write.
+    task stays merged. A fail is recorded only as a regression: against a pass of the
+    current text, against any pass of a merged task (merged work that fails its
+    acceptance command now), or against a regression already recorded. Otherwise
+    ``record`` itself is returned, and there is nothing to write.
 
     Raises:
         ValueError: the task is blocked, so no run of it is recorded.
@@ -143,9 +146,7 @@ def move(task: Task, record: Record, event: Passed | Failed) -> Record:
         at = PassedAt(event.commit, definition_hash(task))
         return replace(record, state=state, passed_at=at, regressed=None)
     stood = standing(task, record) == "passed" or (
-        record.state == "merged"
-        and record.passed_at is not None
-        and record.passed_at.definition == definition_hash(task)
+        record.state == "merged" and record.passed_at is not None
     )
     if record.regressed is None and not stood:
         return record
@@ -159,6 +160,8 @@ class TaskFile:
 
     tasks: tuple[Task, ...]
     records: Mapping[str, Record] = field(default_factory=dict)
+    #: Ids whose recorded pass is on a commit outside the history looked at: ``stale``.
+    elsewhere: frozenset[str] = frozenset()
 
     def task(self, task_id: str) -> Task:
         """Return the task with exactly this id: the one place an id is resolved."""
@@ -173,7 +176,8 @@ class TaskFile:
 
     def standing(self, task_id: str) -> str:
         """Return the standing of the task with this id (:func:`standing`)."""
-        return standing(self.task(task_id), self.record(task_id))
+        task = self.task(task_id)
+        return standing(task, self.record(task_id), task.id not in self.elsewhere)
 
 
 @dataclass(frozen=True)
@@ -191,7 +195,9 @@ class Done:
 
 @dataclass(frozen=True)
 class Stuck:
-    """Nothing can start. ``waiting`` maps each unstarted task to its unmerged dependencies.
+    """Nothing can be worked on: each task that could be waits for its dependencies.
+
+    ``waiting`` maps each such task to the dependencies that are not merged.
 
     It is empty when the remaining tasks are only waiting to merge, or are blocked.
     """
@@ -203,8 +209,9 @@ def next_task(file: TaskFile) -> Choice | Done | Stuck:
     """Return the task to work on next, in file order within each kind.
 
     A regressed task comes first, then a stale pass to verify again, then a task in
-    progress, then the first ``todo`` task. A task is started or resumed only when every
-    task it depends on is merged. A blocked task is never chosen: it is none of these.
+    progress, then the first ``todo`` task. Whatever the kind, a task is chosen only when
+    every task it depends on is merged: work on a task whose dependency has not landed
+    would be judged on a base without it. A blocked task is never chosen.
     """
     standings = {task.id: file.standing(task.id) for task in file.tasks}
 
@@ -215,17 +222,17 @@ def next_task(file: TaskFile) -> Choice | Done | Stuck:
     kinds: tuple[tuple[str, Callable[[Task], bool]], ...] = (
         ("regression", lambda task: file.record(task.id).regressed is not None),
         ("reverify", lambda task: standings[task.id] == "stale"),
-        ("resume", lambda task: standings[task.id] == "in_progress" and not unmerged(task)),
-        ("next", lambda task: standings[task.id] == "todo" and not unmerged(task)),
+        ("resume", lambda task: standings[task.id] == "in_progress"),
+        ("next", lambda task: standings[task.id] == "todo"),
     )
-    for reason, chosen in kinds:
+    for reason, kind in kinds:
         for task in file.tasks:
-            if chosen(task):
+            if kind(task) and standings[task.id] != "blocked" and not unmerged(task):
                 return Choice(task, reason)
     if all(state == "merged" for state in standings.values()):
         return Done()
-    unstarted = [task for task in file.tasks if standings[task.id] in ("todo", "in_progress")]
-    return Stuck({task.id: unmerged(task) for task in unstarted if unmerged(task)})
+    workable = [t for t in file.tasks if any(kind(t) for _, kind in kinds)]
+    return Stuck({t.id: unmerged(t) for t in workable if standings[t.id] != "blocked"})
 
 
 @dataclass(frozen=True)

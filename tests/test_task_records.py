@@ -50,9 +50,18 @@ def test_the_definition_hash_is_pinned_and_ignores_how_a_default_is_written() ->
 GOLDEN = "v1:696f76c20b778348b71a0a846cc6067ba1fd6ad74fd6041df87492653e2f37d3"
 
 
-def test_a_pass_of_an_older_text_is_stale_not_passed() -> None:
+def failed_at(commit: str) -> tf.Regressed:
+    """Return the regression a fail with exit 1 at ``commit`` records."""
+    return tf.Regressed(commit, 1)
+
+
+def test_a_pass_of_an_older_text_or_on_another_history_is_stale_not_passed() -> None:
     a_task = task()
     assert tf.standing(a_task, passed(a_task)) == "passed"
+    assert tf.standing(a_task, passed(a_task), in_history=False) == "stale"
+    assert tf.standing(a_task, passed(a_task, "merged"), in_history=False) == "merged"
+    file = tf.TaskFile((a_task,), {"one": passed(a_task)}, frozenset({"one"}))
+    assert file.standing("one") == "stale" and tf.next_task(file) == tf.Choice(a_task, "reverify")
     assert tf.standing(a_task, tf.Record("passed", None, tf.PassedAt(COMMIT, "v1:old"))) == "stale"
     assert tf.standing(a_task, tf.Record()) == "todo"
 
@@ -74,6 +83,9 @@ def test_moves() -> None:
     stale = tf.Record("passed", None, tf.PassedAt(COMMIT, "v1:old"))
     for start in (tf.Record(), tf.Record("in_progress"), tf.Record("merged", 7), stale):
         assert tf.move(a_task, start, failed) is start
+    # A merged task whose pass was of an older text: merged work fails now, a regression.
+    merged_old = tf.Record("merged", 7, tf.PassedAt(COMMIT, "v1:old"))
+    assert tf.move(a_task, merged_old, failed) == replace(merged_old, regressed=failed_at(OTHER))
     # A pass clears the regression and keeps nothing of the old pass.
     assert tf.move(a_task, regressed, tf.Passed(OTHER)) == tf.Record("passed", None, here)
     with pytest.raises(ValueError, match="blocked"):
@@ -149,23 +161,30 @@ def random_file(rng: random.Random) -> tf.TaskFile:
         earlier = [t.id for t in tasks]
         tasks.append(task(f"t{number}", *rng.sample(earlier, rng.randint(0, min(2, len(earlier))))))
     records = {t.id: random_record(rng, t) for t in tasks if rng.random() < 0.8}
-    return tf.TaskFile(tuple(tasks), records)
+    elsewhere = frozenset(t.id for t in tasks if rng.random() < 0.2)
+    return tf.TaskFile(tuple(tasks), records, elsewhere)
 
 
 @pytest.mark.parametrize("seed", range(300))
-def test_the_chooser_never_starts_a_task_whose_dependency_is_not_merged(seed: int) -> None:
+def test_the_chooser_never_offers_a_task_whose_dependency_is_not_merged(seed: int) -> None:
     file = random_file(random.Random(seed))
     choice = tf.next_task(file)
     standings = {t.id: file.standing(t.id) for t in file.tasks}
+
+    def ready(task_id: str) -> bool:
+        """Return whether every dependency of ``task_id`` is merged."""
+        return all(standings[d] == "merged" for d in file.task(task_id).depends_on)
+
     regressed = [
-        t.id for t in file.tasks if file.record(t.id).regressed and standings[t.id] != "blocked"
+        t.id
+        for t in file.tasks
+        if file.record(t.id).regressed and standings[t.id] != "blocked" and ready(t.id)
     ]
     if isinstance(choice, tf.Choice):
-        assert standings[choice.task.id] != "blocked"
+        assert standings[choice.task.id] != "blocked" and ready(choice.task.id)
         if regressed:
             assert choice.reason == "regression" and choice.task.id == regressed[0]
         if choice.reason in ("next", "resume"):
-            assert all(standings[d] == "merged" for d in choice.task.depends_on)
             assert (
                 standings[choice.task.id]
                 == {"next": "todo", "resume": "in_progress"}[choice.reason]
@@ -177,7 +196,7 @@ def test_the_chooser_never_starts_a_task_whose_dependency_is_not_merged(seed: in
     else:
         assert not regressed and set(standings.values()) != {"merged"}
         for waiting, blockers in choice.waiting.items():
-            assert standings[waiting] in ("todo", "in_progress")
+            assert standings[waiting] != "blocked" and not ready(waiting)
             assert blockers and all(standings[b] != "merged" for b in blockers)
 
 
@@ -193,6 +212,12 @@ def test_the_chooser_order_and_what_stuck_names() -> None:
     assert tf.next_task(file) == tf.Stuck({"b": ("a",), "c": ("b",)})
     merged = {t.id: passed(t, "merged") for t in (a, b, c)}
     assert tf.next_task(tf.TaskFile((a, b, c), merged)) == tf.Done()
+    # A regression or a stale pass waits for its dependencies like any other task.
+    regressed = tf.move(b, passed(b), tf.Failed(OTHER, 1))
+    file = tf.TaskFile((a, b, c), {"a": tf.Record("in_progress"), "b": regressed, "c": stale})
+    assert tf.next_task(file) == tf.Choice(a, "resume")
+    file = tf.TaskFile((a, b, c), {"a": tf.Record("blocked"), "b": regressed, "c": stale})
+    assert tf.next_task(file) == tf.Stuck({"b": ("a",), "c": ("b",)})
 
 
 def test_one_resolver_for_ids_and_the_summary_counts_every_task() -> None:
