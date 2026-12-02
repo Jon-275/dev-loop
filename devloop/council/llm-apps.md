@@ -1,7 +1,7 @@
 ---
 name: llm-apps
 title: LLM Application Engineer
-summoned_by: ["src/devloop/review/*", "src/devloop/github_client.py", "src/devloop/bench/*"]
+summoned_by: ["src/devloop/review/*", "src/devloop/github_client.py", "src/devloop/errors.py", "src/devloop/bench/*"]
 tiers: [1]
 reviewer: domain
 ---

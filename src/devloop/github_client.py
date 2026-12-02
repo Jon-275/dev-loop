@@ -2,8 +2,8 @@
 
 Only the standard library is used. The token goes only in the ``Authorization`` header,
 only to ``https://api.github.com/``, and no redirect is followed (:func:`http`). It
-imports nothing from the review, so the gate, the council and the settings check do not
-depend on it.
+imports nothing from the review package; a command that uses it may still load the
+review's modules for other things (the gate's reader does, through ``feedback``).
 """
 
 from __future__ import annotations

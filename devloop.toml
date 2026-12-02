@@ -17,7 +17,7 @@ large_label = "large-pr-approved"
     "src/devloop/sync.py", "src/devloop/config*", "src/devloop/rules.py", "src/devloop/cli.py",
     "src/devloop/repo_*", "src/devloop/tools.py", "src/devloop/agents_md.py", "src/devloop/agent.py",
     "src/devloop/bench/*", "src/devloop/templates/*", "src/devloop/skills/*",
-    "src/devloop/github_client.py",
+    "src/devloop/github_client.py", "src/devloop/errors.py",
     "devloop/council/*", "docs/decisions/*",
 ]
 3 = ["docs/**", "*.md"]
