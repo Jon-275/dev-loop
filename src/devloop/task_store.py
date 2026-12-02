@@ -6,7 +6,9 @@ Only :func:`read_records` and :func:`update_record` know that path. The file is 
 tamper-proof: anyone who can write the clone can write it.
 
 The task file can be read from a commit (:func:`tasks_at`), so that what is run is the
-text of a revision somebody trusts and never text that exists only in a work tree.
+text of a revision somebody trusts and never text that exists only in a work tree. Every
+git command here ignores replace refs (:func:`plain_git`): a local ``git replace`` could
+otherwise swap the trusted text, or a commit's history, for another.
 """
 
 from __future__ import annotations
@@ -28,6 +30,8 @@ from devloop.task_file import Task
 from devloop.task_records import PassedAt, Record, Regressed, TaskFile
 
 RECORDS = "devloop/task-records.json"
+#: The records file's own schema version, raised by a change to it (not to the task file).
+RECORDS_VERSION = 1
 _RECORD_KEYS = {"state", "pr", "passed_at", "regressed"}
 
 
@@ -35,9 +39,23 @@ class StoreError(Exception):
     """A revision, the task file at it, or the records cannot be read."""
 
 
+def plain_git(root: Path, *args: str) -> str:
+    """Run git in ``root`` as :func:`devloop.git.git` does, with replace refs ignored."""
+    return git(root, "--no-replace-objects", *args)
+
+
 def common_dir(root: Path) -> Path:
     """Return the clone's common git folder, the same for every worktree of it."""
-    return Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+    return Path(plain_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+
+
+def in_history(root: Path, commit: str, head: str) -> bool:
+    """Return whether ``commit`` is in ``head``'s history (false too when git cannot tell)."""
+    try:
+        plain_git(root, "merge-base", "--is-ancestor", commit, head)
+    except subprocess.CalledProcessError:
+        return False
+    return True
 
 
 def _record(data: object) -> Record:
@@ -77,7 +95,13 @@ def parse_records(text: str) -> dict[str, Record]:
     data = tf.read_json(text)
     if not isinstance(data, dict) or set(data) != {"version", "records"}:
         raise tf.TaskFileError(["the records must be an object with 'version' and 'records'"])
-    problems = tf.version_problems(data)
+    version, problems = data["version"], []
+    if not tf.is_int(version, 1, sys.maxsize):
+        problems.append("'version' must be a whole number, 1 or more")
+    elif version > RECORDS_VERSION:
+        problems.append(
+            f"written for version {version}; this devloop reads up to {RECORDS_VERSION}"
+        )
     items = data["records"]
     if problems or not isinstance(items, dict):
         raise tf.TaskFileError(problems or ["'records' must be an object keyed by task id"])
@@ -107,7 +131,7 @@ def dump_records(records: Mapping[str, Record]) -> str:
         }
         for task_id, record in sorted(records.items())
     }
-    return json.dumps({"version": tf.VERSION, "records": items}, indent=2) + "\n"
+    return json.dumps({"version": RECORDS_VERSION, "records": items}, indent=2) + "\n"
 
 
 def read_records(root: Path) -> dict[str, Record]:
@@ -163,7 +187,9 @@ def update_record(root: Path, task_id: str, expected: Record, new: Record) -> bo
 def resolve(root: Path, rev: str) -> str:
     """Return the full id of the commit ``rev`` names; raise StoreError when it names none."""
     try:
-        return git(root, "rev-parse", "--verify", "--end-of-options", f"{rev}^{{commit}}").strip()
+        return plain_git(
+            root, "rev-parse", "--verify", "--end-of-options", f"{rev}^{{commit}}"
+        ).strip()
     except subprocess.CalledProcessError as error:
         raise StoreError(f"{rev!r} is not a commit here: {error.stderr.strip()}") from error
 
@@ -177,13 +203,13 @@ def tasks_at(root: Path, commit: str) -> tuple[Task, ...]:
 
     """
     try:
-        entry = git(root, "ls-tree", commit, "--", tf.TASKS_FILE).strip()
+        entry = plain_git(root, "ls-tree", commit, "--", tf.TASKS_FILE).strip()
         if not entry:
             raise StoreError(f"no {tf.TASKS_FILE} at {commit[:12]}")
         mode, kind, blob = entry.split("\t")[0].split()
         if kind != "blob" or not mode.startswith("100"):
             raise StoreError(f"{tf.TASKS_FILE} is not a regular file at {commit[:12]}")
-        return tf.parse_tasks(git(root, "cat-file", "blob", blob))
+        return tf.parse_tasks(plain_git(root, "cat-file", "blob", blob))
     except subprocess.CalledProcessError as error:
         raise StoreError(f"git cannot read {commit[:12]}: {error.stderr.strip()}") from error
     except UnicodeDecodeError as error:
@@ -195,10 +221,24 @@ def tasks_at(root: Path, commit: str) -> tuple[Task, ...]:
 def load(root: Path, rev: str | None = None) -> TaskFile:
     """Return the tasks (the work tree's, or those at ``rev``) joined with their records.
 
+    A pass recorded on a commit outside ``HEAD``'s history (another worktree's branch, or
+    one this clone does not have) reads as ``stale``: it says nothing about this history.
+
     Raises:
         FileNotFoundError, tf.TaskFileError: the work tree's file is missing or not valid.
         StoreError: ``rev``, its task file or the records cannot be read.
 
     """
     tasks = tf.read_tasks(root) if rev is None else tasks_at(root, resolve(root, rev))
-    return TaskFile(tasks, read_records(root))
+    records = read_records(root)
+    try:
+        head = resolve(root, "HEAD")
+    except StoreError:
+        head = ""  # no commit yet: no pass is in this history
+    elsewhere = frozenset(
+        task_id
+        for task_id, record in records.items()
+        if record.passed_at is not None
+        and not (head and in_history(root, record.passed_at.commit, head))
+    )
+    return TaskFile(tasks, records, elsewhere)

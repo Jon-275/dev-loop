@@ -12,6 +12,8 @@ import pytest
 from conftest import git
 from test_task_records import random_record, task
 
+from devloop import task_file
+from devloop import task_records as tr
 from devloop import task_store as store
 from devloop.task_records import PassedAt, Record, Regressed
 
@@ -194,3 +196,46 @@ def test_a_revision_or_task_file_that_cannot_be_used_is_refused(repo: Path) -> N
     git(repo, "commit", "-qm", "gone")
     with pytest.raises(store.StoreError, match=r"no \.devloop/tasks\.json at"):
         store.tasks_at(repo, store.resolve(repo, "HEAD"))
+
+
+def test_a_replace_ref_cannot_swap_the_trusted_text(repo: Path) -> None:
+    head = store.resolve(repo, "HEAD")
+    blob = git(repo, "rev-parse", "HEAD:.devloop/tasks.json").strip()
+    swapped = (repo / ".devloop" / "tasks.json").read_text(encoding="utf-8")
+    swapped = swapped.replace(".venv/bin/python -m pytest tests/test_header.py -q", "true")
+    (repo / "swapped.json").write_text(swapped, encoding="utf-8")
+    other = git(repo, "hash-object", "-w", "swapped.json").strip()
+    git(repo, "replace", blob, other)
+    assert git(repo, "show", "HEAD:.devloop/tasks.json") == swapped  # git itself is fooled
+    assert "pytest" in store.tasks_at(repo, head)[0].acceptance
+    git(repo, "replace", "-d", blob)
+    (repo / ".devloop" / "tasks.json").write_text(swapped, encoding="utf-8")
+    git(repo, "commit", "-qam", "swapped")
+    git(repo, "replace", store.resolve(repo, "HEAD"), head)  # the new commit shows the old
+    assert "pytest" not in store.tasks_at(repo, store.resolve(repo, "HEAD"))[0].acceptance
+
+
+def test_the_records_version_is_not_the_task_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(task_file, "VERSION", 2)
+    text = store.dump_records({"parse-header": PASSED})
+    assert json.loads(text)["version"] == store.RECORDS_VERSION == 1
+    newer = json.dumps({"version": 2, "records": {}})
+    with pytest.raises(task_file.TaskFileError, match="version 2; this devloop reads up to 1"):
+        store.parse_records(newer)
+
+
+def test_a_pass_outside_this_history_reads_as_stale(repo: Path, tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    git(repo, "worktree", "add", "-q", str(other), "-b", "side")
+    git(other, "commit", "-q", "--allow-empty", "-m", "side work")
+    parse_header = store.load(repo, "HEAD").task("parse-header")
+    for commit in (store.resolve(other, "HEAD"), "c" * 40):
+        at = PassedAt(commit, tr.definition_hash(parse_header))
+        records_file(repo).parent.mkdir(exist_ok=True)
+        records_file(repo).write_text(
+            store.dump_records({"parse-header": Record("passed", None, at)})
+        )
+        assert store.load(other, "HEAD").standing("parse-header") == (
+            "passed" if commit != "c" * 40 else "stale"
+        )
+        assert store.load(repo, "HEAD").standing("parse-header") == "stale"
