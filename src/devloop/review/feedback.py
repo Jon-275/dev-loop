@@ -119,6 +119,9 @@ Sleep = Callable[[float], None]
 class FeedbackError(RuntimeError):
     """GitHub refused or failed a read; nothing is written from a partial read."""
 
+    #: The HTTP status GitHub refused the call with, or 0 when it was not a refusal.
+    status: int = 0
+
 
 class TooLong(FeedbackError):
     """A listing has more pages than devloop reads; asking again gives the same answer."""
@@ -152,7 +155,9 @@ def request(
     except ReviewError as error:  # unreachable, a refused URL, a redirect, not JSON
         raise FeedbackError(f"GitHub could not be read: {error}") from None
     if reply.status >= 400:
-        raise FeedbackError(f"GitHub refused {method} {url.split('?')[0]} ({reply.status})")
+        refused = FeedbackError(f"GitHub refused {method} {url.split('?')[0]} ({reply.status})")
+        refused.status = reply.status
+        raise refused
     return reply
 
 

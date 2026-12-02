@@ -7,11 +7,23 @@ erased by a status posted on top of it.
 
 from __future__ import annotations
 
+import re
 from typing import Any
+from urllib.parse import unquote
 
 import pytest
 
-from devloop.base_record import CONTEXT, Api, Compared, Posted, Record, read, write
+from devloop.base_record import (
+    CONTEXT,
+    Api,
+    Compared,
+    Posted,
+    Record,
+    digest,
+    read,
+    ref_ok,
+    write,
+)
 from devloop.review import feedback as fb
 from devloop.review.github import Reply
 from devloop.review.model import BOT_LOGIN
@@ -116,8 +128,11 @@ def test_the_marks_are_those_newer_than_the_record_oldest_first() -> None:
         _status(OURS),
         mark("0" * 40),  # older than the record: settled into it
     ]
-    assert _api(listed).standing(HEAD, 7)[1:] == (Record(7, TIP), ("1" * 40, "2" * 40))
-    assert _api(listed[:4]).standing(HEAD, 7)[1:] == (None, ("1" * 40, "2" * 40))
+    two = (Record(7, "1" * 40, "ran"), Record(7, "2" * 40, "ran"))
+    assert _api(listed).standing(HEAD, 7)[1:] == (Record(7, TIP), two)
+    assert _api(listed[:4]).standing(HEAD, 7)[1:] == (None, two)
+    at = _status(write("later", Record(7, "3" * 40, "at")))  # a mark by digest is kept as one
+    assert _api([at, *listed]).standing(HEAD, 7)[2] == (*two, Record(7, "3" * 40, "at"))
 
 
 @pytest.mark.parametrize(
@@ -192,3 +207,71 @@ def test_a_post_names_the_status_and_links_the_run_when_there_is_one() -> None:
     first = {"state": "success", "context": CONTEXT, "description": OURS, "target_url": "run"}
     second = {"state": "failure", "context": CONTEXT, "description": "no"}
     assert sent == [(f"statuses/{HEAD}", first), (f"statuses/{HEAD}", second)]
+
+
+GOOD = ["main", "release/1.x", "50%off", "a%2Fb", "x/branches-where-head", "a#b$(x);`y`&z=1", "é"]
+BAD: list[object] = [
+    "", " main", "a b", "a\nb", "a..b", "a/../b", "-x", "a?b", "a/", "/a", "a//b", ".a",
+    "a.lock", "a~1", "a^", "a:b", "a*", "a[b", "a\\b", "@", "a@{1}", "x" * 256, "a\x7fb",
+    None, 7,
+]  # fmt: skip
+
+
+def test_a_branch_name_is_what_git_allows_and_nothing_else() -> None:
+    assert [name for name in GOOD if not ref_ok(name)] == []
+    assert [name for name in BAD if ref_ok(name)] == []
+
+
+def _asked(reply: object, status: int = 200) -> tuple[Api, list[str]]:
+    """Return the calls answered with ``reply``, and the URLs they asked for."""
+    urls: list[str] = []
+
+    def send(method: str, url: str, token: str, body: object) -> Reply:
+        urls.append(url)
+        return Reply(status, reply)
+
+    return Api("t", "o/r", send=send, sleep=lambda _: None), urls
+
+
+@pytest.mark.parametrize("name", GOOD)
+def test_a_branch_s_tip_is_read_by_its_name_as_one_segment_of_the_path(name: str) -> None:
+    """Percent-encoded whole, so a name can never reach another part of the API."""
+    api, urls = _asked({"name": name, "commit": {"sha": TIP}})
+    assert api.tip(name) == TIP
+    [url] = urls
+    path = url.removeprefix("https://api.github.com/repos/o/r/branches/")
+    assert "/" not in path and "#" not in path and "?" not in path and unquote(path) == name
+
+
+def test_a_branch_that_is_not_there_has_no_tip_and_any_other_refusal_is_not_that() -> None:
+    assert _asked({"message": "Not Found"}, 404)[0].tip("gone") is None
+    with pytest.raises(fb.FeedbackError, match="403") as refused:
+        _asked({"message": "no"}, 403)[0].tip("main")
+    assert refused.value.status == 403
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [[], {"name": "other", "commit": {"sha": TIP}}, {"name": "main"}, {"commit": {"sha": TIP}},
+     {"name": "main", "commit": {"sha": "main"}}, {"name": "main", "commit": None}],
+)  # fmt: skip
+def test_a_reply_that_is_not_that_branch_at_a_commit_is_not_read(reply: object) -> None:
+    """A renamed branch answers under its new name: that is another branch."""
+    with pytest.raises(fb.FeedbackError, match="GitHub's reply"):
+        _asked(reply)[0].tip("main")
+
+
+@pytest.mark.parametrize("name", [n for n in BAD if isinstance(n, str)])
+def test_a_name_git_does_not_allow_is_never_asked_about(name: str) -> None:
+    api, urls = _asked({"name": name, "commit": {"sha": TIP}})
+    with pytest.raises(fb.FeedbackError, match="not one git allows"):
+        api.tip(name)
+    assert urls == []
+
+
+def test_a_digest_names_a_base_commit_and_a_branch_together() -> None:
+    """Forty hex characters; another commit or another branch is another digest."""
+    one = digest(TIP, "main")
+    assert re.fullmatch(r"[0-9a-f]{40}", one) and one == digest(TIP, "main")
+    assert len({one, digest(HEAD, "main"), digest(TIP, "x"), digest(TIP + "\n", "main")}) == 4
+    assert read(write("later", Record(7, one, "at"))) == ("later", Record(7, one, "at"))

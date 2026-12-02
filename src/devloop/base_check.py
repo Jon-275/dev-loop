@@ -187,10 +187,11 @@ def judge(
         top, found, marks = api.standing(current, number)
         tip = found.tip if found is not None else ran if event in PUSHED else None
         if tip is None:  # nothing says what the other checks ran against; remember this one
-            fresh = mark is not None and ran not in marks
+            fresh = mark is not None and mark not in marks
             state, said = "pending", write(NO_RECORD, mark) if fresh and mark else NO_RECORD
         else:
-            for fact in dict.fromkeys((*marks, *((ran,) if ran is not None else ()))):
+            known = [mark.tip for mark in marks if mark.kind == "ran"]
+            for fact in dict.fromkeys((*known, *((ran,) if ran is not None else ()))):
                 tip = _settle(api, current, tip, fact)
             why = MIXED if tip == NONE else _forward(api, current, tip, now)
             state = "failure" if why else "success"
