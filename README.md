@@ -57,8 +57,7 @@ devloop doctor --check    # check nothing has drifted; run this in CI
   pull request of documents only waits for no reviewer, any other needs every review on
   its head ([merge gate](docs/gate.md)).
 - `devloop base --pr N --event ACTION --head SHA --base SHA`: for CI, post the `Base check`
-  status: whether a head's checks ran against a base the pull request's base contains. A
-  workflow that calls it comes in a later release.
+  status: whether a head's checks ran against a base the pull request's base contains.
 - `devloop metrics [--days N]`: the review loop's figures for the pull requests merged in
   a window, per authoring tool. `devloop agent --install` adds the `Agent:` trailer.
 - `devloop council plan|check|library|add|report`: the council's role cards, and the

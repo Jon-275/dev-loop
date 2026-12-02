@@ -19,7 +19,8 @@ was judged against. :func:`judge` is told the event that started it:
   checks on this head ran against bases that cannot stand for one another, and only a
   new head clears it. Where that cannot be settled yet (there is no record, or a read
   failed), the base is kept as a mark on the commit and the next run settles it. The
-  event counts only for the head it names; a late run for an earlier head adds nothing.
+  event counts only for the head it names: a late run for an earlier head leaves its
+  mark on that head and adds nothing to this one.
 - On every event the status is then judged: a success only when the pull request's base
   contains the record and no file the pull request changes was changed between the two
   merge bases. Then the record moves forward to that base.
@@ -153,8 +154,10 @@ def judge(
     if not pull.head.due:
         print(guard.notice(CONTEXT, number, current))
         return "not-due", "", ""
-    if head != current:
-        ran = mark = None  # the event is another head's: it says nothing about this one
+    if head != current:  # another head's event: it says nothing about this one
+        if mark is not None:  # but what ran there is kept there, should that head come back
+            api.post(head, "failure", fallback(number, event, base), run_url)
+        ran = mark = None
     try:
         if not isinstance(now, str) or not COMMIT.fullmatch(now):
             raise fb.FeedbackError("GitHub's reply for the pull request names no base commit")

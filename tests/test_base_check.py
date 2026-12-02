@@ -159,10 +159,7 @@ class World:
 
 
 def _start(run: bool = True) -> World:
-    """Return a world: ``main`` with two commits, #7 open with one commit on ``app.py``.
-
-    Without ``run`` the checks of the opening ran and its job is still to run.
-    """
+    """Return ``main`` with two commits and #7 open (its first job still to run, if not ``run``)."""
     world = World()
     world.grow("main", **{"app.py": "1", "auth.py": "1", "docs.md": "1"})
     world.grow("main", **{"other.py": "2"})
@@ -296,8 +293,12 @@ def test_a_late_run_for_an_earlier_base_or_head_spoils_nothing() -> None:
     _mixed(world)
     stale = world.events[-1]
     world.base, world.base_sha = "main", world.branches["main"]
+    earlier = world.head
     world.push(**{"app.py": "new head"})
     assert world.run(*stale) == "kept" and world.said()[0] == "success"  # it names another head
+    world.head, world.base_sha = earlier, world.branches["main"]  # a push back to that head
+    world.event("synchronize")
+    assert world.said() == ("failure", write(MIXED, Record(7, NONE)))  # what ran there was kept
 
 
 def test_another_pull_request_on_the_head_does_not_erase_the_record() -> None:
