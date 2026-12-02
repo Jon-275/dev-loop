@@ -89,8 +89,9 @@ PROOF_FORM = "```proof P1 open F1\n$ <the command that was run>\n<its output>\n`
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")
 #: A line that opens a proof block: spaces, three or more backticks, ``proof``, the words.
 _OPENER = re.compile(r" *(?P<fence>`{3,})proof(?P<words>(?: +[^ `]+)*) *")
-#: A line that reads as a proof fence to a person, opener or not.
-_PROOFLIKE = re.compile(r"\s*[`~]{3,}\s*proof(?![A-Za-z0-9_-])", re.IGNORECASE)
+#: A proof fence anywhere on a line, after a list marker or a quote mark too: three
+#: backticks or tildes, then ``proof`` in any case. Looked for in ASCII only.
+_PROOFLIKE = re.compile(r"[`~]{3,}\s*proof(?![A-Za-z0-9_-])", re.IGNORECASE)
 #: A line of backticks only: it closes a block opened with no more of them.
 _CLOSER = re.compile(r" *(`{3,}) *")
 #: A command line in a proof block.
@@ -258,7 +259,7 @@ def _block(lines: Sequence[str], at: int, number: int) -> tuple[int | None, list
                     "command that prints nothing, add ; echo exit=$? and run it again)"
                 )
             return j, problems
-        if _PROOFLIKE.match(lines[j]):
+        if _PROOFLIKE.search(lines[j]):
             problems.append(
                 f"line {number + j - at}: a proof block opens inside the one opened on "
                 f"line {number}: close that one first"
@@ -271,8 +272,9 @@ def _block(lines: Sequence[str], at: int, number: int) -> tuple[int | None, list
 def _proofs(lines: Sequence[str], start: int) -> tuple[list[Proof], list[str]]:
     """Return the proof blocks in ``lines`` from index ``start`` on, and every problem.
 
-    Every line that reads as a proof fence is a block or a problem, never skipped, and
-    it counts wherever it is, inside another fenced block too. A problem names a line
+    Every line that holds a proof fence is a block or a problem, never skipped: the
+    fence must open its line, so one after a list marker, a bullet or a quote mark is a
+    problem. It counts wherever it is, inside another fenced block too. A problem names a line
     number and an id at most: nothing else of the report's text.
     """
     proofs: list[Proof] = []
@@ -280,7 +282,7 @@ def _proofs(lines: Sequence[str], start: int) -> tuple[list[Proof], list[str]]:
     at = start
     while at < len(lines):
         number = at + 1
-        if not _PROOFLIKE.match(lines[at]):
+        if not _PROOFLIKE.search(lines[at]):
             at += 1
             continue
         opener = _OPENER.fullmatch(lines[at])
@@ -292,9 +294,10 @@ def _proofs(lines: Sequence[str], start: int) -> tuple[list[Proof], list[str]]:
             or not _ID.fullmatch(words[2])
         ):
             problems.append(
-                f"line {number}: a proof block opens with ```proof, a severity "
+                f"line {number}: a proof block opens on a line of its own (after spaces "
+                "only, never a list marker or a quote mark) with ```proof, a severity "
                 f"({', '.join(SEVERITIES)}), open or fixed, and an id of letters, digits, "
-                "dots, hyphens or underscores (32 at most), with single spaces and no tab"
+                "dots, hyphens or underscores (32 at most), with spaces between and no tab"
             )
         elif any(words[2] == proof.id for proof in proofs):
             problems.append(f"line {number}: the id {words[2]} is used twice")

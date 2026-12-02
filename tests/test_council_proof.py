@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from conftest import git
+from test_council_report import _repo as repo
 
 from devloop import council_report
 from devloop.council import Plan, main
@@ -148,6 +149,11 @@ MALFORMED = {
     "closed by a shorter fence": "````proof P1 open F1\n$ x\ny\n```\n",
     "a block inside a block": "```proof P1 open F1\n$ x\n```proof P1 open F2\n$ x\ny\n```\n",
     "repeated id": "```proof P1 open F1\n$ x\ny\n```\n```proof P2 fixed F1\n$ x\ny\n```\n",
+    "after a list marker": "1. ```proof P1 open F1\n$ x\ny\n```\n",
+    "after a bullet": "- ```proof P1 open F1\n$ x\ny\n```\n",
+    "in a quote": "> ```proof P1 open F1\n> $ x\n> y\n> ```\n",
+    "in a sentence": "Write ```proof P1 open F1 to open one.\n",
+    "blank lines for output": "```proof P1 open F1\n$ x\n\n   \n```\n",
 }
 
 
@@ -159,13 +165,15 @@ def test_a_malformed_proof_fence_is_an_error_never_skipped(name: str) -> None:
         message = _refused(_text(body, **counts))
         assert "- line 12: " in message or "- line 14: " in message or "- line 16: " in message
         assert "::error::" not in message
+    inner = _refused(_text(MALFORMED["a block inside a block"], P1=1))
+    assert "- line 14: a proof block opens inside the one opened on line 12" in inner
 
 
 def test_a_refusal_lists_every_problem_at_once() -> None:
     """One try to repair it: each bad block and each count that does not match."""
     body = "```proof P9 open F1\n$ x\ny\n```\n" + _block("P1", "open", "F2")
     message = _refused(_text(body, P0=1))
-    assert "- line 12: a proof block opens with" in message
+    assert "- line 12: a proof block opens on a line of its own" in message
     assert "- the counts say P0 1, and the report has 0 open P0" in message
     assert "- the counts say P1 0, and the report has 1 open P1 proof block(s) (F2)" in message
 
@@ -175,12 +183,15 @@ def test_the_fence_rules() -> None:
     body = (
         "1. In a list item:\n\n"
         + _block("P1", "open", "a" * 32, indent="    ")
-        + "````proof P1 open F2  \n$ cat x.md\n```\nnot a close\n```\n$ echo again\n`````\n"
+        + "````proof P1 open F2  \n\n$ cat x.md\n```\nnot a close\n```\n$ echo again\n`````  \n"
         + "```python\nprint('other fences are prose')\n```\n```proofread\nx\n```\n"
     )
     report = parse_report(_text(body, P1=2), "required")
     assert report.proofs is not None
     assert [proof.id for proof in report.proofs] == ["a" * 32, "F2"]
+    # Straight after the frontmatter, with no line between.
+    first = _text(P1=1).split("\n\n# Council")[0] + "\n" + _block("P1", "open", "F1")
+    assert parse_report(first, "required").proofs == (Proof("F1", "P1", True, 9),)
 
 
 def test_a_proof_fence_inside_another_block_still_counts() -> None:
@@ -190,7 +201,9 @@ def test_a_proof_fence_inside_another_block_still_counts() -> None:
     assert parse_report(_text(body, P1=1), "required").proofs
 
 
-@pytest.mark.parametrize("mark", ["\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", " ", " ", "\r"])
+@pytest.mark.parametrize(
+    "mark", ["\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029", "\r"]
+)
 def test_a_line_break_markdown_does_not_know_is_refused(mark: str) -> None:
     """Python would split there and a reader would not: a fence could hide on such a line."""
     assert "line break" in _refused(_text(f"prose{mark}" + _block("P1", "open", "F1"), P1=1))
@@ -231,9 +244,13 @@ def test_proof_that_was_not_read_is_never_reported_as_none_found() -> None:
     report = parse_report(_text(body, P1=3), "off")
     assert report.proofs is None
     assert report == parse_report(_text("", P1=3), "off")
+    bare = parse_report(_text(), "off")
     assert "not checked" in proof_line(report)
     assert "0 blocks" in proof_line(parse_report(_text(), "required"))
     assert "prose are not read" in proof_line(parse_report(_text(), "required"))
+    # Off splits lines as every release before did: at a form feed and a lone return.
+    for mark in ("\x0c", "\r"):
+        assert parse_report(_text().replace("pr: 12\n", f"pr: 12{mark}"), "off") == bare
 
 
 def test_the_default_is_one_constant_and_one_argument_calls_follow_it(
@@ -286,6 +303,7 @@ def test_any_blocks_and_counts_parse_exactly_when_they_agree() -> None:
     """
     rng = random.Random(25)
     noise = ["prose\n", "\n", "```text\nother\n```\n", "1. **P1**: Proof: ran it.\n", "$ x\n"]
+    marks = ["1. ", "- ", "> ", "* ", "10. "]  # a fence after one is refused, never skipped
     accepted = 0
     for _ in range(3000):
         blocks = [
@@ -297,10 +315,14 @@ def test_any_blocks_and_counts_parse_exactly_when_they_agree() -> None:
             parts.append(rng.choice(noise))
             fence = "`" * rng.randrange(3, 6)
             parts.append(_block(severity, state, f"F{at}", fence, " " * rng.randrange(5)))
+        marked = rng.random() < 0.15
+        if marked:
+            hidden = rng.choice(marks) + _block(rng.choice(SEVERITIES), "open", "hid")
+            parts.insert(rng.randrange(len(parts) + 1), hidden)
         text = _text("".join(parts) + rng.choice(noise), **counts)
         bare = parse_report(_text(**counts), "off")
         assert parse_report(text, "off") == bare
-        if _expected(blocks, counts):
+        if _expected(blocks, counts) and not marked:
             accepted += 1
             report = parse_report(text, "required")
             assert report.proofs is not None
@@ -312,26 +334,12 @@ def test_any_blocks_and_counts_parse_exactly_when_they_agree() -> None:
             _refused(text)
             # Dropping the proof never makes a refused report pass.
             assert isinstance(parse_report(text, "off"), Report)
-    assert 300 < accepted < 2700  # both outcomes were really tried
+    assert 200 < accepted < 2700  # both outcomes were really tried
 
 
 def _repo(tmp_path: Path) -> tuple[Path, str]:
     """Return a git repository with a council and one commit, and that commit."""
-    root = tmp_path / "repo"
-    (root / "devloop" / "council").mkdir(parents=True)
-    (root / "devloop.toml").write_text(
-        '[framework]\nversion = "0.6"\n\n[tiers]\n1 = ["src/*"]\n', encoding="utf-8"
-    )
-    (root / "devloop" / "council" / "architect.md").write_text(
-        '---\nname: architect\ntitle: Architect\nsummoned_by: ["**"]\ntiers: [1, 2]\n'
-        "reviewer: core\n---\nMandate: m\nChecks: c\nSeverity anchors: s\nProof methods: p\n",
-        encoding="utf-8",
-    )
-    (root / "src").mkdir()
-    (root / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
-    git(root, "init", "-q", "-b", "main")
-    git(root, "add", "-A")
-    git(root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init")
+    root = repo(tmp_path)
     return root, git(root, "rev-parse", "HEAD").strip()
 
 
@@ -384,6 +392,10 @@ def test_a_post_with_required_proof_is_refused_before_github_is_asked(
     assert entered == []
     assert "the counts say P1 1" in capsys.readouterr().err
     assert main(argv) == 0  # not asked for: the post path decides, by the constant
+    monkeypatch.setattr(council_report, "PROOF_DEFAULT", "required")
+    plain = [a for a in argv if a not in ("--post", "--pr", "12")] + ["--paths", "src/app.py"]
+    assert main(plain) == 2  # with no flag, the command follows the constant
+    monkeypatch.setattr(council_report, "PROOF_DEFAULT", "off")
     report.write_text(_text(_block("P1", "open", "F1"), head, P1=1), encoding="utf-8")
     assert main([*argv, "--require-proof"]) == 0
     assert len(entered) == 2
