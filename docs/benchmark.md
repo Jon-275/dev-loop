@@ -16,7 +16,7 @@ Install the agent's CLI first (Claude Code: `claude` on the `PATH`, signed in), 
 ```bash
 devloop bench                       # every task, with Claude Code
 devloop bench --task fix-bug        # one task (repeat --task for more)
-devloop bench --command /path/to/claude --timeout 600
+devloop bench --command /path/to/claude --timeout 600   # seconds, at least 1
 ```
 
 Each task runs in a fresh copy of the fixture project under
@@ -46,6 +46,10 @@ shell's whole environment except `GIT_*` and `VIRTUAL_ENV`, so a token exported 
 shell is readable by the agent: run the benchmark from a shell without them. Stopping
 the agent kills its process group; a process that put itself in a new session is not in
 the group and is not stopped.
+
+The log is readable only by you. If you stop the benchmark (Ctrl-C, or SIGTERM or SIGHUP
+to it), the agent's group is killed first and that task is not judged. If the benchmark
+itself is killed with SIGKILL, the agent keeps running until its own limits.
 
 ## The fixture
 

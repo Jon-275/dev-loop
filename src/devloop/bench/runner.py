@@ -92,8 +92,20 @@ def run_task(
     log = out / task.name / "agent.log"
     work.parent.mkdir(parents=True, exist_ok=True)
     base = materialize(work, tool)
-    ended = session.run(command(task.prompt), work, session.inherited_env(), log, timeout)
-    return Run(task.name, checks.run(task, work, base), ended.seconds, ended.exit, log)
+    request = session.Request(
+        tool=tool,
+        argv=tuple(command(task.prompt)),
+        cwd=work,
+        timeout=timeout,
+        log=log,
+        environment=session.inherited_env(),
+    )
+    ended = session.launch(request)
+    if ended.state == "interrupted":
+        raise InterruptedError(f"{task.name}: the benchmark was stopped; the task is not judged")
+    # As before the launcher moved: a negative exit is the signal that ended the agent.
+    agent_exit = -ended.signal if ended.signal is not None else ended.exit_code
+    return Run(task.name, checks.run(task, work, base), ended.seconds, agent_exit, log)
 
 
 def default_out() -> Path:
@@ -199,6 +211,9 @@ def main(argv: Sequence[str]) -> int:
     unknown = sorted(set(names) - set(TASKS))
     if unknown:
         print(f"devloop bench: unknown task(s): {', '.join(unknown)}", file=sys.stderr)
+        return 2
+    if args.timeout < 1:
+        print("devloop bench: --timeout must be at least 1 second", file=sys.stderr)
         return 2
     binary = args.command or args.tool
     if shutil.which(binary) is None:

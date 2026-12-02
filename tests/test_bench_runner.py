@@ -14,7 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from devloop.bench import runner
+from devloop import session
+from devloop.bench import checks, runner
 from devloop.bench.tasks import TASKS, Task
 from devloop.cli import main
 
@@ -405,3 +406,28 @@ def test_an_agent_binary_that_is_not_there_raises(tmp_path: Path) -> None:
         runner.run_task(
             TASKS["fix-bug"], "claude", lambda p: [str(tmp_path / "none"), p], tmp_path / "o"
         )
+
+
+def test_a_task_whose_session_was_interrupted_is_not_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stopped benchmark never scores what a half-run agent left."""
+
+    def interrupted(request: session.Request) -> session.Result:
+        return session.Result("interrupted", None, None, 1.0, request.log, None, True)
+
+    monkeypatch.setattr(session, "launch", interrupted)
+    monkeypatch.setattr(checks, "run", lambda *a: pytest.fail("the task was judged"))
+    with pytest.raises(InterruptedError, match="fix-bug: the benchmark was stopped"):
+        runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, ""), tmp_path / "out")
+
+
+@pytest.mark.parametrize("seconds", ["0", "-5"])
+def test_bench_refuses_a_time_limit_under_a_second(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], seconds: str
+) -> None:
+    """Exit 2 with the reason, before any folder is made."""
+    out = tmp_path / "out"
+    code = main(["bench", "--command", sys.executable, "--timeout", seconds, "--out", str(out)])
+    assert code == 2 and not out.exists()
+    assert "--timeout must be at least 1 second" in capsys.readouterr().err
