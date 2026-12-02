@@ -70,6 +70,11 @@ A check reads GitHub, then posts. Two runs at once can finish out of order, and 
 that read first posts last: an old answer over a new one. Put the job in a concurrency
 group keyed by the pull request, with `cancel-in-progress: false`.
 
+A group keeps only the newest waiting run. That is right for a check that reads
+everything again each time, like the gate. A check that learns something from each
+event must not lose one: [`base.yml`](base-check.md) adds `queue: max`, which keeps up
+to 100 waiting runs (GitHub documents it for github.com and Enterprise Cloud).
+
 **What goes wrong with cancelling.** A cancelled run leaves no answer. If it had already
 posted `pending`, the commit stays pending. It also leaves a row of cancelled jobs on
 every commit, and people stop looking at red marks.
@@ -174,7 +179,15 @@ too.
 
 See [rolling it out](gate.md#rolling-it-out).
 
-## 11. Three facts about events and calls
+## 11. Facts about events and calls
+
+- **A run started by an edit tests the old merge.** After a pull request's base changes,
+  a `pull_request` run started by `edited` checks out the merge into the old base (seen
+  on dev-loop three times), and a re-run uses the first run's commit and ref. A check
+  that depends on the base cannot be run again without a new head
+  ([Base check](base-check.md)).
+- **A job skipped by a condition reports success**, and satisfies a required check.
+  Never skip a required job on some events to save a run.
 
 - **`pull_request_target` runs the base branch's workflow.** A new trusted workflow does
   not run on the pull request that adds it, so it cannot report there. It first reports
@@ -188,7 +201,7 @@ See [when the gate runs](gate.md#when-it-runs).
 - **A call to a shared workflow in another repository must grant its default
   permissions.** If the called workflow's top-level `permissions` ask for more than the
   calling job grants, GitHub does not start the calling workflow at all, and every job
-  in it is lost, not only the one call. Because of the first fact, the pull request that
+  in it is lost, not only the one call. Because `pull_request_target` runs the base branch's workflow, the pull request that
   introduces the call does not show it. Before merging a new call, push a throwaway
   branch with a workflow that makes the same call with `if: false`: a run that is
   skipped has started; a start-up failure has not.
