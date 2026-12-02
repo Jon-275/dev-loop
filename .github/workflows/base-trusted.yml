@@ -1,0 +1,27 @@
+# dev-loop's own Base check status, through its shared base.yml: whether the checks on a
+# pull request's head ran against a base its current base contains. pull_request_target
+# runs the default branch's copy of this file and of base.yml, and devloop is installed
+# from the default branch's checkout (devloop: "."). The job holds no secret.
+#
+# The status is reported, not required: nothing waits for it yet. A pull request that
+# was open before this file existed shows it pending until its next push; that is
+# expected, and not worth a push. A file of its own, so that it runs on every event that
+# runs a check and on `edited`, and on nothing else.
+name: Base status
+
+'on':
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  base:
+    uses: ./.github/workflows/base.yml
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    with:
+      devloop: "."

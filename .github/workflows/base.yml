@@ -1,0 +1,180 @@
+# The "Base check" status, shared by every project that uses devloop: whether the checks
+# on a pull request's head ran against a base that its base, as it is now, contains.
+# Most checks depend on the base, and when the base changes with the head unchanged they
+# cannot be run again against the new one, so this status says whether they still count.
+# devloop decides and posts (`devloop base`; the rules are in src/devloop/base_check.py).
+#
+# Call it on every event that runs a check, and on `edited`, which a change of base sends:
+#
+#   on:
+#     pull_request_target:
+#       types: [opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled]
+#   jobs:
+#     base:
+#       uses: Jon-275/dev-loop/.github/workflows/base.yml@<tag>
+#       permissions: { contents: read, pull-requests: read, statuses: write }
+#       with: { devloop: "git+https://github.com/Jon-275/dev-loop@<tag>" }
+#
+# devloop comes from the `devloop` input and runs from the default branch's checkout; the
+# pull request is read from GitHub and never checked out. The job holds no secret.
+#
+# Runs for one pull request wait in a queue (`queue: max`, which GitHub documents for
+# github.com and Enterprise Cloud): none overlaps another, and up to 100 wait their turn.
+# GitHub cancels any beyond that, and a run cancelled while waiting posts nothing. The
+# seven actions above are the only ones the command takes.
+#
+# A run that starts ends with what devloop posted, with a failed job, or with nothing
+# where no status is due (a fork's pull request on a commit a branch here heads). When
+# devloop could not say what it did, or the run was cancelled or timed out, the last
+# step writes a failure: for an event on which a check ran, a mark of the event's base
+# on the event's own head, so the next run still settles it. For a fork's pull request
+# that step writes nothing on a commit a branch here heads, unless that cannot be read,
+# when it writes: a failure grants nothing. For a pull request from this repository it
+# does not ask. The shell posts no pending and no success.
+#
+# Report the status before requiring it. A pull request that was open before the caller
+# existed is pending until it is pushed to. Do not require the bare status on its own:
+# what gates on it must also fail when this job did not succeed, since a run that never
+# started leaves what stood. Keep the caller in a file of its own.
+#
+# The `devloop` input and this workflow must be the same release.
+name: Base check
+
+on:
+  workflow_call:
+    inputs:
+      devloop:
+        description: Where to install devloop from (a uv requirement, or . in dev-loop itself)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  base:
+    name: Base check run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    # One at a time for a pull request, and up to 100 waiting runs kept: devloop reads,
+    # then posts, and each event says what a check ran against.
+    concurrency:
+      group: devloop-base-${{ github.repository }}-${{ github.event.pull_request.number }}
+      queue: max
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      GH_TOKEN: ${{ github.token }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      EVENT: ${{ github.event.action }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Check out the default branch (the code that judges)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.7"
+          python-version: "3.12.14"
+          enable-cache: false
+
+      - name: Install devloop
+        timeout-minutes: 4 # a hung install fails here, so the last step still reports
+        env:
+          DEVLOOP: ${{ inputs.devloop }}
+        run: |
+          constraints="$RUNNER_TEMP/devloop-build-constraints.txt"
+          cat > "$constraints" <<'CONSTRAINTS'
+          hatchling==1.33.0 --hash=sha256:415290b84f464d2884303fca8974d38e7b85579069fab02a15db0828fbb1446d
+          packaging==26.4 --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+          pathspec==1.1.1 --hash=sha256:a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189
+          pluggy==1.7.0 --hash=sha256:7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec
+          tomlkit==0.15.3 --hash=sha256:a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1
+          trove-classifiers==2026.9.21.13 --hash=sha256:8b1ff4f9c191b1040b71c37f1e445ab99732911e3cd91de52838453a854d7a17
+          CONSTRAINTS
+          uv tool install --build-constraints "$constraints" --require-build-hashes "$DEVLOOP"
+
+      - name: Post the Base check status for the head
+        id: base
+        timeout-minutes: 5 # a hung step fails, so the step below still reports it
+        # devloop's exit code is not its word: it writes what it did to its outputs
+        # (result), and only that passes this step.
+        run: |
+          set +e
+          devloop base --pr "$PR_NUMBER" --event "$EVENT" --head "$HEAD_SHA" --base "$BASE_SHA" \
+            --repo "$GITHUB_REPOSITORY" --run-url "$RUN_URL"
+          code=$?
+          set -e
+          result="$(sed -n 's/^result=//p' "$GITHUB_OUTPUT" | tail -n 1)"
+          case "${code}:${result}" in
+            0:posted | 0:kept | 0:not-due) ;;
+            *)
+              echo "::error title=Base check::the status was not judged (exit ${code}, result '${result}')"
+              if [ -z "$result" ]; then
+                echo "::error title=Base check::devloop reported no result. If it printed no error above, it is older than this workflow: the devloop input and the workflow must be the same release"
+              fi
+              exit 1
+              ;;
+          esac
+
+      - name: Report a run that could not check
+        # What devloop's fallback() says, built here because devloop may be what broke.
+        # A mark goes on the event's own head; the bare failure on the head devloop named.
+        if: failure() || cancelled()
+        env:
+          SHA: ${{ steps.base.outputs.sha }}
+        run: |
+          gh_api() {  # gh api; tried again after 2 s, then 4 s, on HTTP 429, a 5xx or a lost connection
+            local try out err
+            err="$(mktemp)"
+            for try in 1 2 3; do
+              if out="$(gh api "$@" 2>"$err")"; then
+                if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+                return 0
+              fi
+              case "$(<"$err")" in
+                *"HTTP 429"* | *"HTTP 5"[0-9][0-9]* | *"error connecting to"* | *' "https://'*'": '*) ;;
+                *) break ;;
+              esac
+              if [ "$try" -lt 3 ]; then sleep "$((try * 2))"; fi
+            done
+            { printf '%s\n' "$out"; cat "$err"; } >&2
+            return 1
+          }
+          full() { case "$1" in *[!0-9a-f]*) return 1 ;; esac; [ "${#1}" -eq 40 ]; }
+          case "$PR_NUMBER" in
+            ''|*[!0-9]*) echo "::error title=Base check::PR_NUMBER must be a number"; exit 1 ;;
+          esac
+          text="Base check could not check this head; see the run"
+          on="${SHA:-$HEAD_SHA}"
+          case "$EVENT" in
+            opened | synchronize | reopened | ready_for_review | labeled | unlabeled)
+              if full "$BASE_SHA"; then
+                text="could not settle a base this head's checks ran against: re-run the job [#${PR_NUMBER} ran ${BASE_SHA}]"
+                on="$HEAD_SHA"
+              fi
+              ;;
+          esac
+          if ! full "$on"; then echo "::error title=Base check::no head commit"; exit 1; fi
+          if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+            # A fork's pull request: never on a commit that a branch here heads. A read
+            # that fails posts: a failure grants nothing.
+            heads="$(gh_api "repos/${GITHUB_REPOSITORY}/commits/${on}/branches-where-head" --jq length)" || heads=0
+            if [ "$heads" != "0" ]; then
+              echo "::notice title=Base check::No status written: a branch here heads that commit"
+              exit 0
+            fi
+          fi
+          gh_api "repos/${GITHUB_REPOSITORY}/statuses/${on}" -f state=failure \
+            -f "context=Base check" \
+            -f "description=${text}" \
+            -f "target_url=${RUN_URL}"

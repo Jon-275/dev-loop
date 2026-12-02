@@ -49,6 +49,7 @@ def _parser() -> argparse.ArgumentParser:
         ("feedback", "collect accepted and rejected review findings into review.feedback"),
         ("labels", "in CI, check every review finding on a pull request has a labelled reply"),
         ("gate", "in CI, post the one merge status of a pull request: its lane and its reviews"),
+        ("base", "in CI, say whether a head's checks ran against a base the current one contains"),
         ("lessons", "rank the bug classes review found and write the lessons and rules"),
         ("metrics", "measure the review loop over the pull requests merged in a window"),
         ("agent", "add an opted-in commit trailer or install its commit-msg hook"),
@@ -92,6 +93,15 @@ def _parser() -> argparse.ArgumentParser:
                 default=None,
                 help="the status name the workflow expects; do not start if gate.context differs",
             )
+        if name == "base":
+            sub.add_argument("--pr", required=True, type=int, help="the pull request number")
+            from devloop.base_check import EVENTS
+
+            sub.add_argument("--event", required=True, choices=EVENTS, help="the event's action")
+            sub.add_argument("--head", required=True, help="the event's head commit")
+            sub.add_argument("--base", required=True, help="the event's base commit")
+            sub.add_argument("--repo", default="", help="owner/name (default: GITHUB_REPOSITORY)")
+            sub.add_argument("--run-url", default="", help="the run's URL, linked from the status")
         if name == "main-health":
             sub.add_argument("--workflow", required=True, help="the workflow's name")
             sub.add_argument("--sha", required=True, help="the commit the run tested")
@@ -282,6 +292,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from devloop.gate.reader import main as gate_main
 
         return gate_main(root, args.repo, args.pr, args.run_url, os.environ, args.context)
+    if args.command == "base":
+        from devloop.base_check import cli as base_cli
+
+        return base_cli(args)
     if args.command in ("release-notes", "release-due"):
         from devloop import release
 
