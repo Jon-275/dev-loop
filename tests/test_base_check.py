@@ -33,9 +33,7 @@ def test_devloop_s_own_texts_fit_beside_the_record() -> None:
         assert read(write(text, mark)) == (text, mark), text
 
 
-#: The events on which GitHub runs some check that depends on the base: CI and the size
-#: count on a push, a reopen or a label; the model review on those and on ready_for_review.
-#: Written out here, not taken from the code under test.
+#: The events on which some check that depends on the base runs: not taken from the code.
 RUNS_A_CHECK = ("opened", "synchronize", "reopened", "ready_for_review", "labeled", "unlabeled")
 
 
