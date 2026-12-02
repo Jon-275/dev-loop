@@ -387,7 +387,8 @@ def launch(request: Request) -> Result:
     The agent gets no input, its own process group and ``request.environment``. However
     the session ends, the whole group is killed before this returns or raises, and the
     record says how it ended. A signal that stopped the harness is delivered again once
-    the record is written, so the caller ends as it would have.
+    the caller's handlers are back, also when writing the record failed, so the caller
+    ends as it would have.
 
     Raises ValueError for a request that is not allowed, FileExistsError when the log or
     the record is already there, and OSError when the binary cannot be started (the
@@ -409,8 +410,8 @@ def launch(request: Request) -> Result:
                 result = _run(request, sink, pending, _facts(request, handled))
         finally:
             os.close(sink)
-        if pending:
-            signal.raise_signal(pending[0])
+            if pending:  # also when the run raised: the caller's own handler still runs
+                signal.raise_signal(pending[0])
         return result
     finally:
         os.close(lock)
@@ -476,13 +477,17 @@ def _live(record: Path) -> bool:
 
 
 def _facts(request: Request, handled: bool) -> dict[str, object]:
-    """Return what the record says about the request: no prompt text, no variable's value."""
+    """Return what the record says about the request: no prompt text, no variable's value.
+
+    The prompt is replaced wherever it is in an argument (``--prompt=<text>`` too), not
+    only when it is a whole argument.
+    """
     prompt = request.prompt.encode("utf-8")
     shown = f"<prompt: {len(request.prompt)} characters>"
     return {
         "version": 1,
         "tool": request.tool,
-        "command": [shown if part == request.prompt else part for part in request.argv],
+        "command": [_without(part, request.prompt, shown) for part in request.argv],
         "prompt": {
             "characters": len(request.prompt),
             "sha256": hashlib.sha256(prompt).hexdigest(),
@@ -505,6 +510,16 @@ def _facts(request: Request, handled: bool) -> dict[str, object]:
         },
         "left_group": "not detectable: a process in its own session is not stopped",
     }
+
+
+def _without(part: str, prompt: str, shown: str) -> str:
+    """Return ``part`` with each copy of ``prompt`` in it replaced by ``shown``.
+
+    An empty prompt is in every string, so only an argument that is empty too is replaced.
+    """
+    if not prompt:
+        return shown if part == prompt else part
+    return part.replace(prompt, shown)
 
 
 @contextmanager
