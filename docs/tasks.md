@@ -103,40 +103,61 @@ merged run first, so a regression shows before anything new.
   not judged by a command it changed: a task whose text at `HEAD` differs is not judged.
 - **A clean commit.** The work tree must be clean, with no change hidden from
   `git status`, and `HEAD` and the tree must be the same after the command as before.
-  Ignored files (`.venv`, `.env`) are not looked at.
+  Files ignored by the committed `.gitignore` files (`.venv`, `.env`) are not looked at.
+  An untracked file that only a local rule hides (`.git/info/exclude`,
+  `core.excludesFile`, or a `.gitignore` that is not committed) counts as a change. File
+  modes are compared even when `core.fileMode` is false: on a file system without
+  them, every executable file reads as changed, and nothing is judged. `git replace` is
+  ignored.
 - **How it runs.** Under `/bin/sh`, in the project root, with no input, in its own process
   group, which is killed at the task's `timeout`. Its output goes to
-  `<git common dir>/devloop/task-logs/<id>.log`.
+  `<git common dir>/devloop/task-logs/<id>.<worktree>.log` (`<worktree>` is `main`, or the
+  linked worktree's name), so verifies in two worktrees keep their own logs; two at once
+  in one worktree share them. A log keeps the first 8 MiB of output and a line saying it
+  stops there; the rest is read and thrown away, and the exit code is still judged.
 - **What the exit code means.** 0 is a pass. 1 to 125 is a fail. Anything else (126 or 127:
   the command could not run; 128 and over: it was killed) is not judged.
 
 | Verdict | Meaning | Recorded |
 |---|---|---|
 | `passed` | Exit 0 on the clean commit. | `passed`, with the commit and the text's hash. |
-| `regressed` | The task had passed with this text, and now fails. | Back to `in_progress` (a merged task stays `merged`), with the failing commit. |
+| `regressed` | The task had passed with this text, or is merged and had passed with any text, and now fails. | Back to `in_progress` (a merged task stays `merged`), with the failing commit. |
 | `failed` | A task that never passed with this text fails: unfinished work. | Nothing. |
 | `not judged` | It could not be judged; the cause is printed. | Nothing. |
 | `not run` | The task is `blocked`. | Nothing. |
 
 Not judged is never a pass and never a fail. Besides the causes above: a git command
 failed, the command timed out or was interrupted, the pass being contradicted is on
-another branch's history, or the task's record changed while the command ran.
+another branch's history, the task's record changed while the command ran, or another
+task's record did. The command is the project's code, and it can write the records file
+as well as you can. So verify reads every record before and after each run: if a record
+of another task changed, the run is not judged, the ids are named, the rest are not run,
+and the changed records are kept as they are (verify cannot tell a forged record from a
+real one). If the records cannot be read after a run, that task is not judged and the
+rest are not run; the report is still printed, every task in it once.
 
 The last line counts every selected task once. The exit code is 2 when verify could not
-start (no task file at the revision, an invalid one, unreadable records, an unknown
-`--task`), else 1 when a task failed or regressed, else 3 when something was not judged or
+start (no task file at the revision, an invalid one, records unreadable before the first
+run, an unknown `--task`), else 1 when a task failed or regressed, else 3 when something was not judged or
 not run, else 0: every selected task passed.
 
 ### What a pass does and does not mean
 
 A pass means the command exited 0 at that commit, on this machine, with tracked and
 unignored files as committed. It does not prove the task is done: the command runs the
-project's own code, and ignored files and the machine affect the result.
+project's own code, and ignored files and the machine affect the result. Local git
+configuration can still hide a change from this check: a clean filter named in
+`.git/info/attributes` or `core.attributesFile` and defined in the clone's config makes
+a changed file read as committed. The records are as trustworthy as the clone.
 
 An acceptance command is arbitrary shell. It runs with your environment (without `GIT_*`
 variables) and your files: **this is not a sandbox**. Run it on your own machine, on a
-plan you have read. `devloop tasks verify` refuses to run in GitHub Actions. A process
-that starts its own session escapes the kill at the timeout.
+plan you have read. A process that starts its own session escapes the kill at the
+timeout.
+
+`devloop tasks verify` refuses to run in GitHub Actions (exit 2). That is how it is built
+today, not a decision: whether acceptance commands may ever run in CI is open for the
+owner.
 
 To set a task aside, set its record's `state` to `blocked` in the records file by hand;
 there is no command for it yet.

@@ -25,13 +25,14 @@ from pathlib import Path
 from types import FrameType
 
 from devloop import task_records as tr
-from devloop.git import git
 from devloop.task_file import Task
 from devloop.task_records import Failed, Passed, Record, TaskFile
 from devloop.task_store import (
     StoreError,
     common_dir,
+    in_history,
     load,
+    plain_git,
     read_records,
     resolve,
     tasks_at,
@@ -39,6 +40,8 @@ from devloop.task_store import (
 )
 
 LOGS = "devloop/task-logs"
+#: The most of a command's output a log keeps; the rest is read and thrown away.
+LOG_CAP = 8 * 1024 * 1024
 VERDICTS = ("passed", "failed", "regressed", "not judged", "not run")
 #: What a runner returns: the command's exit code, or why there is none.
 Ran = int | str
@@ -48,23 +51,56 @@ Runner = Callable[[Task, Path, Path], Ran]
 def tree_state(root: Path) -> tuple[str, list[str]]:
     """Return ``HEAD``'s full id and every path that keeps the work tree from being clean.
 
-    A path is listed when git's status names it (changed, staged or untracked; ignored
-    files are not looked at) or when it is marked assume-unchanged or skip-worktree, which
-    hides a change from the status.
+    A path is listed when git's status names it (changed, staged or untracked), when it is
+    marked assume-unchanged or skip-worktree (which hides a change from the status), or
+    when it is untracked and only a rule outside the commit hides it: ``.git/info/exclude``,
+    ``core.excludesFile``, or a ``.gitignore`` that is itself untracked. Files that the
+    committed ``.gitignore`` files ignore are not looked at. File modes are compared even
+    when ``core.fileMode`` is false, and replace refs are ignored.
 
     Raises:
         subprocess.CalledProcessError: a git command failed, so the tree was not read.
 
     """
-    head = git(root, "rev-parse", "--verify", "HEAD^{commit}").strip()
-    quiet = ("-c", "core.fsmonitor=false")
-    status = git(
-        root, *quiet, "status", "--porcelain=v1", "-z", "-uall", "--ignore-submodules=none"
+    head = plain_git(root, "rev-parse", "--verify", "HEAD^{commit}").strip()
+    strict = [
+        part
+        for setting in (
+            "core.fsmonitor=false",
+            "core.untrackedCache=false",
+            "core.fileMode=true",
+            "core.checkStat=default",
+            "core.trustctime=true",
+        )
+        for part in ("-c", setting)
+    ]
+    status = plain_git(
+        root, *strict, "status", "--porcelain=v1", "-z", "-uall", "--ignore-submodules=none"
     )
-    listed = git(root, *quiet, "ls-files", "-v", "-z")
+    listed = plain_git(root, *strict, "ls-files", "-v", "-z")
+    per_directory = ("--exclude-per-directory=.gitignore", "-z")
+    untracked = plain_git(root, *strict, "ls-files", "-o", *per_directory)
+    ignored = plain_git(root, *strict, "ls-files", "-o", "-i", "--directory", *per_directory)
     paths = [entry[3:] for entry in status.split("\0") if entry]
     paths += [f"{entry[2:]} (hidden)" for entry in listed.split("\0") if entry[:1] not in ("", "H")]
-    return head, paths
+    paths += [f"{entry} (excluded locally)" for entry in untracked.split("\0") if entry]
+    paths += [
+        f"{entry} (an untracked .gitignore)"
+        for entry in ignored.split("\0")
+        if entry.rsplit("/", 1)[-1] == ".gitignore"
+    ]
+    return head, sorted(set(paths) - {f"{p} (excluded locally)" for p in _untracked(status)})
+
+
+def _untracked(status: str) -> list[str]:
+    """Return the untracked paths a ``status --porcelain -z`` output names."""
+    return [entry[3:] for entry in status.split("\0") if entry.startswith("?? ")]
+
+
+def worktree_name(root: Path) -> str:
+    """Return a name for ``root``'s worktree, unique within the clone: ``main`` or its own."""
+    own = Path(plain_git(root, "rev-parse", "--path-format=absolute", "--git-dir").strip())
+    return "main" if own == common_dir(root) else own.name
 
 
 def _paths(paths: Sequence[str]) -> str:
@@ -78,33 +114,61 @@ def _environment() -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
 
 
+def _copy(source: int, sink: int, cap: int) -> None:
+    """Copy ``source`` to ``sink`` until end of file, keeping at most ``cap`` bytes.
+
+    What comes after the cap is read and thrown away, so the command never blocks on a
+    full pipe; one line at the cap says so. Both descriptors are closed at the end.
+    """
+    kept = 0
+    with open(source, "rb", buffering=0) as pipe, open(sink, "wb") as log:
+        try:
+            while chunk := pipe.read(65536):
+                if kept < cap:
+                    part = chunk[: cap - kept]
+                    log.write(part)
+                    kept += len(part)
+                    if kept == cap:
+                        note = (
+                            f"\n[devloop: the log stops at {cap} bytes; the rest was discarded]\n"
+                        )
+                        log.write(note.encode())
+        except OSError:
+            pass  # the log stops here; the command's exit code is still what is judged
+
+
 def run_command(task: Task, root: Path, log: Path) -> Ran:
     """Run ``task``'s acceptance command in ``root``; return its exit code, or why none.
 
-    It runs under ``/bin/sh`` with no input and its output in ``log``, in its own process
-    group, which is killed at the task's timeout and whenever this returns or is
-    interrupted, so nothing it started is left running (a child that starts its own session
-    escapes this).
+    It runs under ``/bin/sh`` with no input, in its own process group, which is killed at
+    the task's timeout and whenever this returns or is interrupted, so nothing it started
+    is left running (a child that starts its own session escapes this). The first
+    :data:`LOG_CAP` bytes of its output go to ``log``.
     """
     try:
         log.parent.mkdir(parents=True, exist_ok=True)
         sink = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     except OSError as error:
         return f"its log cannot be written: {error}"
+    source, pipe = os.pipe()
     try:
         child = subprocess.Popen(
             ["/bin/sh", "-c", task.acceptance],
             cwd=root,
             env=_environment(),
             stdin=subprocess.DEVNULL,
-            stdout=sink,
+            stdout=pipe,
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-    except OSError as error:
+    except (OSError, ValueError) as error:  # ValueError: a NUL in the command
+        for descriptor in (source, sink):
+            os.close(descriptor)
         return f"the command could not start: {error}"
     finally:
-        os.close(sink)
+        os.close(pipe)
+    copier = threading.Thread(target=_copy, args=(source, sink, LOG_CAP), daemon=True)
+    copier.start()
     try:
         return child.wait(timeout=task.timeout)
     except subprocess.TimeoutExpired:
@@ -115,6 +179,7 @@ def run_command(task: Task, root: Path, log: Path) -> Ran:
         except (ProcessLookupError, PermissionError):
             pass
         child.wait()
+        copier.join(timeout=5)  # a child in its own session may hold the pipe open
 
 
 @contextmanager
@@ -178,35 +243,41 @@ class Report:
         return [*lines, f"{len(self.outcomes)} task(s): {counts}"]
 
 
-def _is_ancestor(root: Path, commit: str, head: str) -> bool:
-    """Return whether ``commit`` is in ``head``'s history (false too when git cannot tell)."""
-    try:
-        git(root, "merge-base", "--is-ancestor", commit, head)
-    except subprocess.CalledProcessError:
-        return False
-    return True
-
-
 def _judge(root: Path, task: Task, head: str, run: Runner, log: Path) -> Outcome:
     """Run one task on the clean tree at ``head`` and record the result; return its outcome.
+
+    The command is project code and can write the records file. If any other task's
+    record is not the same after the run as before, this run is not judged, and what
+    changed is reported.
 
     Raises:
         KeyboardInterrupt: the run was interrupted; nothing was written.
         _TreeChanged: the tree or ``HEAD`` is not as it was; nothing was written.
+        _OthersChanged: another task's record changed during the run; nothing was written.
+        StoreError: the records cannot be read; nothing was written.
 
     """
-    record = read_records(root).get(task.id, Record())
+    before = read_records(root)
+    record = before.get(task.id, Record())
     if record.state == "blocked":
         return Outcome(task.id, "not run", "blocked")
     started = time.monotonic()
     ran = run(task, root, log)
     seconds = time.monotonic() - started
+    after = read_records(root)
+    changed = sorted(
+        key
+        for key in set(before) | set(after)
+        if key != task.id and before.get(key) != after.get(key)
+    )
+    if changed:
+        raise _OthersChanged(task.id, changed)
     try:
-        after = tree_state(root)
+        tree = tree_state(root)
     except subprocess.CalledProcessError as error:
         raise _TreeChanged(task.id, f"git failed after it ran: {error.stderr.strip()}") from error
-    if after != (head, []):
-        what = _paths(after[1]) if after[1] else f"HEAD moved to {after[0][:12]}"
+    if tree != (head, []):
+        what = _paths(tree[1]) if tree[1] else f"HEAD moved to {tree[0][:12]}"
         raise _TreeChanged(task.id, f"the work tree changed while it ran ({what})")
     if isinstance(ran, str):
         return Outcome(task.id, "not judged", ran, None, log, seconds)
@@ -219,7 +290,7 @@ def _judge(root: Path, task: Task, head: str, run: Runner, log: Path) -> Outcome
     if new == record:
         return done
     passed_at = record.passed_at
-    if ran and passed_at is not None and not _is_ancestor(root, passed_at.commit, head):
+    if ran and passed_at is not None and not in_history(root, passed_at.commit, head):
         cause = f"exit {ran}, but its pass at {passed_at.commit[:12]} is not in this history"
         return Outcome(task.id, "not judged", cause, ran, log, seconds)
     try:
@@ -230,6 +301,16 @@ def _judge(root: Path, task: Task, head: str, run: Runner, log: Path) -> Outcome
         cause = f"its record could not be written: {error}"
         return Outcome(task.id, "not judged", cause, ran, log, seconds)
     return done
+
+
+class _OthersChanged(Exception):
+    """Other tasks' records changed while a task's command ran: the command wrote them."""
+
+    def __init__(self, task_id: str, changed: Sequence[str]) -> None:
+        """Keep the task whose run it was and the ids whose records changed."""
+        cause = f"the record(s) of {', '.join(changed)} changed while it ran, and were kept"
+        super().__init__(cause)
+        self.task_id, self.cause = task_id, cause
 
 
 class _TreeChanged(Exception):
@@ -262,6 +343,7 @@ def verify(
     first = [t for t in chosen if file.record(t.id).state in ("passed", "merged")]
     order = first + [t for t in chosen if t not in first]
     logs = common_dir(root) / LOGS
+    worktree = worktree_name(root)
     try:
         head, dirty = tree_state(root)
     except subprocess.CalledProcessError as error:
@@ -287,14 +369,21 @@ def verify(
                 cause = f"its definition at HEAD differs from the one at {commit[:12]}"
                 outcomes.append(Outcome(task.id, "not judged", cause))
             else:
+                log = logs / f"{task.id}.{worktree}.log"
                 try:
-                    outcomes.append(_judge(root, task, head, run, logs / f"{task.id}.log"))
+                    outcomes.append(_judge(root, task, head, run, log))
                 except KeyboardInterrupt:
                     stopped = "interrupted"
                     outcomes.append(Outcome(task.id, "not judged", stopped))
                 except _TreeChanged as error:
                     stopped = f"the work tree changed while {error.task_id} ran"
                     outcomes.append(Outcome(task.id, "not judged", error.cause))
+                except _OthersChanged as error:
+                    stopped = f"other records changed while {error.task_id} ran"
+                    outcomes.append(Outcome(task.id, "not judged", error.cause, log=log))
+                except StoreError as error:
+                    stopped = "the records cannot be read"
+                    outcomes.append(Outcome(task.id, "not judged", str(error), log=log))
     return Report(commit, head, tuple(outcomes))
 
 
