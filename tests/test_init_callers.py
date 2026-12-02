@@ -3,7 +3,8 @@
 import os
 import random
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from functools import partial
 from importlib import metadata
 from pathlib import Path
@@ -14,7 +15,7 @@ import pytest
 import yaml
 
 import devloop.init as init_module
-from devloop import council
+from devloop import council, sync
 from devloop.cli import main
 from devloop.init import (
     CALLERS,
@@ -26,6 +27,7 @@ from devloop.init import (
     render,
     reviewers,
 )
+from devloop.sync import SyncError
 
 REPO = Path(__file__).resolve().parents[1]
 SHARED = REPO / ".github" / "workflows"
@@ -480,6 +482,69 @@ def test_a_refused_run_writes_nothing_at_all(
         init_callers(root, request_)
     assert why in str(refused.value)
     assert _tree(tmp_path) == before  # no devloop.toml, no AGENTS.md, no other caller
+
+
+NAMESAKES = (
+    "jobs:\n  a:\n    uses: ./.github/workflows/base.yml\n"
+    "  b:\n    uses: someone/dev-loop/.github/workflows/council.yml@v1\n"
+    "  # c:\n  #   uses: Jon-275/dev-loop/.github/workflows/base.yml@v1\n"
+)
+
+
+def test_only_a_call_of_devloops_own_workflow_is_one_init_would_make(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    (root / ".github/workflows").mkdir(parents=True)
+    (root / ".github/workflows/ci.yml").write_text(NAMESAKES, "utf-8")
+    init_callers(root, Request(("council", "base"), NEW))
+    (root / ".github/workflows/ci.yml").write_text(NAMESAKES.replace("someone", "JON-275"), "utf-8")
+    with pytest.raises(InitError, match=r"ci.yml \(already calls council.yml"):
+        init_callers(root, Request(("council", "base"), NEW))
+
+
+def test_every_file_in_the_way_is_named_whatever_else_is(tmp_path: Path) -> None:
+    root = _written(tmp_path / "project", Request(("base",), OLD))
+    (root / caller_path("base")).write_bytes(render("base", OLD) + b"# ours now\n")
+    (tmp_path / "outside.yml").write_text("name: elsewhere\n", "utf-8")
+    (root / ".github/workflows/ci.yml").symlink_to(tmp_path / "outside.yml")
+    (root / ".github/workflows/latin.yml").write_bytes("name: café\n".encode("latin-1"))
+    call = f"jobs:\n  c:\n    uses: Jon-275/dev-loop/.github/workflows/council.yml@{OLD}\n"
+    (root / ".github/workflows/review.yml").write_text(call, "utf-8")
+    with pytest.raises(InitError) as refused:
+        init_callers(root, Request(("council", "base"), NEW))
+    named = re.findall(r"workflows/([a-z-]+\.yml) \(", str(refused.value))
+    assert named == ["ci.yml", "devloop-base.yml", "latin.yml", "review.yml"]
+
+
+def test_a_workflows_folder_that_is_a_link_is_not_listed(tmp_path: Path) -> None:
+    (tmp_path / "outside").mkdir()
+    _workflows_link(root := _repo(tmp_path / "project"))
+    (tmp_path / "outside/ci.yml").write_bytes("name: café\n".encode("latin-1"))
+    with pytest.raises(InitError, match=r"^1 workflow file\(s\)"):
+        init_callers(root, Request(("base",), NEW))
+
+
+def test_devloop_toml_is_written_under_the_lock_and_only_while_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_write, real_locked = sync._write, sync._locked
+
+    def write(root: Path, rel: str, data: bytes) -> None:
+        with pytest.raises(SyncError, match="another devloop sync"), real_locked(root):
+            pass  # held by this init, so no other init writes meanwhile
+        real_write(root, rel, data)
+
+    @contextmanager
+    def locked(root: Path) -> Iterator[None]:
+        """Let another init write devloop.toml first, as it would while this one waits."""
+        (root / "devloop.toml").write_text(init_module.starter_config() + "# theirs\n", "utf-8")
+        with real_locked(root):
+            yield
+
+    monkeypatch.setattr(init_module, "_write", write)
+    assert init(_repo(tmp_path / "a"))[0].path == "devloop.toml"
+    monkeypatch.setattr(init_module, "_locked", locked)
+    assert "devloop.toml" not in [change.path for change in init(_repo(tmp_path / "b"))]
+    assert (tmp_path / "b/devloop.toml").read_text("utf-8").endswith("# theirs\n")
 
 
 def test_a_file_changed_after_the_first_look_is_still_refused(
