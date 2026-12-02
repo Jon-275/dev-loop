@@ -33,7 +33,7 @@ check then runs again.
 | failure | checks ran against bases that cannot stand for one another: update the branch | update the branch, or push: only a new head clears it |
 | failure | could not settle a base this head's checks ran against: re-run the job | re-run the job of the event that failed (after a later event the status links to that event's run instead), or push. The next event settles it by itself only when the failed event was not a push and the pull request still has the same base commit and branch |
 | failure | Base check could not check this head; see the run | re-run the job |
-| pending | no record of the base this head's checks ran against: push to it | push; expected on a pull request that was open before the workflow existed |
+| pending | no record of the base this head's checks ran against: push to it | push; expected on a pull request that was open before the workflow existed, and after a push whose run could not read the base branch (re-running that run also clears it) |
 
 Most texts end with `[#<number> tip <commit>]`, the record: the newest base that every
 check on this head ran against (forty zeros when no base can stand for all of them).
