@@ -152,6 +152,7 @@ MALFORMED = {
     "after a list marker": "1. ```proof P1 open F1\n$ x\ny\n```\n",
     "after a bullet": "- ```proof P1 open F1\n$ x\ny\n```\n",
     "in a quote": "> ```proof P1 open F1\n> $ x\n> y\n> ```\n",
+    "a marked fence inside a block": "```proof P1 open F1\n$ x\n- ```proof\ny\n```\n",
     "in a sentence": "Write ```proof P1 open F1 to open one.\n",
     "blank lines for output": "```proof P1 open F1\n$ x\n\n   \n```\n",
 }
@@ -393,7 +394,7 @@ def test_a_post_with_required_proof_is_refused_before_github_is_asked(
     assert "the counts say P1 1" in capsys.readouterr().err
     assert main(argv) == 0  # not asked for: the post path decides, by the constant
     monkeypatch.setattr(council_report, "PROOF_DEFAULT", "required")
-    plain = [a for a in argv if a not in ("--post", "--pr", "12")] + ["--paths", "src/app.py"]
+    plain = [a for a in argv if a not in ("--post", "--pr", "12")] + ["--base", "main"]
     assert main(plain) == 2  # with no flag, the command follows the constant
     monkeypatch.setattr(council_report, "PROOF_DEFAULT", "off")
     report.write_text(_text(_block("P1", "open", "F1"), head, P1=1), encoding="utf-8")
