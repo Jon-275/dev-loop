@@ -270,7 +270,10 @@ when the council may no longer fit the project:
   so that gate never passes such a pull request. Set `gate.statuses` without it and
   require `Council review` as its own check.
 
-A project without role cards gets only the last two of these.
+- **A caller of `base.yml` that leaves out an event:** the [Base check](base-check.md)
+  is told by each event what a check ran against. List all seven types.
+
+A project without role cards gets only the last three of these.
 
 ## Building with the council
 

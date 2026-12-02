@@ -37,6 +37,11 @@ Each is an error that names the link, and nothing is changed until you act:
   did, which an older devloop does not: the new workflow with an older devloop fails every
   run and writes a failure on the head. The caller's permissions need no change; its
   triggers gain `edited` (next item).
+- **`Base check`, a new status you may add.** Nothing changes until you call `base.yml`
+  ([Base check](base-check.md)). When you do, report it before requiring it: pull
+  requests already open are pending until pushed to, and a retarget to a base that does
+  not contain the old one needs a push. It needs `queue: max`, which GitHub documents
+  for github.com and Enterprise Cloud.
 - **`council.yml` callers: add `edited`.** Add `edited` to the `pull_request_target`
   types of the workflow that calls `council.yml`, so a pull request whose base changes
   is judged against the new base at once and not at its next push. `devloop doctor`

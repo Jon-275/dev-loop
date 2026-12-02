@@ -2,7 +2,7 @@
 
 Invariants. The job holds a token that can write a status, so it is pinned whole here.
 Only devloop posts pending or success, and the job passes on devloop's word (``result``),
-never on an exit code alone. Runs for one pull request wait in a queue that drops none.
+never on an exit code alone. Runs for one pull request wait in a queue of up to 100.
 The shell posts one thing, the failure of a run that could not say what it did, and that
 text is devloop's own (:func:`devloop.base_check.fallback`): a mark of the event's base
 on the event's own head where a check ran, and for a fork never on a commit a branch here

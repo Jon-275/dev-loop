@@ -20,6 +20,7 @@ nav:
   - Upgrading: upgrading.md
   - Model reviews: review.md
   - Merge gate: gate.md
+  - Base check: base-check.md
   - Writing a status check: status-checks.md
   - Tool matrix: tool-matrix.md
   - Conformance benchmark: benchmark.md
@@ -34,3 +35,4 @@ nav:
       - Unposted review on the run page: decisions/0008-unposted-review-on-the-run-page.md
       - dev-loop's own model review: decisions/0009-own-model-review.md
       - What a Council review verdict is for: decisions/0010-council-verdict-identity.md
+      - Checks stand only for a base they ran against: decisions/0011-base-check.md

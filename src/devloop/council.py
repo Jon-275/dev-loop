@@ -617,8 +617,8 @@ def gate_warnings(config: Config) -> list[str]:
     ]
 
 
-#: A job that calls the shared council workflow, by any reference to a file of that name.
-_CALLS_COUNCIL = re.compile(r"""\buses:\s*["']?[^\s"'#]*/council\.yml(?:@|["']|[\s,}]|$)""", re.M)
+#: A job that calls a shared workflow, by any reference to a file of that name (``{}``).
+_CALLS = r"""\buses:\s*["']?[^\s"'#]*/{}(?:@|["']|[\s,}}]|$)"""
 
 
 #: A line that names the event as a key, or as the first value of ``on:``.
@@ -664,20 +664,18 @@ def _types(entry: str) -> str:
     return "\n".join(items)
 
 
-def caller_warnings(root: Path) -> list[str]:
-    """Return a warning for each workflow that calls ``council.yml`` without ``edited``.
+def _callers(root: Path, workflow: str) -> list[tuple[str, str]]:
+    """Return each workflow under ``root`` that calls shared ``workflow``, with its types.
 
-    A pull request's files are those between its head and its merge base, so a change of
-    base changes what is judged. Only the ``edited`` event says the base changed.
-
-    The workflow's text is read, comments left out, with no YAML reader: a call is
-    ``uses:`` with a path that ends in ``/council.yml``, and the word is looked for in
-    the ``types`` of the ``pull_request_target`` entry (:func:`_target_entry`,
-    :func:`_types`). That is enough for a
-    warning, and it has limits: an ``on:`` written on one line counts every event on
-    that line, and only the workflows under ``root`` are read, so a project in a folder
-    of its repository is not judged. A workflow that cannot be read is not judged here.
+    The types are the text of the ``types`` list of its ``pull_request_target`` entry
+    (:func:`_target_entry`, :func:`_types`). The workflow's text is read, comments left
+    out, with no YAML reader: a call is ``uses:`` with a path that ends in the
+    workflow's name. That is enough for a warning, and it has limits: an ``on:``
+    written on one line counts every event on that line, and only the workflows under
+    ``root`` are read, so a project in a folder of its repository is not judged. A
+    workflow that cannot be read is not judged.
     """
+    calls = re.compile(_CALLS.format(re.escape(workflow)), re.M)
     found = []
     for path in sorted((root / ".github" / "workflows").glob("*.y*ml")):
         try:
@@ -685,14 +683,42 @@ def caller_warnings(root: Path) -> list[str]:
         except (OSError, UnicodeDecodeError):
             continue
         bare = [line.split("#", 1)[0] for line in lines]
-        if _CALLS_COUNCIL.search("\n".join(bare)) and not re.search(
-            r"\bedited\b", _types(_target_entry(bare))
-        ):
+        if calls.search("\n".join(bare)):
+            found.append((path.relative_to(root).as_posix(), _types(_target_entry(bare))))
+    return found
+
+
+def caller_warnings(root: Path) -> list[str]:
+    """Return a warning for each workflow that calls ``council.yml`` without ``edited``.
+
+    A pull request's files are those between its head and its merge base, so a change of
+    base changes what is judged. Only the ``edited`` event says the base changed.
+    """
+    return [
+        f"{name} calls council.yml without the `edited` event: no run starts when a pull "
+        "request's base changes, so a verdict judged against the old base stands until "
+        "the next push. Add `edited` to its pull_request_target types (docs/council.md)"
+        for name, types in _callers(root, "council.yml")
+        if not re.search(r"\bedited\b", types)
+    ]
+
+
+def base_caller_warnings(root: Path) -> list[str]:
+    """Return a warning for each workflow that calls ``base.yml`` without all its events.
+
+    The Base check is told, by each event, what a check ran against. A caller that
+    leaves one out starts no run for it, so a check that ran then is never judged.
+    """
+    from devloop.base_check import EVENTS
+
+    found = []
+    for name, types in _callers(root, "base.yml"):
+        missing = [event for event in EVENTS if not re.search(rf"\b{event}\b", types)]
+        if missing:
             found.append(
-                f"{path.relative_to(root).as_posix()} calls council.yml without the `edited` "
-                "event: no run starts when a pull request's base changes, so a verdict "
-                "judged against the old base stands until the next push. Add `edited` to "
-                "its pull_request_target types (docs/council.md)"
+                f"{name} calls base.yml without the event(s) {', '.join(sorted(missing))}: "
+                "a check that runs on an event the Base check does not see is a base it "
+                "never judges. List all seven pull_request_target types (docs/base-check.md)"
             )
     return found
 
@@ -704,13 +730,15 @@ def warnings(root: Path, config: Config | None = None) -> list[str]:
     owner did not decline, a decision file no role enforces, an unknown declined pack,
     a merge gate told to wait for the council's status (:func:`gate_warnings`), and,
     where a tier needs the council, a caller of ``council.yml`` that does not run when a
-    pull request's base changes (:func:`caller_warnings`).
+    pull request's base changes (:func:`caller_warnings`), and a caller of ``base.yml``
+    that leaves out one of its events (:func:`base_caller_warnings`).
     """
     try:
         config = config or load_config(root / CONFIG_FILE)
     except (ConfigError, OSError, UnicodeDecodeError):
         return []  # a broken config is a problem, reported by diagnose()
     found = gate_warnings(config)  # needs no card, so a broken card does not hide it
+    found += base_caller_warnings(root)
     if config.council.require_status:
         found += caller_warnings(root)
     try:

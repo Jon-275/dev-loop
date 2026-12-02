@@ -1,0 +1,48 @@
+# 0011: A head's checks stand only for a base they ran against
+
+Status: accepted, 2026-12-01.
+
+## Decision
+
+When a pull request's base changes and its head does not, its checks are not run again.
+They still count when the new base contains the base they ran against and no file the
+pull request changes was changed between the two. Otherwise the head needs a push. A
+status, `Base check`, says which.
+
+The owner accepted, on 1 December 2026, the design put to them with four costs named
+("Build the Base check design as described?", answered "Yes, build it"):
+
+1. the rule above, in place of running everything again on each change of base;
+2. a push, and so one model review, after a retarget to a base that does not contain
+   the old one, which includes every stack step after a squash merge;
+3. a new required status on `main`, after a trial in which it only reports;
+4. pull requests open when it is first required are pending until pushed.
+
+Requiring the status is a later change to branch protection, and is the owner's.
+
+## Why
+
+Checks cannot be run again against a new base without a new head: a run started by the
+edit tests the old merge (seen on dev-loop on three pull requests), a re-run uses the
+first run's commit, and a job skipped on some events reports success. Before this, a
+pull request could be moved to a base where a check was lighter, pass there, and be
+moved back with the pass still standing.
+
+## How to apply
+
+The decision is the section above. What follows is how the code keeps it: the author's
+choices, checked by the council, which can change without a new decision.
+
+- The record and the rules: `devloop.base_record`, `devloop.base_check`. A base a check
+  ran against is kept as a mark on the commit until it is settled, so a failed read or
+  a late job does not forget it.
+- The workflow: `base.yml`, one job, runs for one pull request queued so that none
+  overlaps and none is dropped while fewer than 100 wait.
+- Not covered, and said in `docs/base-check.md`: a base that grows with no event; a run
+  that never started; two pull requests on one head; anyone who can write statuses.
+- Before the status is required, the merge gate must read it for its own pull request
+  and fail when the base job did not succeed.
+
+## Scope
+
+Every project that calls `base.yml`. A project that does not is unaffected.

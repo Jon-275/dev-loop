@@ -181,6 +181,33 @@ def test_a_caller_of_the_council_workflow_without_edited_is_named(
     ]
 
 
+BASE_CALL = "Jon-275/dev-loop/.github/workflows/base.yml@v0.14.0"
+ALL_SEVEN = "opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled"
+
+
+@pytest.mark.parametrize(
+    ("types", "missing"),
+    [
+        (ALL_SEVEN, ""),
+        (PUSHES, "edited, labeled, unlabeled"),
+        (ALL_SEVEN.replace("unlabeled", "closed"), "unlabeled"),  # "labeled" is not it
+        (ALL_SEVEN.replace(", edited", ""), "edited"),
+    ],
+    ids=["all", "pushes-only", "no-unlabeled", "no-edited"],
+)
+def test_a_caller_of_the_base_workflow_is_told_each_event_it_leaves_out(
+    tmp_path: Path, types: str, missing: str
+) -> None:
+    """Each event says what a check ran against; one that starts no run is a base not judged."""
+    text = CALLER.format(types=types, uses=BASE_CALL)
+    root = _project(tmp_path, {".github/workflows/base-status.yml": text}, council="")
+    assert _warnings(root) == bool(missing) * [
+        f".github/workflows/base-status.yml calls base.yml without the event(s) {missing}: "
+        "a check that runs on an event the Base check does not see is a base it never "
+        "judges. List all seven pull_request_target types (docs/base-check.md)"
+    ]
+
+
 def test_a_workflow_that_cannot_be_read_is_passed_over(tmp_path: Path) -> None:
     """It is not judged, and it does not stop the caller beside it from being named."""
     text = CALLER.format(types=PUSHES, uses=SHARED)
