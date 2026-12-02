@@ -128,6 +128,7 @@ JOB: dict[str, Any] = {
         {
             "name": "Compare the settings with devloop.toml",
             "id": "doctor",
+            "timeout-minutes": 5,
             "env": {"GITHUB_TOKEN": "${{ secrets.token || github.token }}"},
             "run": COMPARE,
         },

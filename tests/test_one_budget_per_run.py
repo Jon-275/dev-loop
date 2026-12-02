@@ -1,4 +1,9 @@
-"""Each command makes one budget and every call of the run shares it (decision 0012)."""
+"""Each command makes one budget and every call of the run shares it (decision 0012).
+
+A run that could not check turns to its reserve for the status that says so, and for
+the read that decides whether to post it: neither is skipped because the work used up
+its time.
+"""
 
 from __future__ import annotations
 
@@ -7,9 +12,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from budgets import quiet
 
-from devloop import council_status, metrics
+from devloop import base_check, council_status, metrics
 from devloop.base_record import Api as BaseApi
+from devloop.config import Gate
+from devloop.council_report import Binding, Verdict, bind
 from devloop.gate import reader as gate
 from devloop.pull_reader import PullReader
 from devloop.repo_read import Reader
@@ -18,6 +26,14 @@ from devloop.review import github as gh
 from devloop.review import labels as lb
 
 API = "https://api.github.com"
+HEAD, BASE = "a" * 40, "b" * 40
+PULL = {
+    "state": "open",
+    "commits": 1,
+    "changed_files": 1,
+    "head": {"sha": HEAD, "repo": {"full_name": "o/r"}},
+    "base": {"sha": BASE, "ref": "main", "repo": {"full_name": "o/r", "default_branch": "main"}},
+}
 
 
 class Down:
@@ -53,13 +69,13 @@ def test_the_reads_of_one_run_share_its_four_retries(
     down = Down()
     api = make(down)  # one object, as one run has; its budget is the default
     budget = api.budget
-    assert (budget.retries, budget.seconds) == (gh.JOB_RETRIES, gh.JOB_SECONDS)
-    budget.sleep = lambda seconds: None
+    assert (budget.work.retries, budget.closing.retries) == (gh.JOB_RETRIES, gh.CLOSING_RETRIES)
+    budget.work.sleep = budget.closing.sleep = lambda seconds: None
     for number in range(4):
         with pytest.raises(fb.FeedbackError):
             read(api, number)
     assert len(down.sent) == 3 + 3 + 1 + 1  # two retries, two more, then none are left
-    assert make(down).budget is not budget  # another run has its own
+    assert make(down).budget.work is not budget.work  # another run has its own
 
 
 def test_the_settings_reads_share_one_budget_and_stay_not_judged() -> None:
@@ -73,6 +89,85 @@ def test_the_settings_reads_share_one_budget_and_stay_not_judged() -> None:
     unsent = reader.get("repos/o/r/actions/permissions")
     assert len(down.sent) == 8 and unsent.data is None
     assert "this run's time for its failures is used up" in unsent.reason
+
+
+class Spending:
+    """Answers the pull request, uses up the run's work budget, then counts what follows."""
+
+    def __init__(self, work: gh.Budget, statuses: list[dict[str, Any]] | None = None) -> None:
+        """Keep the budget to spend and the statuses the head has."""
+        self.work, self.statuses = work, statuses or []
+        self.sent: list[tuple[str, str, object]] = []
+
+    def __call__(self, method: str, url: str, token: str, body: object) -> gh.Reply:
+        """Answer one request."""
+        if url.endswith("/pulls/7") and not self.sent:
+            self.work.spent = self.work.seconds
+            self.sent.append((method, url, None))
+            return gh.Reply(200, PULL)
+        self.sent.append((method, url, body))
+        if "/status?" in url:
+            return gh.Reply(200, {"statuses": self.statuses, "total_count": len(self.statuses)})
+        return gh.Reply(201, {})
+
+    def posts(self) -> list[object]:
+        """Return the state of each status posted."""
+        return [body["state"] for method, _, body in self.sent if isinstance(body, dict)]
+
+
+def test_the_gate_reports_from_its_reserve_when_its_work_budget_is_spent(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    budget = quiet()
+    world = Spending(budget.work)
+    api = gate.Api("t", "o/r", "Gate", send=world, budget=budget)
+    assert gate.evaluate(api, "o/r", 7, Gate()) == 1
+    assert world.posts() == ["failure"] and len(world.sent) == 2  # no read was sent after
+    assert budget.closing.used == 0 and "used up" in capsys.readouterr().err
+
+
+def test_labels_reports_from_its_reserve_when_its_work_budget_is_spent() -> None:
+    budget = quiet()
+    budget.work.spent = budget.work.seconds
+    world = Spending(budget.work)
+    api = lb.Github("t", "o/r", send=world, budget=budget)
+    with pytest.raises(fb.FeedbackError, match="used up"):
+        lb.run(api, 7, "run", {}, ["accepted"], event_sha=HEAD)
+    assert world.posts() == ["failure"] and len(world.sent) == 1
+
+
+def _council(statuses: list[dict[str, Any]]) -> Spending:
+    """Run CI's council status with the work budget spent after the first read."""
+    budget = quiet()
+    world = Spending(budget.work, statuses)
+    api = council_status.Api("t", "o/r", send=world, budget=budget)
+    with pytest.raises(fb.FeedbackError, match="used up"):
+        council_status.publish(api, 7, lambda: pytest.fail("no rules are read"), None, "run")
+    return world
+
+
+def test_the_council_reads_the_standing_verdict_from_its_reserve_and_keeps_it() -> None:
+    """A read refused unsent would be taken for "no verdict", and the verdict replaced."""
+    said = bind(Verdict("success", "safe: reviewed"), Binding(7, BASE, 1)).description
+    standing = {"context": council_status.CONTEXT, "state": "success", "description": said}
+    world = _council([standing])
+    assert [url.rsplit("/", 1)[1] for _, url, _ in world.sent[1:]] == ["status?per_page=100"]
+    assert world.posts() == []
+
+
+def test_the_council_reports_from_its_reserve_when_no_verdict_stands() -> None:
+    world = _council([])
+    assert world.posts() == ["failure"] and len(world.sent) == 3
+
+
+def test_the_base_check_marks_from_its_reserve_when_its_work_budget_is_spent() -> None:
+    budget = quiet()
+    budget.work.spent = budget.work.seconds
+    world = Spending(budget.work)
+    api = BaseApi("t", "o/r", send=world, budget=budget)
+    with pytest.raises(fb.FeedbackError, match="used up"):
+        base_check.judge(api, 7, "synchronize", HEAD, BASE, "main")
+    assert world.posts() == ["failure"] and len(world.sent) == 1
 
 
 def test_the_feedback_loop_shares_six_retries_over_its_reads() -> None:

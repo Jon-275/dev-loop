@@ -58,6 +58,11 @@ RETRY_SECONDS = float(GITHUB_RETRY_SECONDS)
 #: check, the settings check): its reads and its status posts (decision 0012).
 JOB_RETRIES = 4
 JOB_SECONDS = 120.0
+#: What a short job keeps back for the status that says it could not check: one retry,
+#: and the time of two attempts and the wait between them. With ``JOB_SECONDS`` it fits
+#: the 300-second step each of those jobs runs in (``tests/test_budget_step_limits.py``).
+CLOSING_RETRIES = 1
+CLOSING_SECONDS = 75.0
 #: The most pages of unresolved-thread listings read (100 threads a page).
 THREAD_PAGES = 50
 #: The most pages of a commit's statuses read to find a reviewer's newest one (100 a page).
@@ -207,6 +212,9 @@ class Budget:
     seconds: float = RETRY_SECONDS
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
+    #: A reserve sends every call's first attempt, whatever is spent: the status that
+    #: says a run could not check is always tried.
+    reserve: bool = False
     used: int = field(default=0, init=False)
     spent: float = field(default=0.0, init=False)
 
@@ -216,11 +224,28 @@ class Budget:
 
     def admits(self) -> bool:
         """Return whether a call's first attempt may be sent: a failed one still fits."""
-        return self.spent + TIMEOUT_SECONDS <= self.seconds
+        return self.reserve or self.spent + TIMEOUT_SECONDS <= self.seconds
 
     def state(self) -> str:
         """Return what is used, for a notice: counts and seconds only."""
         return f"{self.used} of {self.retries} retries, {self.spent:.0f} s of {self.seconds:.0f} s"
+
+
+@dataclass(frozen=True)
+class JobBudget:
+    """A short job's two budgets: one for its work, one kept back for its last word.
+
+    ``work`` pays for every read and status post of the run. ``closing`` pays only for
+    what a run does once it could not check: the failure status, and a read that
+    decides whether to post it. So a run whose work used up its time still reports.
+    """
+
+    work: Budget
+    closing: Budget
+
+    def closed(self) -> JobBudget:
+        """Return the budgets of a run that could not check: everything on the reserve."""
+        return JobBudget(self.closing, self.closing)
 
 
 def job_reads(
@@ -228,6 +253,14 @@ def job_reads(
 ) -> Budget:
     """Return a short job's budget for its work (``JOB_RETRIES``, ``JOB_SECONDS``)."""
     return Budget(JOB_RETRIES, JOB_SECONDS, clock, sleep)
+
+
+def job_budget(
+    clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep
+) -> JobBudget:
+    """Return one short job's budgets: its work, and the reserve for its closing status."""
+    closing = Budget(CLOSING_RETRIES, CLOSING_SECONDS, clock, sleep, reserve=True)
+    return JobBudget(job_reads(clock, sleep), closing)
 
 
 def _to_stderr(line: str) -> None:

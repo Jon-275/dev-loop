@@ -178,21 +178,26 @@ def judge(
         end = tip_of(ref)
         return [base, NONE if end is None else end]
 
-    def remember(sha: str, known: tuple[Record, ...] = ()) -> None:
-        """Post, as failures on ``sha``, the marks of this event that are not there yet."""
+    def remember(sha: str, known: tuple[Record, ...] = (), *, last: bool = False) -> None:
+        """Post, as failures on ``sha``, the marks of this event that are not there yet.
+
+        ``last`` says the run could not check: the marks are then paid from the reserve.
+        """
         try:
             new = [Record(number, fact, "ran") for fact in dict.fromkeys(ran())]
         except fb.FeedbackError:  # the tip is not known: a later run that knows the branch reads it
             new = [Record(number, digest(base, ref), "at")]
         for one in new:
             if one not in known:
-                api.post(sha, "failure", write(UNSETTLED, one), run_url)
+                (api.closing() if last else api).post(
+                    sha, "failure", write(UNSETTLED, one), run_url
+                )
 
     try:
         pull = api.pull(number)
     except fb.FeedbackError:
         if own:
-            remember(head)
+            remember(head, last=True)
         raise
     now, current = pull.base, pull.head.sha
     write_outputs(outputs, sha=current)
@@ -249,9 +254,9 @@ def judge(
             said = write(why or CONTAINED, Record(number, tip if why else live))
     except fb.FeedbackError:
         if own:
-            remember(current, marks)
+            remember(current, marks, last=True)
         else:
-            api.post(current, "failure", COULD_NOT, run_url)
+            api.closing().post(current, "failure", COULD_NOT, run_url)
         raise
     ours = top is not None and top.creator == BOT_LOGIN
     done = "kept" if ours and top and (top.state, top.description) == (state, said) else "posted"

@@ -171,7 +171,7 @@ class Api(PullReader):
         body = {"state": verdict.state, "context": CONTEXT, "description": verdict.description}
         if url:
             body["target_url"] = url
-        fb.post_status(self.repo, sha, body, self.token, send=self.send, budget=self.budget)
+        fb.post_status(self.repo, sha, body, self.token, send=self.send, budget=self.budget.work)
 
 
 def _verdict_for(standing: Verdict | None, number: int) -> Binding | None:
@@ -363,8 +363,9 @@ def publish(
         standing = _standing(api, head, verdict) if report is None else None
     except (fb.FeedbackError, CouncilError, ReportError):
         if report is None:  # CI's status must say something on every head it was asked about
-            if not _stands(api, head, number, base, tier):  # a verdict is not replaced
-                api.post(head, Verdict("failure", COULD_NOT_CHECK), run_url)
+            last = api.closing()  # the reserve: tried even when the work used up its time
+            if not _stands(last, head, number, base, tier):  # a verdict is not replaced
+                last.post(head, Verdict("failure", COULD_NOT_CHECK), run_url)
             write_outputs(outputs, result="could-not-check")
         raise
     if standing is not None and verdict.state == "pending":

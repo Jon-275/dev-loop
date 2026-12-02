@@ -83,6 +83,7 @@ class Hub:
         self.asked: list[str] = []
         self.fail: str | None = None
         self.pull_reads = 0
+        self.closings = 0
 
     def get(self, path: str) -> object:
         """Answer one read."""
@@ -116,6 +117,11 @@ class Hub:
     def post(self, sha: str, state: str, description: str) -> None:
         """Record one status."""
         self.posted.append((sha, state, description))
+
+    def closing(self) -> Hub:
+        """Count the turn to the reserve; the fake has one budget for everything."""
+        self.closings += 1
+        return self
 
     def run(self, gate: Gate = GATE) -> int:
         """Evaluate the pull request once."""
