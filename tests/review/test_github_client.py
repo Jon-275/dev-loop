@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from budgets import work
 from review_helpers import PROVIDER
 
 from devloop.review import command, feedback, parts
@@ -210,7 +211,7 @@ def test_the_gate_s_reads_do_not_retry_a_redirect_either(monkeypatch: pytest.Mon
     """``feedback.request`` shares the sender: a redirect is final there too."""
     wire, slept = _wired(monkeypatch, (301, b"", "https://api.github.com/x")), []  # type: _Wire, list[float]
     with pytest.raises(feedback.FeedbackError, match="redirect"):
-        feedback.request("GET", URL, "t", sleep=slept.append)
+        feedback.request("GET", URL, "t", budget=work(slept.append))
     assert len(wire.asked) == 1 and slept == []
 
 
@@ -276,7 +277,10 @@ def test_one_budget_bounds_the_retries_of_a_whole_run() -> None:
     assert said[-1].startswith("GitHub is unavailable (") and len(said) == 6
     assert send("GET", URL, "t", None).status == 502
     assert len(sent) == 10 and len(clock.slept) == 6
-    assert said[-1] == "GitHub is unavailable (502); this run's retries are used up"
+    assert said[-1] == (
+        "GitHub is unavailable (502); this run's retries are used up "
+        "(6 of 6 retries, 135 s of 180 s)"
+    )
 
 
 def test_the_budget_is_also_a_time() -> None:
@@ -287,8 +291,9 @@ def test_the_budget_is_also_a_time() -> None:
     assert clock.now <= gh.RETRY_SECONDS
     assert all(wait in gh.RETRY_WAITS for wait in clock.slept) and len(sent) >= 3
     before = len(sent)
-    send("GET", URL, "t", None)
-    assert len(sent) == before + 1  # nothing fits any more: one request, no retry
+    with pytest.raises(gh.Spent, match="165 s of 180 s"):  # an attempt that fails would not fit
+        send("GET", URL, "t", None)
+    assert len(sent) == before and clock.now <= gh.RETRY_SECONDS  # so nothing is sent
 
 
 def test_the_model_s_time_leaves_room_for_the_retries() -> None:
@@ -409,5 +414,5 @@ def test_the_gate_s_reads_retry_a_lost_connection(monkeypatch: pytest.MonkeyPatc
     """Through the real sender: a connection lost once is asked again after 15 s."""
     wire = _wired(monkeypatch, urllib.error.URLError("reset"), (200, b'[{"id": 1}]', ""))
     slept: list[float] = []
-    assert feedback.request("GET", URL, "t", sleep=slept.append) == OK
+    assert feedback.request("GET", URL, "t", budget=work(slept.append)) == OK
     assert len(wire.asked) == 2 and slept == [15.0]

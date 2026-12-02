@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from budgets import quiet
 from review_helpers import PROVIDER, pull
 
 from devloop.review import feedback as fb
@@ -132,7 +133,7 @@ def _run(
 ) -> tuple[int, Path]:
     """Run the check against ``api``; return the exit code and the outputs file."""
     out = tmp_path / "out.txt"
-    gh = lb.Github("t", "o/r", send=api, sleep=lambda _: None)
+    gh = lb.Github("t", "o/r", send=api, budget=quiet())
     code = lb.run(gh, 7, "run", REVIEWERS, PREFIXES, wait_for, event_sha="e" * 40, outputs=str(out))
     return code, out
 
@@ -186,7 +187,7 @@ def test_a_review_that_finishes_while_the_check_runs_ends_the_wait(tmp_path: Pat
             api.statuses = STATUS
         return reply
 
-    gh = lb.Github("t", "o/r", send=finish, sleep=lambda _: None)
+    gh = lb.Github("t", "o/r", send=finish, budget=quiet())
     out = tmp_path / "out.txt"
     assert lb.run(gh, 7, "run", REVIEWERS, PREFIXES, ("Testbot review",), outputs=str(out)) == 0
     assert statuses == [] and api.posted[-1] == (HEAD, "success")
@@ -251,7 +252,7 @@ def test_a_check_name_is_sent_url_encoded() -> None:
         sent.append(url)
         return Reply(200, {"statuses": [], "check_runs": []})
 
-    lb.Github("t", "o/r", send=api, sleep=lambda _: None).reviews(HEAD, ["Lint & Test (C++)"])
+    lb.Github("t", "o/r", send=api, budget=quiet()).reviews(HEAD, ["Lint & Test (C++)"])
     assert sent[-1].endswith("check_name=Lint%20%26%20Test%20%28C%2B%2B%29&filter=latest")
 
 
@@ -365,7 +366,7 @@ def _requests(api: Api, checks: tuple[str, ...] = ()) -> list[str]:
         made.append(f"{method} {url.removeprefix('https://api.github.com/').split('?')[0]}")
         return api(method, url, token, body)
 
-    gh = lb.Github("t", "o/r", send=send, sleep=lambda _: None)
+    gh = lb.Github("t", "o/r", send=send, budget=quiet())
     assert lb.run(gh, 7, "run", REVIEWERS, PREFIXES, ("Testbot review",), checks) == 0
     return made
 

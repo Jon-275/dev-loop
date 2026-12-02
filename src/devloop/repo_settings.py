@@ -18,8 +18,7 @@ from __future__ import annotations
 
 import json
 import sys
-import time
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -39,7 +38,7 @@ from devloop.repo_read import (
     value,
     value_at,
 )
-from devloop.review.github import Http, http
+from devloop.review.github import Budget, Http, http, job_reads
 
 OK, DIFFERS, NOT_JUDGED, SKIPPED = "ok", "differs", "not judged", "skipped"
 _ADMIN = " (the token needs admin rights to see it)"
@@ -263,9 +262,12 @@ def main(
     as_json: bool,
     env: Mapping[str, str],
     send: Http = http,
-    sleep: Callable[[float], None] = time.sleep,
+    budget: Budget | None = None,
 ) -> int:
-    """Print the report for ``repo``; 2 when the command cannot start."""
+    """Print the report for ``repo``; 2 when the command cannot start.
+
+    Every read shares one budget (a short job's, when ``budget`` is not given).
+    """
     try:
         github = load_config(root / CONFIG_FILE).github
     except ConfigError as error:
@@ -278,7 +280,7 @@ def main(
     if not token or not REPOSITORY.fullmatch(repo):
         print("devloop doctor: GITHUB_TOKEN and --repo owner/name are required", file=sys.stderr)
         return 2
-    lines = check(github, read(Reader(token, send, sleep), repo))
+    lines = check(github, read(Reader(token, send, budget or job_reads()), repo))
     if as_json:
         records = [
             {

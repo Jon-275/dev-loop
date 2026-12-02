@@ -13,6 +13,7 @@ import random
 from dataclasses import replace
 
 import pytest
+from budgets import quiet
 from review_helpers import pull
 from test_council_status import BASE, CARD, CARDS, HEAD, MERGE, TIERED, Fake, _publish, _report
 
@@ -57,7 +58,7 @@ def _text(fake: Fake) -> str:
 
 def _api(fake: Fake) -> Api:
     """Return the status's GitHub calls, answered by ``fake``."""
-    return Api("t", "o/r", send=fake, sleep=lambda _: None)
+    return Api("t", "o/r", send=fake, budget=quiet())
 
 
 def test_the_files_are_read_by_the_two_commits_of_one_read_of_the_pull_request() -> None:
@@ -129,7 +130,7 @@ def _base(record: dict[str, object]) -> dict[str, object]:
 def test_a_push_between_the_reads_cannot_pass_the_earlier_head() -> None:
     """The tier-1 head is judged by its own files, not the docs-only push that followed."""
     world = Pushed({HEAD: ["src/app.py"], "b" * 40: ["docs/a.md"]}, {1: "b" * 40})
-    api = Api("t", "o/r", send=world, sleep=lambda _: None)
+    api = Api("t", "o/r", send=world, budget=quiet())
     verdict = publish(api, 7, lambda: Rules(TIERED, CARDS, "Rules: fixed"), None)
     assert verdict is not None and verdict.state == "pending"
     assert [(sha, state) for sha, state, _ in world.posted] == [(HEAD, "pending")]
@@ -142,7 +143,7 @@ def test_no_pass_lands_on_a_commit_whose_own_files_need_a_council(seed: int) -> 
     commits = {f"{n:x}" * 40: rng.choice([["src/app.py"], ["docs/a.md"]]) for n in range(1, 6)}
     pushes = {n: rng.choice(list(commits)) for n in range(1, 6) if rng.random() < 0.6}
     world = Pushed(commits, pushes)
-    api = Api("t", "o/r", send=world, sleep=lambda _: None)
+    api = Api("t", "o/r", send=world, budget=quiet())
     for _ in range(3):
         publish(api, 7, lambda: Rules(TIERED, CARDS, "Rules: fixed"), None)
     assert world.posted
@@ -287,7 +288,7 @@ def test_a_pull_request_that_names_no_base_commit_is_not_judged(base: object) ->
     def send(method: str, url: str, token: str, body: object) -> Reply:
         return Reply(200, named) if url.endswith("/pulls/7") else fake(method, url, token, body)
 
-    api = Api("t", "o/r", send=send, sleep=lambda _: None)
+    api = Api("t", "o/r", send=send, budget=quiet())
     with pytest.raises(fb.FeedbackError, match="names no two full commits"):
         publish(api, 7, lambda: Rules(TIERED, CARDS, "Rules: fixed"), None)
     assert [p["description"] for p in fake.posted] == [COULD_NOT_CHECK]
@@ -319,14 +320,14 @@ def test_a_verdict_past_the_first_hundred_statuses_is_found() -> None:
     """Read as "no status" it was replaced with pending: the list is read to its end."""
     others = [f"check-{n}" for n in range(100)]
     send, sent = _statuses(others, ["late", CONTEXT], total=102)
-    found = Api("t", "o/r", send=send, sleep=lambda _: None).current(HEAD)
+    found = Api("t", "o/r", send=send, budget=quiet()).current(HEAD)
     assert found is not None and found.description == f"said by {CONTEXT}"
     assert len(sent) == 2 and sent[0].endswith(f"/commits/{HEAD}/status?per_page=100")
 
 
 def test_a_head_with_no_council_status_is_read_to_the_end_of_its_list() -> None:
     send, sent = _statuses(["a"] * 100, ["b"] * 100, ["c"], total=201)
-    assert Api("t", "o/r", send=send, sleep=lambda _: None).current(HEAD) is None
+    assert Api("t", "o/r", send=send, budget=quiet()).current(HEAD) is None
     assert len(sent) == 3
 
 
@@ -335,4 +336,4 @@ def test_a_list_of_statuses_that_is_not_whole_is_not_judged(total: object) -> No
     """Fewer or more than GitHub counts, or no count: a verdict may be among those not listed."""
     send, _ = _statuses(["a"], total=total)
     with pytest.raises(fb.FeedbackError, match="the list is not whole"):
-        Api("t", "o/r", send=send, sleep=lambda _: None).current(HEAD)
+        Api("t", "o/r", send=send, budget=quiet()).current(HEAD)

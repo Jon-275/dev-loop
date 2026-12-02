@@ -8,14 +8,12 @@ commits, never a list by number, which is the list of whatever head it has when 
 
 from __future__ import annotations
 
-import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from devloop.git import FULL_ID
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
-from devloop.review.github import GITHUB_API, Http, Reply, http
+from devloop.review.github import GITHUB_API, Budget, Http, Reply, http, job_reads
 
 #: A comparison lists at most 300 files, all on its first page; that many may be cut short.
 COMPARE_FILES = 300
@@ -65,16 +63,16 @@ class Change:
 
 @dataclass
 class PullReader:
-    """Reads of one pull request and its head, each retried like the feedback loop's."""
+    """Reads of one pull request and its head: every call shares the run's one budget."""
 
     token: str
     repo: str
     send: Http = http
-    sleep: Callable[[float], None] = time.sleep
+    budget: Budget = field(default_factory=job_reads)
 
     def _get(self, url: str) -> Reply:
         """Return one GET's reply: its JSON and the next page's URL."""
-        return fb.request("GET", url, self.token, send=self.send, sleep=self.sleep)
+        return fb.request("GET", url, self.token, send=self.send, budget=self.budget)
 
     def pull(self, number: int) -> Pull:
         """Return pull request ``number`` as it is now, and whether a status is due on it.

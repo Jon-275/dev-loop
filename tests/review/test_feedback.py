@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from budgets import reads
 from review_helpers import PROVIDER
 
 from devloop.cli import main
@@ -178,18 +179,20 @@ class Api:
 
 def test_collect_adds_new_records_and_keeps_old_ones_by_thread() -> None:
     old = {"records": [_record("accepted", 1)]}
-    store = fb.collect("t", "o/r", old, REVIEWERS, PREFIXES, send=Api(), sleep=lambda _: None)
+    store = fb.collect("t", "o/r", old, REVIEWERS, PREFIXES, send=Api(), budget=reads())
     assert [(r["pr"], r["outcome"]) for r in store["records"]] == [(1, "accepted"), (5, "rejected")]
-    again = fb.collect("t", "o/r", store, REVIEWERS, PREFIXES, send=Api(), sleep=lambda _: None)
+    again = fb.collect("t", "o/r", store, REVIEWERS, PREFIXES, send=Api(), budget=reads())
     assert again == store
 
 
 def test_a_brief_github_error_is_retried_and_a_lasting_one_writes_nothing() -> None:
     waits: list[float] = []
-    fb.collect("t", "o/r", {}, REVIEWERS, PREFIXES, send=Api(failures=2), sleep=waits.append)
+    fb.collect(
+        "t", "o/r", {}, REVIEWERS, PREFIXES, send=Api(failures=2), budget=reads(waits.append)
+    )
     assert waits == [15.0, 30.0]
     with pytest.raises(fb.FeedbackError, match="502"):
-        fb.collect("t", "o/r", {}, REVIEWERS, PREFIXES, send=Api(failures=3), sleep=lambda _: None)
+        fb.collect("t", "o/r", {}, REVIEWERS, PREFIXES, send=Api(failures=3), budget=reads())
 
 
 def test_a_store_that_cannot_be_read_is_never_overwritten(tmp_path: Path) -> None:

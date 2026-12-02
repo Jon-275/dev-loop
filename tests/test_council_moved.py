@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from budgets import quiet
 from conftest import git
 from test_council_report import _repo, _text
 
@@ -134,7 +135,7 @@ def _change(record: dict[str, object]) -> tuple[str, ...]:
         return Reply(200, compared)
 
     pull = Pull(7, Head("a" * 40, due=True), "c" * 40, 1, 1)
-    return Api("t", "o/r", send=send, sleep=lambda seconds: None).change(pull).paths
+    return Api("t", "o/r", send=send, budget=quiet()).change(pull).paths
 
 
 @pytest.mark.parametrize("previous", [7, ["a.py"], {"x": 1}, True, 0, False])

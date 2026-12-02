@@ -31,7 +31,7 @@ from dataclasses import dataclass
 
 from devloop import job_log
 from devloop.review import feedback as fb
-from devloop.review.github import GITHUB_API, Http, http
+from devloop.review.github import GITHUB_API, Budget, Http, http
 
 
 @dataclass(frozen=True)
@@ -76,11 +76,11 @@ def head_of(pull: object, number: int, branches: Callable[[str], object]) -> Hea
     return Head(sha, due=not shared)
 
 
-def read_head(repo: str, number: int, token: str, *, send: Http = http, sleep: fb.Sleep) -> Head:
+def read_head(repo: str, number: int, token: str, *, send: Http = http, budget: Budget) -> Head:
     """Return pull request ``number``'s head and whether its status is due (invariant 1).
 
     One read for a pull request from ``repo`` itself; a fork's costs one more, the base
-    repository's branches whose head is that commit.
+    repository's branches whose head is that commit. ``budget`` is the run's.
 
     Raises:
         FeedbackError: GitHub could not be read, or its reply names no head commit or
@@ -91,10 +91,10 @@ def read_head(repo: str, number: int, token: str, *, send: Http = http, sleep: f
     def branches(sha: str) -> object:
         """Return the base repository's branches whose head is ``sha``."""
         url = f"{GITHUB_API}/repos/{repo}/commits/{sha}/branches-where-head"
-        return fb.request("GET", url, token, send=send, sleep=sleep).data
+        return fb.request("GET", url, token, send=send, budget=budget).data
 
     url = f"{GITHUB_API}/repos/{repo}/pulls/{number}"
-    return head_of(fb.request("GET", url, token, send=send, sleep=sleep).data, number, branches)
+    return head_of(fb.request("GET", url, token, send=send, budget=budget).data, number, branches)
 
 
 def notice(context: str, number: int, sha: str) -> str:

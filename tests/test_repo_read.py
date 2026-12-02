@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from budgets import work
 from repo_helpers import (
     ACTIONS,
     FORK,
@@ -32,7 +33,7 @@ from devloop.review.model import ReviewError
 def _read(answers: dict[str, Any]) -> tuple[Facts, Fake]:
     """Read the repository ``answers`` describes; return the facts and the client."""
     fake = Fake(answers)
-    return read(Reader("t0ken", fake, lambda _: None), "acme/widgets"), fake
+    return read(Reader("t0ken", fake, work()), "acme/widgets"), fake
 
 
 def test_every_setting_of_a_repository_is_read() -> None:
@@ -100,7 +101,7 @@ def test_a_refused_or_malformed_answer_keeps_its_reason(
 def test_a_read_is_retried_as_every_devloop_call_is() -> None:
     replies = [Reply(502, None), Reply(200, {"enabled": True})]
     waits: list[float] = []
-    reader = Reader("t0ken", lambda *_: replies.pop(0), waits.append)
+    reader = Reader("t0ken", lambda *_: replies.pop(0), work(waits.append))
     assert reader.get("x") == Read({"enabled": True})
     assert waits == [15.0]
 

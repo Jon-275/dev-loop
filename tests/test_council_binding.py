@@ -13,6 +13,7 @@ from __future__ import annotations
 import random
 
 import pytest
+from budgets import quiet
 from review_helpers import pull
 from test_council_status import CARD, CARDS, HEAD, MERGE, TIERED, Fake, _publish, _report
 
@@ -210,7 +211,7 @@ def test_a_run_that_fails_after_reading_the_change_compares_the_merge_base(
 ) -> None:
     """A pass judged against another base is not left standing by rules that cannot be read."""
     fake = Fake(["src/app.py"], current="success", said=said)
-    api = Api("t", "o/r", send=fake, sleep=lambda _: None)
+    api = Api("t", "o/r", send=fake, budget=quiet())
     with pytest.raises(CouncilError):
         publish(api, 7, _broken, None)
     assert [p["description"] for p in fake.posted] == ([] if stands else [COULD_NOT_CHECK])
@@ -232,7 +233,7 @@ def test_a_run_that_fails_reading_the_status_compares_the_tier_too(said: str, st
             return Reply(403, {"message": "no"})
         return fake(method, url, token, body)
 
-    api = Api("t", "o/r", send=once, sleep=lambda _: None)
+    api = Api("t", "o/r", send=once, budget=quiet())
     with pytest.raises(fb.FeedbackError):
         publish(api, 7, lambda: Rules(TIERED, CARDS, "Rules: fixed"), None)
     assert [p["description"] for p in fake.posted] == ([] if stands else [COULD_NOT_CHECK])
@@ -275,7 +276,7 @@ def test_a_list_of_reviewers_cut_to_fit_is_whole_in_the_log(
         name: parse_card(CARD.replace("architect", name).replace("core", name), name)
         for name in names
     }
-    api = Api("t", "o/r", send=Fake(["src/app.py"]), sleep=lambda _: None)
+    api = Api("t", "o/r", send=Fake(["src/app.py"]), budget=quiet())
     verdict = publish(api, 7, lambda: Rules(TIERED, cards, "Rules: fixed"), parse_report(_report()))
     assert verdict is not None and "…" in verdict.description
     assert f"In full: not reviewed by: {', '.join(names)}\n" in capsys.readouterr().out
@@ -436,7 +437,7 @@ def test_after_a_run_a_pass_on_the_head_was_given_to_this_change(seed: int) -> N
     """
     rng = random.Random(seed)
     world = World(rng)
-    api = Api("t", "o/r", send=world, sleep=lambda _: None)
+    api = Api("t", "o/r", send=world, budget=quiet())
     reports: set[tuple[str, Binding]] = set()
     for _ in range(rng.randrange(1, 12)):
         before = len(world.posted)

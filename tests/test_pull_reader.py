@@ -7,6 +7,7 @@ a status is read by the name asked for, not only the council's.
 from __future__ import annotations
 
 import pytest
+from budgets import quiet
 from test_council_status import HEAD, Fake
 
 from devloop.pull_reader import PullReader, Status
@@ -15,7 +16,7 @@ from devloop.review import feedback as fb
 
 def _reader(fake: Fake) -> PullReader:
     """Return the shared reads, answered by ``fake``."""
-    return PullReader("t", "o/r", send=fake, sleep=lambda _: None)
+    return PullReader("t", "o/r", send=fake, budget=quiet())
 
 
 def test_a_status_is_read_by_the_name_asked_for() -> None:

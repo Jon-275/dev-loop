@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from budgets import work
 
 from devloop.review import feedback as fb
 from devloop.review import github as gh
@@ -209,7 +210,7 @@ def test_a_status_post_is_sent_again_and_says_what_it_posts() -> None:
         return gh.Reply(502, None) if len(sent) == 1 else gh.Reply(201, {"id": 1})
 
     body = {"state": "failure", "context": "Merge gate", "description": "x"}
-    fb.post_status("o/r", "a" * 40, body, "t", send=send, sleep=slept.append)
+    fb.post_status("o/r", "a" * 40, body, "t", send=send, budget=work(slept.append))
     url = f"https://api.github.com/repos/o/r/statuses/{'a' * 40}"
     assert sent == [("POST", url, body), ("POST", url, body)] and slept == [15.0]
 
@@ -237,7 +238,7 @@ def test_a_status_goes_only_to_a_repository_s_commit(repo: str, sha: str) -> Non
         raise AssertionError(f"sent to {url}")
 
     with pytest.raises(fb.FeedbackError, match="a repository .* and a full commit"):
-        fb.post_status(repo, sha, {}, "t", send=send, sleep=lambda seconds: None)
+        fb.post_status(repo, sha, {}, "t", send=send, budget=work())
 
 
 @pytest.mark.parametrize("status", [408, 429, 500, 502, 503, 504])
@@ -260,7 +261,7 @@ def test_a_dotted_name_and_a_sha_256_commit_are_posted(repo: str, sha: str) -> N
         sent.append(url)
         return gh.Reply(201, {"id": 1})
 
-    fb.post_status(repo, sha, {}, "t", send=send, sleep=lambda seconds: None)
+    fb.post_status(repo, sha, {}, "t", send=send, budget=work())
     assert sent == [f"https://api.github.com/repos/{repo}/statuses/{sha}"]
 
 

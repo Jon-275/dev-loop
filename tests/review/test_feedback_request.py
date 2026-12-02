@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from budgets import quiet, work
 
 from devloop.council_status import Api
 from devloop.review import feedback as fb
@@ -39,7 +40,7 @@ def _sender(*replies: gh.Reply | Exception) -> tuple[gh.Http, list[str]]:
 def test_a_read_that_fails_in_passing_is_tried_again() -> None:
     send, sent = _sender(gh.Reply(502, None), gh.Unavailable("lost"), gh.Reply(200, [1]))
     slept: list[float] = []
-    assert fb.request("GET", URL, "t", send=send, sleep=slept.append).data == [1]
+    assert fb.request("GET", URL, "t", send=send, budget=work(slept.append)).data == [1]
     assert sent == ["GET"] * 3 and slept == [15.0, 30.0]
 
 
@@ -63,7 +64,7 @@ def test_a_read_that_keeps_failing_is_an_error_with_the_same_words(
     send, sent = _sender(reply)
     slept: list[float] = []
     with pytest.raises(fb.FeedbackError) as caught:
-        fb.request("GET", URL, "t", send=send, sleep=slept.append)
+        fb.request("GET", URL, "t", send=send, budget=work(slept.append))
     assert str(caught.value) == message and len(sent) == 3 and slept == [15.0, 30.0]
 
 
@@ -71,7 +72,7 @@ def test_a_read_that_keeps_failing_is_an_error_with_the_same_words(
 def test_a_refusal_is_final_at_once(status: int) -> None:
     send, sent = _sender(gh.Reply(status, {}))
     with pytest.raises(fb.FeedbackError, match=f"\\({status}\\)"):
-        fb.request("GET", URL, "t", send=send, sleep=lambda seconds: None)
+        fb.request("GET", URL, "t", send=send, budget=work())
     assert sent == ["GET"]
 
 
@@ -82,24 +83,24 @@ def test_a_write_is_sent_once(method: str) -> None:
         send, sent = _sender(fault)
         slept: list[float] = []
         with pytest.raises(fb.FeedbackError):
-            fb.request(method, URL, "t", {"body": "x"}, send=send, sleep=slept.append)
+            fb.request(method, URL, "t", {"body": "x"}, send=send, budget=work(slept.append))
         assert sent == [method] and slept == []
 
 
 def test_only_the_status_post_says_it_may_be_sent_again() -> None:
     send, sent = _sender(gh.Unavailable("lost"), gh.Reply(502, None), gh.Reply(201, {"id": 1}))
     slept: list[float] = []
-    fb.post_status("o/r", "a" * 40, {"state": "success"}, "t", send=send, sleep=slept.append)
+    fb.post_status("o/r", "a" * 40, {"state": "success"}, "t", send=send, budget=work(slept.append))
     assert sent == ["POST"] * 3 and slept == [15.0, 30.0]
 
 
 def test_a_graphql_query_is_tried_again_and_a_mutation_is_not() -> None:
     send, sent = _sender(gh.Reply(502, None), gh.Reply(200, {"data": {"x": 1}}))
-    assert fb.graphql("t", "query { x }", {}, send=send, sleep=lambda seconds: None) == {"x": 1}
+    assert fb.graphql("t", "query { x }", {}, send=send, budget=work()) == {"x": 1}
     assert sent == ["POST", "POST"]
     send, sent = _sender(gh.Reply(502, None))
     with pytest.raises(fb.FeedbackError):
-        fb.graphql("t", "mutation { x }", {}, send=send, sleep=lambda seconds: None)
+        fb.graphql("t", "mutation { x }", {}, send=send, budget=work())
     assert sent == ["POST"]
 
 
@@ -114,17 +115,19 @@ def test_there_is_one_loop(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(fb, "retrying", spy)
     send, _ = _sender(gh.Reply(200, []))
-    fb.request("GET", URL, "t", send=send, sleep=lambda seconds: None)
-    fb.post_status("o/r", "a" * 40, {}, "t", send=send, sleep=lambda seconds: None)
+    fb.request("GET", URL, "t", send=send, budget=work())
+    fb.post_status("o/r", "a" * 40, {}, "t", send=send, budget=work())
     assert used == [False, True]
 
 
 def test_each_retry_is_said_on_standard_error_only(capsys: pytest.CaptureFixture[str]) -> None:
     send, _ = _sender(gh.Reply(502, None), gh.Reply(200, []))
-    fb.request("GET", URL, "t", send=send, sleep=lambda seconds: None)
+    fb.request("GET", URL, "t", send=send, budget=work())
     printed = capsys.readouterr()
     assert printed.out == ""
-    assert printed.err == "GitHub is unavailable (502, attempt 1 of 3); retrying in 15 s\n"
+    assert printed.err == (
+        "GitHub is unavailable (502, attempt 1 of 3); retrying in 15 s (retry 1 of 4 in this run)\n"
+    )
 
 
 def _comments(more: bool) -> dict[str, object]:
@@ -147,21 +150,21 @@ def _more_comments(more: bool) -> gh.Reply:
 def _list(*replies: gh.Reply) -> tuple[list[dict[str, Any]], int]:
     """List a pull request's threads over canned replies; return them and the requests made."""
     send, sent = _sender(*replies)
-    threads = fb.pr_threads("t", "o", "r", 7, send=send, sleep=lambda seconds: None)
+    threads = fb.pr_threads("t", "o", "r", 7, send=send, budget=work())
     return threads, len(sent)
 
 
 def test_a_thread_listing_that_never_ends_is_an_error() -> None:
     send, sent = _sender(_threads(more=True))
     with pytest.raises(fb.TooLong, match="more than 50 pages of review threads"):
-        fb.pr_threads("t", "o", "r", 7, send=send, sleep=lambda seconds: None)
+        fb.pr_threads("t", "o", "r", 7, send=send, budget=work())
     assert len(sent) == 50
 
 
 def test_a_comment_listing_that_never_ends_is_an_error() -> None:
     send, sent = _sender(_threads(more=False, comments_more=True), _more_comments(more=True))
     with pytest.raises(fb.TooLong, match="more than 50 pages of comments"):
-        fb.pr_threads("t", "o", "r", 7, send=send, sleep=lambda seconds: None)
+        fb.pr_threads("t", "o", "r", 7, send=send, budget=work())
     assert len(sent) == 50  # the thread's page, which carries the first, and 49 more
 
 
@@ -179,7 +182,7 @@ def test_the_two_limits_do_not_multiply() -> None:
     more = [_more_comments(more=True), _more_comments(more=False)] * 100
     send, sent = _sender(_threads(more=True, comments_more=True, count=100), *more)
     with pytest.raises(fb.TooLong, match="more than 200 requests to list"):
-        fb.pr_threads("t", "o", "r", 7, send=send, sleep=lambda seconds: None)
+        fb.pr_threads("t", "o", "r", 7, send=send, budget=work())
     assert len(sent) == fb.MAX_THREAD_REQUESTS == 200
 
 
@@ -188,7 +191,7 @@ def test_a_listing_of_statuses_that_never_ends_is_an_error() -> None:
     page = gh.Reply(200, {"statuses": [{"context": "ci"}]}, "https://api.github.com/next")
     send, sent = _sender(page)
     with pytest.raises(fb.TooLong, match="more than 10 pages of statuses"):
-        Api("t", "o/r", send=send, sleep=lambda seconds: None).current("a" * 40)
+        Api("t", "o/r", send=send, budget=quiet()).current("a" * 40)
     assert len(sent) == 10
 
 
@@ -197,12 +200,12 @@ def test_the_listing_of_closed_pull_requests_has_an_end() -> None:
     recent = {"number": 1, "merged_at": None, "updated_at": "9999-01-01T00:00:00Z"}
     send, sent = _sender(gh.Reply(200, [recent], "https://api.github.com/next"))
     with pytest.raises(fb.TooLong, match="closed pull requests has more than 50 pages"):
-        fb.recent_merged_prs("t", "o/r", send=send, sleep=lambda seconds: None)
+        fb.recent_merged_prs("t", "o/r", send=send, budget=work())
     assert len(sent) == 50
     send, sent = _sender(
         *[gh.Reply(200, [recent], "https://api.github.com/next")] * 49, gh.Reply(200, [recent])
     )
-    assert fb.recent_merged_prs("t", "o/r", send=send, sleep=lambda seconds: None) == []
+    assert fb.recent_merged_prs("t", "o/r", send=send, budget=work()) == []
     assert len(sent) == 50
 
 
@@ -231,5 +234,5 @@ def test_a_listing_of_closed_pull_requests_that_ends_is_not_too_long(
 ) -> None:
     """An empty page is the end of the list, whatever next page it names."""
     send, sent = _sender(*pages)
-    assert fb.recent_merged_prs("t", "o/r", send=send, sleep=lambda seconds: None) == found
+    assert fb.recent_merged_prs("t", "o/r", send=send, budget=work()) == found
     assert len(sent) == asked

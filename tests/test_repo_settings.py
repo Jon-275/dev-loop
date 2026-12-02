@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from budgets import work
 from repo_helpers import (
     ACTIONS,
     FORK,
@@ -38,7 +39,7 @@ CONFIG = '[framework]\nversion = "0.11"\n[github]\nrequired_checks = ["check", "
 
 def _lines(answers: dict[str, Any], config: str = CONFIG) -> dict[str, rs.Line]:
     """Return the report for ``answers``, by setting."""
-    reader = Reader("t0ken", Fake(answers), lambda _: None)
+    reader = Reader("t0ken", Fake(answers), work())
     lines = rs.check(parse_config(config).github, read(reader, "acme/widgets"))
     assert len({line.setting for line in lines}) == len(lines)
     return {line.setting: line for line in lines}
@@ -49,7 +50,7 @@ def _run(tmp_path: Path, answers: dict[str, Any], *, as_json: bool = False) -> t
     (tmp_path / "devloop.toml").write_text(CONFIG, encoding="utf-8")
     fake = Fake(answers)
     env = {"GITHUB_TOKEN": "t0ken"}
-    return rs.main(tmp_path, "acme/widgets", as_json, env, fake, lambda _: None), fake
+    return rs.main(tmp_path, "acme/widgets", as_json, env, fake, work()), fake
 
 
 def test_a_repository_at_the_baseline_is_ok_on_every_setting(tmp_path: Path) -> None:

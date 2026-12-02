@@ -5,7 +5,8 @@ only to ``https://api.github.com/``, and no redirect is followed.
 
 A read (a GET, or a GraphQL query) that fails in passing (a 429, 500, 502, 503 or 504,
 or a lost connection) is tried again, within one budget for the whole run
-(:func:`retrying`); a write is never sent again blind (:func:`post_review`). A refusal,
+(:func:`retrying`, :class:`Budget`); once that budget's time is used up nothing more is
+asked (:class:`Spent`). A write is never sent again blind (:func:`post_review`). A refusal,
 a redirect, an unexpected reply or a failure that outlasts the retries fails the check
 (:class:`ReviewError`): a listing that could not be read is never taken for an empty one.
 """
@@ -46,12 +47,17 @@ TIMEOUT_SECONDS = 30
 RETRY_WAITS = (15.0, 30.0)
 #: The replies that say "try again": too many requests, or GitHub's own failure.
 TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
-#: The most retries one run makes over all its calls, and the most time they may take
-#: (waits and failed attempts, each taken to last ``TIMEOUT_SECONDS`` at most). The
-#: model's time budget leaves this much free (``parts.MODEL_BUDGET_SECONDS``). Requests
-#: that succeed are not counted here: they are part of the job's overhead.
+#: The most retries one run of the review, the feedback loop or the metrics makes over
+#: all its calls, and the most time they may take (waits and failed attempts, each taken
+#: to last ``TIMEOUT_SECONDS`` at most). The model's time budget leaves this much free
+#: (``parts.MODEL_BUDGET_SECONDS``). Requests that succeed are not counted here: they
+#: are part of the job's overhead.
 MAX_RETRIES = 6
 RETRY_SECONDS = float(GITHUB_RETRY_SECONDS)
+#: The same for a short job (the gate, the labels check, the council status, the base
+#: check, the settings check): its reads and its status posts (decision 0012).
+JOB_RETRIES = 4
+JOB_SECONDS = 120.0
 #: The most pages of unresolved-thread listings read (100 threads a page).
 THREAD_PAGES = 50
 #: The most pages of a commit's statuses read to find a reviewer's newest one (100 a page).
@@ -83,6 +89,14 @@ class Unavailable(ReviewError):
 
     It could not be reached, or it answered a 429, 500, 502, 503 or 504 with a body that
     is not JSON (a gateway's error page).
+    """
+
+
+class Spent(ReviewError):
+    """The run's time for GitHub's failures is used up, and the request was not sent.
+
+    Not :class:`Unavailable`: nothing was asked, so nothing can have been done, and
+    asking again in this run gives the same answer.
     """
 
 
@@ -179,7 +193,15 @@ def http(method: str, url: str, token: str, body: object = None) -> Reply:
 
 @dataclass
 class Budget:
-    """What one run may spend on retries: a count, and a time by the clock."""
+    """What one run may spend on GitHub's failures: a count of retries, and a time.
+
+    One is made where a command starts and passed to every call of that run. Charged
+    to it: every wait, and the time of every attempt that failed in passing. Two rules
+    keep ``spent`` within ``seconds``, each attempt taken to last ``TIMEOUT_SECONDS``
+    at most: a retry starts only when its wait and one more failed attempt still fit
+    (:meth:`allows`), and a call's first attempt is sent only when one failed attempt
+    still fits (:meth:`admits`).
+    """
 
     retries: int = MAX_RETRIES
     seconds: float = RETRY_SECONDS
@@ -191,6 +213,21 @@ class Budget:
     def allows(self, wait: float) -> bool:
         """Return whether one more retry fits: its wait, and a request that times out."""
         return self.used < self.retries and self.spent + wait + TIMEOUT_SECONDS <= self.seconds
+
+    def admits(self) -> bool:
+        """Return whether a call's first attempt may be sent: a failed one still fits."""
+        return self.spent + TIMEOUT_SECONDS <= self.seconds
+
+    def state(self) -> str:
+        """Return what is used, for a notice: counts and seconds only."""
+        return f"{self.used} of {self.retries} retries, {self.spent:.0f} s of {self.seconds:.0f} s"
+
+
+def job_reads(
+    clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep
+) -> Budget:
+    """Return a short job's budget for its work (``JOB_RETRIES``, ``JOB_SECONDS``)."""
+    return Budget(JOB_RETRIES, JOB_SECONDS, clock, sleep)
 
 
 def _to_stderr(line: str) -> None:
@@ -266,7 +303,9 @@ def retrying(
     ``RETRY_WAITS`` on a reply in ``TRANSIENT_STATUS``
     or on :class:`Unavailable`, while ``budget`` allows; then the last reply is returned,
     or the last error raised, as with no retries at all. Any other reply is returned at
-    once, and any other error (a refused URL, a redirect) is raised at once.
+    once, and any other error (a refused URL, a redirect) is raised at once. Once the
+    budget's time is used up (:meth:`Budget.admits`) a read is not sent at all:
+    :class:`Spent` is raised, which is a failed read like any other.
 
     A write is sent once and its reply returned as it is: GitHub may have made the
     review before the reply was lost, so sending it again could post it twice. With
@@ -280,6 +319,11 @@ def retrying(
         read = method == "GET" or (url == GITHUB_GRAPHQL and _is_query(body))
         if not read and not repeat:
             return send(method, url, token, body)
+        if not budget.admits():
+            raise Spent(
+                "GitHub was not asked: this run's time for its failures is used up "
+                f"({budget.state()})"
+            )
         tries = len(RETRY_WAITS) + 1
         for attempt, wait in enumerate((*RETRY_WAITS, None), start=1):
             started = budget.clock()
@@ -294,14 +338,18 @@ def retrying(
             what = "no reply" if reply is None else str(reply.status)
             if wait is None or not budget.allows(wait):
                 if wait is not None:
-                    say(f"GitHub is unavailable ({what}); this run's retries are used up")
+                    say(
+                        f"GitHub is unavailable ({what}); this run's retries are used up "
+                        f"({budget.state()})"
+                    )
                 if lost is not None:
                     raise lost
                 assert reply is not None
                 return reply
             say(
                 f"GitHub is unavailable ({what}, attempt {attempt} of {tries}); "
-                f"retrying in {wait:.0f} s"
+                f"retrying in {wait:.0f} s "
+                f"(retry {budget.used + 1} of {budget.retries} in this run)"
             )
             budget.sleep(wait)
             budget.used += 1
