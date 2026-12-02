@@ -123,6 +123,26 @@ def test_a_record_that_changed_is_not_overwritten_and_others_are_kept(repo: Path
     assert store.read_records(repo) == {"gone": Record("blocked"), "parse-header": PASSED}
 
 
+@pytest.mark.parametrize(
+    ("new", "named"),
+    [
+        (Record("merged", 4), "pull request 4 is recorded for 2 tasks"),
+        (Record("bogus"), "render-page: state 'bogus' is not one of"),
+        (Record("merged"), "render-page: merged without a pull request"),
+    ],
+)
+def test_an_update_that_would_leave_records_no_read_accepts_is_refused(
+    repo: Path, new: Record, named: str
+) -> None:
+    assert store.update_record(repo, "parse-header", Record(), PASSED)
+    before = records_file(repo).read_bytes()
+    with pytest.raises(store.StoreError, match=named):
+        store.update_record(repo, "render-page", Record(), new)
+    assert records_file(repo).read_bytes() == before
+    assert not list(records_file(repo).parent.glob("*.tmp"))
+    assert store.read_records(repo) == {"parse-header": PASSED}
+
+
 @pytest.mark.parametrize("step", ["replace", "fsync"])
 def test_a_write_that_fails_leaves_the_old_file_and_no_temporary_one(
     repo: Path, monkeypatch: pytest.MonkeyPatch, step: str
@@ -166,6 +186,27 @@ def test_records_are_shared_by_every_worktree_of_the_clone(repo: Path, tmp_path:
     git(repo, "worktree", "add", "-q", str(other), "-b", "side")
     assert store.update_record(other, "parse-header", Record(), PASSED)
     assert store.read_records(repo) == {"parse-header": PASSED}
+
+
+def test_a_git_folder_whose_name_ends_in_a_space_is_found(tmp_path: Path) -> None:
+    folder, root = tmp_path / "git folder ", tmp_path / "work"
+    git(tmp_path, "init", "-q", "--separate-git-dir", str(folder), str(root))
+    assert store.common_dir(root) == folder.resolve()
+    assert store.update_record(root, "parse-header", Record(), PASSED)
+    assert (folder / store.RECORDS).is_file()
+    assert not (tmp_path / "git folder").exists()  # nothing written beside it
+    assert store.read_records(root) == {"parse-header": PASSED}
+
+
+def test_a_task_file_at_a_commit_that_is_not_utf8_is_refused(repo: Path) -> None:
+    target = repo / ".devloop" / "tasks.json"
+    text = target.read_bytes()
+    target.write_bytes(text.replace(b'"title": "', b'"title": "\xff', 1))
+    git(repo, "commit", "-qam", "a stray byte inside a title")
+    with pytest.raises(task_file.TaskFileError, match="not UTF-8"):
+        task_file.read_tasks(repo)
+    with pytest.raises(store.StoreError, match="is not UTF-8 text"):
+        store.tasks_at(repo, store.resolve(repo, "HEAD"))
 
 
 def test_the_task_file_is_read_from_the_commit_not_the_work_tree(repo: Path) -> None:
