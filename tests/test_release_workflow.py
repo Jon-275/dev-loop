@@ -204,6 +204,8 @@ def test_the_build_step_leaves_one_wheel_and_the_record_is_of_that_file(tmp_path
         ("same", 0, ""),
         ("other", 1, "is not the file this job built"),
         ("none", 1, "its wheel could not be downloaded"),
+        # curl said yes and left no file: a hash that cannot be computed is not a match.
+        ("silent", 1, "published unknown"),
     ],
 )
 def test_the_last_step_fails_when_what_was_published_is_not_what_was_built(
@@ -214,7 +216,9 @@ def test_the_last_step_fails_when_what_was_published_is_not_what_was_built(
     fake = tmp_path / "fakes" / "curl"
     fake.parent.mkdir()
     fake.write_text(
-        '#!/bin/bash\nprintf "%s\\n" "${@: -1}" > "$SEEN"\n[ -f "$SERVED" ] || exit 22\n'
+        '#!/bin/bash\nprintf "%s\\n" "${@: -1}" > "$SEEN"\n'
+        '[ "${SERVED##*/}" != silent ] || exit 0\n'
+        '[ -f "$SERVED" ] || exit 22\n'
         'while [ "$1" != "--output" ]; do shift; done\ncp "$SERVED" "$2"\n'
     )
     fake.chmod(0o755)

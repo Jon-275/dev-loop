@@ -8,6 +8,7 @@ case nothing is marked for release.
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 
 import pytest
@@ -301,6 +302,7 @@ def test_the_pin_line_is_the_version_and_the_hash_and_nothing_else() -> None:
         ("1.4", SHA),
         ("v1.4.0", SHA),
         ("1.4.0", SHA[:-1]),
+        ("1.4.0", SHA + "0"),  # 65 digits: the whole string is the hash, not its start
         ("1.4.0", SHA.upper()),
     ]:
         with pytest.raises(release.ReleaseError):
@@ -328,6 +330,11 @@ def test_the_wheel_is_recorded_with_the_hash_of_its_bytes(tmp_path: Path) -> Non
     [
         ((), 1, "it holds no wheel"),
         (("dev_loop-1.4.0-py3-none-any.whl", "dev_loop-1.3.9-py3-none-any.whl"), 1, "it holds"),
+        (
+            ("dev_loop-1.4.0-py3-none-any.whl", "dev_loop-1.4.0-cp312-cp312-linux_x86_64.whl"),
+            1,
+            "it holds dev_loop-1.4.0-cp312",
+        ),
         (("dev_loop-1.3.9-py3-none-any.whl",), 1, "must hold the one wheel dev_loop-1.4.0-"),
         (("other-1.4.0-py3-none-any.whl",), 1, "must hold the one wheel"),
     ],
@@ -352,10 +359,14 @@ def test_what_cannot_be_read_is_an_error_and_records_nothing(
     dist, notes, environ = _built(tmp_path, "dev_loop-1.4.0-py3-none-any.whl")
     assert release.main_wheel(tmp_path, tmp_path / "absent", notes, environ) == 2
     assert release.main_wheel(tmp_path, dist, tmp_path / "no-notes.md", environ) == 2
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "dev-loop"\n')
+    assert release.main_wheel(tmp_path, dist, notes, environ) == 2
+    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "1.4.0"\n')
     (dist / "dev_loop-1.4.0-py3-none-any.whl").unlink()
     (dist / "dev_loop-1.4.0-py3-none-any.whl").mkdir()  # named like the wheel, not a file
     assert release.main_wheel(tmp_path, dist, notes, environ) == 2
-    assert capsys.readouterr().err.count("could not check") == 3
+    err = capsys.readouterr().err
+    assert err.count("could not check") == 4 and "has no project.version" in err
     assert notes.read_text() == NOTES and not (tmp_path / "out").exists()
 
 
@@ -378,3 +389,63 @@ def test_the_cli_records_the_wheel(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     argv = ["release-wheel", "--root", str(tmp_path), "--dist", str(dist), "--notes", str(notes)]
     assert cli.main(argv) == 0
     assert PIN in notes.read_text() and f"sha256={SHA}\n" in (tmp_path / "out").read_text()
+
+
+def test_the_heading_inside_a_line_is_text_and_the_notes_still_get_their_pin() -> None:
+    """Only the heading as a line of its own means a pin is there; else a version strands."""
+    inline = "### Changed\n\n- The notes now end with `### The wheel` and the pin.\n"
+    assert release.notes_with_pin(inline, PIN).endswith(f"\n\n    {PIN}\n")
+    for named in (f"{inline}\n### The wheel\n", f"{inline}\n### The wheel  \n\nmore\n"):
+        with pytest.raises(release.ReleaseError, match="already name a wheel"):
+            release.notes_with_pin(named, PIN)
+
+
+def test_the_notes_are_replaced_by_a_rename_or_left_as_they_were(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A write that breaks half way never leaves the notes half written, or a draft behind."""
+    dist, notes, environ = _built(tmp_path, "dev_loop-1.4.0-py3-none-any.whl")
+
+    def refuse(src: object, dst: object) -> None:
+        raise OSError("the disk is full")
+
+    monkeypatch.setattr(os, "replace", refuse)
+    assert release.main_wheel(tmp_path, dist, notes, environ) == 2
+    assert "the disk is full" in capsys.readouterr().err
+    assert notes.read_text() == NOTES and not (tmp_path / "out").exists()
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "dist",
+        "notes.md",
+        "pyproject.toml",
+    ]
+
+
+def test_the_job_summary_is_added_to_not_replaced(tmp_path: Path) -> None:
+    dist, notes, environ = _built(tmp_path, "dev_loop-1.4.0-py3-none-any.whl")
+    (tmp_path / "sum").write_text("Release v1.4.0 is due.\n")
+    assert release.main_wheel(tmp_path, dist, notes, environ) == 0
+    assert (tmp_path / "sum").read_text() == (
+        f"Release v1.4.0 is due.\nThe wheel of this release:\n\n    {PIN}\n"
+    )
+
+
+def test_relative_paths_are_under_the_root_and_the_wheel_output_is_absolute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--dist`` and ``--notes`` are read where ``pyproject.toml`` is, not where the job stands."""
+    dist, notes, environ = _built(tmp_path, "dev_loop-1.4.0-py3-none-any.whl")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    assert release.main_wheel(tmp_path, Path("dist"), Path("notes.md"), environ) == 0
+    assert notes.read_text().endswith(f"    {PIN}\n")
+    outputs = dict(line.split("=", 1) for line in (tmp_path / "out").read_text().splitlines())
+    assert outputs["wheel"] == str(dist / "dev_loop-1.4.0-py3-none-any.whl")
+    # A relative root too: the next step runs in another directory, so the path is absolute.
+    notes.write_text(NOTES)
+    (tmp_path / "out").unlink()
+    monkeypatch.chdir(tmp_path)
+    assert release.main_wheel(Path("."), Path("dist"), Path("notes.md"), environ) == 0
+    outputs = dict(line.split("=", 1) for line in (tmp_path / "out").read_text().splitlines())
+    assert Path(outputs["wheel"]).is_absolute()
+    assert Path(outputs["wheel"]).samefile(dist / "dev_loop-1.4.0-py3-none-any.whl")

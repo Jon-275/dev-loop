@@ -30,15 +30,16 @@ The wheel. A release also carries one wheel, built by the release workflow from 
 released commit. The wheel is identified by its version and the SHA-256 of its bytes,
 and the one spelling of that identity is the pin line
 ``dev-loop==X.Y.Z --hash=sha256:<64 hex digits>``: ``devloop release-wheel`` writes it
-into the release notes, and a workflow that holds a secret takes it as its ``devloop``
-input and installs only the file with that hash.
+into the release notes, under the heading ``### The wheel``, so the notes say which
+file the release published.
 
 6. The hash recorded is the hash of the file that is uploaded: it is computed from the
    file, in the job that uploads it, and from nothing else.
 7. The notes get the pin line, and the job its ``wheel`` and ``sha256`` outputs, only
    when the folder holds exactly one wheel and its name is this version's. Anything
    else is refused or an error, and the notes are left as they were.
-8. The notes get the pin line once: notes that already have one are refused.
+8. The notes get the pin line once: notes that already have the heading, as a line of
+   its own, are refused. The same words inside a line are only text.
 """
 
 from __future__ import annotations
@@ -60,8 +61,8 @@ from devloop.git import file_at, git
 #: A released version: three numbers, none with a leading zero.
 VERSION = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
 PYPROJECT = "pyproject.toml"
-#: The words in the notes above the pin line; notes that hold them have their pin.
-PIN_HEADING = "### Install by hash"
+#: The line in the notes above the pin line; notes that have it as a line have their pin.
+PIN_HEADING = "### The wheel"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
@@ -177,15 +178,15 @@ def notes_with_pin(text: str, pin: str) -> str:
     """Return the release notes ``text`` with the wheel's ``pin`` line added at the end.
 
     Raises:
-        ReleaseError: the notes already have a pin.
+        ReleaseError: the notes already have the pin's heading as a line of its own.
 
     """
-    if PIN_HEADING in text:
+    if any(line.rstrip() == PIN_HEADING for line in text.splitlines()):
         raise ReleaseError("the release notes already name a wheel")
     return (
         f"{text.rstrip()}\n\n{PIN_HEADING}\n\n"
-        "The wheel attached to this release, as the `devloop` input of a workflow that "
-        "holds a secret (docs/upgrading.md):\n\n"
+        "The wheel attached to this release, by its version and the SHA-256 of its "
+        "bytes:\n\n"
         f"    {pin}\n"
     )
 
@@ -346,10 +347,13 @@ def main_due(root: Path, output: Path, environ: Mapping[str, str]) -> int:
 def main_wheel(root: Path, dist: Path, notes_file: Path, environ: Mapping[str, str]) -> int:
     """Record the wheel built in ``dist``: add its pin line to the notes and say where it is.
 
-    Writes ``wheel`` (the file's path), ``sha256`` and ``name`` to ``$GITHUB_OUTPUT`` and
-    the pin line to the job summary. Exit code 0 is a wheel recorded, 1 a refused one,
-    2 could not check; the notes are replaced whole, and only with exit code 0.
+    ``dist`` and ``notes_file``, when relative, are under ``root``, as ``pyproject.toml``
+    is. Writes ``wheel`` (the file's absolute path), ``sha256`` and ``name`` to
+    ``$GITHUB_OUTPUT`` and appends the pin line to the job summary. Exit code 0 is a
+    wheel recorded, 1 a refused one, 2 could not check; the notes are replaced whole, by
+    a rename, so they are either as they were or have the pin.
     """
+    dist, notes_file = (root / dist).absolute(), (root / notes_file).absolute()
     try:
         version = project_version(_read(root / PYPROJECT))
         if version is None:
@@ -358,8 +362,11 @@ def main_wheel(root: Path, dist: Path, notes_file: Path, environ: Mapping[str, s
         pin = pin_line(version, digest)
         text = notes_with_pin(_read(notes_file), pin)
         draft = notes_file.with_name(notes_file.name + ".tmp")
-        draft.write_text(text, encoding="utf-8")
-        os.replace(draft, notes_file)
+        try:
+            draft.write_text(text, encoding="utf-8")
+            os.replace(draft, notes_file)
+        finally:
+            draft.unlink(missing_ok=True)
         summary = environ.get("GITHUB_STEP_SUMMARY", "")
         if summary:
             with open(summary, "a", encoding="utf-8") as out:

@@ -42,8 +42,8 @@ prior site active until the new downloads have been verified.
    so then publish by hand on the release's merge commit:
    `devloop release-notes --version <version> > <notes>`, then
    `gh release create v<version> --target <merge sha> --notes-file <notes>`.
-   In devloop a release without its wheel breaks every project that installs by hash,
-   so build and record it first, on the merge commit:
+   In devloop a release also carries its wheel, so build and record it first, on the
+   merge commit:
    `uv build --wheel --build-constraints build-constraints.txt --require-build-hashes --out-dir <dist>`,
    then `devloop release-wheel --dist <dist> --notes <notes>`, and give
    `gh release create` the wheel's path as its last argument.
