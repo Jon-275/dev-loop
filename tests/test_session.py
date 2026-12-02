@@ -16,34 +16,9 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from process_helpers import gone, group_gone
 
 from devloop import session
-
-
-def gone(pid: int, seconds: float = 5.0) -> bool:
-    """Return whether process ``pid`` stopped within ``seconds``."""
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        time.sleep(0.01)
-    return False
-
-
-def group_gone(pgid: int, seconds: float = 5.0) -> bool:
-    """Return whether no process is left in group ``pgid`` within ``seconds``."""
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        try:
-            os.killpg(pgid, 0)
-        except ProcessLookupError:
-            return True
-        except PermissionError:  # macOS: only a process not yet reaped is left
-            pass
-        time.sleep(0.01)
-    return False
 
 
 def written(path: Path, seconds: float = 20.0) -> str:
