@@ -171,7 +171,7 @@ class Api(PullReader):
         body = {"state": verdict.state, "context": CONTEXT, "description": verdict.description}
         if url:
             body["target_url"] = url
-        fb.post_status(self.repo, sha, body, self.token, send=self.send, budget=self.budget)
+        fb.post_status(self.repo, sha, body, self.token, send=self.send, budget=self.budget.work)
 
 
 def _verdict_for(standing: Verdict | None, number: int) -> Binding | None:
@@ -188,17 +188,23 @@ def _verdict_for(standing: Verdict | None, number: int) -> Binding | None:
     return read[1] if read[1].pr == number else None
 
 
-def _stands(api: Api, head: str, number: int, base: str | None, tier: int | None) -> bool:
+def _stands(
+    api: Api, head: str, number: int, base: str | None, tier: int | None, ours: Verdict | None
+) -> bool:
     """Return whether a council's verdict for this pull request stands on ``head``.
 
     For a run that failed. ``base`` and ``tier`` are the merge base and the tier when
     the run had read them: the verdict must then name them too. When it had not, the
-    number decides. False when the status cannot be read either.
+    number decides. ``ours``, the verdict the run was posting, stands when the head shows
+    it: the post landed. False when the status cannot be read either.
     """
     try:
-        said = _verdict_for(api.current(head), number)
+        now = api.current(head)
     except fb.FeedbackError:
         return False
+    if now is not None and now == ours:
+        return True
+    said = _verdict_for(now, number)
     return said is not None and base in (None, said.base) and tier in (None, said.tier)
 
 
@@ -340,6 +346,15 @@ def publish(
         return None
     base: str | None = None
     tier: int | None = None
+
+    def could_not_check(ours: Verdict | None = None) -> None:
+        """Post, from the reserve, that CI could not check, unless a verdict stands."""
+        if report is None:  # CI's status must say something on every head it was asked about
+            last = api.closing()  # the reserve: tried even when the work used up its time
+            if not _stands(last, head, number, base, tier, ours):  # a verdict is not replaced
+                last.post(head, Verdict("failure", COULD_NOT_CHECK), run_url)
+            write_outputs(outputs, result="could-not-check")
+
     try:
         change = api.change(pull)
         base = change.merge_base
@@ -362,10 +377,7 @@ def publish(
             print(f"In full: {full}")
         standing = _standing(api, head, verdict) if report is None else None
     except (fb.FeedbackError, CouncilError, ReportError):
-        if report is None:  # CI's status must say something on every head it was asked about
-            if not _stands(api, head, number, base, tier):  # a verdict is not replaced
-                api.post(head, Verdict("failure", COULD_NOT_CHECK), run_url)
-            write_outputs(outputs, result="could-not-check")
+        could_not_check()
         raise
     if standing is not None and verdict.state == "pending":
         if _verdict_for(standing, number) == judged:
@@ -381,7 +393,11 @@ def publish(
         print("Nothing posted: the head already says this")
         write_outputs(outputs, result="kept")
         return verdict
-    api.post(head, verdict, run_url)
+    try:  # a post that fails, or whose reply is lost, is reported too
+        api.post(head, verdict, run_url)
+    except fb.FeedbackError:
+        could_not_check(verdict)
+        raise
     write_outputs(outputs, result="posted")
     return verdict
 

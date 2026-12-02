@@ -253,4 +253,4 @@ class Api(PullReader):
         body = {"state": state, "context": CONTEXT, "description": description}
         if url:
             body["target_url"] = url
-        fb.post_status(self.repo, sha, body, self.token, send=self.send, budget=self.budget)
+        fb.post_status(self.repo, sha, body, self.token, send=self.send, budget=self.budget.work)

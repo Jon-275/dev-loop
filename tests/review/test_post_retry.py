@@ -322,3 +322,13 @@ def test_no_reader_released_or_current_takes_a_batch_marker_for_another_marker()
     assert markers.findings(marker) == [] and markers.usage_of(marker) is None
     assert markers.summary_name(marker) is None and markers.full_summary(marker) is None
     assert MARKER.fullmatch(marker) is not None
+
+
+def test_a_post_that_times_out_late_is_charged_the_time_it_took() -> None:
+    """The review's budget is work, not a reserve: a 45 s failure costs 45 s."""
+    hub = Hub(["lost"])
+    budget, _ = _budget()
+    hub.takes, hub.failure_seconds = budget.sleep, 45.0
+    gh.post_review(SETTINGS, PROVIDER, SUMMARY, [], hub, budget, lambda line: None)
+    assert hub.calls == ["POST", "GET"]
+    assert budget.spent == 45.0 + 15.0

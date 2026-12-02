@@ -48,8 +48,8 @@ RETRY_WAITS = (15.0, 30.0)
 #: The replies that say "try again": too many requests, or GitHub's own failure.
 TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
 #: The most retries one run of the review, the feedback loop or the metrics makes over
-#: all its calls, and the most time they may take (waits and failed attempts, each taken
-#: to last ``TIMEOUT_SECONDS`` at most). The model's time budget leaves this much free
+#: all its calls, and the most time they may take (waits and failed attempts, each
+#: charged the time it took). The model's time budget leaves this much free
 #: (``parts.MODEL_BUDGET_SECONDS``). Requests that succeed are not counted here: they
 #: are part of the job's overhead.
 MAX_RETRIES = 6
@@ -58,6 +58,11 @@ RETRY_SECONDS = float(GITHUB_RETRY_SECONDS)
 #: check, the settings check): its reads and its status posts (decision 0012).
 JOB_RETRIES = 4
 JOB_SECONDS = 120.0
+#: What a short job keeps back for the status that says it could not check: one retry,
+#: and the time of two attempts and the wait between them. With ``JOB_SECONDS`` it fits
+#: the 300-second step each of those jobs runs in (``tests/test_budget_step_limits.py``).
+CLOSING_RETRIES = 1
+CLOSING_SECONDS = 75.0
 #: The most pages of unresolved-thread listings read (100 threads a page).
 THREAD_PAGES = 50
 #: The most pages of a commit's statuses read to find a reviewer's newest one (100 a page).
@@ -207,6 +212,9 @@ class Budget:
     seconds: float = RETRY_SECONDS
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
+    #: A reserve sends every call's first attempt, whatever is spent: the status that
+    #: says a run could not check is always tried.
+    reserve: bool = False
     used: int = field(default=0, init=False)
     spent: float = field(default=0.0, init=False)
 
@@ -214,13 +222,39 @@ class Budget:
         """Return whether one more retry fits: its wait, and a request that times out."""
         return self.used < self.retries and self.spent + wait + TIMEOUT_SECONDS <= self.seconds
 
+    def charge(self, started: float) -> None:
+        """Charge an attempt that failed in passing, started at ``started``.
+
+        The work pays what it took (the timeout is per socket operation, so a slow
+        GitHub leaves fewer retries); the reserve pays ``TIMEOUT_SECONDS`` at most.
+        """
+        took = self.clock() - started
+        self.spent += min(took, TIMEOUT_SECONDS) if self.reserve else took
+
     def admits(self) -> bool:
         """Return whether a call's first attempt may be sent: a failed one still fits."""
-        return self.spent + TIMEOUT_SECONDS <= self.seconds
+        return self.reserve or self.spent + TIMEOUT_SECONDS <= self.seconds
 
     def state(self) -> str:
         """Return what is used, for a notice: counts and seconds only."""
         return f"{self.used} of {self.retries} retries, {self.spent:.0f} s of {self.seconds:.0f} s"
+
+
+@dataclass(frozen=True)
+class JobBudget:
+    """A short job's two budgets: one for its work, one kept back for its last word.
+
+    ``work`` pays for every read and status post of the run. ``closing`` pays only for
+    what a run does once it could not check: the failure status, and a read that
+    decides whether to post it. So a run whose work used up its time still reports.
+    """
+
+    work: Budget
+    closing: Budget
+
+    def closed(self) -> JobBudget:
+        """Return the budgets of a run that could not check: everything on the reserve."""
+        return JobBudget(self.closing, self.closing)
 
 
 def job_reads(
@@ -228,6 +262,14 @@ def job_reads(
 ) -> Budget:
     """Return a short job's budget for its work (``JOB_RETRIES``, ``JOB_SECONDS``)."""
     return Budget(JOB_RETRIES, JOB_SECONDS, clock, sleep)
+
+
+def job_budget(
+    clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep
+) -> JobBudget:
+    """Return one short job's budgets: its work, and the reserve for its closing status."""
+    closing = Budget(CLOSING_RETRIES, CLOSING_SECONDS, clock, sleep, reserve=True)
+    return JobBudget(job_reads(clock, sleep), closing)
 
 
 def _to_stderr(line: str) -> None:
@@ -334,7 +376,7 @@ def retrying(
                 lost = error
             if reply is not None and reply.status not in TRANSIENT_STATUS:
                 return reply
-            budget.spent += budget.clock() - started
+            budget.charge(started)
             what = "no reply" if reply is None else str(reply.status)
             if wait is None or not budget.allows(wait):
                 if wait is not None:
@@ -537,7 +579,7 @@ def _post_batch(
             what = str(reply.status)
         if budget is None:
             raise Unconfirmed(f"{failure}; {unknown}")
-        budget.spent += budget.clock() - started
+        budget.charge(started)
         # Room for the wait, the listing and one more post.
         if wait is None or not budget.allows(wait + TIMEOUT_SECONDS):
             if wait is not None:

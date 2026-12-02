@@ -8,12 +8,13 @@ commits, never a list by number, which is the list of whatever head it has when 
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from typing import Self
 
 from devloop.git import FULL_ID
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
-from devloop.review.github import GITHUB_API, Budget, Http, Reply, http, job_reads
+from devloop.review.github import GITHUB_API, Http, JobBudget, Reply, http, job_budget
 
 #: A comparison lists at most 300 files, all on its first page; that many may be cut short.
 COMPARE_FILES = 300
@@ -63,16 +64,24 @@ class Change:
 
 @dataclass
 class PullReader:
-    """Reads of one pull request and its head: every call shares the run's one budget."""
+    """Reads of one pull request and its head, within the run's one budget.
+
+    Every call shares ``budget.work``. A run that could not check goes on with
+    :meth:`closing`, whose calls are paid from the reserve.
+    """
 
     token: str
     repo: str
     send: Http = http
-    budget: Budget = field(default_factory=job_reads)
+    budget: JobBudget = field(default_factory=job_budget)
 
     def _get(self, url: str) -> Reply:
         """Return one GET's reply: its JSON and the next page's URL."""
-        return fb.request("GET", url, self.token, send=self.send, budget=self.budget)
+        return fb.request("GET", url, self.token, send=self.send, budget=self.budget.work)
+
+    def closing(self) -> Self:
+        """Return this reader for a run that could not check: it spends the reserve."""
+        return replace(self, budget=self.budget.closed())
 
     def pull(self, number: int) -> Pull:
         """Return pull request ``number`` as it is now, and whether a status is due on it.
