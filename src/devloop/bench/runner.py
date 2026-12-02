@@ -16,14 +16,13 @@ import argparse
 import json
 import os
 import shutil
-import signal
-import subprocess
 import sys
-import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+
+from devloop import session
 
 from . import checks
 from .fixture import materialize
@@ -61,18 +60,7 @@ def claude_command(binary: str) -> AgentCommand:
     """
 
     def argv(prompt: str) -> list[str]:
-        return [
-            binary,
-            "-p",
-            prompt,
-            "--permission-mode",
-            "acceptEdits",
-            "--max-turns",
-            str(MAX_TURNS),
-            "--no-session-persistence",
-            "--allowedTools",
-            *ALLOWED_TOOLS,
-        ]
+        return session.claude_argv(binary, prompt, ALLOWED_TOOLS, MAX_TURNS)
 
     return argv
 
@@ -93,17 +81,6 @@ class Run:
     log: Path
 
 
-def _env() -> dict[str, str]:
-    """Return the agent's environment: this devloop and its Python first on ``PATH``.
-
-    The caller's ``GIT_*`` variables are dropped, so the agent's git acts on the fixture.
-    """
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env["PATH"] = os.pathsep.join([str(Path(sys.executable).parent), env.get("PATH", "")])
-    env.pop("VIRTUAL_ENV", None)
-    return env
-
-
 def run_task(
     task: Task, tool: str, command: AgentCommand, out: Path, timeout: int = DEFAULT_TIMEOUT
 ) -> Run:
@@ -115,36 +92,8 @@ def run_task(
     log = out / task.name / "agent.log"
     work.parent.mkdir(parents=True, exist_ok=True)
     base = materialize(work, tool)
-    started = time.monotonic()
-    agent_exit: int | None
-    with log.open("w", encoding="utf-8") as sink:
-        # Its own process group, so a time limit stops everything the agent started.
-        agent = subprocess.Popen(
-            command(task.prompt),
-            cwd=work,
-            env=_env(),
-            stdin=subprocess.DEVNULL,
-            stdout=sink,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-        try:
-            agent_exit = agent.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            agent_exit = None
-        finally:
-            _stop(agent)
-    seconds = time.monotonic() - started
-    return Run(task.name, checks.run(task, work, base), seconds, agent_exit, log)
-
-
-def _stop(agent: subprocess.Popen[bytes]) -> None:
-    """Kill the agent's process group: whatever it started, still running or not."""
-    try:
-        os.killpg(agent.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
-    agent.wait()
+    ended = session.run(command(task.prompt), work, session.inherited_env(), log, timeout)
+    return Run(task.name, checks.run(task, work, base), ended.seconds, ended.exit, log)
 
 
 def default_out() -> Path:

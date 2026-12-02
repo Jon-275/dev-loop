@@ -1,0 +1,1 @@
+- **The benchmark's agent launcher is its own module.** `devloop.session` now holds what starts and stops an agent CLI (command line, environment, process group, time limit, log), with no change to how `devloop bench` behaves; `docs/benchmark.md` now says which environment the agent gets and which processes a stop does not reach.
