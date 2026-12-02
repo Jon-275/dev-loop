@@ -231,25 +231,25 @@ def test_the_reserve_keeps_its_retry_when_github_times_out_a_little_late() -> No
     """An attempt is charged the 30 s timeout at most, so 75 s still holds one retry."""
     world = World(0, down=0.0)
     closing = gh.job_budget(world.clock, world.sleep).closing
-    replies = iter([gh.Reply(502, None), gh.Reply(201, {})])
+    replies = iter([hc.Reply(502, None), hc.Reply(201, {})])
 
-    def late(method: str, url: str, token: str, body: object) -> gh.Reply:
+    def late(method: str, url: str, token: str, body: object) -> hc.Reply:
         world.sent[url] = world.sent.get(url, 0) + 1
-        world.now += gh.TIMEOUT_SECONDS + 0.2
+        world.now += hc.TIMEOUT_SECONDS + 0.2
         return next(replies)
 
     fb.post_status("o/r", SHA, {"state": "failure"}, "t", send=late, budget=closing)
     assert sum(world.sent.values()) == 2 and closing.used == 1
-    assert closing.spent == gh.TIMEOUT_SECONDS + gh.RETRY_WAITS[0]  # not 30.2 s
+    assert closing.spent == hc.TIMEOUT_SECONDS + gh.RETRY_WAITS[0]  # not 30.2 s
 
 
 def test_the_work_is_charged_the_whole_time_of_a_late_timeout() -> None:
     """The timeout is per socket operation: a work budget pays what the attempt took."""
     world = World(0, down=0.0)
     work = gh.job_budget(world.clock, world.sleep).work
-    replies = iter([gh.Reply(502, None), gh.Reply(200, {})])
+    replies = iter([hc.Reply(502, None), hc.Reply(200, {})])
 
-    def late(method: str, url: str, token: str, body: object) -> gh.Reply:
+    def late(method: str, url: str, token: str, body: object) -> hc.Reply:
         world.now += 45.0
         return next(replies)
 
@@ -276,9 +276,9 @@ def test_a_status_that_looks_before_it_repeats_counts_its_retry() -> None:
     """The read before a repeat is a retry of the run, as a read's own retry is."""
     world = World(0, down=0.0)
     budget = gh.job_reads(world.clock, world.sleep)
-    replies = iter([gh.Reply(502, None), gh.Reply(201, {})])
+    replies = iter([hc.Reply(502, None), hc.Reply(201, {})])
 
-    def flaky(method: str, url: str, token: str, body: object) -> gh.Reply:
+    def flaky(method: str, url: str, token: str, body: object) -> hc.Reply:
         world.now += 45.0
         return next(replies)
 

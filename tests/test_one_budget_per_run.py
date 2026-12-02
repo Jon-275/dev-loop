@@ -181,16 +181,16 @@ class SpentAfter:
         self.work, self.when = work, when
         self.sent: list[tuple[str, str, object]] = []
 
-    def __call__(self, method: str, url: str, token: str, body: object) -> gh.Reply:
+    def __call__(self, method: str, url: str, token: str, body: object) -> hc.Reply:
         """Answer one request; after the one ``when`` names, the work budget is spent."""
         self.sent.append((method, url, body))
         if self.when(method, url):
             self.work.spent = self.work.seconds
         if url.endswith("/pulls/7"):
-            return gh.Reply(200, PULL)
+            return hc.Reply(200, PULL)
         if "/status?" in url:
-            return gh.Reply(200, {"statuses": [], "total_count": 0})
-        return gh.Reply(201 if method == "POST" else 200, {})
+            return hc.Reply(200, {"statuses": [], "total_count": 0})
+        return hc.Reply(201 if method == "POST" else 200, {})
 
     def posts(self) -> list[tuple[str, object]]:
         """Return the state and description of each status posted."""
