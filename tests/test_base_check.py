@@ -299,6 +299,13 @@ def test_a_late_job_keeps_what_ran_on_its_own_head_should_that_head_come_back() 
     assert world.statuses[first][0]["state"] == "failure"  # the mark, on the head it is about
     world.shared, before = 1, world.posts()
     assert world.run("labeled", first, side) == "kept" and world.posts() == before  # a branch's
+    world.fail = "/branches-where-head"  # unknown whether one does: the run fails, to be marked
+    with pytest.raises(fb.FeedbackError):
+        world.run("labeled", first, side)
+    with pytest.raises(fb.FeedbackError, match="not an event"):
+        world.run("Labeled", first, side)
+    world.fail = ""
+    assert world.posts() == before and world.said()[0] == "success"
     world.head, world.shared = first, 0  # a push back to the first head, against main
     world.event("synchronize")
     assert world.said() == ("failure", write(MIXED, Record(7, NONE)))

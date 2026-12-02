@@ -30,8 +30,8 @@ read that fails posts a failure where a commit is known to write on, and no post
 a record or a mark, which are found under whatever was posted since. Where the pull
 request cannot be read, that failure goes on the event's own head with no fork guard
 applied, since nothing is known of the pull request: a failure, never a pass. A run that
-fails may still have posted nothing (the post itself can fail), so on any exit but 0 the
-workflow writes :func:`fallback`: for an event on which a check ran, the mark again, on
+fails may still have posted nothing (the post itself can fail), so when :func:`judge`
+raises the workflow writes :func:`fallback`: for an event on which a check ran, the mark again, on
 the event's own head (a bare failure would forget it; on another head it would be
 false); otherwise the bare failure, on the head the run named or the event's.
 
@@ -137,7 +137,10 @@ def judge(
             check and no pull request there is no commit to write on: nothing is posted.
 
     """
+    if event not in EVENTS:
+        raise fb.FeedbackError(f"{event!r} is not an event the base check knows")
     ran = base if event in JUDGED else None
+    unread: fb.FeedbackError | None = None
     mark = Record(number, ran, "ran") if ran is not None else None
     try:
         pull = api.pull(number)
@@ -156,8 +159,8 @@ def judge(
         url = f"{GITHUB_API}/repos/{api.repo}/commits/{head}/branches-where-head"
         try:
             free = mark is not None and api._get(url).data == []
-        except fb.FeedbackError:
-            free = False
+        except fb.FeedbackError as error:
+            free, unread = False, error  # judge this head, then fail: the fallback marks it
         if free:
             api.post(head, "failure", fallback(number, event, base), run_url)
         ran = mark = None
@@ -179,7 +182,9 @@ def judge(
         api.post(current, "failure", write(UNSETTLED, mark) if mark else COULD_NOT, run_url)
         raise
     ours = top is not None and top.creator == BOT_LOGIN
-    if ours and top is not None and (top.state, top.description) == (state, said):
-        return "kept", state, said
-    api.post(current, state, said, run_url)
-    return "posted", state, said
+    done = "kept" if ours and top and (top.state, top.description) == (state, said) else "posted"
+    if done == "posted":
+        api.post(current, state, said, run_url)
+    if unread is not None:
+        raise unread
+    return done, state, said
