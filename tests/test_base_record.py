@@ -26,7 +26,7 @@ from devloop.base_record import (
 )
 from devloop.review import feedback as fb
 from devloop.review.github import Reply
-from devloop.review.model import BOT_LOGIN
+from devloop.review.model import BOT_LOGIN, ReviewError
 
 HEAD, TIP = "a" * 40, "d" * 40
 TAIL = f" [#7 tip {TIP}]"
@@ -209,11 +209,12 @@ def test_a_post_names_the_status_and_links_the_run_when_there_is_one() -> None:
     assert sent == [(f"statuses/{HEAD}", first), (f"statuses/{HEAD}", second)]
 
 
-GOOD = ["main", "release/1.x", "50%off", "a%2Fb", "x/branches-where-head", "a#b$(x);`y`&z=1", "é"]
+GOOD = ["main", "release/1.x", "50%off", "a%2Fb", "x/branches-where-head", "a#b$(x);`y`&z=1", "é",
+        "x" * 255, "head", "HEAD/x"]  # fmt: skip
 BAD: list[object] = [
     "", " main", "a b", "a\nb", "a..b", "a/../b", "-x", "a?b", "a/", "/a", "a//b", ".a",
     "a.lock", "a~1", "a^", "a:b", "a*", "a[b", "a\\b", "@", "a@{1}", "x" * 256, "a\x7fb",
-    None, 7,
+    "a\x00b", "a/.b", "a.", "a.lock/b", "é" * 128, "HEAD", "a\udcffb", "a\ud800b", None, 7,
 ]  # fmt: skip
 
 
@@ -244,15 +245,34 @@ def test_a_branch_s_tip_is_read_by_its_name_as_one_segment_of_the_path(name: str
 
 
 def test_a_branch_that_is_not_there_has_no_tip_and_any_other_refusal_is_not_that() -> None:
-    assert _asked({"message": "Not Found"}, 404)[0].tip("gone") is None
+    assert _asked({"message": "Branch not found"}, 404)[0].tip("gone") is None
     with pytest.raises(fb.FeedbackError, match="403") as refused:
         _asked({"message": "no"}, 403)[0].tip("main")
-    assert refused.value.status == 403
+    assert (refused.value.status, refused.value.said) == (403, "no")
+
+
+@pytest.mark.parametrize("reply", [{"message": "Not Found"}, {}, [], {"message": 7}])
+def test_a_404_that_does_not_say_the_branch_is_missing_is_a_failed_read(reply: object) -> None:
+    """A repository or a token GitHub cannot see answers 404 too: that is not "gone"."""
+    with pytest.raises(fb.FeedbackError, match="404"):
+        _asked(reply, 404)[0].tip("main")
+
+
+def test_a_read_that_failed_without_a_refusal_is_not_a_missing_branch() -> None:
+    """A redirect for a renamed branch, or no answer: status 0, never "no such branch"."""
+
+    def send(method: str, url: str, token: str, body: object) -> Reply:
+        raise ReviewError("GitHub answered with a redirect")
+
+    with pytest.raises(fb.FeedbackError, match="could not be read") as failed:
+        Api("t", "o/r", send=send, sleep=lambda _: None).tip("main")
+    assert failed.value.status == 0
 
 
 @pytest.mark.parametrize(
     "reply",
     [[], {"name": "other", "commit": {"sha": TIP}}, {"name": "main"}, {"commit": {"sha": TIP}},
+     {"name": "MAIN", "commit": {"sha": TIP}}, {"name": "main", "commit": {"sha": TIP + "0"}},
      {"name": "main", "commit": {"sha": "main"}}, {"name": "main", "commit": None}],
 )  # fmt: skip
 def test_a_reply_that_is_not_that_branch_at_a_commit_is_not_read(reply: object) -> None:
@@ -273,5 +293,6 @@ def test_a_digest_names_a_base_commit_and_a_branch_together() -> None:
     """Forty hex characters; another commit or another branch is another digest."""
     one = digest(TIP, "main")
     assert re.fullmatch(r"[0-9a-f]{40}", one) and one == digest(TIP, "main")
+    assert digest("a" * 40, "main") == "c84d698cd6a28221b2482bead2f4faa03082656f"  # stored: fixed
     assert len({one, digest(HEAD, "main"), digest(TIP, "x"), digest(TIP + "\n", "main")}) == 4
     assert read(write("later", Record(7, one, "at"))) == ("later", Record(7, one, "at"))

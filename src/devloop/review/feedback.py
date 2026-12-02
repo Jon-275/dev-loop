@@ -121,6 +121,8 @@ class FeedbackError(RuntimeError):
 
     #: The HTTP status GitHub refused the call with, or 0 when it was not a refusal.
     status: int = 0
+    #: GitHub's own message in that refusal ("" when it gave none).
+    said: str = ""
 
 
 class TooLong(FeedbackError):
@@ -157,6 +159,8 @@ def request(
     if reply.status >= 400:
         refused = FeedbackError(f"GitHub refused {method} {url.split('?')[0]} ({reply.status})")
         refused.status = reply.status
+        message = reply.data.get("message") if isinstance(reply.data, dict) else None
+        refused.said = message if isinstance(message, str) else ""
         raise refused
     return reply
 

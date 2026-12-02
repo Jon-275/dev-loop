@@ -185,12 +185,14 @@ def judge(
         if not isinstance(now, str) or not COMMIT.fullmatch(now):
             raise fb.FeedbackError("GitHub's reply for the pull request names no base commit")
         top, found, marks = api.standing(current, number)
+        if any(other.kind != "ran" for other in marks):  # never passed over: decision 0003
+            raise fb.FeedbackError("a mark on this head is one this version cannot settle")
         tip = found.tip if found is not None else ran if event in PUSHED else None
         if tip is None:  # nothing says what the other checks ran against; remember this one
             fresh = mark is not None and mark not in marks
             state, said = "pending", write(NO_RECORD, mark) if fresh and mark else NO_RECORD
         else:
-            known = [mark.tip for mark in marks if mark.kind == "ran"]
+            known = [other.tip for other in marks]
             for fact in dict.fromkeys((*known, *((ran,) if ran is not None else ()))):
                 tip = _settle(api, current, tip, fact)
             why = MIXED if tip == NONE else _forward(api, current, tip, now)
