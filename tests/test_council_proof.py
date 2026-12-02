@@ -423,6 +423,9 @@ def test_a_lone_return_on_disk_is_refused_and_the_post_reads_the_checked_report(
     args = argparse.Namespace(pr=12, repo="o/r", report=report, require_proof=True, run_url="")
     assert council_status.cli(args, root) == 2  # refused before an Api exists
     assert "the counts say P1 1" in capsys.readouterr().err
+    del args.require_proof  # a caller that never heard of the flag: the default, off
+    monkeypatch.setattr(council_status, "Api", lambda *a: (_ for _ in ()).throw(OSError("asked")))
+    assert council_status.cli(args, root) == 2 and "asked" in capsys.readouterr().err
 
 
 def test_the_reader_follows_the_default_when_no_mode_is_given(
