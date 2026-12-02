@@ -57,7 +57,8 @@ from a branch name. Each note also names its whole branch, and a read returns on
 notes of the branch asked for.
 
 - A branch whose file name would be over 255 bytes (each `/` is three bytes, `%2F`)
-  cannot have notes: `add` and `show` stop with exit code 2 and write nothing.
+  cannot have notes: `add` stops with exit code 2 and writes no note (it may leave
+  the empty `.devloop/notes` folder), and `show` finds none.
 - A bare repository has no main checkout, so its worktrees cannot have notes: the
   command stops with exit code 2.
 - Nothing is written or read through a link: not `.devloop`, not `notes`, not the file.
