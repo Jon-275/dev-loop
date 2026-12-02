@@ -160,10 +160,7 @@ def judge(
     tip of ``ref`` (the checks that run on the merge), read now: it is at or after the
     tip they used unless the branch was moved back in between. The base the pull
     request has now is the tip of its base branch, read in the same run.
-
-    A read or a status post that fails, the verdict's own included, leaves the failure
-    from the reserve: this event's marks, or :data:`COULD_NOT`. Nothing that fails after
-    the verdict is posted replaces it.
+    A failed read or post, the verdict's included, leaves the reserve's failure.
     """
     if event not in EVENTS:
         raise fb.FeedbackError(f"{event!r} is not an event the base check knows")

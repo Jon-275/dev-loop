@@ -328,9 +328,9 @@ def publish(
 
     Raises:
         FeedbackError, CouncilError, ReportError: GitHub or the rules could not be read,
-            a reply could not be judged, what was judged cannot be written in a status,
-            or the status could not be posted. Before the head is known nothing is
-            posted. After it, CI posts a failure from the reserve that says
+            a reply could not be judged, or what was judged cannot be written in a status.
+            Before the head is known nothing is posted. After it,
+            CI posts a failure that says
             the head could not be checked, unless a council's verdict for this pull
             request stands on the head (and for this merge base and tier, when they
             were read), which is left as it is; a maintainer's post writes nothing. The

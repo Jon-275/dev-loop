@@ -221,9 +221,8 @@ def run(
     at this", and the status alone says whether the threads are labelled.
 
     The status goes to pending before the threads are read, so an earlier success never
-    stands while this run checks. A failed read or status post (the pending one too)
-    posts a failure from the reserve and re-raises. When the pull request itself cannot
-    be read, the failure goes on ``event_sha``, if any.
+    stands while this run checks. A failed read or post posts a failure and re-raises. When the
+    pull request itself cannot be read, the failure goes on ``event_sha``, if any.
 
     A fork's pull request whose head is also the head of a branch in this repository gets
     no status at all, pending or verdict (:mod:`devloop.review.status_guard`): the run
@@ -261,7 +260,7 @@ def run(
             state, description = "pending", "; ".join(waiting)
         return state, description, lines
 
-    try:  # the pending post too: when it cannot be sent, the reserve still says so
+    try:
         write_outputs(outputs, sha=head)
         gh.post(head, "pending", "Checking the review threads for labels", run_url)
         state, description, lines = read()
