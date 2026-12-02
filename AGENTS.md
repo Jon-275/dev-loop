@@ -55,9 +55,9 @@ project's own text, which devloop never touches.
 A standard review and delivery loop across coding agents. Review rules come from one
 source and are enforced in the CI/CD process.
 
-- `src/devloop/`: the CLI. `config.py` is the `devloop.toml` schema, `tools.py` lists
-  where each tool reads instructions and skills, and `sync.py`, `doctor.py` and
-  `init.py` are the commands.
+- `src/devloop/`: the CLI. `config/` is the `devloop.toml` schema, one module per
+  section, imported only as `devloop.config`; `tools.py` lists where each tool reads
+  instructions and skills, and `sync.py`, `doctor.py` and `init.py` are the commands.
 - `src/devloop/templates/` and `src/devloop/skills/`: what devloop writes into a project.
   This repository uses them too, so `devloop doctor --check` must pass here.
 - `docs/decisions/`: decisions that bind the code. Read the relevant one before changing
