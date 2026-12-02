@@ -35,6 +35,12 @@ Each is an error that names the link, and nothing is changed until you act:
   alone. Two other adapters that are one file on disk with different contents are refused.
 - **`.devloop`.** `.devloop` or `.devloop/tmp` reached through a link is refused. A linked
   `.devloop/sync.lock` is refused by a sync that has something to do.
+- **GitHub Enterprise Server.** It is no longer supported
+  ([decision 0012](decisions/0012-github-budget.md)). `devloop size` was the one command
+  that read `GITHUB_API_URL`; it now reads labels only from `https://api.github.com/`, and
+  on a server that names another API it sends nothing and uses the event payload's
+  labels, as when the read fails. A label added after the push then counts only on a new
+  push.
 
 - **`council.yml`.** Move the workflow reference and its `devloop` input to the new
   release in the same commit. The workflow now passes only when devloop reports what it

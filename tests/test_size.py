@@ -1,19 +1,20 @@
 """Tests for ``devloop size``: a PR's changed lines against ``pr.max_lines``."""
 
-import email.message
 import json
-import urllib.error
-import urllib.request
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from budgets import work
 from conftest import MergeRepo, lines
 
 from devloop import github
+from devloop import github_client as hc
 from devloop.cli import main
 from devloop.config import PR, Config, ExcludeBlock
+from devloop.errors import ReviewError
+from devloop.github_client import Reply
 from devloop.size import measure, run
 
 CFG = replace(Config.default(version="0.1"), pr=PR(max_lines=100))
@@ -147,27 +148,30 @@ def test_unreadable_labels_pass_an_oversize_pr(merge_repo: MergeRepo, tmp_path: 
 class FakeApi:
     """Answers label reads from a list of pages, recording each URL and token."""
 
-    def __init__(self, pages: list[object] | Exception) -> None:
-        """Answer with ``pages`` in order, or raise ``pages`` if it is an error."""
+    def __init__(self, pages: list[object] | Exception | int) -> None:
+        """Answer with ``pages`` in order, raise ``pages`` if an error, or answer that status."""
         self.pages = pages
         self.calls: list[tuple[str, str]] = []
 
-    def __call__(self, url: str, token: str) -> object:
+    def __call__(self, method: str, url: str, token: str, body: object) -> Reply:
         """Return the page ``url`` asks for, recording the call."""
+        assert method == "GET" and body is None
         self.calls.append((url, token))
         if isinstance(self.pages, Exception):
             raise self.pages
+        if isinstance(self.pages, int):
+            return Reply(self.pages, {"message": "secret body"})
         page = int(url.rsplit("page=", 1)[1])
-        return self.pages[page - 1] if page <= len(self.pages) else []
+        return Reply(200, self.pages[page - 1] if page <= len(self.pages) else [])
 
 
-ENV = {"GITHUB_TOKEN": "tok", "GITHUB_REPOSITORY": "o/r", "GITHUB_API_URL": "https://api.x"}
+ENV = {"GITHUB_TOKEN": "tok", "GITHUB_REPOSITORY": "o/r"}
 
 
 def _labels(
     tmp_path: Path, api: FakeApi, payload: list[str], env: dict[str, str] = ENV
 ) -> tuple[set[str] | None, str]:
-    return github.current_labels(_payload(tmp_path, payload), env, fetch=api)
+    return github.current_labels(_payload(tmp_path, payload), env, send=api)
 
 
 def test_a_label_added_after_the_push_counts(tmp_path: Path) -> None:
@@ -181,15 +185,15 @@ def test_a_label_removed_after_the_push_no_longer_counts(tmp_path: Path) -> None
     assert names == set()
 
 
-def test_the_token_goes_only_in_the_header_and_pages_are_followed(tmp_path: Path) -> None:
+def test_the_token_goes_only_to_github_s_api_and_pages_are_followed(tmp_path: Path) -> None:
     full = [{"name": f"l{n}"} for n in range(100)]
     api = FakeApi([full, [{"name": "last"}]])
     names, _ = _labels(tmp_path, api, [])
     assert names is not None
     assert len(names) == 101
     assert [url for url, _ in api.calls] == [
-        "https://api.x/repos/o/r/issues/7/labels?per_page=100&page=1",
-        "https://api.x/repos/o/r/issues/7/labels?per_page=100&page=2",
+        "https://api.github.com/repos/o/r/issues/7/labels?per_page=100&page=1",
+        "https://api.github.com/repos/o/r/issues/7/labels?per_page=100&page=2",
     ]
     assert all(token == "tok" and "tok" not in url for url, token in api.calls)
 
@@ -202,19 +206,28 @@ def test_more_pages_than_the_cap_fall_back_to_the_payload(tmp_path: Path) -> Non
 
 
 @pytest.mark.parametrize(
-    ("error", "reason"),
+    ("api", "reason"),
     [
-        (urllib.error.HTTPError("u", 403, "no", email.message.Message(), None), "HTTP 403"),
-        (urllib.error.URLError("down"), "URLError"),
-        (ValueError("bad json"), "ValueError"),
+        (FakeApi(403), "HTTP 403"),
+        (FakeApi(ReviewError("GitHub answered with a redirect (302)")), "a redirect (302)"),
     ],
 )
 def test_a_failed_api_read_falls_back_and_says_why(
-    tmp_path: Path, error: Exception, reason: str
+    tmp_path: Path, api: FakeApi, reason: str
 ) -> None:
-    names, source = _labels(tmp_path, FakeApi(error), ["x"])
+    names, source = _labels(tmp_path, api, ["x"])
     assert names == {"x"}
-    assert f"GitHub API read failed ({reason})" in source
+    assert "GitHub API read failed (" in source and reason in source
+    assert "secret body" not in source and len(api.calls) == 1
+
+
+def test_a_read_that_fails_in_passing_is_tried_again_within_a_short_job_s_budget() -> None:
+    """The label read follows the one retry rule, within a short job's budget."""
+    waits: list[float] = []
+    api = FakeApi(hc.Unavailable("GitHub could not be reached (URLError)"))
+    with pytest.raises(github.LabelReadError, match="could not be reached"):
+        github.api_labels("o/r", 7, "tok", api, work(waits.append))
+    assert len(api.calls) == 3 and waits == list(hc.RETRY_WAITS)
 
 
 @pytest.mark.parametrize(
@@ -222,7 +235,8 @@ def test_a_failed_api_read_falls_back_and_says_why(
     [
         ({**ENV, "GITHUB_TOKEN": ""}, "no GITHUB_TOKEN"),
         ({**ENV, "GITHUB_REPOSITORY": "../x"}, "no usable GITHUB_REPOSITORY"),
-        ({**ENV, "GITHUB_API_URL": "http://api.x"}, "not https"),
+        ({**ENV, "GITHUB_API_URL": "https://ghe.example.com/api/v3"}, "Enterprise Server"),
+        ({**ENV, "GITHUB_API_URL": "http://api.github.com"}, "another host"),
     ],
 )
 def test_an_unusable_setting_falls_back_without_calling_the_api(
@@ -234,32 +248,22 @@ def test_an_unusable_setting_falls_back_without_calling_the_api(
     assert reason in source
 
 
+@pytest.mark.parametrize("named", ["https://api.github.com", "https://api.github.com/", ""])
+def test_github_s_own_api_url_is_read(tmp_path: Path, named: str) -> None:
+    """The runner sets GITHUB_API_URL on github.com too: that one is followed."""
+    names, _ = _labels(tmp_path, FakeApi([[{"name": "a"}]]), [], {**ENV, "GITHUB_API_URL": named})
+    assert names == {"a"}
+
+
 def test_a_non_list_answer_is_a_failed_read(tmp_path: Path) -> None:
     _, source = _labels(tmp_path, FakeApi([{"message": "no"}]), ["x"])
     assert "not a list of labels" in source
 
 
-def test_the_real_request_keeps_the_token_off_redirects(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[urllib.request.Request] = []
-
-    class Response:
-        def __enter__(self) -> "Response":
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def read(self) -> bytes:
-            return b"[]"
-
-    def fake_urlopen(request: urllib.request.Request, timeout: float) -> Response:
-        seen.append(request)
-        return Response()
-
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-    assert github.get_json("https://api.x/a", "tok") == []
-    assert seen[0].unredirected_hdrs == {"Authorization": "Bearer tok"}
-    assert "Authorization" not in seen[0].headers
+def test_the_real_request_goes_through_the_one_client() -> None:
+    """No redirect is followed, and the token goes nowhere but GitHub's API."""
+    assert github.current_labels.__defaults__ == (hc.http,)
+    assert github.api_labels.__defaults__ == (hc.http, None)
 
 
 def test_the_command_writes_the_step_summary(

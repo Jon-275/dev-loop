@@ -33,8 +33,6 @@ EXEMPT = {
     "github_client.py": "the GitHub client",
     # The model providers' sender: their own hosts and keys, never a GitHub token.
     "review/http.py": "the model APIs' sender",
-    # devloop size's label read, until it goes through the client (decision 0012).
-    "github.py": "devloop size's label read",
 }
 
 
