@@ -57,6 +57,7 @@ def _parser() -> argparse.ArgumentParser:
         ("council", "check the council's role cards, or plan which roles review a change"),
         ("bench", "run a coding agent on the conformance benchmark's tasks (local only)"),
         ("notes", "add to or show the branch's hand-off notes (never committed)"),
+        ("tasks", "check a plan's task file, .devloop/tasks.json"),
         ("release-notes", "print a version's section of the changelog, as its release notes"),
         ("release-due", "in CI, say whether a push to main is a new version to tag and publish"),
         ("release-wheel", "in CI, record the wheel built for a release: its hash and pin line"),
@@ -285,6 +286,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from devloop.notes import main as notes_main
 
         return notes_main(argv[1:])
+    if argv[:1] == ["tasks"]:  # the task file parses its own arguments
+        from devloop.task_file import main as tasks_main
+
+        return tasks_main(argv[1:])
     if argv[:1] == ["review"]:  # the review parses its own arguments
         from devloop.review.command import main as review_main
 
