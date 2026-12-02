@@ -31,9 +31,9 @@ check then runs again.
 | failure | the new base changed files this pull request changes: update the branch | update the branch |
 | failure | too many files to compare the old base with the new: update the branch | update the branch |
 | failure | checks ran against bases that cannot stand for one another: update the branch | update the branch, or push: only a new head clears it |
-| failure | could not settle a base this head's checks ran against: re-run the job | re-run the job of the event that failed (after a later event the status links to that event's run instead), or push. The next event settles it by itself only when the failed event was not a push and the pull request still has the same base commit and branch |
+| failure | could not settle a base this head's checks ran against: re-run the job | re-run the job of the event that failed (after a later event that runs a check, the status links to that event's run instead), or push. The next event settles it by itself when the failed event was not a push and, for an `at` mark, the pull request still has the same base commit and branch |
 | failure | Base check could not check this head; see the run | re-run the job |
-| pending | no record of the base this head's checks ran against: push to it | push; expected on a pull request that was open before the workflow existed, and after a push whose run could not read the base branch (re-running that run also clears it) |
+| pending | no record of the base this head's checks ran against: push to it | push; expected on a pull request that was open before the workflow existed, and after a push whose run failed or was cancelled (re-running that run also clears it) |
 
 Most texts end with `[#<number> tip <commit>]`, the record: the newest base that every
 check on this head ran against (forty zeros when no base can stand for all of them).
@@ -50,8 +50,8 @@ that knows that event's base commit and branch reads the tip and takes it in.
 
 The status is a success only when both hold:
 
-- the pull request's base contains the recorded base (it is the same commit, or a later
-  one on the same line of history);
+- the tip of the pull request's base branch contains the recorded base (it is the same
+  commit, or a later one on the same line of history);
 - no file the pull request changes was changed between the two merge bases.
 
 The second half matters. A head that undoes a change lying between two bases gains a
@@ -103,8 +103,10 @@ before the caller existed is pending until it is pushed to.
   cancelled. If the branch is force-pushed before then to a commit that still contains
   the recorded base commit but not the tip the tests merged into, the status cannot
   know. A pull request's author can do this when the base is a branch of their own, and
-  chooses the moment. Until the status can rule it out, forbid force-pushes, with a
-  ruleset, on every branch a pull request may have as its base.
+  chooses the moment. Deleting the branch and making it again further back may do the
+  same (seen in the test model, not tried on GitHub). Until the status can rule it out,
+  forbid force-pushes and deletions, with a ruleset, on every branch a pull request may
+  have as its base.
 - **The tests against what else the new base holds.** A pass says the pull request's
   own diff is the one the checks read, not that the tests ran on the new merge.
 - **GitHub moving a pull request to another base itself**, after its base branch is

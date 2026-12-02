@@ -39,7 +39,8 @@ choices, checked by the council, which can change without a new decision.
 - The workflow: `base.yml`, one job, runs for one pull request queued so that none
   overlaps and up to 100 wait their turn.
 - Not covered, and said in `docs/base-check.md`: a base that grows with no event; a base
-  branch force-pushed before its tip was read for an event; a run that never started; two pull requests on one head; anyone who can write statuses.
+  branch force-pushed before its tip was read for an event; a run that never started;
+  two pull requests on one head; anyone who can write statuses.
 - A check ran against one of two commits: the base commit GitHub records (the checks
   that read files) or the base branch's tip (the tests). Both are settled into the
   record, and the status is judged against the branch's tip as it is now. A trial on
