@@ -209,6 +209,13 @@ def test_a_harness_that_is_stopped_stops_its_agent_and_records_it(
     assert record["harness_signals"] == "handled"
 
 
+def _only_ignoring(number: signal.Signals) -> None:
+    """In the child: ignore ``number`` alone, whatever the test runner itself ignores."""
+    for each in session.STOPPING:
+        signal.signal(each, signal.SIG_DFL)
+    signal.signal(number, signal.SIG_IGN)
+
+
 @pytest.mark.parametrize("number", [signal.SIGHUP, signal.SIGINT])
 def test_a_signal_the_harness_was_started_ignoring_stays_ignored(
     tmp_path: Path, number: signal.Signals
@@ -221,7 +228,7 @@ def test_a_signal_the_harness_was_started_ignoring_stays_ignored(
     harness = subprocess.Popen(
         [sys.executable, "-c", keeping, str(asked.cwd), str(asked.log.parent), asked.argv[1]],
         env={**os.environ, "PYTHONPATH": str(Path(session.__file__).parents[1])},
-        preexec_fn=lambda: signal.signal(number, signal.SIG_IGN),
+        preexec_fn=lambda: _only_ignoring(number),
     )
     written(asked.log)
     harness.send_signal(number)
