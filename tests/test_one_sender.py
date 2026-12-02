@@ -5,11 +5,16 @@ Every Python request that carries a GitHub token goes through
 follows no redirect. So no other module under ``src/devloop`` may import a network
 module or name a way to open a connection. The exemptions are named, with why, and
 each must still need its exemption, so a stale one is noticed.
+
+Out of scope: a program or a module name held in a variable and started or imported
+later (``tool = "curl"; run([tool, url])``); only a name written where it is used is seen,
+and ``import_module`` with a name it cannot read is reported as it is.
 """
 
 from __future__ import annotations
 
 import ast
+import posixpath
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "devloop"
@@ -45,7 +50,7 @@ EXEMPT = {
 #: login and host, so devloop's token and the client's host rule are not involved. Only
 #: running ``gh`` is allowed there; anything else these modules open is still found.
 RUNS_GH = {
-    "council_status.py": "_gh: reads a pull request's labels for a maintainer's report",
+    "council_status.py": "_gh: finds the token and repository for a maintainer's report",
     "main_health.py": "reads the default branch's checks for devloop main-health",
     "pr_open.py": "lists a branch's pull requests before a push",
 }
@@ -54,11 +59,19 @@ RUNS_GH = {
 def _opens(path: Path) -> list[str]:
     """Return what in ``path`` imports a network module or names a way to connect."""
     found: list[str] = []
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    importers = IMPORTERS | {
+        alias.asname
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if alias.name in IMPORTERS and alias.asname
+    }
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            found += [a.name for a in node.names if a.name in NETWORK_MODULES]
+            found += [a.name for a in node.names if _network(a.name)]
         elif isinstance(node, ast.ImportFrom) and node.module is not None:
-            if node.module in NETWORK_MODULES:
+            if _network(node.module):
                 found.append(node.module)
             found += [a.name for a in node.names if a.name in OPENERS]
             if node.module == "urllib" and any(a.name == "request" for a in node.names):
@@ -68,35 +81,54 @@ def _opens(path: Path) -> list[str]:
         elif isinstance(node, ast.Name) and node.id in OPENERS:
             found.append(node.id)
         elif isinstance(node, ast.Call):
-            found += _imported(node)
+            found += _imported(node, importers)
         elif isinstance(node, (ast.List, ast.Tuple)) and node.elts:
-            found += _program(node.elts[0])
+            found += _program(_words(node.elts))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and " " in node.value:
-            found += _program(node)  # a command line in one string, for a shell
+            found += _program(node.value.split())  # a command line in one string, for a shell
     return found
 
 
-def _imported(call: ast.Call) -> list[str]:
-    """Return the network module a call to ``import_module`` or ``__import__`` names."""
+def _network(module: str) -> bool:
+    """Return whether ``module`` is a network module or one of its submodules."""
+    return any(module == m or module.startswith(f"{m}.") for m in NETWORK_MODULES)
+
+
+def _imported(call: ast.Call, importers: set[str] | frozenset[str]) -> list[str]:
+    """Return the network module a call to ``import_module`` (or an alias of it) names."""
     func = call.func
     name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-    if name not in IMPORTERS or not call.args:
+    if name not in importers or not call.args:
         return []
     first = call.args[0]
     if not isinstance(first, ast.Constant) or not isinstance(first.value, str):
         return [f"{name}(...)"]  # a module named at run time could be any of them
-    module = first.value
-    return (
-        [module] if any(module == m or module.startswith(f"{m}.") for m in NETWORK_MODULES) else []
-    )
+    return [first.value] if _network(first.value) else []
 
 
-def _program(node: ast.expr) -> list[str]:
-    """Return the sending program a command line's first word names: ``gh``, ``curl``."""
-    if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
-        return []
-    words = node.value.split(maxsplit=1)
-    return [f"runs {words[0]}"] if words and words[0] in SENDING_PROGRAMS else []
+def _words(elements: list[ast.expr]) -> list[str]:
+    """Return the leading words of a command line written as a list: its literal strings."""
+    words: list[str] = []
+    for element in elements:
+        if not isinstance(element, ast.Constant) or not isinstance(element.value, str):
+            break
+        words.append(element.value)
+    return words
+
+
+def _program(words: list[str]) -> list[str]:
+    """Return the sending program a command line starts: ``gh``, ``/usr/bin/curl``.
+
+    The program is the first word's last part; after ``env``, its options and
+    ``NAME=value`` settings are passed over to the program it starts.
+    """
+    if words and posixpath.basename(words[0]) == "env":
+        rest = words[1:]
+        while rest and (rest[0].startswith("-") or "=" in rest[0]):
+            rest = rest[1:]
+        return _program(rest)
+    program = posixpath.basename(words[0]) if words else ""
+    return [f"runs {program}"] if program in SENDING_PROGRAMS else []
 
 
 def _modules() -> dict[str, Path]:
@@ -144,13 +176,22 @@ def test_the_scan_sees_each_way_to_connect(tmp_path: Path) -> None:
         "subprocess.run(('wget', url))",
         "subprocess.run('curl -s ' + url, shell=True)",
         "args = ['gh', 'api', url]",
+        "import requests.adapters",
+        "from requests.adapters import HTTPAdapter",
+        "from importlib import import_module as im\nim('socket')",
+        "subprocess.run(['/usr/bin/curl', u])",
+        "subprocess.run(['env', 'curl', u])",
+        "subprocess.run(['env', '-i', 'A=1', '/bin/wget', u])",
+        "subprocess.run('env A=1 curl -s ' + u, shell=True)",
     ]
     for line in lines:
         (tmp_path / "m.py").write_text(line + "\n", encoding="utf-8")
         assert _opens(tmp_path / "m.py"), line
     (tmp_path / "m.py").write_text("import http.client\nE = http.client.HTTPException\n")
     assert _opens(tmp_path / "m.py") == []
-    (tmp_path / "m.py").write_text("importlib.import_module('json')\nrun(['git', 'log'])\n")
+    (tmp_path / "m.py").write_text(
+        "importlib.import_module('json')\nrun(['git', 'log'])\nrun(['env', '/usr/bin/git'])\n"
+    )
     assert _opens(tmp_path / "m.py") == []
 
 
