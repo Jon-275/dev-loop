@@ -125,3 +125,14 @@ def test_a_long_malformed_version_is_cut_and_the_cut_is_counted(tmp_path: Path) 
         f"devloop.toml: framework.version is {'9' * 40!r} (the first 40 of 500 characters); "
         f'write the first two numbers of the devloop version, "{MINOR}" for the one installed'
     ]
+
+
+def test_a_malformed_version_of_exactly_the_shown_length_is_not_cut(tmp_path: Path) -> None:
+    _project(tmp_path, "9" * 40)
+    (problem,) = diagnose(tmp_path)
+    assert repr("9" * 40) in problem and "characters)" not in problem
+    other = tmp_path / "other"
+    other.mkdir()
+    _project(other, "9" * 41)
+    (problem,) = diagnose(other)
+    assert "(the first 40 of 41 characters)" in problem
