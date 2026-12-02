@@ -51,18 +51,26 @@ out or run the pull request's code. `review.yml` only reads the pull request thr
 that ship with devloop, all pinned to one ref:
 
 ```bash
-devloop init --callers council,base
+devloop init --callers validation,size,drift,council --default-branch main
 ```
 
 | Caller | File in `.github/workflows/` | Calls | Needs |
 |---|---|---|---|
+| `validation` | `devloop-validation.yml` | `pr-validation.yml`, as job `hygiene` | `--default-branch` |
+| `size` | `devloop-size.yml` | `pr-size.yml`, as job `hygiene` | |
+| `drift` | `devloop-drift.yml` | `drift-check.yml` | `--default-branch` |
 | `council` | `devloop-council.yml` | `council.yml` | a council ([the council](council.md)) |
 | `base` | `devloop-base.yml` | `base.yml` | report it only ([Base check](base-check.md)) |
+| `metrics` | `devloop-metrics.yml` | `metrics.yml`, weekly | |
+| `settings` | `devloop-settings.yml` | `settings-check.yml`, weekly | |
 
 Which callers a project has is its own choice: init writes only the ones named, and none
-without `--callers`. The other callers are not written yet; copy those from each
-workflow's header.
+without `--callers`. The callers of the model reviews, the labels check and the merge
+gate are not written yet; copy those from each workflow's header.
 
+- **The default branch.** `validation` and `drift` run on pushes to the default branch
+  and name it, so they need `--default-branch`, up to 100 characters. Today it has no
+  default, because a wrong name is a check that never runs.
 - **The ref.** Every call and every `devloop` input in the files of one run names the
   same ref. It is the commit the installed devloop was built from, when the install
   records one and came from `https://github.com/Jon-275/dev-loop` (an install from a
@@ -82,7 +90,9 @@ workflow's header.
   check twice, or a workflow file that is a link or not UTF-8, which init does not read.
   The error names every such file and nothing is written. To change a caller, edit it and keep it out
   of later runs, or move it aside, run init, and make the edit again. Keep these files
-  out of a YAML formatter: a reformatted file no longer verifies.
+  out of a YAML formatter: a reformatted file no longer verifies. A caller of the
+  combined `pr-hygiene.yml` counts as a caller of `validation`'s and `size`'s workflows,
+  since it runs the same checks: remove it when you add either.
 - **Stopped part-way.** Each file takes its place in one step. Run the same command
   again and it finishes; a second run changes nothing.
 - **What it does not do.** It creates no secret, label or branch protection, and adds no

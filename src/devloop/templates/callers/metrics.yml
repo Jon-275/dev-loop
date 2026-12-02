@@ -1,0 +1,20 @@
+# The weekly review loop metrics, through devloop's shared metrics.yml. Read-only.
+name: devloop metrics
+
+'on':
+  schedule:
+    - cron: "30 6 * * 1" # Mondays 06:30 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  metrics:
+    uses: Jon-275/dev-loop/.github/workflows/metrics.yml@__REF__
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+    with:
+      devloop: "git+https://github.com/Jon-275/dev-loop@__REF__"

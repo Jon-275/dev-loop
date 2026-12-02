@@ -1,0 +1,21 @@
+# The weekly check of the repository's GitHub settings, through devloop's shared
+# settings-check.yml, with the workflow's own token: what that token cannot read is
+# reported as "not judged".
+name: devloop settings
+
+'on':
+  schedule:
+    - cron: "45 6 * * 1" # Mondays 06:45 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  settings:
+    uses: Jon-275/dev-loop/.github/workflows/settings-check.yml@__REF__
+    permissions:
+      contents: read
+      issues: write
+    with:
+      devloop: "git+https://github.com/Jon-275/dev-loop@__REF__"
