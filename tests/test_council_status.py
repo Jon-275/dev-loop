@@ -21,8 +21,8 @@ from devloop.config import Config
 from devloop.council import Rules, parse_card
 from devloop.council_report import parse_report
 from devloop.council_status import CONTEXT, COULD_NOT_CHECK, Api, publish
+from devloop.github_client import Reply
 from devloop.review import feedback as fb
-from devloop.review.github import Reply
 
 HEAD = "a" * 40
 #: The base branch's commit the pull request names, and the merge base GitHub answers.

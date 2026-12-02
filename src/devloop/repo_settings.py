@@ -24,6 +24,7 @@ from pathlib import Path
 
 from devloop.config import CONFIG_FILE, SKIP, ConfigError, GitHub, load_config
 from devloop.github import REPOSITORY
+from devloop.github_client import Http, http
 from devloop.repo_admins import admins
 from devloop.repo_read import (
     Facts,
@@ -38,7 +39,7 @@ from devloop.repo_read import (
     value,
     value_at,
 )
-from devloop.review.github import Budget, Http, http, job_reads
+from devloop.review.github import Budget, job_reads
 
 OK, DIFFERS, NOT_JUDGED, SKIPPED = "ok", "differs", "not judged", "skipped"
 _ADMIN = " (the token needs admin rights to see it)"

@@ -74,9 +74,9 @@ import sys
 
 from devloop import job_log
 from devloop.base_record import COMMIT, CONTEXT, NONE, Api, Record, digest, ref_ok, write
+from devloop.github_client import GITHUB_API
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
-from devloop.review.github import GITHUB_API
 from devloop.review.labels import write_outputs
 from devloop.review.model import BOT_LOGIN
 

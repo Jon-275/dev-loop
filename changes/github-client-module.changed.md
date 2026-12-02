@@ -1,0 +1,1 @@
+- **One module sends every request to GitHub.** The sender that keeps the token on `https://api.github.com/` and follows no redirect now lives in `devloop.github_client`, outside the review. Nothing changes for a caller.

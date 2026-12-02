@@ -16,8 +16,8 @@ from budgets import quiet
 from devloop.cli import main as cli
 from devloop.config import ConfigError, Gate, parse_config
 from devloop.gate import reader, rules
+from devloop.github_client import Reply
 from devloop.review import feedback as fb
-from devloop.review.github import Reply
 
 BOT = "github-actions[bot]"
 HEAD, BASE, MOVED = "a" * 40, "c" * 40, "b" * 40

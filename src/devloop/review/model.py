@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal, Self
 
+from devloop.errors import ReviewError as ReviewError
 from devloop.review import markers
 
 MAX_FILES = 15
@@ -56,10 +57,6 @@ JOB_OVERHEAD_SECONDS = 120
 GITHUB_RETRY_SECONDS = 180
 
 Effort = Literal["high", "low"]
-
-
-class ReviewError(RuntimeError):
-    """The review could not be completed; the check fails with this message."""
 
 
 class ReplyCutOff(ReviewError):

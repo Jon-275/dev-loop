@@ -16,6 +16,7 @@ import pytest
 from budgets import quiet
 
 from devloop import base_check, council_status, metrics
+from devloop import github_client as hc
 from devloop.base_record import Api as BaseApi
 from devloop.config import Gate
 from devloop.council_report import Binding, Verdict, bind
@@ -45,15 +46,15 @@ class Down:
         """Start with nothing sent."""
         self.sent: list[tuple[str, str]] = []
 
-    def __call__(self, method: str, url: str, token: str, body: object) -> gh.Reply:
+    def __call__(self, method: str, url: str, token: str, body: object) -> hc.Reply:
         """Count the request and fail it."""
         self.sent.append((method, url))
-        return gh.Reply(502, None)
+        return hc.Reply(502, None)
 
 
 #: Each command's GitHub object, made as the command makes it (no budget passed), and
 #: a read through it.
-READERS: list[tuple[str, Callable[[gh.Http], Any], Callable[[Any, int], object]]] = [
+READERS: list[tuple[str, Callable[[hc.Http], Any], Callable[[Any, int], object]]] = [
     ("gate", lambda send: gate.Api("t", "o/r", "Gate", send=send), lambda a, n: a.get(f"x/{n}")),
     ("labels", lambda send: lb.Github("t", "o/r", send=send), lambda a, n: a.get(f"{API}/{n}")),
     ("labels-head", lambda send: lb.Github("t", "o/r", send=send), lambda a, n: a.head(n)),
@@ -66,7 +67,7 @@ READERS: list[tuple[str, Callable[[gh.Http], Any], Callable[[Any, int], object]]
 
 @pytest.mark.parametrize(("name", "make", "read"), READERS, ids=[r[0] for r in READERS])
 def test_the_reads_of_one_run_share_its_four_retries(
-    name: str, make: Callable[[gh.Http], Any], read: Callable[[Any, int], object]
+    name: str, make: Callable[[hc.Http], Any], read: Callable[[Any, int], object]
 ) -> None:
     down = Down()
     api = make(down)  # one object, as one run has; its budget is the default
@@ -101,16 +102,16 @@ class Spending:
         self.work, self.statuses = work, statuses or []
         self.sent: list[tuple[str, str, object]] = []
 
-    def __call__(self, method: str, url: str, token: str, body: object) -> gh.Reply:
+    def __call__(self, method: str, url: str, token: str, body: object) -> hc.Reply:
         """Answer one request."""
         if url.endswith("/pulls/7") and not self.sent:
             self.work.spent = self.work.seconds
             self.sent.append((method, url, None))
-            return gh.Reply(200, PULL)
+            return hc.Reply(200, PULL)
         self.sent.append((method, url, body))
         if "/status?" in url:
-            return gh.Reply(200, {"statuses": self.statuses, "total_count": len(self.statuses)})
-        return gh.Reply(201, {})
+            return hc.Reply(200, {"statuses": self.statuses, "total_count": len(self.statuses)})
+        return hc.Reply(201, {})
 
     def posts(self) -> list[object]:
         """Return the state of each status posted."""

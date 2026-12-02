@@ -20,6 +20,7 @@ import pytest
 import yaml
 from review_helpers import PROVIDER, commit, run
 
+from devloop import github_client as hc
 from devloop.config import REVIEWED_FILES, ConfigError, parse_config
 from devloop.review import command
 from devloop.review import github as gh
@@ -55,13 +56,13 @@ class Api:
         self.reviews, self.status = reviews, status
         self.sent: list[tuple[str, str, object]] = []
 
-    def __call__(self, method: str, url: str, token: str, body: object) -> gh.Reply:
+    def __call__(self, method: str, url: str, token: str, body: object) -> hc.Reply:
         """Return the listing the URL names."""
         self.sent.append((method, url, body))
         if "/reviews" in url:
-            return gh.Reply(self.status, self.reviews)
+            return hc.Reply(self.status, self.reviews)
         success = {"context": "Testbot review", "state": "success", "creator": BOT}
-        return gh.Reply(200, [success])
+        return hc.Reply(200, [success])
 
 
 def test_a_round_is_a_review_the_workflow_account_posted_with_this_reviewers_marker() -> None:
