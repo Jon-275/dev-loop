@@ -1,0 +1,1 @@
+- **`docs/council.md` describes proof blocks**: the form of a block, what `devloop council report --require-proof` refuses, what the check shows and what it does not (it checks the form, it runs no command), and that the default is off. The section was held back from the pull request that added the flag, to keep that one within the size limit.
