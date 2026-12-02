@@ -52,6 +52,7 @@ that ship with devloop, all pinned to one ref:
 
 ```bash
 devloop init --callers validation,size,drift,council --default-branch main
+devloop init --callers reviews,review-replies --reviewers gemini --ref <commit>
 ```
 
 | Caller | File in `.github/workflows/` | Calls | Needs |
@@ -63,14 +64,26 @@ devloop init --callers validation,size,drift,council --default-branch main
 | `base` | `devloop-base.yml` | `base.yml` | report it only ([Base check](base-check.md)) |
 | `metrics` | `devloop-metrics.yml` | `metrics.yml`, weekly | |
 | `settings` | `devloop-settings.yml` | `settings-check.yml`, weekly | |
+| `reviews` | `devloop-reviews.yml` | `unapprove.yml`, `review.yml` once for each reviewer, then `labels.yml` and `gate.yml` | `--reviewers`, a commit as `--ref`, each reviewer's key as a secret |
+| `review-replies` | `devloop-review-replies.yml` | `labels.yml` and `gate.yml`, on reviews and replies | |
 
 Which callers a project has is its own choice: init writes only the ones named, and none
-without `--callers`. The callers of the model reviews, the labels check and the merge
-gate are not written yet; copy those from each workflow's header.
+without `--callers`.
 
 - **The default branch.** `validation` and `drift` run on pushes to the default branch
   and name it, so they need `--default-branch`, up to 100 characters. Today it has no
   default, because a wrong name is a check that never runs.
+- **The reviewers.** `--reviewers gemini,reflection=REFLECTION_KEY` names each model
+  reviewer and, after `=`, the secret that holds its key (`<NAME>_API_KEY` when left
+  out). Each gets one job, which is passed that one secret by name. A reviewer cannot
+  be named like one of the caller's other jobs, and its secret cannot be one of
+  GitHub's own (`GITHUB_TOKEN` would be sent to the model's vendor). Init does not check
+  that the reviewer exists in `devloop.toml` or that the secret is set: a review whose
+  key is missing fails closed. `reviews` holds the keys, so init pins it to a commit
+  and refuses a tag ([security model](security.md)). The labels check and the merge
+  gate may be called from other workflows of yours too (when an app's check finishes,
+  or by hand): those are left alone. Another caller of `review.yml` or `unapprove.yml`
+  refuses the run.
 - **The ref.** Every call and every `devloop` input in the files of one run names the
   same ref. It is the commit the installed devloop was built from, when the install
   records one and came from `https://github.com/Jon-275/dev-loop` (an install from a
@@ -95,11 +108,12 @@ gate are not written yet; copy those from each workflow's header.
 - **Stopped part-way.** Each file takes its place in one step. Run the same command
   again and it finishes; a second run changes nothing.
 - **What it does not do.** It creates no secret, label or branch protection, and adds no
-  `merge_group` trigger. A `pull_request_target` caller (`council`, `base`) first
+  `merge_group` trigger. A `pull_request_target` caller (`council`, `base`, `reviews`) first
   reports on the pull request after the one that adds it, so require its status only
   after that ([rule 10](status-checks.md#10-introduce-a-required-status-in-three-steps)).
-  Require the statuses (`Council review`), not the jobs' check runs, and never a job that
-  can be skipped: a skipped job reports success.
+  Require the statuses (`Council review`, `<Name> review`, `Review labels`,
+  `Merge gate`), not the jobs' check runs, and never a job that can be skipped: a
+  skipped job reports success.
 
 ## 3. Secrets
 

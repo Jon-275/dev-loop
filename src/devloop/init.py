@@ -48,8 +48,16 @@ _NUMBER = r"(?:0|[1-9][0-9]*)"
 _TAG = rf"v{_NUMBER}\.{_NUMBER}\.{_NUMBER}"
 _REF = rf"(?:{_COMMIT}|{_TAG})"
 _BRANCH = r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}"
+_PROVIDER = r"[a-z][a-z0-9-]*"
+_SECRET = r"[A-Z][A-Z0-9_]*"
+_REVIEWER = rf"{_PROVIDER}:{_SECRET}"
+#: Names a reviewer's job cannot have: the caller's other jobs, and YAML's other values.
+_NOT_A_JOB = frozenset("unapprove labels merge-gate true false null yes no on off y n".split())
+#: The part of the reviews template that is written once for each reviewer.
+_EACH = re.compile(r"  # __EACH_REVIEWER__\n(.*?)  # __END_REVIEWER__\n", re.S)
 _SEAL = re.compile(
     rf"# devloop:caller (?P<name>[a-z-]+) ref=(?P<ref>{_REF})(?: branch=(?P<branch>{_BRANCH}))?"
+    rf"(?: reviewers=(?P<reviewers>{_REVIEWER}(?:,{_REVIEWER})*))?"
     r"(?P<hash> sha256:[0-9a-f]{64})"
 )
 _PINS = re.compile(rf"{re.escape(SOURCE)}(?:/{WORKFLOWS}/[a-z-]+\.yml)?@({_REF})(?![0-9A-Za-z.])")
@@ -64,6 +72,8 @@ CALLERS: dict[str, tuple[str, ...]] = {
     "base": ("base.yml",),
     "metrics": ("metrics.yml",),
     "settings": ("settings-check.yml",),
+    "reviews": ("unapprove.yml", "review.yml", "labels.yml", "gate.yml"),
+    "review-replies": ("labels.yml", "gate.yml"),
 }
 #: Other shared workflows that run a caller's checks under the same names: a caller of
 #: one is a duplicate too. ``pr-hygiene.yml`` is validation's and size's checks in one.
@@ -71,6 +81,9 @@ _SAME_CHECKS: dict[str, tuple[str, ...]] = {
     "validation": ("pr-hygiene.yml",),
     "size": ("pr-hygiene.yml",),
 }
+#: Shared workflows that several workflows of one project call by design: each workflow
+#: that posts something they read runs them last. Another caller of one is no duplicate.
+_CALLED_BY_MANY = frozenset({"labels.yml", "gate.yml"})
 
 
 class InitError(SyncError):
@@ -84,6 +97,7 @@ class Request:
     callers: tuple[str, ...]
     ref: str | None = None
     branch: str | None = None
+    reviewers: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -166,12 +180,51 @@ def installed_commit() -> str | None:
     return commit if re.fullmatch(_COMMIT, commit) else None
 
 
-def render(name: str, ref: str, branch: str | None = None) -> bytes:
-    """Return caller ``name``'s workflow file, sealed, for ``ref`` and the default branch.
+def reviewers(spec: str) -> tuple[tuple[str, str], ...]:
+    """Return the reviewers ``--reviewers`` names, each with the name of its key's secret.
+
+    ``gemini,reflection=REFLECTION_KEY``: a provider, and optionally the secret that
+    holds its key (``<PROVIDER>_API_KEY`` when left out). The workflow's own token is
+    never a reviewer's key: it would be sent to the model's vendor.
+
+    Raises:
+        InitError: a name that cannot be a job, a repeated provider, or a secret name
+            that is not one or is GitHub's own.
+
+    """
+    found: dict[str, str] = {}
+    for item in spec.split(","):
+        provider, _, secret = item.partition("=")
+        secret = secret or provider.upper().replace("-", "_") + "_API_KEY"
+        if provider in found or not _reviewer(provider, secret):
+            raise InitError(
+                f"--reviewers: {item!r} is not a reviewer (a name in lower case, once, that is "
+                "no job of the caller) with a secret's name that is not GitHub's own"
+            )
+        found[provider] = secret
+    return tuple(found.items())
+
+
+def _reviewer(provider: str, secret: str) -> bool:
+    """Return whether these can be a reviewer's job name and the name of its key's secret."""
+    return (
+        re.fullmatch(_REVIEWER, f"{provider}:{secret}") is not None
+        and provider not in _NOT_A_JOB
+        and not secret.startswith("GITHUB_")
+    )
+
+
+def render(
+    name: str, ref: str, branch: str | None = None, keys: tuple[tuple[str, str], ...] = ()
+) -> bytes:
+    """Return caller ``name``'s workflow file, sealed, for ``ref`` and the values it needs.
+
+    ``keys`` are the reviewers of the ``reviews`` caller, as :func:`reviewers` returns
+    them. That caller holds their API keys, so it is pinned to a commit, never a tag.
 
     Raises:
         InitError: an unknown caller, a value that is not a ref or a branch name, or a
-            caller that needs the default branch and was given none.
+            caller that needs the default branch or reviewers and was given none.
 
     """
     if name not in CALLERS:
@@ -189,7 +242,22 @@ def render(name: str, ref: str, branch: str | None = None) -> bytes:
             )
         seal += f" branch={branch}"
         body = body.replace("__BRANCH__", branch)
+    each = _EACH.search(body)
+    if each is not None:
+        if not keys or not re.fullmatch(_COMMIT, ref):
+            raise InitError(
+                f"caller {name!r} holds the reviewers' API keys: name them with --reviewers "
+                "(gemini, or gemini=SECRET_NAME) and pin it to a commit with --ref, not a tag"
+            )
+        if len(dict(keys)) != len(keys) or not all(_reviewer(p, s) for p, s in keys):
+            raise InitError("the reviewers are not ones --reviewers would accept")
+        seal += " reviewers=" + ",".join(f"{p}:{s}" for p, s in keys)
+        jobs = "".join(each[1].replace("__PROVIDER__", p).replace("__SECRET__", s) for p, s in keys)
+        body = body[: each.start()] + jobs + body[each.end() :]
+        body = body.replace("__REVIEWERS__", ", ".join(p for p, _ in keys))
     body = body.replace("__REF__", ref)
+    if re.search(r"__[A-Z_]+__", body):
+        raise InitError(f"the template of caller {name!r} has a value nothing filled in")
     return f"{seal}{_digest(seal, body)}\n{body}".encode()
 
 
@@ -240,7 +308,7 @@ def _plan(root: Path, wanted: dict[str, bytes]) -> list[Change]:
     if not refused:  # only now are the workflows read: no link leads out of the project
         for name, shared in CALLERS.items():
             if caller_path(name) in wanted:
-                for workflow in shared + _SAME_CHECKS.get(name, ()):
+                for workflow in sorted(set(shared + _SAME_CHECKS.get(name, ())) - _CALLED_BY_MANY):
                     for other, _, _ in _callers(root, workflow):
                         if other != caller_path(name):
                             refused[other] = (
@@ -322,7 +390,11 @@ def init_callers(root: Path, request: Request) -> Outcome:
     if not names or len(set(names)) != len(names):
         raise InitError(f"--callers needs each caller once; the callers are {', '.join(CALLERS)}")
     ref, notes = _resolve(request)
-    wanted = {caller_path(name): render(name, ref, request.branch) for name in names}
+    wanted = {
+        caller_path(name): render(name, ref, request.branch, request.reviewers) for name in names
+    }
+    if request.reviewers and "reviews" not in names:
+        raise InitError("--reviewers is used only by the reviews caller; leave it out")
     if request.branch is not None and not any(
         b" branch=" in w.split(b"\n")[0] for w in wanted.values()
     ):
@@ -341,16 +413,23 @@ def init_callers(root: Path, request: Request) -> Outcome:
     return Outcome(changes + mine, notes + _other_pins(root, set(wanted), ref))
 
 
-def from_flags(root: Path, callers: str | None, ref: str | None, branch: str | None) -> Outcome:
+def from_flags(
+    root: Path, callers: str | None, ref: str | None, branch: str | None, keys: str | None = None
+) -> Outcome:
     """Run ``devloop init`` as the command line asks: with callers, or as it always was.
 
     Raises:
-        InitError: ``--ref`` or ``--default-branch`` without ``--callers``; a flag is
-            never silently ignored.
+        InitError: ``--ref``, ``--default-branch`` or ``--reviewers`` without
+            ``--callers``; a flag is never silently ignored.
 
     """
     if callers is None:
-        if ref is not None or branch is not None:
-            raise InitError("--ref and --default-branch need --callers")
+        if ref is not None or branch is not None or keys is not None:
+            raise InitError("--ref, --default-branch and --reviewers need --callers")
         return Outcome(init(root))
-    return init_callers(root, Request(tuple(callers.split(",")), ref, branch))
+    return init_callers(
+        root,
+        Request(
+            tuple(callers.split(",")), ref, branch, reviewers(keys) if keys is not None else ()
+        ),
+    )

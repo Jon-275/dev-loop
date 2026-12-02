@@ -1,0 +1,68 @@
+# The model reviews, then the Review labels check and the merge gate that read them,
+# through devloop's shared workflows.
+#
+# Security: these jobs hold the reviewers' API keys and a token that can write review
+# comments and statuses. pull_request_target runs the default branch's copy of this
+# file, and the shared workflows read the pull request only through git and the API.
+# Never add a step or a checkout here, and never `secrets: inherit`.
+#
+# `labeled` is among the events so that a maintainer's approval label starts the review
+# of an outside pull request; unapprove takes that label off on every push. No
+# concurrency here: review.yml and gate.yml hold their own groups, and a group on this
+# file could cancel the labels check or the gate part-way.
+name: devloop reviews
+
+'on':
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  # A new head has not been looked at: the approval given to the last one goes.
+  unapprove:
+    uses: Jon-275/dev-loop/.github/workflows/unapprove.yml@__REF__
+    permissions:
+      contents: read
+      pull-requests: write
+
+  # __EACH_REVIEWER__
+  __PROVIDER__:
+    uses: Jon-275/dev-loop/.github/workflows/review.yml@__REF__
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+    with:
+      provider: "__PROVIDER__"
+      devloop: "git+https://github.com/Jon-275/dev-loop@__REF__"
+    secrets:
+      api_key: ${{ secrets.__SECRET__ }}
+
+  # __END_REVIEWER__
+  # After the reviews, so their threads are read.
+  labels:
+    needs: [__REVIEWERS__]
+    if: always()
+    uses: Jon-275/dev-loop/.github/workflows/labels.yml@__REF__
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    with:
+      devloop: "git+https://github.com/Jon-275/dev-loop@__REF__"
+
+  # Last, so it reads the newest result of everything above.
+  merge-gate:
+    needs: [labels]
+    if: always()
+    uses: Jon-275/dev-loop/.github/workflows/gate.yml@__REF__
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    with:
+      devloop: "git+https://github.com/Jon-275/dev-loop@__REF__"
