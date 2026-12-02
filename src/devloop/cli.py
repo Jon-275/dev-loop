@@ -57,7 +57,7 @@ def _parser() -> argparse.ArgumentParser:
         ("council", "check the council's role cards, or plan which roles review a change"),
         ("bench", "run a coding agent on the conformance benchmark's tasks (local only)"),
         ("notes", "add to or show the branch's hand-off notes (never committed)"),
-        ("tasks", "check a plan's task file, .devloop/tasks.json"),
+        ("tasks", "check a plan's task file, or run its acceptance commands (local only)"),
         ("release-notes", "print a version's section of the changelog, as its release notes"),
         ("release-due", "in CI, say whether a push to main is a new version to tag and publish"),
         ("release-wheel", "in CI, record the wheel built for a release: its hash and pin line"),

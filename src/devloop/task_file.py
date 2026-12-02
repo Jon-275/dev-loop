@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from collections import Counter
@@ -238,5 +239,18 @@ def main(argv: Sequence[str]) -> int:
     actions = parser.add_subparsers(dest="action", required=True)
     sub = actions.add_parser("check", help=f"validate {TASKS_FILE} and name every problem")
     sub.add_argument("--root", type=Path, default=Path.cwd(), help="project root")
+    sub = actions.add_parser("verify", help="run acceptance commands and record the results")
+    sub.add_argument("--root", type=Path, default=Path.cwd(), help="project root")
+    sub.add_argument(
+        "--tasks-from",
+        metavar="REV",
+        default="HEAD",
+        help="read the tasks from this revision, so a branch is not judged by commands it changed",
+    )
+    sub.add_argument("--task", action="append", default=[], help="a task id (repeatable)")
     args = parser.parse_args(list(argv))
+    if args.action == "verify":
+        from devloop.task_verify import command
+
+        return command(args.root.resolve(), args.tasks_from, args.task, os.environ)
     return check(args.root.resolve())
