@@ -108,6 +108,28 @@ def test_every_problem_is_named_at_once() -> None:
     assert len(found) == 3
 
 
+def test_a_bad_id_does_not_hide_the_tasks_other_problems() -> None:
+    found = problems(text(definition("Bad_Id", tier=9, acceptance=None)))
+    assert len(found) == 3, found
+    assert all(problem.startswith("task 1: ") for problem in found), found
+    assert any("'tier'" in p for p in found) and any("'acceptance' is missing" in p for p in found)
+
+
+def test_a_long_dependency_chain_is_checked_without_recursion() -> None:
+    chain = [definition(f"t{i}", depends_on=[f"t{i + 1}"]) for i in range(4999)]
+    assert len(tf.parse_tasks(text(*chain, definition("t4999")))) == 5000
+    looped = [*chain, definition("t4999", depends_on=["t0"])]
+    assert any("cycle: t0 -> t1 -> t2" in p for p in problems(text(*looped)))
+
+
+def test_check_exits_2_when_the_file_cannot_be_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / ".devloop" / "tasks.json").mkdir(parents=True)
+    assert main(["tasks", "check", "--root", str(tmp_path)]) == 2
+    assert "cannot read .devloop/tasks.json" in capsys.readouterr().err
+
+
 def test_tasks_check(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     arguments = ["tasks", "check", "--root", str(tmp_path)]
     assert main(arguments) == 2
