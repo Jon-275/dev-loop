@@ -14,11 +14,15 @@ from typing import Any
 
 import pytest
 from budgets import quiet
+from test_base_check import _start
+from test_council_status import TIERED
+from test_council_status import Fake as CouncilFake
 
 from devloop import base_check, council_status, metrics
 from devloop import github_client as hc
 from devloop.base_record import Api as BaseApi
 from devloop.config import Gate
+from devloop.council import Rules
 from devloop.council_report import Binding, Verdict, bind
 from devloop.gate import reader as gate
 from devloop.github_client import TIMEOUT_SECONDS, JobBudget, Reply, Unavailable, job_budget
@@ -175,9 +179,11 @@ def test_the_base_check_marks_from_its_reserve_when_its_work_budget_is_spent() -
 class SpentAfter:
     """Answers every request, and uses up the work budget once ``when`` has been answered."""
 
-    def __init__(self, work: hc.Budget, when: Callable[[str, str], bool]) -> None:
-        """Keep the budget to spend, and which request spends it."""
-        self.work, self.when = work, when
+    def __init__(
+        self, work: hc.Budget, when: Callable[[str, str], bool], world: hc.Http | None = None
+    ) -> None:
+        """Keep the budget to spend, which request spends it, and any world that answers."""
+        self.work, self.when, self.world = work, when, world
         self.sent: list[tuple[str, str, object]] = []
 
     def __call__(self, method: str, url: str, token: str, body: object) -> hc.Reply:
@@ -185,6 +191,8 @@ class SpentAfter:
         self.sent.append((method, url, body))
         if self.when(method, url):
             self.work.spent = self.work.seconds
+        if self.world is not None:
+            return self.world(method, url, token, body)
         if url.endswith("/pulls/7"):
             return hc.Reply(200, PULL)
         if "/status?" in url:
@@ -244,6 +252,7 @@ CLOSING_SITES = [
         False,
         ["failure"],
     ),
+    ("labels-pending", _labels, _pull_read, False, ["failure"]),
     ("labels", _labels, _pending, False, ["pending", "failure"]),
     ("labels-too-long", _labels, lambda m, u: False, True, ["pending", "failure"]),
     ("base-judged", _base("synchronize"), _pull_read, False, ["failure"]),
@@ -272,6 +281,73 @@ def test_every_failure_status_is_paid_from_the_reserve(
         pass
     assert [state for state, _ in world.posts()] == states
     assert budget.work.spent == budget.work.seconds  # the work could pay for nothing more
+
+
+def _council_run(world: SpentAfter, budget: JobBudget) -> object:
+    """Run CI's council status (no report)."""
+    api = council_status.Api("t", "o/r", send=world, budget=budget)
+    return council_status.publish(api, 7, lambda: Rules(TIERED, {}, "Rules: fixed"), None, "run")
+
+
+#: The work budget is used up by the read just before the verdict's post.
+VERDICT_POSTS = [
+    ("council-pending", lambda: CouncilFake(["src/app.py"]), _council_run, "/status"),
+    ("council-not-required", lambda: CouncilFake(["docs/a.md"]), _council_run, "/status"),
+    ("base", lambda: _start(run=False), None, "/branches/"),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "make", "run", "last"), VERDICT_POSTS, ids=[s[0] for s in VERDICT_POSTS]
+)
+def test_a_verdict_the_work_cannot_pay_to_post_is_reported_from_the_reserve(
+    name: str,
+    make: Callable[[], Any],
+    run: Callable[[SpentAfter, JobBudget], object] | None,
+    last: str,
+) -> None:
+    budget, world = quiet(), make()
+    sender = SpentAfter(budget.work, lambda m, u: last in u, world)
+    with pytest.raises(fb.FeedbackError, match="used up"):
+        if run is None:
+            api = BaseApi("t", "o/r", send=sender, budget=budget)
+            base_check.judge(api, 7, "opened", world.head, world.base_sha, "main")
+        else:
+            run(sender, budget)
+    states = [state for state, _ in sender.posts()]
+    assert states and set(states) == {"failure"}  # never the verdict: it was not sent
+
+
+class Landed(CouncilFake):
+    """The council's GitHub, where a post lands, its reply is lost, and the work is spent."""
+
+    def __init__(self, files: list[str], work: hc.Budget) -> None:
+        """Answer with ``files`` as the change; ``work`` is spent by the post."""
+        super().__init__(files)
+        self.work = work
+
+    def __call__(self, method: str, url: str, token: str, body: object) -> Reply:
+        """Answer one request: a post shows on the head, and its reply never comes."""
+        if method != "POST" or not isinstance(body, dict):
+            return super().__call__(method, url, token, body)
+        self.posted.append(body)
+        self.current, self.said = body["state"], body["description"]
+        self.work.spent = self.work.seconds
+        raise Unavailable("GitHub could not be reached (TimeoutError)")
+
+
+@pytest.mark.parametrize("files", [["src/app.py"], ["docs/a.md"]])
+def test_a_council_verdict_that_landed_is_not_replaced_by_could_not_check(
+    files: list[str], tmp_path: Path
+) -> None:
+    """The reply to CI's post is lost and no retry is left: the head shows the verdict."""
+    budget, out = quiet(), tmp_path / "output"
+    world = Landed(files, budget.work)
+    api = council_status.Api("t", "o/r", send=world, budget=budget)
+    with pytest.raises(fb.FeedbackError):
+        council_status.publish(api, 7, lambda: Rules(TIERED, {}, "x"), None, "run", str(out))
+    assert len(world.posted) == 1 and world.posted[0]["state"] != "failure"
+    assert "result=could-not-check" in out.read_text()  # the run failed, and says so
 
 
 def test_the_feedback_loop_shares_six_retries_over_its_reads() -> None:
