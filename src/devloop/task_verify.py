@@ -12,8 +12,10 @@ environment and files. This is not a sandbox, and it does not run in GitHub Acti
 
 from __future__ import annotations
 
+import hashlib
 import os
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -48,20 +50,29 @@ Ran = int | str
 Runner = Callable[[Task, Path, Path], Ran]
 
 
+class Unreadable(Exception):
+    """git's view of the tree cannot be trusted to be ``root``'s, so it is not read."""
+
+
 def tree_state(root: Path) -> tuple[str, list[str]]:
     """Return ``HEAD``'s full id and every path that keeps the work tree from being clean.
 
-    A path is listed when git's status names it (changed, staged or untracked), when it is
-    marked assume-unchanged or skip-worktree (which hides a change from the status), or
-    when it is untracked and only a rule outside the commit hides it: ``.git/info/exclude``,
+    A path is listed when its bytes or mode differ from ``HEAD``'s (:func:`changed_files`,
+    which trusts no index, attribute or filter), when git's status names it (changed,
+    staged or untracked), when it is marked assume-unchanged or skip-worktree, or when it
+    is untracked and only a rule outside the commit hides it: ``.git/info/exclude``,
     ``core.excludesFile``, or a ``.gitignore`` that is itself untracked. Files that the
-    committed ``.gitignore`` files ignore are not looked at. File modes are compared even
-    when ``core.fileMode`` is false, and replace refs are ignored.
+    committed ``.gitignore`` files ignore are not looked at. Replace refs and grafts are
+    ignored.
 
     Raises:
         subprocess.CalledProcessError: a git command failed, so the tree was not read.
+        Unreadable: git's work tree is not ``root`` (``core.worktree``, or a bare clone).
 
     """
+    top = plain_git(root, "rev-parse", "--show-toplevel").strip()
+    if Path(top).resolve() != root.resolve():
+        raise Unreadable(f"git's work tree here is {top}, not {root} (core.worktree?)")
     head = plain_git(root, "rev-parse", "--verify", "HEAD^{commit}").strip()
     strict = [
         part
@@ -81,15 +92,76 @@ def tree_state(root: Path) -> tuple[str, list[str]]:
     per_directory = ("--exclude-per-directory=.gitignore", "-z")
     untracked = plain_git(root, *strict, "ls-files", "-o", *per_directory)
     ignored = plain_git(root, *strict, "ls-files", "-o", "-i", "--directory", *per_directory)
-    paths = [entry[3:] for entry in status.split("\0") if entry]
+    paths = changed_files(root, head)
+    paths += [entry[3:] for entry in status.split("\0") if entry]
     paths += [f"{entry[2:]} (hidden)" for entry in listed.split("\0") if entry[:1] not in ("", "H")]
     paths += [f"{entry} (excluded locally)" for entry in untracked.split("\0") if entry]
-    paths += [
-        f"{entry} (an untracked .gitignore)"
-        for entry in ignored.split("\0")
-        if entry.rsplit("/", 1)[-1] == ".gitignore"
-    ]
+    paths += [_ignore_file(entry) for entry in ignored.split("\0") if entry]
+    paths = [path for path in paths if path]
     return head, sorted(set(paths) - {f"{p} (excluded locally)" for p in _untracked(status)})
+
+
+def _ignore_file(path: str) -> str:
+    """Return how to report ``path`` if it is an untracked ``.gitignore``, else ``""``.
+
+    Tools such as pytest, mypy, ruff and uv write ``<cache>/.gitignore`` holding ``*``, which
+    hides the cache from git. The cure is a committed ignore line for that cache.
+    """
+    folder, _, name = path.rpartition("/")
+    if name != ".gitignore":
+        return ""
+    if not folder:
+        return f"{path} (an untracked .gitignore: commit it or remove it)"
+    advice = f"if a tool wrote it, commit a line '{folder}/' to .gitignore"
+    return f"{path} (an untracked .gitignore; {advice})"
+
+
+def changed_files(root: Path, head: str) -> list[str]:
+    """Return every path ``head`` tracks whose bytes or mode in ``root`` are not ``head``'s.
+
+    Each file is read and hashed as git hashes a blob, with no index, attribute or filter
+    involved, so neither a stale index nor a clean filter can make a change look committed.
+    A file that git converts on checkout (line endings, Git LFS, a smudge filter) therefore
+    reads as changed. A path under a symbolic link to a folder reads as changed. Submodules
+    are left to git's status. Cost: every tracked file is read in full, each time.
+
+    Raises:
+        subprocess.CalledProcessError: git could not list ``head``'s tree.
+
+    """
+    algorithm = plain_git(root, "rev-parse", "--show-object-format").strip()
+    real = root.resolve()
+    changed = []
+    for entry in plain_git(root, "ls-tree", "-r", "-z", "--full-tree", head).split("\0"):
+        if not entry:
+            continue
+        meta, path = entry.split("\t", 1)
+        mode, kind, blob = meta.split()
+        if kind == "blob" and _blob_id(real, path, algorithm) != (mode, blob):
+            changed.append(path)
+    return changed
+
+
+def _blob_id(real: Path, path: str, algorithm: str) -> tuple[str, str] | None:
+    """Return the git mode and blob id of ``real / path`` as it is now; None if it has none."""
+    file = real / path
+    try:
+        if Path(os.path.realpath(file.parent)) != file.parent:
+            return None  # a folder on the way is a link: the bytes are elsewhere
+        info = os.lstat(file)
+        if stat.S_ISLNK(info.st_mode):
+            target = os.fsencode(os.readlink(file))
+            digest = hashlib.new(algorithm, b"blob %d\0%s" % (len(target), target))
+            return "120000", digest.hexdigest()
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        digest = hashlib.new(algorithm, b"blob %d\0" % info.st_size)
+        with open(file, "rb") as handle:
+            while chunk := handle.read(1 << 20):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return ("100755" if info.st_mode & 0o100 else "100644"), digest.hexdigest()
 
 
 def _untracked(status: str) -> list[str]:
@@ -97,10 +169,14 @@ def _untracked(status: str) -> list[str]:
     return [entry[3:] for entry in status.split("\0") if entry.startswith("?? ")]
 
 
-def worktree_name(root: Path) -> str:
-    """Return a name for ``root``'s worktree, unique within the clone: ``main`` or its own."""
+def log_name(root: Path, task_id: str) -> str:
+    """Return the log's file name for ``task_id`` in ``root``'s worktree, unique in the clone.
+
+    The main worktree's is ``<id>.log``; a linked one's is ``<id>.<its name>.log``, so a
+    linked worktree named ``main`` never shares the main worktree's log.
+    """
     own = Path(plain_git(root, "rev-parse", "--path-format=absolute", "--git-dir").strip())
-    return "main" if own == common_dir(root) else own.name
+    return f"{task_id}.log" if own == common_dir(root) else f"{task_id}.{own.name}.log"
 
 
 def _paths(paths: Sequence[str]) -> str:
@@ -117,24 +193,23 @@ def _environment() -> dict[str, str]:
 def _copy(source: int, sink: int, cap: int) -> None:
     """Copy ``source`` to ``sink`` until end of file, keeping at most ``cap`` bytes.
 
-    What comes after the cap is read and thrown away, so the command never blocks on a
-    full pipe; one line at the cap says so. Both descriptors are closed at the end.
+    What comes after the cap, or after the log cannot be written, is read and thrown away,
+    so the command never blocks on a full pipe; one line at the cap says so. Both
+    descriptors are closed at the end.
     """
     kept = 0
-    with open(source, "rb", buffering=0) as pipe, open(sink, "wb") as log:
-        try:
-            while chunk := pipe.read(65536):
-                if kept < cap:
-                    part = chunk[: cap - kept]
-                    log.write(part)
-                    kept += len(part)
-                    if kept == cap:
-                        note = (
-                            f"\n[devloop: the log stops at {cap} bytes; the rest was discarded]\n"
-                        )
-                        log.write(note.encode())
-        except OSError:
-            pass  # the log stops here; the command's exit code is still what is judged
+    with open(source, "rb", buffering=0) as pipe, open(sink, "wb", buffering=0) as log:
+        while chunk := pipe.read(65536):
+            if kept >= cap:
+                continue
+            part = chunk[: cap - kept]
+            try:
+                kept += log.write(part) or 0
+                if kept >= cap:
+                    note = f"\n[devloop: the log stops at {cap} bytes; the rest was discarded]\n"
+                    log.write(note.encode())
+            except OSError:
+                kept = cap  # the log stops here; the exit code is still what is judged
 
 
 def run_command(task: Task, root: Path, log: Path) -> Ran:
@@ -248,7 +323,7 @@ def _judge(root: Path, task: Task, head: str, run: Runner, log: Path) -> Outcome
 
     The command is project code and can write the records file. If any other task's
     record is not the same after the run as before, this run is not judged, and what
-    changed is reported.
+    changed is reported; if this task's own record changed, this run is not judged.
 
     Raises:
         KeyboardInterrupt: the run was interrupted; nothing was written.
@@ -265,6 +340,7 @@ def _judge(root: Path, task: Task, head: str, run: Runner, log: Path) -> Outcome
     ran = run(task, root, log)
     seconds = time.monotonic() - started
     after = read_records(root)
+    own_changed = after.get(task.id, Record()) != record
     changed = sorted(
         key
         for key in set(before) | set(after)
@@ -274,13 +350,16 @@ def _judge(root: Path, task: Task, head: str, run: Runner, log: Path) -> Outcome
         raise _OthersChanged(task.id, changed)
     try:
         tree = tree_state(root)
-    except subprocess.CalledProcessError as error:
-        raise _TreeChanged(task.id, f"git failed after it ran: {error.stderr.strip()}") from error
+    except (subprocess.CalledProcessError, Unreadable) as error:
+        raise _TreeChanged(task.id, f"git failed after it ran: {_why(error)}") from error
     if tree != (head, []):
         what = _paths(tree[1]) if tree[1] else f"HEAD moved to {tree[0][:12]}"
         raise _TreeChanged(task.id, f"the work tree changed while it ran ({what})")
     if isinstance(ran, str):
         return Outcome(task.id, "not judged", ran, None, log, seconds)
+    if own_changed:  # the command, or another verify, wrote this task's record
+        cause = "its record changed while the command ran"
+        return Outcome(task.id, "not judged", cause, ran, log, seconds)
     if not 0 <= ran <= 125:
         cause = f"exit {ran}: the command could not run or was killed"
         return Outcome(task.id, "not judged", cause, ran, log, seconds)
@@ -301,6 +380,13 @@ def _judge(root: Path, task: Task, head: str, run: Runner, log: Path) -> Outcome
         cause = f"its record could not be written: {error}"
         return Outcome(task.id, "not judged", cause, ran, log, seconds)
     return done
+
+
+def _why(error: subprocess.CalledProcessError | Unreadable) -> str:
+    """Return what git said, or why its view was not trusted."""
+    if isinstance(error, Unreadable):
+        return str(error)
+    return str(error.stderr).strip()
 
 
 class _OthersChanged(Exception):
@@ -343,11 +429,10 @@ def verify(
     first = [t for t in chosen if file.record(t.id).state in ("passed", "merged")]
     order = first + [t for t in chosen if t not in first]
     logs = common_dir(root) / LOGS
-    worktree = worktree_name(root)
     try:
         head, dirty = tree_state(root)
-    except subprocess.CalledProcessError as error:
-        cause = f"git could not read the work tree: {error.stderr.strip()}"
+    except (subprocess.CalledProcessError, Unreadable) as error:
+        cause = f"git could not read the work tree: {_why(error)}"
         return Report(commit, "", tuple(Outcome(t.id, "not judged", cause) for t in order))
     if dirty:
         cause = f"the work tree is not clean ({_paths(dirty)})"
@@ -369,7 +454,7 @@ def verify(
                 cause = f"its definition at HEAD differs from the one at {commit[:12]}"
                 outcomes.append(Outcome(task.id, "not judged", cause))
             else:
-                log = logs / f"{task.id}.{worktree}.log"
+                log = logs / log_name(root, task.id)
                 try:
                     outcomes.append(_judge(root, task, head, run, log))
                 except KeyboardInterrupt:

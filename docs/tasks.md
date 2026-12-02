@@ -103,18 +103,33 @@ merged run first, so a regression shows before anything new.
   not judged by a command it changed: a task whose text at `HEAD` differs is not judged.
 - **A clean commit.** The work tree must be clean, with no change hidden from
   `git status`, and `HEAD` and the tree must be the same after the command as before.
+  Every tracked file is read and hashed as git would store it, and compared with `HEAD`
+  byte for byte and mode for mode, without the index, `.gitattributes` or any filter:
+  so a stale index or a clean filter cannot make a change look committed. The cost is
+  reading every tracked file in full, before and after each command: on a large tree,
+  about as long as reading it twice per task.
+  It follows that a file git converts when it checks it out (line endings set by
+  `.gitattributes` or `core.autocrlf`, a Git LFS file, any smudge filter) reads as
+  changed, and nothing is judged: verify refuses what it cannot read as committed rather
+  than trust a conversion. So does a tracked path reached through a symbolic link to a
+  folder. Submodules are judged by `git status` alone.
   Files ignored by the committed `.gitignore` files (`.venv`, `.env`) are not looked at.
   An untracked file that only a local rule hides (`.git/info/exclude`,
-  `core.excludesFile`, or a `.gitignore` that is not committed) counts as a change. File
-  modes are compared even when `core.fileMode` is false: on a file system without
-  them, every executable file reads as changed, and nothing is judged. `git replace` is
-  ignored.
+  `core.excludesFile`, or a `.gitignore` that is not committed) counts as a change. A
+  tool that writes its cache with a `.gitignore` of its own holding `*` (pytest, mypy,
+  ruff and uv do) leaves such a file: commit a line for that cache to the project's
+  `.gitignore` (`.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`), as the message says.
+  File modes are compared even when `core.fileMode` is false: on a file system without
+  them, every executable file reads as changed, and nothing is judged. If git's work tree
+  is not the project root (`core.worktree` set to another folder, or a bare clone),
+  nothing is judged. `git replace` and grafts are ignored.
 - **How it runs.** Under `/bin/sh`, in the project root, with no input, in its own process
   group, which is killed at the task's `timeout`. Its output goes to
-  `<git common dir>/devloop/task-logs/<id>.<worktree>.log` (`<worktree>` is `main`, or the
-  linked worktree's name), so verifies in two worktrees keep their own logs; two at once
-  in one worktree share them. A log keeps the first 8 MiB of output and a line saying it
-  stops there; the rest is read and thrown away, and the exit code is still judged.
+  `<git common dir>/devloop/task-logs/<id>.log` in the main worktree, and
+  `<id>.<worktree>.log` in a linked worktree (`<worktree>` is its name), so verifies in two
+  worktrees keep their own logs; two at once in one worktree share them. A log keeps the first 8 MiB of output and a line saying it
+  stops there; the rest is read and thrown away, and the exit code is still judged. If the log cannot be written,
+  the output is still read and thrown away, so the command never stalls on it.
 - **What the exit code means.** 0 is a pass. 1 to 125 is a fail. Anything else (126 or 127:
   the command could not run; 128 and over: it was killed) is not judged.
 
@@ -128,8 +143,8 @@ merged run first, so a regression shows before anything new.
 
 Not judged is never a pass and never a fail. Besides the causes above: a git command
 failed, the command timed out or was interrupted, the pass being contradicted is on
-another branch's history, the task's record changed while the command ran, or another
-task's record did. The command is the project's code, and it can write the records file
+another branch's history, the task's record changed while the command ran (the command
+itself may have written it), or another task's record did. The command is the project's code, and it can write the records file
 as well as you can. So verify reads every record before and after each run: if a record
 of another task changed, the run is not judged, the ids are named, the rest are not run,
 and the changed records are kept as they are (verify cannot tell a forged record from a
@@ -145,10 +160,8 @@ not run, else 0: every selected task passed.
 
 A pass means the command exited 0 at that commit, on this machine, with tracked and
 unignored files as committed. It does not prove the task is done: the command runs the
-project's own code, and ignored files and the machine affect the result. Local git
-configuration can still hide a change from this check: a clean filter named in
-`.git/info/attributes` or `core.attributesFile` and defined in the clone's config makes
-a changed file read as committed. The records are as trustworthy as the clone.
+project's own code, and ignored files and the machine affect the result. The records are
+as trustworthy as the clone.
 
 An acceptance command is arbitrary shell. It runs with your environment (without `GIT_*`
 variables) and your files: **this is not a sandbox**. Run it on your own machine, on a
