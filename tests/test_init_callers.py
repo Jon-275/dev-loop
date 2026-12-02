@@ -1,0 +1,368 @@
+"""``devloop init --callers``: the caller workflows it writes, and the files it never touches."""
+
+import os
+import random
+import re
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+import devloop.init as init_module
+from devloop import council, sync
+from devloop.init import CALLERS, InitError, Request, caller_path, init, init_callers, render
+from devloop.sync import SyncError
+
+REPO = Path(__file__).resolve().parents[1]
+SHARED = REPO / ".github" / "workflows"
+OLD, NEW = "a" * 40, "b" * 40
+EVERY = Request(tuple(CALLERS), NEW)
+
+
+def _repo(root: Path) -> Path:
+    (root / ".git").mkdir(parents=True)
+    return root
+
+
+def _tree(root: Path) -> dict[str, object]:
+    """Everything under ``root`` but ``.git``: a file's bytes, a link's target, a folder."""
+    found: dict[str, object] = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if rel.split("/")[0] != ".git":
+            found[rel] = (
+                ("link", os.readlink(path))
+                if path.is_symlink()
+                else path.read_bytes()
+                if path.is_file()
+                else "folder"
+            )
+    return found
+
+
+def _loaded(text: bytes | str) -> dict[str, Any]:
+    data: dict[Any, Any] = yaml.safe_load(text)
+    if True in data:  # YAML 1.1 reads an unquoted key `on` as True
+        data["on"] = data.pop(True)
+    return data
+
+
+def _written(root: Path, request: Request = EVERY) -> Path:
+    """Write the request's callers into a new project at ``root``."""
+    init_callers(_repo(root), request)
+    return root
+
+
+def test_no_rendering_is_a_caller_doctor_warns_about(tmp_path: Path) -> None:
+    root = _written(tmp_path)
+    assert council.caller_warnings(root) == council.base_caller_warnings(root) == []
+    # The rules judged something: each call is found, and a rendering without an event warns.
+    for name in ("council", "base"):
+        (found,) = council._callers(root, f"{name}.yml")
+        assert found[0] == caller_path(name)
+        path = root / caller_path(name)
+        path.write_text(path.read_text("utf-8").replace(", edited", ""), "utf-8")
+    assert len(council.caller_warnings(root)) == len(council.base_caller_warnings(root)) == 1
+
+
+@pytest.mark.parametrize("name", CALLERS)
+def test_a_rendering_grants_and_passes_exactly_what_the_shared_workflow_asks(name: str) -> None:
+    text = render(name, NEW).decode()
+    assert set(init_module._PINS.findall(text)) == {NEW} and "__" not in text  # one ref
+    assert text.count(NEW) == 1 + 2 * len(CALLERS[name])  # the seal, then each call's two pins
+    flow = _loaded(text)
+    assert flow["permissions"] == {"contents": "read"}
+    assert [job["uses"].split("/")[-1] for job in flow["jobs"].values()] == [
+        f"{shared}@{NEW}" for shared in CALLERS[name]
+    ]
+    for job in flow["jobs"].values():
+        assert set(job) == {"uses", "permissions", "with"}  # no steps, no secrets, no condition
+        shared = _loaded((SHARED / job["uses"].split("/")[-1].split("@")[0]).read_text("utf-8"))
+        assert job["uses"].startswith("Jon-275/dev-loop/.github/workflows/")
+        assert job["with"] == {"devloop": f"git+https://github.com/Jon-275/dev-loop@{NEW}"}
+        inputs = shared["on"]["workflow_call"]["inputs"]
+        assert {key for key, value in inputs.items() if value["required"]} == set(job["with"])
+        asked = dict(shared["permissions"])  # what GitHub needs granted to start the call
+        for called in shared["jobs"].values():
+            asked |= called.get("permissions", {})
+        assert job["permissions"] == asked
+
+
+@pytest.mark.parametrize(
+    "ref", ["v١.٢.٣", "v0.13.0\n", "v01.2.3", "v0.013.0", "a" * 39, "a" * 41, "A" * 40, "main", ""]
+)
+def test_a_value_that_is_not_a_ref_is_refused(ref: str) -> None:
+    with pytest.raises(InitError):
+        render("council", ref)
+
+
+@pytest.mark.parametrize("seed", range(25))
+def test_after_any_runs_and_edits_each_file_is_devloops_rendering_or_the_projects(
+    tmp_path: Path, seed: int
+) -> None:
+    """The end state: init wrote what it was asked, and never a file that was not its own."""
+    rng = random.Random(seed)
+    init(_repo(tmp_path / "bare"))
+    root = _repo(tmp_path / "project")
+    model: dict[str, tuple[bool, bytes]] = {}  # path -> (init may replace it, its bytes)
+    for _ in range(8):
+        path = caller_path(rng.choice(list(CALLERS)))
+        match rng.choice(["init", "init", "edit", "foreign", "delete", "crlf"]):
+            case "init":
+                names = tuple(rng.sample(list(CALLERS), rng.randint(1, len(CALLERS))))
+                request = Request(names, rng.choice([OLD, NEW]))
+                chosen = {caller_path(name): render(name, request.ref or "") for name in names}
+                before = _tree(root)
+                if any(not model[rel][0] for rel in chosen if rel in model):
+                    with pytest.raises(InitError):
+                        init_callers(root, request)
+                    assert _tree(root) == before, f"seed {seed}: a refused run wrote something"
+                    continue
+                init_callers(root, request)
+                for rel, data in chosen.items():
+                    same = rel in model and model[rel][1].replace(b"\r\n", b"\n") == data
+                    model[rel] = (True, model[rel][1] if same else data)
+                assert init_callers(root, request).changes == [], f"seed {seed}: not idempotent"
+            case "edit" if path in model:
+                model[path] = (False, model[path][1] + b"# ours now\n")
+            case "foreign":
+                model[path] = (False, b"name: the project's own\n")
+            case "delete":
+                model.pop(path, None)
+                (root / path).unlink(missing_ok=True)
+            case "crlf" if path in model:
+                model[path] = (model[path][0], model[path][1].replace(b"\n", b"\r\n"))
+        if path in model:
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_bytes(model[path][1])
+        if (root / "devloop.toml").exists():  # nothing else in the project is init's concern
+            expected = _tree(tmp_path / "bare") | {rel: data for rel, (_, data) in model.items()}
+            if (root / ".github/workflows").exists():
+                expected[".github/workflows"] = "folder"
+            assert _tree(root) == expected, f"seed {seed}"
+
+
+@pytest.mark.parametrize("half", [False, True])
+def test_a_run_stopped_at_any_step_is_finished_by_the_same_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, half: bool
+) -> None:
+    def start(root: Path) -> Path:
+        """One caller at the old ref and no devloop.toml: a create and an update are due."""
+        _written(root, Request(("council",), OLD))
+        (root / "devloop.toml").unlink()
+        return root
+
+    request = Request(("council", "base"), NEW)
+    init_callers(start(tmp_path / "reference"), request)
+    expected = _tree(tmp_path / "reference")
+    assert ".devloop/tmp" not in expected
+    replace_file, write_file, write_text = os.replace, Path.write_bytes, Path.write_text
+    step = 0
+    while True:
+        root, done = start(tmp_path / f"run{step}"), 0
+
+        def fail_at_step(real: Callable[..., object], path: Path, data: bytes | str) -> object:
+            nonlocal done
+            done += 1
+            if done == step + 1:  # noqa: B023 - the loop variable is read within this pass
+                if half and real is not replace_file:
+                    real(path, data[: len(data) // 2])
+                raise OSError("interrupted")
+            return real(path, data)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "replace", partial(fail_at_step, replace_file))
+            for name, real in (("write_bytes", write_file), ("write_text", write_text)):
+                method = partial(fail_at_step, real)
+                patch.setattr(Path, name, lambda self, data, _m=method: _m(self, data))
+            try:
+                init_callers(root, request)
+            except OSError:
+                init_callers(root, request)
+                assert _tree(root) == expected, f"stopped at step {step + 1}"
+                assert init_callers(root, request).changes == []
+                step += 1
+                continue
+        break
+    assert step >= 6  # devloop.toml and two callers, each a write and a rename
+
+
+def _foreign(root: Path) -> None:
+    (root / ".github/workflows").mkdir(parents=True)
+    (root / caller_path("base")).write_text("name: ours\n", "utf-8")
+
+
+def _changed(root: Path) -> None:
+    _foreign(root)
+    (root / caller_path("base")).write_bytes(render("base", OLD) + b"# ours now\n")
+
+
+def _resealed_by_hand(root: Path) -> None:
+    _foreign(root)
+    text = render("base", OLD).decode().replace(f"ref={OLD}", f"ref={NEW}")
+    (root / caller_path("base")).write_text(text, "utf-8")
+
+
+def _latin1(root: Path) -> None:
+    _foreign(root)
+    (root / caller_path("base")).write_bytes("name: café\n".encode("latin-1"))
+
+
+def _seal_with_a_note(root: Path) -> None:
+    _foreign(root)
+    first, _, body = render("base", OLD).partition(b"\n")
+    (root / caller_path("base")).write_bytes(first + b" # our note\n" + body)
+
+
+def _workflow_link(root: Path) -> None:
+    (root / ".github/workflows").mkdir(parents=True)
+    (root.parent / "outside" / "ci.yml").write_text("name: elsewhere\n", "utf-8")
+    (root / ".github/workflows/ci.yml").symlink_to(root.parent / "outside" / "ci.yml")
+
+
+def _file_link(root: Path) -> None:
+    (root / ".github/workflows").mkdir(parents=True)
+    (root / caller_path("base")).symlink_to(root.parent / "outside" / "file.yml")
+
+
+def _folder_at_file(root: Path) -> None:
+    (root / caller_path("base")).mkdir(parents=True)
+
+
+def _workflows_link(root: Path) -> None:
+    (root / ".github").mkdir()
+    (root / ".github/workflows").symlink_to(root.parent / "outside", target_is_directory=True)
+
+
+def _github_link(root: Path) -> None:
+    (root / ".github").symlink_to(root.parent / "outside", target_is_directory=True)
+
+
+def _another_caller(root: Path) -> None:
+    (root / ".github/workflows").mkdir(parents=True)
+    text = "jobs:\n  base:\n    uses: Jon-275/dev-loop/.github/workflows/base.yml@v0.13.0\n"
+    (root / ".github/workflows/ci.yml").write_text(text, "utf-8")
+
+
+def _not_a_repository(root: Path) -> None:
+    (root / ".git").rmdir()
+
+
+REFUSED: list[tuple[Callable[[Path], None] | None, Request, str]] = [
+    (_foreign, Request(("council", "base"), NEW), "devloop-base.yml (not written by devloop)"),
+    (_changed, Request(("council", "base"), NEW), "(changed since devloop wrote it)"),
+    (_resealed_by_hand, Request(("base",), NEW), "(changed since devloop wrote it)"),
+    (_latin1, Request(("base",), NEW), "devloop-base.yml (not written by devloop)"),
+    (_seal_with_a_note, Request(("base",), NEW), "devloop-base.yml (not written by devloop)"),
+    (_workflow_link, Request(("base",), NEW), "ci.yml (a link, which init does not read)"),
+    (_file_link, Request(("council", "base"), NEW), "(a link or not a regular file)"),
+    (_folder_at_file, Request(("base",), NEW), "(a link or not a regular file)"),
+    (_workflows_link, Request(("base",), NEW), ".github/workflows is a link"),
+    (_github_link, Request(("base",), NEW), ".github is a link"),
+    (_another_caller, Request(("council", "base"), NEW), "ci.yml (already calls base.yml"),
+    (_not_a_repository, Request(("base",), NEW), "not the top of a git repository"),
+    (None, Request(("base", "nothing"), NEW), "unknown caller 'nothing'"),
+    (None, Request(("base", "base"), NEW), "each caller once"),
+    (None, Request((), NEW), "each caller once"),
+    (None, Request(("base",), "v0.12.9"), "not a release of the installed devloop"),
+    (None, Request(("base",)), "pass --ref <commit>"),
+]
+
+
+@pytest.mark.parametrize(("arrange", "request_", "why"), REFUSED, ids=[r[2] for r in REFUSED])
+def test_a_refused_run_writes_nothing_at_all(
+    tmp_path: Path, arrange: Callable[[Path], None] | None, request_: Request, why: str
+) -> None:
+    root = _repo(tmp_path / "project")
+    (tmp_path / "outside").mkdir()
+    if arrange is not None:
+        arrange(root)
+    before = _tree(tmp_path)
+    with pytest.raises(InitError) as refused:
+        init_callers(root, request_)
+    assert why in str(refused.value)
+    assert _tree(tmp_path) == before  # no devloop.toml, no AGENTS.md, no other caller
+
+
+NAMESAKES = (
+    "jobs:\n  a:\n    uses: ./.github/workflows/base.yml\n"
+    "  b:\n    uses: someone/dev-loop/.github/workflows/council.yml@v1\n"
+    "  # c:\n  #   uses: Jon-275/dev-loop/.github/workflows/base.yml@v1\n"
+)
+
+
+def test_only_a_call_of_devloops_own_workflow_is_one_init_would_make(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    (root / ".github/workflows").mkdir(parents=True)
+    (root / ".github/workflows/ci.yml").write_text(NAMESAKES, "utf-8")
+    init_callers(root, Request(("council", "base"), NEW))
+    (root / ".github/workflows/ci.yml").write_text(NAMESAKES.replace("someone", "JON-275"), "utf-8")
+    with pytest.raises(InitError, match=r"ci.yml \(already calls council.yml"):
+        init_callers(root, Request(("council", "base"), NEW))
+
+
+def test_every_file_in_the_way_is_named_whatever_else_is(tmp_path: Path) -> None:
+    root = _written(tmp_path / "project", Request(("base",), OLD))
+    (root / caller_path("base")).write_bytes(render("base", OLD) + b"# ours now\n")
+    (tmp_path / "outside.yml").write_text("name: elsewhere\n", "utf-8")
+    (root / ".github/workflows/ci.yml").symlink_to(tmp_path / "outside.yml")
+    (root / ".github/workflows/latin.yml").write_bytes("name: café\n".encode("latin-1"))
+    call = f"jobs:\n  c:\n    uses: Jon-275/dev-loop/.github/workflows/council.yml@{OLD}\n"
+    (root / ".github/workflows/review.yml").write_text(call, "utf-8")
+    with pytest.raises(InitError) as refused:
+        init_callers(root, Request(("council", "base"), NEW))
+    named = re.findall(r"workflows/([a-z-]+\.yml) \(", str(refused.value))
+    assert named == ["ci.yml", "devloop-base.yml", "latin.yml", "review.yml"]
+
+
+def test_a_workflows_folder_that_is_a_link_is_not_listed(tmp_path: Path) -> None:
+    (tmp_path / "outside").mkdir()
+    _workflows_link(root := _repo(tmp_path / "project"))
+    (tmp_path / "outside/ci.yml").write_bytes("name: café\n".encode("latin-1"))
+    with pytest.raises(InitError, match=r"^1 workflow file\(s\)"):
+        init_callers(root, Request(("base",), NEW))
+
+
+def test_devloop_toml_is_written_under_the_lock_and_only_while_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_write, real_locked = sync._write, sync._locked
+
+    def write(root: Path, rel: str, data: bytes) -> None:
+        with pytest.raises(SyncError, match="another devloop sync"), real_locked(root):
+            pass  # held by this init, so no other init writes meanwhile
+        real_write(root, rel, data)
+
+    @contextmanager
+    def locked(root: Path) -> Iterator[None]:
+        """Let another init write devloop.toml first, as it would while this one waits."""
+        (root / "devloop.toml").write_text(init_module.starter_config() + "# theirs\n", "utf-8")
+        with real_locked(root):
+            yield
+
+    monkeypatch.setattr(init_module, "_write", write)
+    assert init(_repo(tmp_path / "a"))[0].path == "devloop.toml"
+    monkeypatch.setattr(init_module, "_locked", locked)
+    assert "devloop.toml" not in [change.path for change in init(_repo(tmp_path / "b"))]
+    assert (tmp_path / "b/devloop.toml").read_text("utf-8").endswith("# theirs\n")
+
+
+def test_a_file_changed_after_the_first_look_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _written(tmp_path, Request(("base", "council"), OLD))
+    ours = root / caller_path("base")
+
+    def edit_meanwhile(*args: object) -> list[object]:
+        ours.write_bytes(ours.read_bytes() + b"# ours now\n")
+        return []
+
+    monkeypatch.setattr(init_module, "apply", edit_meanwhile)
+    with pytest.raises(InitError, match="changed since devloop wrote it"):
+        init_callers(root, Request(("base", "council"), NEW))
+    assert ours.read_bytes() == render("base", OLD) + b"# ours now\n"
+    assert (root / caller_path("council")).read_bytes() == render("council", OLD)
