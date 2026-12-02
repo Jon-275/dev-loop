@@ -278,9 +278,9 @@ def test_a_status_that_looks_before_it_repeats_counts_its_retry() -> None:
     replies = iter([gh.Reply(502, None), gh.Reply(201, {})])
 
     def flaky(method: str, url: str, token: str, body: object) -> gh.Reply:
-        world.now += gh.TIMEOUT_SECONDS + 0.2
+        world.now += 45.0
         return next(replies)
 
     done = fb.post_status("o/r", SHA, {}, "t", send=flaky, budget=budget, look=lambda: None)
     assert done == "posted" and budget.used == 1
-    assert budget.spent == gh.TIMEOUT_SECONDS + gh.RETRY_WAITS[0]  # not 30.2 s
+    assert budget.spent == 45.0 + 15.0  # the work pays it all
