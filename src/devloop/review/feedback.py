@@ -141,7 +141,7 @@ def request(
 ) -> Reply:
     """Return a GitHub reply, or raise: a reply of 400 or more is an error here.
 
-    The call goes through the one retry loop (``github.retrying``): a read is tried
+    The call goes through the one retry loop (``github_client.retrying``): a read is tried
     again after 15 and 30 s on a 429, 500, 502, 503 or 504, or a lost connection; a
     write is sent once, unless ``repeat`` says it is safe to send again, which only a
     commit status is (:func:`post_status`). Each retry is a line on standard error.
