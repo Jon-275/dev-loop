@@ -92,6 +92,26 @@ It cannot be required yet. Report it only: the merge gate does not read it, and 
 bare status must not be required on its own (see below). A pull request that was open
 before the caller existed is pending until it is pushed to.
 
+## Before you require it
+
+One case is accepted and not closed in code (decision 0011): a base branch moved back
+before its tip was read (see below). A project that requires the status rules it out
+with a ruleset that forbids force-pushes and deletions on every branch a pull request
+may have as its base. Any branch can be a base, so that is every branch:
+
+```json
+{
+  "name": "no force-push or deletion",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": { "ref_name": { "include": ["~ALL"], "exclude": [] } },
+  "rules": [{ "type": "non_fast_forward" }, { "type": "deletion" }]
+}
+```
+
+What it costs: nobody the ruleset binds can rebase a pushed branch or delete a merged
+one. Whoever is on its bypass list can, and is trusted not to use the case.
+
 ## What it does not cover
 
 - **A base branch that grows with no event on the pull request.** Nothing runs, so the
@@ -104,9 +124,8 @@ before the caller existed is pending until it is pushed to.
   the recorded base commit but not the tip the tests merged into, the status cannot
   know. A pull request's author can do this when the base is a branch of their own, and
   chooses the moment. Deleting the branch and making it again further back may do the
-  same (seen in the test model, not tried on GitHub). Until the status can rule it out,
-  forbid force-pushes and deletions, with a ruleset, on every branch a pull request may
-  have as its base.
+  same (seen in the test model, not tried on GitHub). This case is accepted and ruled
+  out by a ruleset: see "Before you require it".
 - **The tests against what else the new base holds.** A pass says the pull request's
   own diff is the one the checks read, not that the tests ran on the new merge.
 - **GitHub moving a pull request to another base itself**, after its base branch is
