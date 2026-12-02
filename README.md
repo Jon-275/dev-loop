@@ -56,6 +56,8 @@ devloop doctor --check    # check nothing has drifted; run this in CI
 - `devloop gate --pr N --repo OWNER/NAME`: in CI, post the one `Merge gate` status: a
   pull request of documents only waits for no reviewer, any other needs every review on
   its head ([merge gate](docs/gate.md)).
+- `devloop base --pr N --event ACTION --head SHA --base SHA`: for CI, post the `Base check`
+  status: whether a head's checks ran against a base the pull request's base contains.
 - `devloop metrics [--days N]`: the review loop's figures for the pull requests merged in
   a window, per authoring tool. `devloop agent --install` adds the `Agent:` trailer.
 - `devloop council plan|check|library|add|report`: the council's role cards, and the
@@ -91,6 +93,8 @@ Shared workflows run the checks, so every project's CI calls the same code:
   as the last job of the review and labels callers.
 - [`council.yml`](.github/workflows/council.yml): the `Council review` status, pending
   while a pull request's tier needs a council review.
+- [`base.yml`](.github/workflows/base.yml): `devloop base`, the `Base check` status:
+  whether a head's checks ran against a base the pull request's base contains.
 - [`main-health.yml`](.github/workflows/main-health.yml): `devloop main-health`, as the
   caller's last job on every push to main.
 - [`settings-check.yml`](.github/workflows/settings-check.yml): `devloop doctor --repo`
