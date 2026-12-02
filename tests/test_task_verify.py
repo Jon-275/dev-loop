@@ -735,3 +735,43 @@ def test_a_fail_already_recorded_is_still_checked_against_this_history(world: Wo
     store.update_record(world.root, "a", Record(), record)
     report = tv.verify(world.root, rev="HEAD", ids=["a"])
     assert "is not in this history" in causes(report)["a"] and report.exit_code == 3
+
+
+def test_a_fail_resting_on_no_pass_is_judged_whatever_that_pass_commit(world: World) -> None:
+    tree = git(world.root, "rev-parse", "HEAD^{tree}").strip()
+    elsewhere = git(world.root, "commit-tree", tree, "-m", "not in this history").strip()
+    older = Record("passed", None, PassedAt(elsewhere, "v1:an older text"))
+    store.update_record(world.root, "a", Record(), older)
+    report = tv.verify(world.root, rev="HEAD", ids=["a"])
+    assert causes(report)["a"] == "failed: exit 1" and report.exit_code == 1
+    assert store.read_records(world.root) == {"a": older}
+
+
+def test_status_paths_are_read_whole_and_carry_no_raw_only_tag(world: World) -> None:
+    (world.root / "check.sh").write_text("exit 0\n")
+    (world.root / "kept.sh").write_text("exit 0\n")
+    git(world.root, "add", "-A")
+    git(world.root, *COMMIT, "-m", "scripts")
+    git(world.root, "mv", "check.sh", "renamed-check.sh")
+    (world.root / "kept.sh").write_text("exit 1\n")
+    assert tv.tree_state(world.root)[1] == ["check.sh", "kept.sh", "renamed-check.sh"]
+
+
+def test_a_link_swapped_in_after_the_lstat_is_not_followed(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file, outside = world.root / "check.sh", tmp_path / "same.sh"
+    file.write_text("exit 0\n")
+    git(world.root, "add", "-A")
+    git(world.root, *COMMIT, "-m", "check")
+    outside.write_text("exit 0\n")
+    file.unlink()
+    file.symlink_to(outside)  # the same bytes, reached through a link
+    real = os.lstat
+
+    def before_the_swap(path: str | Path) -> os.stat_result:
+        """Report the link as the regular file it was when the lstat ran."""
+        return real(outside if Path(path) == file else path)
+
+    monkeypatch.setattr(os, "lstat", before_the_swap)
+    assert tv.changed_files(world.root, world.head()) == ["check.sh"]

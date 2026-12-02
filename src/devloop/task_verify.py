@@ -101,7 +101,8 @@ def tree_state(root: Path) -> tuple[str, list[str]]:
     per_directory = ("--exclude-per-directory=.gitignore", "-z")
     untracked = plain_git(root, *strict, "ls-files", "-o", *per_directory)
     ignored = plain_git(root, *strict, "ls-files", "-o", "-i", "--directory", *per_directory)
-    seen = [entry[3:] for entry in status.split("\0") if entry]
+    entries = _status_entries(status)
+    seen = [path for _, path in entries]
     hidden = [entry[2:] for entry in listed.split("\0") if entry[:1] not in ("", "H")]
     raw = changed_files(root, head)
     paths = [path if path in seen + hidden else f"{path} ({RAW_ONLY})" for path in raw]
@@ -109,7 +110,8 @@ def tree_state(root: Path) -> tuple[str, list[str]]:
     paths += [f"{entry} (excluded locally)" for entry in untracked.split("\0") if entry]
     paths += [_ignore_file(entry) for entry in ignored.split("\0") if entry]
     paths = [path for path in paths if path]
-    return head, sorted(set(paths) - {f"{p} (excluded locally)" for p in _untracked(status)})
+    untracked_here = {f"{path} (excluded locally)" for code, path in entries if code == "??"}
+    return head, sorted(set(paths) - untracked_here)
 
 
 def _ignore_file(path: str) -> str:
@@ -186,9 +188,19 @@ def _blob_id(real: Path, path: str, algorithm: str) -> tuple[str, str] | None:
     return ("100755" if info.st_mode & 0o100 else "100644"), digest.hexdigest()
 
 
-def _untracked(status: str) -> list[str]:
-    """Return the untracked paths a ``status --porcelain -z`` output names."""
-    return [entry[3:] for entry in status.split("\0") if entry.startswith("?? ")]
+def _status_entries(status: str) -> list[tuple[str, str]]:
+    """Return each ``(XY, path)`` that a ``status --porcelain=v1 -z`` output names, in order.
+
+    The old path of a rename or copy is a field of its own with no ``XY `` prefix; it is
+    taken whole, with the same ``XY``.
+    """
+    fields, entries = iter(status.split("\0")), []
+    for entry in fields:
+        if entry:
+            entries.append((entry[:2], entry[3:]))
+            if {"R", "C"} & set(entry[:2]):
+                entries.append((entry[:2], next(fields, "")))
+    return [(code, path) for code, path in entries if path]
 
 
 def log_name(root: Path, task_id: str) -> str:
@@ -390,7 +402,8 @@ def _judge(root: Path, task: Task, head: str, run: Runner, log: Path) -> Outcome
     verdict = "passed" if ran == 0 else "failed" if new is record else "regressed"
     done = Outcome(task.id, verdict, "" if ran == 0 else f"exit {ran}", ran, log, seconds)
     passed_at = record.passed_at
-    if ran and passed_at is not None and not in_history(root, passed_at.commit, head):
+    depends = new != record or record.regressed is not None  # the outcome rests on that pass
+    if ran and passed_at and depends and not in_history(root, passed_at.commit, head):
         cause = f"exit {ran}, but its pass at {passed_at.commit[:12]} is not in this history"
         return Outcome(task.id, "not judged", cause, ran, log, seconds)
     if new == record:

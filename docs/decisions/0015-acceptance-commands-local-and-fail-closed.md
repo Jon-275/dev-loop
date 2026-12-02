@@ -24,7 +24,9 @@ with the caller's environment and files, which is not a sandbox.
 
 - A file that only the byte-for-byte compare sees as changed is reported with its cause
   (converted on checkout, or a stale index), and the run is not judged. Do not trust
-  `.gitattributes`, `core.autocrlf` or a filter to read a file as committed.
+  `.gitattributes` to read a file as committed. The owner's answer was about a committed
+  `.gitattributes`; not trusting local settings such as `core.autocrlf` or a filter set
+  in local config follows from decision 0003 (fail closed), not from that answer.
 - `devloop tasks verify` exits 2 when `GITHUB_ACTIONS` is `true`. A change that runs
   acceptance commands in CI goes back to the owner.
 - `docs/tasks.md` states both as decided.
