@@ -404,7 +404,8 @@ def test_the_reviews_caller_has_a_job_for_each_reviewer_and_waits_for_them_all(
 @pytest.mark.parametrize(
     "spec",
     ["labels", "unapprove", "merge-gate", "true", "on", "gemini,gemini", "Gemini", "", "a,",
-     "x=GITHUB_TOKEN", "x=lower", "x=A=B", "x=A B", "x y", "x=A\n", "-x"],
+     "x=GITHUB_TOKEN", "x=lower", "x=A=B", "x=A B", "x y", "x=A\n", "-x", "a" * 91,
+     "x=" + "A" * 101],
 )  # fmt: skip
 def test_a_reviewer_that_cannot_be_a_job_or_a_key_is_refused(spec: str) -> None:
     with pytest.raises(InitError):
@@ -412,6 +413,13 @@ def test_a_reviewer_that_cannot_be_a_job_or_a_key_is_refused(spec: str) -> None:
     provider, _, secret = spec.partition("=")
     with pytest.raises(InitError):  # and render takes no reviewer that --reviewers would not
         render("reviews", NEW, None, ((provider, secret or "A_KEY"), ("gemini", "A_KEY")))
+
+
+def test_the_longest_names_are_taken_with_their_default_secret() -> None:
+    assert reviewers("a" * 90 + ",b=" + "B" * 100) == (
+        ("a" * 90, "A" * 90 + "_API_KEY"),
+        ("b", "B" * 100),
+    )
 
 
 def test_render_takes_each_reviewer_once() -> None:

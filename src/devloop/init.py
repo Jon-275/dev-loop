@@ -48,8 +48,9 @@ _NUMBER = r"(?:0|[1-9][0-9]*)"
 _TAG = rf"v{_NUMBER}\.{_NUMBER}\.{_NUMBER}"
 _REF = rf"(?:{_COMMIT}|{_TAG})"
 _BRANCH = r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}"
-_PROVIDER = r"[a-z][a-z0-9-]*"
-_SECRET = r"[A-Z][A-Z0-9_]*"
+#: At most 90 and 100 characters: a provider's default secret, ``<PROVIDER>_API_KEY``, fits.
+_PROVIDER = r"[a-z][a-z0-9-]{0,89}"
+_SECRET = r"[A-Z][A-Z0-9_]{0,99}"
 _REVIEWER = rf"{_PROVIDER}:{_SECRET}"
 #: Names a reviewer's job cannot have: the caller's other jobs, and YAML's other values.
 _NOT_A_JOB = frozenset("unapprove labels merge-gate true false null yes no on off y n".split())
@@ -198,8 +199,9 @@ def reviewers(spec: str) -> tuple[tuple[str, str], ...]:
         secret = secret or provider.upper().replace("-", "_") + "_API_KEY"
         if provider in found or not _reviewer(provider, secret):
             raise InitError(
-                f"--reviewers: {item!r} is not a reviewer (a name in lower case, once, that is "
-                "no job of the caller) with a secret's name that is not GitHub's own"
+                f"--reviewers: {item!r} is not a reviewer (a name in lower case of up to 90 "
+                "characters, once, that is no job of the caller) with a secret's name of up to "
+                "100 that is not GitHub's own"
             )
         found[provider] = secret
     return tuple(found.items())
