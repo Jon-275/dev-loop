@@ -136,6 +136,8 @@ PUSHES = "opened, synchronize, reopened, ready_for_review"
         (CALLER.format(types=f"{PUSHES}, edited", uses=SHARED), False),
         (CALLER.format(types=PUSHES, uses="./.github/workflows/council.yml"), True),
         (CALLER.format(types=PUSHES, uses=f'"{SHARED}"'), True),
+        (CALLER.format(types=PUSHES, uses=f"\n      {SHARED}"), True),
+        (CALLER.format(types=PUSHES, uses=SHARED) + f"  again:\n    uses: {SHARED}\n", True),
         (CALLER.format(types=f"{PUSHES}  # not edited", uses=SHARED), True),
         ("on: pull_request_target\njobs:\n  c:\n    uses: " + SHARED + "\n", True),
         (CALLER.format(types=PUSHES, uses="o/r/.github/workflows/review.yml@v1"), False),
@@ -159,7 +161,8 @@ PUSHES = "opened, synchronize, reopened, ready_for_review"
             f"types: [{PUSHES}]", "types:\n      - opened\n    paths:\n      - edited/**"), True),
     ],
     ids=[
-        "no-edited", "edited", "local-call", "quoted", "edited-in-a-comment", "default-types",
+        "no-edited", "edited", "local-call", "quoted", "path-on-the-next-line", "called-twice",
+        "edited-in-a-comment", "default-types",
         "another-workflow", "another-name", "a-longer-name", "call-in-a-comment",
         "edited-under-another-event", "edited-in-a-job-name", "job-on-one-line", "types-as-a-list",
         "event-in-the-name-with-edited", "event-and-edited-in-the-name-only",
@@ -217,6 +220,10 @@ def test_a_caller_of_the_base_workflow_is_told_each_event_it_leaves_out(
     ]
     (root / "devloop" / "council" / "architect.md").unlink()  # it needs no role card
     assert len(_warnings(root)) == bool(missing)
+    # Every calling job is judged: devloop's, second in a file whose first call is not.
+    theirs += f"  second:\n    uses: {BASE_CALL}\n    with:\n      devloop: x\n"
+    (root / ".github" / "workflows" / "theirs.yml").write_text(theirs, encoding="utf-8")
+    assert sum("theirs.yml calls base.yml" in said for said in _warnings(root)) == 1
 
 
 def test_a_workflow_that_cannot_be_read_is_passed_over(tmp_path: Path) -> None:

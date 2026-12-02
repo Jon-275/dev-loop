@@ -682,9 +682,10 @@ def _job(lines: Sequence[str], at: int) -> str:
 
 
 def _callers(root: Path, workflow: str) -> list[tuple[str, str, str]]:
-    """Return each workflow under ``root`` that calls shared ``workflow``: name, types, job.
+    """Return each call of shared ``workflow`` under ``root``: file name, types, job.
 
-    The job is the text of the first job that makes the call.
+    The job is the text of the job that makes the call; a file with two calls is
+    listed twice.
 
     The types are the text of the ``types`` list of its ``pull_request_target`` entry
     (:func:`_target_entry`, :func:`_types`). The workflow's text is read, comments left
@@ -702,9 +703,9 @@ def _callers(root: Path, workflow: str) -> list[tuple[str, str, str]]:
         except (OSError, UnicodeDecodeError):
             continue
         bare = [line.split("#", 1)[0] for line in lines]
-        at = next((n for n, line in enumerate(bare) if calls.search(line)), None)
-        if at is not None:
-            name = path.relative_to(root).as_posix()
+        text, name = "\n".join(bare), path.relative_to(root).as_posix()
+        for call in calls.finditer(text):  # over the whole text: a path may sit on the next line
+            at = text.count("\n", 0, call.start())
             found.append((name, _types(_target_entry(bare)), _job(bare, at)))
     return found
 
@@ -715,12 +716,14 @@ def caller_warnings(root: Path) -> list[str]:
     A pull request's files are those between its head and its merge base, so a change of
     base changes what is judged. Only the ``edited`` event says the base changed.
     """
+    late = [
+        n for n, types, _ in _callers(root, "council.yml") if not re.search(r"\bedited\b", types)
+    ]
     return [
         f"{name} calls council.yml without the `edited` event: no run starts when a pull "
         "request's base changes, so a verdict judged against the old base stands until "
         "the next push. Add `edited` to its pull_request_target types (docs/council.md)"
-        for name, types, _ in _callers(root, "council.yml")
-        if not re.search(r"\bedited\b", types)
+        for name in dict.fromkeys(late)
     ]
 
 
@@ -734,12 +737,12 @@ def base_caller_warnings(root: Path) -> list[str]:
     """
     from devloop.base_check import EVENTS
 
-    found = []
+    found: list[str] = []
     for name, types, job in _callers(root, "base.yml"):
         if not re.search(r"""\bdevloop["']?\s*:""", job):
             continue
         missing = [event for event in EVENTS if not re.search(rf"\b{event}\b", types)]
-        if missing:
+        if missing and not any(said.startswith(f"{name} ") for said in found):
             found.append(
                 f"{name} calls base.yml without the event(s) {', '.join(sorted(missing))}: "
                 "a check that runs on an event the Base check does not see is a base it "
