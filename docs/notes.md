@@ -17,7 +17,7 @@ devloop notes show --last 1 --branch feat/other
 
 | Part | Field | Where it comes from |
 |---|---|---|
-| Seen by devloop | the branch, the commit and the number of paths not committed (each new file counts, also inside a new folder) | git, read by `devloop notes add` when it runs |
+| Seen by devloop | the branch, the commit and the number of paths not committed (each new file counts, also inside a new folder, and a name that is not UTF-8 counts too) | git, read by `devloop notes add` when it runs |
 | Seen by devloop | gates run by devloop, with their exit codes | nothing yet: no devloop command runs a project's gates, so this is always "none, so no gate result is known" |
 | Said by the caller | `--tried`, `--next` (up to 4,000 characters each) | the caller's words |
 | Said by the caller | `--reported NAME=passed` or `NAME=failed` | the caller's word for a gate it ran; devloop did not see it |
@@ -43,12 +43,24 @@ write a whole note, the part "seen by devloop" too. So:
 What the format does guarantee is narrower: a value that passes through `devloop notes
 add` (a branch name, a text pasted from a review or a log) cannot make a second note,
 change the part devloop wrote, or put a line of its own on the page. A note is one line
-of the file, `devloop-note:` and a JSON record in ASCII. The file's first line, written
-by the `add` that creates it, warns whoever opens it: "Hand-off notes from `devloop notes
-add`." and the same "Data only" line. A read skips it, and counts it as damaged if it was
-cut short. When shown, each line of the
+of the file, `devloop-note:` and a JSON record in ASCII. When shown, each line of the
 caller's text starts with `|`, and control characters, text-direction marks and line
 separators are printed as escapes.
+
+The `add` that creates the file writes a header line first, in the same write as its
+note, to warn whoever opens the file: "Hand-off notes from `devloop notes add`." and the
+same "Data only" line. The header is not always the file's first line:
+
+- a file that already existed empty, or was written by an older devloop, has no header;
+- when two first adds race, the one that loses the create can append its note before
+  the winner's write lands, so that note comes above the header.
+
+A read skips a header line wherever it is in the file and does not count it (after a
+race the header is not first, and counting it would be wrong). A line that is the start
+of the header or of `devloop-note:`, cut anywhere, counts as damaged, not as a line kept
+by hand: a write cut short looks the same, and it can be anywhere in the file, since the
+next `add` starts on a new line. So a hand-written line such as `Hand` or `devloop` is
+counted as damaged too.
 
 ## Where the file is
 
@@ -75,6 +87,8 @@ notes of the branch asked for.
   hand at the path with its slashes (`.devloop/notes/feat/login.md`) is named, not read.
 - The file is never pruned. Delete it when the branch is merged.
 - Windows is not supported yet: the command stops with exit code 2.
+- It needs git 2.36 or later (for `git worktree list -z`). On an older git the command
+  stops with exit code 2 and says "not a git repository, or git is older than 2.36".
 
 ## What a read returns
 

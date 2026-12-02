@@ -147,6 +147,32 @@ def test_the_file_opens_with_one_header_that_a_read_skips(project: Path) -> None
     assert (found.damaged, found.other_lines, found.newest_damaged) == (1, 0, True)
 
 
+def test_a_header_below_a_note_or_in_an_old_file_is_skipped_wherever_it_is(project: Path) -> None:
+    """As after two first adds racing, or a file that existed before the header did."""
+    path = project / ".devloop" / "notes" / "feat%2Fx.md"
+    path.parent.mkdir()
+    path.write_bytes(b"")  # an existing empty file: the add writes no header
+    notes.append(project, tried="one")
+    assert not path.read_bytes().startswith(notes.HEADER)
+    path.write_bytes(path.read_bytes() + notes.HEADER + b"\n" + path.read_bytes() + b"Hand\n")
+    found = notes.read(project)
+    assert [note.tried for note in found.notes] == ["one", "one"]
+    assert (found.damaged, found.other_lines) == (1, 0)  # "Hand" reads as a header cut short
+
+
+def test_a_git_without_worktree_list_z_is_named_in_the_error(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def old_git(_root: Path, *args: str) -> str:
+        if args[0] == "worktree":
+            raise subprocess.CalledProcessError(129, ["git", *args])
+        return real_git(_root, *args)
+
+    monkeypatch.setattr(notes, "_git", old_git)
+    with pytest.raises(notes.NotesError, match="git is older than 2.36"):
+        notes.append(project, tried="x")
+
+
 def test_a_main_checkout_whose_path_has_a_quote_and_a_line_end_keeps_notes(tmp_path: Path) -> None:
     project = make_project(tmp_path / 'a"b\nc')
     assert add(project, "--tried", "x") == 0
