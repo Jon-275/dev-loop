@@ -1,0 +1,26 @@
+# devloop's hygiene checks (doctor, changelog, documents-only detection), through the
+# shared pr-validation.yml. Keep label events out of this file: a job skipped on one
+# reports success. devloop-size.yml has them.
+name: devloop validation
+
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: ["__BRANCH__"]
+
+permissions:
+  contents: read
+
+# Pull request runs replace each other. Each push to the default branch keeps its own run.
+concurrency:
+  group: devloop-validation-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  hygiene:
+    uses: Jon-275/dev-loop/.github/workflows/pr-validation.yml@__REF__
+    permissions:
+      contents: read
+    with:
+      devloop: "git+https://github.com/Jon-275/dev-loop@__REF__"

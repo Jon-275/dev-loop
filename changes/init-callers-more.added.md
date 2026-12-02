@@ -1,0 +1,1 @@
+- **`devloop init --callers` writes five more callers.** `validation` (`pr-validation.yml`), `size` (`pr-size.yml`), `drift` (`drift-check.yml`), `metrics` and `settings` join `council` and `base`. `validation` and `drift` run on pushes to the default branch, so they need its name: `--default-branch`, which has no default.

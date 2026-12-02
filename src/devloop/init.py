@@ -47,16 +47,23 @@ _COMMIT = r"[0-9a-f]{40}"
 _NUMBER = r"(?:0|[1-9][0-9]*)"
 _TAG = rf"v{_NUMBER}\.{_NUMBER}\.{_NUMBER}"
 _REF = rf"(?:{_COMMIT}|{_TAG})"
+_BRANCH = r"[A-Za-z0-9][A-Za-z0-9._/-]*"
 _SEAL = re.compile(
-    rf"# devloop:caller (?P<name>[a-z-]+) ref=(?P<ref>{_REF})"
+    rf"# devloop:caller (?P<name>[a-z-]+) ref=(?P<ref>{_REF})(?: branch=(?P<branch>{_BRANCH}))?"
     r"(?P<hash> sha256:[0-9a-f]{64})"
 )
 _PINS = re.compile(rf"{re.escape(SOURCE)}(?:/{WORKFLOWS}/[a-z-]+\.yml)?@({_REF})(?![0-9A-Za-z.])")
 
-#: Each caller init can write, and the shared workflows it calls.
+#: Each caller init can write, and the shared workflows it calls. A caller whose
+#: template names the default branch needs ``--default-branch``.
 CALLERS: dict[str, tuple[str, ...]] = {
+    "validation": ("pr-validation.yml",),
+    "size": ("pr-size.yml",),
+    "drift": ("drift-check.yml",),
     "council": ("council.yml",),
     "base": ("base.yml",),
+    "metrics": ("metrics.yml",),
+    "settings": ("settings-check.yml",),
 }
 
 
@@ -70,6 +77,7 @@ class Request:
 
     callers: tuple[str, ...]
     ref: str | None = None
+    branch: str | None = None
 
 
 @dataclass(frozen=True)
@@ -152,11 +160,12 @@ def installed_commit() -> str | None:
     return commit if re.fullmatch(_COMMIT, commit) else None
 
 
-def render(name: str, ref: str) -> bytes:
-    """Return caller ``name``'s workflow file, sealed, pinned to ``ref``.
+def render(name: str, ref: str, branch: str | None = None) -> bytes:
+    """Return caller ``name``'s workflow file, sealed, for ``ref`` and the default branch.
 
     Raises:
-        InitError: an unknown caller, or a value that is not a ref.
+        InitError: an unknown caller, a value that is not a ref or a branch name, or a
+            caller that needs the default branch and was given none.
 
     """
     if name not in CALLERS:
@@ -166,6 +175,14 @@ def render(name: str, ref: str) -> bytes:
     raw = resources.files("devloop").joinpath("templates", "callers", f"{name}.yml")
     body = raw.read_text("utf-8")
     seal = f"# devloop:caller {name} ref={ref}"
+    if "__BRANCH__" in body:
+        if branch is None or not re.fullmatch(_BRANCH, branch):
+            raise InitError(
+                f"caller {name!r} runs on pushes to the default branch: pass its name with "
+                "--default-branch (letters, digits, '.', '_', '/' and '-')"
+            )
+        seal += f" branch={branch}"
+        body = body.replace("__BRANCH__", branch)
     body = body.replace("__REF__", ref)
     return f"{seal}{_digest(seal, body)}\n{body}".encode()
 
@@ -298,7 +315,11 @@ def init_callers(root: Path, request: Request) -> Outcome:
     if not names or len(set(names)) != len(names):
         raise InitError(f"--callers needs each caller once; the callers are {', '.join(CALLERS)}")
     ref, notes = _resolve(request)
-    wanted = {caller_path(name): render(name, ref) for name in names}
+    wanted = {caller_path(name): render(name, ref, request.branch) for name in names}
+    if request.branch is not None and not any(
+        b" branch=" in w.split(b"\n")[0] for w in wanted.values()
+    ):
+        raise InitError("--default-branch is used by none of these callers; leave it out")
     if not (root / ".git").exists():
         raise InitError(f"{root} is not the top of a git repository: GitHub reads workflows there")
     _own_folder(root, TEMPORARY_DIR)
@@ -313,15 +334,16 @@ def init_callers(root: Path, request: Request) -> Outcome:
     return Outcome(changes + mine, notes + _other_pins(root, set(wanted), ref))
 
 
-def from_flags(root: Path, callers: str | None, ref: str | None) -> Outcome:
+def from_flags(root: Path, callers: str | None, ref: str | None, branch: str | None) -> Outcome:
     """Run ``devloop init`` as the command line asks: with callers, or as it always was.
 
     Raises:
-        InitError: ``--ref`` without ``--callers``; a flag is never silently ignored.
+        InitError: ``--ref`` or ``--default-branch`` without ``--callers``; a flag is
+            never silently ignored.
 
     """
     if callers is None:
-        if ref is not None:
-            raise InitError("--ref needs --callers")
+        if ref is not None or branch is not None:
+            raise InitError("--ref and --default-branch need --callers")
         return Outcome(init(root))
-    return init_callers(root, Request(tuple(callers.split(",")), ref))
+    return init_callers(root, Request(tuple(callers.split(",")), ref, branch))

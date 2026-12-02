@@ -66,6 +66,7 @@ def _parser() -> argparse.ArgumentParser:
             known = ", ".join(CALLERS)
             sub.add_argument("--callers", help=f"also write these caller workflows: {known}")
             sub.add_argument("--ref", help="the devloop commit (or release tag) they call")
+            sub.add_argument("--default-branch", help="the default branch, where a caller names it")
         if name == "doctor":
             sub.add_argument("--check", action="store_true", help="exit 1 on any problem")
             sub.add_argument(
@@ -335,7 +336,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return settings_main(root, args.repo, args.json, os.environ)
     try:
         if args.command == "init":
-            outcome = from_flags(root, args.callers, args.ref)
+            outcome = from_flags(root, args.callers, args.ref, args.default_branch)
             _report(outcome.changes)
             for note in outcome.notes:
                 print(f"note: {note}")
