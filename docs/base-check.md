@@ -35,8 +35,9 @@ check then runs again.
 | failure | Base check could not check this head; see the run | re-run the job |
 | pending | no record of the base this head's checks ran against: push to it | push; expected on a pull request that was open before the workflow existed |
 
-Most texts end with `[#<number> tip <commit>]`, the record: the newest base that every
-check on this head ran against (forty zeros when no base can stand for all of them).
+Most texts end with `[#<number> tip <commit>]`, the record: the newest base that the
+checks which read the pull request's files ran against (forty zeros when no base can
+stand for all of them). For the tests, see what the status does not cover.
 `[#<number> ran <commit>]` is a mark: a base a check ran against that the record does
 not take in yet; the next run compares it with the record.
 
@@ -87,11 +88,16 @@ before the caller existed is pending until it is pushed to.
 
 ## What it does not cover
 
-- **A base branch that grows with no event on the pull request.** GitHub records a
-  pull request's base commit when it is opened or given another base branch. On
-  dev-loop that commit did not move when the base branch grew, nor on a push (the
-  push's tests ran on a merge into the branch's newer tip). This is what a project
-  accepts today when it does not require branches to be up to date.
+- **A base branch that grows with no event on the pull request.** As seen on dev-loop,
+  GitHub records a pull request's base commit when it is opened or given another base
+  branch. That commit did not move when the base branch grew, nor on a push that did
+  not contain the branch's newer tip; it moved to that tip on a push whose head had
+  merged it in ("Update branch"). This is what a project accepts today when it does not
+  require branches to be up to date.
+- **The tests after a push made while the base branch had grown.** The tests run on a
+  merge into the branch's newer tip, but the record is the base commit GitHub records,
+  which is behind it. A later change of base to a commit that contains the record but
+  not that tip passes. This is a known gap, to be closed before the status is required.
 - **The tests against what else the new base holds.** A pass says the pull request's
   own diff is the one the checks read, not that the tests ran on the new merge.
 - **GitHub moving a pull request to another base itself**, after its base branch is
