@@ -418,7 +418,8 @@ def test_the_names_other_code_imports_are_the_recorded_ones() -> None:
     """Each recorded name is there, and nothing else is defined to be imported.
 
     A name counts when it is a constant, or a class or function made in ``devloop.config``;
-    ``TOOLS`` is ``devloop.tools``' own and was only ever read here.
+    ``TOOLS`` is ``devloop.tools``' own and was only ever read here. ``__all__`` is the
+    same list, each name once: it is what the type checker lets other modules import.
     """
     module = devloop.config
     assert {name for name in PUBLIC_NAMES if not hasattr(module, name)} == set()
@@ -434,6 +435,7 @@ def test_the_names_other_code_imports_are_the_recorded_ones() -> None:
         )
     }
     assert made - {"TOOLS"} == PUBLIC_NAMES
+    assert sorted(module.__all__) == sorted(PUBLIC_NAMES)
 
 
 def test_the_error_is_a_value_error() -> None:

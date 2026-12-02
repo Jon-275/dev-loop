@@ -1,7 +1,7 @@
 ---
 name: public-api
 title: Public Interface Designer
-summoned_by: ["src/devloop/cli.py", "src/devloop/config.py", "src/devloop/rules.py", "src/devloop/gate/*", "src/devloop/repo_*", ".github/workflows/*", "src/devloop/templates/*", "devloop.toml", "docs/decisions/*", "docs/configuration.md", "docs/upgrading.md"]
+summoned_by: ["src/devloop/cli.py", "src/devloop/config*", "src/devloop/rules.py", "src/devloop/gate/*", "src/devloop/repo_*", ".github/workflows/*", "src/devloop/templates/*", "devloop.toml", "docs/decisions/*", "docs/configuration.md", "docs/upgrading.md"]
 tiers: [1]
 reviewer: domain
 ---
