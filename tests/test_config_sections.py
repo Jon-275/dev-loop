@@ -1,0 +1,493 @@
+"""Every section of devloop.toml: the names it is read into, each default and each key.
+
+These pin ``devloop.config`` as it is: the names other code imports, and each default
+written out as a literal. A change to any of them is a change adopters see, so it is made
+here on purpose, never by accident. What is refused is in ``test_config_refusals.py``.
+"""
+
+from __future__ import annotations
+
+import inspect
+from dataclasses import fields
+from pathlib import Path
+
+import pytest
+
+import devloop.config
+from devloop.config import (
+    DEFAULT_SECTIONS,
+    PR,
+    Agents,
+    Changelog,
+    Config,
+    ConfigError,
+    Council,
+    Docs,
+    ExcludeBlock,
+    Framework,
+    Gate,
+    GateCheck,
+    GitHub,
+    Labels,
+    Lessons,
+    Review,
+    Reviewer,
+    Skills,
+    load_config,
+    parse_config,
+)
+
+BASE = '[framework]\nversion = "0.1"\n'
+
+#: What other code may import from ``devloop.config``, recorded from ``main`` at b75c721.
+PUBLIC_NAMES = {
+    "ACCEPTED_SEVERITIES",
+    "BUILT_IN_REVIEWERS",
+    "CONFIG_FILE",
+    "DEFAULT_SECTIONS",
+    "DEFAULT_SKILLS",
+    "FORK_APPROVAL_POLICIES",
+    "GATE_DOCUMENTS",
+    "GATE_FRONT_PAGES",
+    "MERGE_METHODS",
+    "OTHER_STATUSES",
+    "PR",
+    "REVIEWED_FILES",
+    "REVIEWER_KINDS",
+    "SEVERITIES",
+    "SKIP",
+    "TIERS",
+    "Agents",
+    "Changelog",
+    "Config",
+    "ConfigError",
+    "Council",
+    "Docs",
+    "ExcludeBlock",
+    "Framework",
+    "Gate",
+    "GateCheck",
+    "GitHub",
+    "Labels",
+    "Lessons",
+    "Review",
+    "Reviewer",
+    "Skills",
+    "gate_light",
+    "load_config",
+    "parse_config",
+}
+
+SECTIONS = (
+    "framework",
+    "pr",
+    "tiers",
+    "review",
+    "labels",
+    "lessons",
+    "agents",
+    "skills",
+    "council",
+    "changelog",
+    "docs",
+    "gate",
+    "github",
+)
+
+#: The configuration of a project that sets only the version, every value written out.
+DEFAULTS = Config(
+    framework=Framework(version="0.1"),
+    pr=PR(max_lines=800, exclude=(), exclude_blocks=(), large_label="large-pr-approved"),
+    tiers={},
+    review=Review(
+        providers={},
+        blocking_severities=("P1", "P2"),
+        lenses_dir="devloop/lenses",
+        files=(
+            "*.py",
+            "*.pyi",
+            "*.toml",
+            "*.yml",
+            "*.yaml",
+            "*.sh",
+            "*.sql",
+            "**/Dockerfile",
+            "Dockerfile",
+            "**/Dockerfile.*",
+            "Dockerfile.*",
+        ),
+        high_effort=("*",),
+        feedback="",
+        lessons="",
+        reviewers={},
+        secret_scan=True,
+        secret_allow=(),
+        outside_max_chars=150_000,
+        max_rounds=0,
+    ),
+    labels=Labels(prefixes=("accepted", "rejected"), wait_for=(), wait_for_checks=()),
+    lessons=Lessons(
+        seed="devloop/lessons_seed.json", doc="docs/lessons-learned.md", agents="AGENTS.md", repo=""
+    ),
+    agents=Agents(
+        tools=("claude", "codex", "gemini", "antigravity", "cursor", "copilot"),
+        skills_targets=(".claude/skills", ".agents/skills", ".github/skills"),
+        commit_attribution=False,
+    ),
+    skills=Skills(
+        include=(
+            "address-review",
+            "council-build",
+            "council-design",
+            "council-review",
+            "decision-record",
+            "devloop-setup",
+            "lessons-intake",
+            "pr-workflow",
+            "python-package",
+            "release",
+            "review-locally",
+            "split-stack",
+            "stateful-change",
+            "testing-and-ci",
+            "validate-model-change",
+        ),
+        project="devloop/skills",
+    ),
+    council=Council(
+        roles_dir="devloop/council", max_reviewers={1: 5, 2: 2}, require_status=(1,), declined=()
+    ),
+    changelog=Changelog(
+        dir="changes",
+        file="CHANGELOG.md",
+        sections={
+            "breaking": "Breaking changes",
+            "added": "Added",
+            "changed": "Changed",
+            "fixed": "Fixed",
+            "security": "Security",
+        },
+        code=("src/*", ".github/*", "pyproject.toml"),
+    ),
+    docs=Docs(
+        files=(
+            "*.md",
+            "docs/*.svg",
+            "docs/*.png",
+            "docs/*.jpg",
+            "docs/*.jpeg",
+            "docs/*.gif",
+            "docs/*.webp",
+        ),
+        tests=("tests/*test_*.py",),
+    ),
+    gate=Gate(
+        context="Merge gate",
+        light=(
+            "docs/**/*.md",
+            "docs/**/*.svg",
+            "docs/**/*.png",
+            "docs/**/*.jpg",
+            "docs/**/*.jpeg",
+            "docs/**/*.gif",
+            "docs/**/*.webp",
+            "changes/*.md",
+            "README.md",
+            "CONTRIBUTING.md",
+            "SUPPORT.md",
+            "CODE_OF_CONDUCT.md",
+        ),
+        control=(),
+        statuses=("Review labels",),
+        checks=(),
+        light_blocks=("Review labels",),
+        trusted_bots=("dependabot[bot]",),
+        max_light_files=100,
+    ),
+    github=GitHub(
+        required_checks=(),
+        required_checks_bound=True,
+        require_pull_request=True,
+        enforce_admins=True,
+        allow_force_pushes=False,
+        allow_deletions=False,
+        conversation_resolution=True,
+        code_owner_review="advice",
+        default_token_read_only=True,
+        sha_pinning_required=True,
+        fork_pr_approval="all_external_contributors",
+        secret_scanning=True,
+        push_protection=True,
+        private_vulnerability_reporting=True,
+        delete_branch_on_merge=True,
+        merge_methods=("merge",),
+    ),
+)
+
+#: A file that sets every key of every section to something other than its default.
+EVERY_KEY = """
+[framework]
+version = "2.5"
+
+[pr]
+max_lines = 400
+exclude = ["uv.lock"]
+exclude_blocks = [{ path = "docs/./table.md", start = "<!-- a -->", end = "<!-- b -->" }]
+large_label = "big"
+
+[tiers]
+1 = ["src/billing/**"]
+3 = ["docs/**"]
+
+[review]
+providers = { 1 = ["gemini", "mine"], 3 = [] }
+blocking_severities = ["P0", "P1"]
+lenses_dir = "team/./lenses"
+files = ["*.py"]
+high_effort = []
+feedback = "data/feedback.json"
+lessons = "data/lessons.json"
+secret_scan = false
+secret_allow = ["tests/fixtures/*"]
+outside_max_chars = 0
+max_rounds = 3
+
+[review.reviewers.reflection]
+model = "m-1"
+
+[review.reviewers.mine]
+kind = "anthropic"
+model = "m-2"
+base_url = "https://models.example/v1"
+key = "MINE_API_KEY"
+dimensions = { D1 = "Clarity" }
+summary = "One line."
+
+[labels]
+prefixes = ["agreed", "declined"]
+wait_for = ["Mine review"]
+wait_for_checks = ["Outside Review"]
+
+[lessons]
+seed = "team/seed.json"
+doc = "docs/lessons.md"
+agents = "docs/AGENTS.md"
+repo = "octo/app"
+
+[agents]
+tools = ["codex", "claude"]
+skills_targets = [".agents/./skills"]
+commit_attribution = true
+
+[skills]
+include = []
+project = "team/skills"
+
+[council]
+roles_dir = "team/council"
+max_reviewers = { 1 = 3, 3 = 0 }
+require_status = [1, 2]
+declined = ["ml"]
+
+[changelog]
+dir = "news"
+file = "docs/CHANGES.md"
+sections = { added = "New" }
+code = ["packages/*"]
+
+[docs]
+files = ["*.rst"]
+tests = []
+
+[gate]
+context = "May merge"
+light = ["guide/**"]
+control = ["tools/**"]
+statuses = ["Mine review"]
+checks = [{ name = "Outside Review", app = 4242 }]
+light_blocks = []
+trusted_bots = []
+max_light_files = 5
+
+[github]
+required_checks = ["check"]
+required_checks_bound = false
+require_pull_request = "skip"
+enforce_admins = false
+allow_force_pushes = true
+allow_deletions = true
+conversation_resolution = false
+code_owner_review = true
+default_token_read_only = false
+sha_pinning_required = false
+fork_pr_approval = "first_time_contributors"
+secret_scanning = false
+push_protection = false
+private_vulnerability_reporting = false
+delete_branch_on_merge = false
+merge_methods = ["squash", "rebase"]
+"""
+
+EVERY_KEY_READ = Config(
+    framework=Framework(version="2.5"),
+    pr=PR(
+        max_lines=400,
+        exclude=("uv.lock",),
+        exclude_blocks=(ExcludeBlock("docs/table.md", "<!-- a -->", "<!-- b -->"),),
+        large_label="big",
+    ),
+    tiers={1: ("src/billing/**",), 3: ("docs/**",)},
+    review=Review(
+        providers={1: ("gemini", "mine"), 3: ()},
+        blocking_severities=("P0", "P1"),
+        lenses_dir="team/lenses",
+        files=("*.py",),
+        high_effort=(),
+        feedback="data/feedback.json",
+        lessons="data/lessons.json",
+        reviewers={
+            "reflection": Reviewer(kind="openai", model="m-1"),
+            "mine": Reviewer(
+                kind="anthropic",
+                model="m-2",
+                base_url="https://models.example/v1",
+                key="MINE_API_KEY",
+                dimensions={"D1": "Clarity"},
+                summary="One line.",
+            ),
+        },
+        secret_scan=False,
+        secret_allow=("tests/fixtures/*",),
+        outside_max_chars=0,
+        max_rounds=3,
+    ),
+    labels=Labels(
+        prefixes=("agreed", "declined"),
+        wait_for=("Mine review",),
+        wait_for_checks=("Outside Review",),
+    ),
+    lessons=Lessons(
+        seed="team/seed.json", doc="docs/lessons.md", agents="docs/AGENTS.md", repo="octo/app"
+    ),
+    agents=Agents(
+        tools=("codex", "claude"), skills_targets=(".agents/skills",), commit_attribution=True
+    ),
+    skills=Skills(include=(), project="team/skills"),
+    council=Council(
+        roles_dir="team/council",
+        max_reviewers={1: 3, 3: 0},
+        require_status=(1, 2),
+        declined=("ml",),
+    ),
+    changelog=Changelog(
+        dir="news", file="docs/CHANGES.md", sections={"added": "New"}, code=("packages/*",)
+    ),
+    docs=Docs(files=("*.rst",), tests=()),
+    gate=Gate(
+        context="May merge",
+        light=("guide/**",),
+        control=("tools/**",),
+        statuses=("Mine review",),
+        checks=(GateCheck("Outside Review", 4242),),
+        light_blocks=(),
+        trusted_bots=(),
+        max_light_files=5,
+    ),
+    github=GitHub(
+        required_checks=("check",),
+        required_checks_bound=False,
+        require_pull_request="skip",
+        enforce_admins=False,
+        allow_force_pushes=True,
+        allow_deletions=True,
+        conversation_resolution=False,
+        code_owner_review=True,
+        default_token_read_only=False,
+        sha_pinning_required=False,
+        fork_pr_approval="first_time_contributors",
+        secret_scanning=False,
+        push_protection=False,
+        private_vulnerability_reporting=False,
+        delete_branch_on_merge=False,
+        merge_methods=("squash", "rebase"),
+    ),
+)
+
+
+def test_the_names_other_code_imports_are_the_recorded_ones() -> None:
+    """Each recorded name is there, and nothing else is defined to be imported.
+
+    A name counts when it is a constant, or a class or function made in ``devloop.config``;
+    ``TOOLS`` is ``devloop.tools``' own and was only ever read here.
+    """
+    module = devloop.config
+    assert {name for name in PUBLIC_NAMES if not hasattr(module, name)} == set()
+    made = {
+        name
+        for name, value in vars(module).items()
+        if not name.startswith("_")
+        and not inspect.ismodule(value)
+        and (
+            name.isupper()
+            if not (inspect.isclass(value) or inspect.isfunction(value))
+            else value.__module__.split(".")[:2] == ["devloop", "config"]
+        )
+    }
+    assert made - {"TOOLS"} == PUBLIC_NAMES
+
+
+def test_the_error_is_a_value_error() -> None:
+    """Callers that catch ``ValueError`` (the benchmark's checks) still catch it."""
+    assert issubclass(ConfigError, ValueError)
+
+
+@pytest.mark.parametrize("section", [f.name for f in fields(Config)])
+def test_a_project_that_sets_only_the_version_gets_these_defaults(section: str) -> None:
+    """Section by section, so a changed default names the section it is in."""
+    assert getattr(parse_config(BASE), section) == getattr(DEFAULTS, section)
+    assert getattr(Config.default("0.1"), section) == getattr(DEFAULTS, section)
+
+
+def test_the_sections_are_the_thirteen() -> None:
+    """``Config`` has one field per section, in the order the file documents them."""
+    assert tuple(f.name for f in fields(Config)) == SECTIONS
+
+
+@pytest.mark.parametrize("section", SECTIONS)
+def test_every_key_of_a_section_is_read(section: str) -> None:
+    """Paths come back normalised (``team/./lenses``); a built-in reviewer gets its kind."""
+    assert getattr(parse_config(EVERY_KEY), section) == getattr(EVERY_KEY_READ, section)
+
+
+def test_every_key_differs_from_its_default() -> None:
+    """So the test above cannot pass by reading a default in place of the file."""
+    for section in (name for name in SECTIONS if name not in ("framework", "tiers")):
+        read, default = getattr(EVERY_KEY_READ, section), getattr(DEFAULTS, section)
+        same = [f.name for f in fields(read) if getattr(read, f.name) == getattr(default, f.name)]
+        assert same == [], section
+
+
+def test_a_github_setting_can_be_skipped() -> None:
+    """``"skip"`` is read as itself for a switch, a list and the two named settings."""
+    github = parse_config(
+        BASE + '[github]\nrequired_checks = "skip"\nmerge_methods = "skip"\n'
+        'code_owner_review = "skip"\nfork_pr_approval = "skip"\nsecret_scanning = "skip"\n'
+    ).github
+    assert (github.required_checks, github.merge_methods) == ("skip", "skip")
+    assert (github.code_owner_review, github.fork_pr_approval) == ("skip", "skip")
+    assert github.secret_scanning == "skip" and github.push_protection is True
+
+
+def test_one_load_cannot_change_the_defaults_of_the_next() -> None:
+    """A loaded table is the caller's own copy, never the shared default."""
+    first = parse_config(BASE)
+    first.changelog.sections["extra"] = "Extra"
+    first.council.max_reviewers[3] = 9
+    assert "extra" not in DEFAULT_SECTIONS
+    assert parse_config(BASE) == DEFAULTS
+
+
+def test_a_file_on_disk_is_read_the_same_way(tmp_path: Path) -> None:
+    path = tmp_path / "devloop.toml"
+    path.write_text(EVERY_KEY, encoding="utf-8")
+    assert load_config(path) == EVERY_KEY_READ
