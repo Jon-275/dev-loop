@@ -493,8 +493,7 @@ def test_bench_records_the_cli_version_the_model_and_the_tokens_of_each_task(
     record = session.read_record(out / "fix-bug" / "session.json")
     reported = record["reported"]
     assert isinstance(reported, dict)
-    assert reported["cli_version"] == "9.9.9 (Fake Code)"
-    assert reported["model"] == "fake-model-1"
+    assert (reported["cli_version"], reported["model"]) == ("9.9.9 (Fake Code)", "fake-model-1")
     assert reported["tokens"] == {"input": 5, "output": 7, "cache_read": 11, "cache_write": 13}
     assert reported["not_known"] == {} and "not verified" in reported["trust"]
 
@@ -511,5 +510,5 @@ def test_an_agent_that_reports_nothing_is_recorded_as_not_known_never_as_zero(
     assert reported["not_known"] == {
         "cli_version": "the request names no version command",
         "model": "the log has no init line that names a model",
-        "tokens": "the log has no result line: the session did not finish",
+        "tokens": "the log has no result line, so the tool reported no tokens",
     }

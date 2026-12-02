@@ -64,7 +64,9 @@ stopped at the time limit still has its log up to that point. From it the record
 the model and the session's tokens (input, output, cache read, cache write, summed over
 every model the session used), and from `claude --version` the CLI's version. A figure
 the tool did not give is `null` with the reason under `not_known`, never 0: a session
-that was stopped has no token count. These three are what the tool printed. Nothing
+that was stopped has no token count. A log line over 4 MiB is not read; the record
+counts such lines under `lines_skipped`, and the tokens are then not known. The model
+name and the version keep printable characters only, 100 at most. These three are what the tool printed. Nothing
 checks them, and the agent can write the log, so do not use them as a limit.
 
 ## The fixture

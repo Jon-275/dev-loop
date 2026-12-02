@@ -71,6 +71,10 @@ _SLICE = 0.1
 _REAP = 5.0
 _PRIVATE = 0o600
 _VERSION_BYTES = 4096
+#: A longer log line is skipped (a report needs short ones); a count this high is not real.
+_LINE_BYTES, _CHUNK, _COUNT_LIMIT = 4 * 1024 * 1024, 64 * 1024, 2**63
+#: The longest model name or CLI version kept, after unprintable characters are dropped.
+_TEXT_CHARACTERS = 100
 _TRUST = (
     "printed by the tool and its version command, not verified: the agent can write the "
     "log and replace the binary"
@@ -122,6 +126,8 @@ class Reported:
     model: str | None = None
     tokens: Tokens | None = None
     not_known: Mapping[str, str] = field(default_factory=dict)
+    #: Log lines longer than the line limit, which were not read.
+    lines_skipped: int = 0
 
 
 @dataclass(frozen=True)
@@ -281,32 +287,43 @@ def claude_report(lines: Iterable[bytes]) -> Reported:
             results += 1
             usage = event.get("modelUsage")
     not_known: dict[str, str] = {}
-    if not isinstance(model, str) or not model:
+    model = _printable(model) if isinstance(model, str) else None
+    if model is None:
         not_known["model"] = "the log has no init line that names a model"
-        model = None
     tokens = _claude_tokens(usage)
     if results == 0:
-        not_known["tokens"] = "the log has no result line: the session did not finish"
-    elif tokens is None:
-        not_known["tokens"] = "the result line's modelUsage is missing or not token counts"
-    return Reported(model=model, tokens=tokens, not_known=not_known)
+        not_known["tokens"] = "the log has no result line, so the tool reported no tokens"
+    elif isinstance(tokens, str):
+        not_known["tokens"] = tokens
+    return Reported(
+        model=model, tokens=tokens if isinstance(tokens, Tokens) else None, not_known=not_known
+    )
 
 
-def _claude_tokens(usage: object) -> Tokens | None:
-    """Return the sum of a ``modelUsage`` table, or None unless every count is there."""
+def _claude_tokens(usage: object) -> Tokens | str:
+    """Return the sum of a ``modelUsage`` table, or why not: a count missing or 2**63 up."""
+    malformed = "the result line's modelUsage is missing or not token counts"
     if not isinstance(usage, dict) or not usage:
-        return None
+        return malformed
     kinds = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
     totals = [0, 0, 0, 0]
     for model in usage.values():
         if not isinstance(model, dict):
-            return None
+            return malformed
         for index, kind in enumerate(kinds):
             count = model.get(kind)
             if isinstance(count, bool) or not isinstance(count, int) or count < 0:
-                return None
+                return malformed
+            if count >= _COUNT_LIMIT or totals[index] + count >= _COUNT_LIMIT:
+                return "the result line's modelUsage has a count or a sum of 2**63 or more"
             totals[index] += count
     return Tokens(*totals)
+
+
+def _printable(text: str) -> str | None:
+    """Return ``text`` with unprintable characters dropped, trimmed and cut to 100, or None."""
+    kept = "".join(char for char in text[: _TEXT_CHARACTERS * 10] if char.isprintable())
+    return kept.strip()[:_TEXT_CHARACTERS] or None
 
 
 #: The agent CLIs a session can start, by tool name. Nothing else is ever run.
@@ -524,6 +541,8 @@ def _run(request: Request, sink: int, pending: list[int], facts: dict[str, objec
     version: tuple[str | None, str] = (None, "the request names no version command")
     if request.version_argv:
         version = cli_version(request.version_argv, request.environment.values)
+    if pending:  # stopped during the version probe: the agent is never started
+        return _not_run(request, pending[0], version, facts)
     started = time.monotonic()
     try:
         # Its own process group, so a stop reaches everything the agent started.
@@ -551,10 +570,11 @@ def _run(request: Request, sink: int, pending: list[int], facts: dict[str, objec
         raise
     finally:
         children_killed, confirmed = _stop(agent)
+        size = os.fstat(sink).st_size  # what the session wrote; later writes are not its
         state: State = "interrupted" if ended == "interrupted" else "timed_out"
         if ended == "ended" and code is not None:
             state = "exited" if code >= 0 else "signalled"
-        reported = _reported(request, sink, version)
+        reported = _reported(request, sink, size, version)
         result = Result(
             state=state,
             exit_code=code if state == "exited" else None,
@@ -572,12 +592,25 @@ def _run(request: Request, sink: int, pending: list[int], facts: dict[str, objec
             "seconds": round(result.seconds, 1),
             "children_killed": children_killed,
             "kill_confirmed": confirmed,
-            "log_bytes": os.fstat(sink).st_size,
+            "log_bytes": size,
         }
         said = {"trust": _TRUST, **asdict(reported)}
         final = {**facts, "state": state, "pgid": agent.pid, "measured": measured, "reported": said}
         _write(request.record, {**final, "reason": reason} if reason else final)
     return result
+
+
+def _not_run(
+    request: Request, number: int, version: tuple[str | None, str], facts: dict[str, object]
+) -> Result:
+    """Record and return a session the harness was stopped before it started."""
+    why = "the agent was not started"
+    gaps = {"model": why, "tokens": why, **({} if version[0] else {"cli_version": version[1]})}
+    reported = Reported(version[0], not_known=gaps)
+    reason = f"signal {number} to the harness before the agent started"
+    said = {"trust": _TRUST, **asdict(reported)}
+    _write(request.record, {**facts, "state": "interrupted", "reason": reason, "reported": said})
+    return Result("interrupted", None, None, 0.0, request.log, request.record, None, True, reported)
 
 
 def cli_version(argv: Sequence[str], env: Mapping[str, str]) -> tuple[str | None, str]:
@@ -614,31 +647,61 @@ def cli_version(argv: Sequence[str], env: Mapping[str, str]) -> tuple[str | None
     finally:
         _stop(probe)
         os.close(read)
-    line = data.decode("utf-8", "replace").split("\n")[0]
-    line = "".join(char for char in line if char.isprintable()).strip()[:100]
+    line = _printable(data.decode("utf-8", "replace").split("\n")[0])
     return (line, "") if line else (None, "the version command printed nothing in time")
 
 
-def _reported(request: Request, sink: int, version: tuple[str | None, str]) -> Reported:
+def _reported(request: Request, sink: int, size: int, version: tuple[str | None, str]) -> Reported:
     """Return what the session reported, read from the harness's own handle on the log.
 
     Reading by path would follow whatever the agent put there since; the handle still
-    names the file the session wrote to.
+    names the file the session wrote to. Only its first ``size`` bytes are read, at an
+    offset of devloop's own, so a process still writing or seeking cannot hold this up.
     """
     tool = TOOLS.get(request.tool)
+    skipped = [0]
     if tool is None:
         unknown = f"devloop has no reader for the tool {request.tool!r}"
         found = Reported(not_known={"model": unknown, "tokens": unknown})
     else:
         try:
-            with os.fdopen(os.dup(sink), "rb") as lines:
-                lines.seek(0)
-                found = tool.report(lines)
+            found = tool.report(_lines(sink, size, skipped))
         except OSError as error:  # not known, with the reason: the session's ending is kept
             unread = f"the log could not be read: {type(error).__name__}"
             found = Reported(not_known={"model": unread, "tokens": unread})
     not_known = {**found.not_known, **({} if version[0] else {"cli_version": version[1]})}
-    return Reported(version[0], found.model, found.tokens, not_known)
+    if skipped[0]:  # the last result line may be one of them
+        over = f"{skipped[0]} log lines over {_LINE_BYTES // 2**20} MiB were not read"
+        not_known["tokens"] = f"{over}, and the last result line may be one of them"
+    tokens = None if skipped[0] else found.tokens
+    return Reported(version[0], found.model, tokens, not_known, skipped[0])
+
+
+def _lines(sink: int, size: int, skipped: list[int]) -> Iterator[bytes]:
+    """Yield the lines in ``sink``'s first ``size`` bytes, read at devloop's own offsets.
+
+    A line over :data:`_LINE_BYTES` is dropped as it is read and counted in ``skipped[0]``.
+    """
+    offset, line, over = 0, b"", False
+    while offset < size:
+        chunk = os.pread(sink, min(_CHUNK, size - offset), offset)
+        if not chunk:  # the agent cut its log short
+            break
+        offset += len(chunk)
+        *ends, rest = chunk.split(b"\n")
+        for part in ends:
+            if over or len(line) + len(part) > _LINE_BYTES:
+                skipped[0] += 1
+            else:
+                yield line + part
+            line, over = b"", False
+        line += rest
+        if over or len(line) > _LINE_BYTES:
+            line, over = b"", True
+    if over:
+        skipped[0] += 1
+    elif line:
+        yield line
 
 
 def _wait(

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -247,6 +248,29 @@ def test_the_caller_s_own_handlers_are_put_back(tmp_path: Path) -> None:
     finally:
         for number, handler in before.items():
             signal.signal(number, handler)
+
+
+def test_a_harness_stopped_during_the_version_probe_never_starts_the_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stop is seen before the agent would start: interrupted, with no group at all."""
+
+    def probe(*_: object) -> tuple[None, str]:
+        """Stand for a version command during which the harness is sent SIGTERM."""
+        signal.raise_signal(signal.SIGTERM)  # as if sent while the probe ran
+        return None, "stopped while it ran"
+
+    monkeypatch.setattr(session, "cli_version", probe)
+    asked = request(tmp_path, "open('started', 'w').close()")
+    asked = session.Request(**{**asked.__dict__, "version_argv": ("probe",)})
+    caller = signal.signal(signal.SIGTERM, lambda number, frame: None)
+    try:
+        assert session.launch(asked).state == "interrupted"
+    finally:
+        signal.signal(signal.SIGTERM, caller)
+    record = session.read_record(asked.record)
+    assert record["reason"] == "signal 15 to the harness before the agent started"
+    assert "pgid" not in record and not (asked.cwd / "started").exists()
 
 
 def test_a_session_started_off_the_main_thread_says_signals_are_not_handled(
@@ -503,7 +527,7 @@ ONE = {
     "cacheReadInputTokens": 3,
     "cacheCreationInputTokens": 4,
 }
-NO_RESULT = "the log has no result line: the session did not finish"
+NO_RESULT = "the log has no result line, so the tool reported no tokens"
 BAD_USAGE = "the result line's modelUsage is missing or not token counts"
 
 
@@ -611,6 +635,108 @@ def test_a_log_line_nested_too_deep_to_parse_still_leaves_a_final_record(
     result = session.launch(asked)
     assert (result.state, result.reported.model) == ("exited", "model-a")
     assert session.read_record(asked.record)["state"] == "exited"
+
+
+HUGE = 10**4299  # 4300 digits: Python reads it, but not the sum of two
+
+
+COUNTS = [([2**63 - 1], True), ([2**63], False), ([2**62, 2**62], False), ([HUGE, HUGE], False)]
+
+
+@pytest.mark.parametrize(("counts", "known"), COUNTS)
+def test_a_count_too_large_to_be_real_is_not_known(counts: list[int], known: bool) -> None:
+    """A count or a sum at 2**63 or more is not known, with the reason, never a figure."""
+    usage = {f"m{index}": {**ONE, "inputTokens": count} for index, count in enumerate(counts)}
+    found = session.claude_report(lines(INIT, {"type": "result", "modelUsage": usage}))
+    assert found.tokens == (session.Tokens(sum(counts), 2, 3, 4) if known else None)
+    reason = "the result line's modelUsage has a count or a sum of 2**63 or more"
+    assert found.not_known.get("tokens") == (None if known else reason)
+
+
+def test_whatever_the_log_holds_the_final_record_is_written(tmp_path: Path) -> None:
+    """Counts too long to write back, a lone surrogate, NaN: the record is still final."""
+    usage = {"a": {**ONE, "inputTokens": HUGE}, "b": {**ONE, "inputTokens": HUGE}}
+    log = [
+        json.dumps({**INIT, "model": "\ud800"}),
+        json.dumps({"type": "result", "modelUsage": usage}),
+    ]
+    asked = claude_request(tmp_path, f"print({chr(10).join(log)!r})")
+    result = session.launch(asked)
+    assert (result.state, result.reported.model, result.reported.tokens) == ("exited", None, None)
+    assert session.read_record(asked.record)["state"] == "exited"
+
+
+def test_a_model_name_keeps_only_printable_characters_and_100_of_them() -> None:
+    """The name goes into the record and onto a terminal: no escapes, no 20 MB name."""
+    found = session.claude_report(lines({**INIT, "model": "\x1b]0;x\x07" + "m" * 20_000_000}))
+    assert found.model == "]0;x" + "m" * 96
+    found = session.claude_report(lines({**INIT, "model": "\x1b\x07 "}))
+    assert found.model is None and "model" in found.not_known
+
+
+def test_a_log_line_over_the_limit_is_skipped_counted_and_tokens_are_not_known(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Memory stays bounded; a skipped line could be the last result line, so no figure."""
+    monkeypatch.setattr(session, "_LINE_BYTES", 300)
+    monkeypatch.setattr(session, "_CHUNK", 64)
+    result_line = json.dumps({"type": "result", "modelUsage": {"m": ONE}})
+    code = (
+        f"print({json.dumps(INIT)!r})\nprint('x' * 1000)\nprint({result_line!r})\n"
+        "import sys; sys.stdout.write('y' * 1000)\n"
+    )
+    asked = claude_request(tmp_path, code)
+    reported = session.launch(asked).reported
+    assert (reported.model, reported.tokens, reported.lines_skipped) == ("model-a", None, 2)
+    assert reported.not_known["tokens"].startswith("2 log lines over 0 MiB were not read")
+    said = session.read_record(asked.record)["reported"]
+    assert isinstance(said, dict) and said["lines_skipped"] == 2
+
+
+def test_log_lines_are_read_whole_in_bounded_memory_up_to_the_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lines span reads; a line with no end is dropped as it is read; later bytes are not read."""
+    monkeypatch.setattr(session, "_CHUNK", 3)
+    monkeypatch.setattr(session, "_LINE_BYTES", 1000)
+    log = tmp_path / "log"
+    read = b"first line\nsecond\n\n" + b"a" * 1_000_000 + b"\nlast, no end"
+    log.write_bytes(read + b"\nwritten later\n")
+    skipped = [0]
+    tracemalloc.start()
+    with open(log, "rb") as handle:
+        found = list(session._lines(handle.fileno(), len(read), skipped))
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert (found, skipped) == ([b"first line", b"second", b"", b"last, no end"], [1])
+    assert peak < 500_000  # the line alone is 1 MB
+
+
+ESCAPER = """
+import os, sys, time
+os.write(1, {init!r} + b"\\n" + b"x\\n" * 100000)
+if os.fork() == 0:
+    os.setsid()
+    open({pid!r}, "w").write(str(os.getpid()))
+    while True:
+        os.lseek(1, 0, os.SEEK_SET)
+"""
+
+
+def test_a_process_that_left_the_group_and_seeks_the_log_cannot_hold_the_launch(
+    tmp_path: Path,
+) -> None:
+    """The log is read at devloop's own offsets, up to its size when the session stopped."""
+    pid = str(tmp_path / "escaped.pid")
+    asked = claude_request(tmp_path, ESCAPER.format(init=json.dumps(INIT).encode(), pid=pid))
+    results: list[session.Result] = []
+    thread = threading.Thread(target=lambda: results.append(session.launch(asked)), daemon=True)
+    thread.start()
+    thread.join(timeout=20)
+    returned = bool(results)  # before the escaped process is stopped
+    os.kill(int(written(Path(pid))), signal.SIGKILL)
+    thread.join(timeout=20)
+    assert returned and results[0].reported.model == "model-a"
 
 
 def test_a_tool_devloop_cannot_read_reports_nothing_known(tmp_path: Path) -> None:
