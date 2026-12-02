@@ -11,7 +11,10 @@
 # Security: this job holds the reviewer's API key and a token that can write review
 # comments and commit statuses, so it never runs code the pull request controls.
 # pull_request_target runs the base branch's copy of the calling workflow. devloop is
-# installed from the given requirement (or, with ".", from the base branch's checkout),
+# installed from the given requirement (or, with ".", from the base branch's checkout).
+# With a release pin, `devloop: "dev-loop==X.Y.Z --hash=sha256:<64 hex digits>"`, it is
+# that release's wheel, and only the file with that SHA-256: nothing is built and no
+# package index is asked. A requirement an index would answer is refused. Then
 # devloop.toml, the lenses and the review feedback are read from the base branch's
 # checkout ("trusted"), and the pull request's commit is checked out apart ("pr") only
 # as Git objects to read. Nothing in "pr" is executed, installed or imported, and no
@@ -57,7 +60,9 @@ on:
         required: true
         type: string
       devloop:
-        description: Where to install devloop from (a uv requirement, or . in dev-loop itself)
+        description: >-
+          Where to install devloop from: a release pin (dev-loop==X.Y.Z --hash=sha256:<64 hex
+          digits>), a URL requirement (git+https://...), or . in dev-loop itself
         required: true
         type: string
       gate:
@@ -386,7 +391,42 @@ jobs:
           tomlkit==0.15.3 --hash=sha256:a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1
           trove-classifiers==2026.9.21.13 --hash=sha256:8b1ff4f9c191b1040b71c37f1e445ab99732911e3cd91de52838453a854d7a17
           CONSTRAINTS
-          uv tool install --build-constraints "$constraints" --require-build-hashes "$DEVLOOP"
+          set -euo pipefail
+          pin='^dev-loop==([0-9]+\.[0-9]+\.[0-9]+) --hash=sha256:([0-9a-f]{64})$'
+          if [[ "$DEVLOOP" =~ $pin ]]
+          then
+            version="${BASH_REMATCH[1]}"
+            expected="${BASH_REMATCH[2]}"
+            name="dev_loop-${version}-py3-none-any.whl"
+            wheel="$(mktemp -d "$RUNNER_TEMP/devloop-wheel.XXXXXX")/${name}"
+            url="https://github.com/Jon-275/dev-loop/releases/download/v${version}/${name}"
+            if ! curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --max-redirs 3 --retry 3 --connect-timeout 10 --max-time 120 --max-filesize 20000000 \
+              --output "$wheel" -- "$url"
+            then
+              echo "::error title=Install devloop::could not download the wheel of dev-loop ${version} from its release (${url}). Nothing was installed"
+              exit 1
+            fi
+            if ! read -r actual _ < <(sha256sum "$wheel")
+            then
+              actual=""
+            fi
+            if [ "$actual" != "$expected" ]
+            then
+              echo "::error title=Install devloop::the wheel of dev-loop ${version} is not the file the devloop input pins (its sha256 is ${actual:-unknown}). Nothing was installed"
+              exit 1
+            fi
+            uv tool install --offline --no-cache --no-config --no-index --no-build --no-python-downloads "$wheel"
+          elif [ "$DEVLOOP" = "." ]
+          then
+            uv tool install --build-constraints "$constraints" --require-build-hashes "$DEVLOOP"
+          elif [[ "$DEVLOOP" == *://* ]]
+          then
+            uv tool install --build-constraints "$constraints" --require-build-hashes "$DEVLOOP"
+          else
+            echo "::error title=Install devloop::this workflow holds a secret, so its devloop input must be a release pin (dev-loop==X.Y.Z --hash=sha256:<64 hex digits>), a URL requirement (git+https://...) or '.'. Nothing was installed"
+            exit 1
+          fi
 
       - name: Review
         id: review
