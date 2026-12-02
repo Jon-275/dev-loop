@@ -209,7 +209,9 @@ def log_name(root: Path, task_id: str) -> str:
     The main worktree's is ``<id>.log``; a linked one's is ``<id>.<its name>.log``, so a
     linked worktree named ``main`` never shares the main worktree's log.
     """
-    own = Path(plain_git(root, "rev-parse", "--path-format=absolute", "--git-dir").strip())
+    own = Path(
+        plain_git(root, "rev-parse", "--path-format=absolute", "--git-dir").removesuffix("\n")
+    )
     return f"{task_id}.log" if own == common_dir(root) else f"{task_id}.{own.name}.log"
 
 

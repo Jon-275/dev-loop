@@ -775,3 +775,12 @@ def test_a_link_swapped_in_after_the_lstat_is_not_followed(
 
     monkeypatch.setattr(os, "lstat", before_the_swap)
     assert tv.changed_files(world.root, world.head()) == ["check.sh"]
+
+
+def test_a_worktree_git_folder_whose_name_ends_in_a_space_keeps_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only git's final newline is removed, as for the common folder."""
+    monkeypatch.setattr(tv, "plain_git", lambda root, *args: "/clone/.git/worktrees/wt \n")
+    monkeypatch.setattr(tv, "common_dir", lambda root: Path("/clone/.git"))
+    assert tv.log_name(tmp_path, "a") == "a.wt .log"
