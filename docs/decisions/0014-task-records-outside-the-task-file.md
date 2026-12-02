@@ -15,10 +15,9 @@ work tree and an agent cannot commit a forged "passed". The answer was "Keep out
 
 ## Why
 
-The question gave two reasons, and the answer kept both: recording a result never
-changes a tracked file, so verifying never dirties the tree it judges; and no commit can
-carry a "passed", so a pass cannot arrive through a pull request. The owner gave no
-further reason.
+The question gave two reasons; the owner's answer added none. They were: recording a
+result never changes a tracked file, so verifying never dirties the tree it judges; and
+no commit can carry a "passed", so a pass cannot arrive through a pull request.
 
 This departs from the plan's first wording for item 13, which put state in `tasks.json`.
 

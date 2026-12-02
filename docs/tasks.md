@@ -84,7 +84,8 @@ is edited afterwards, the pass is for another text: the task reads as `stale`, w
 "not judged", never "passed". The same holds when the commit is not in the history of
 the worktree reading it (another worktree recorded the pass on its own branch): what
 passed there says nothing here. Every git command devloop runs for this ignores
-`git replace`, which could otherwise swap the text or the history it reads.
+`git replace` and grafts (`.git/info/grafts`), which could otherwise swap the text or the
+history it reads.
 
 ## Which task is next
 

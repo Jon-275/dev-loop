@@ -79,6 +79,7 @@ def record_data(**changes: object) -> dict[str, object]:
         ("{", "not JSON"),
         ("[]", "'version' and 'records'"),
         (json.dumps({"version": 2, "records": {}}), "version 2"),
+        (json.dumps({"version": 0, "records": {}}), "1 or more"),
         (json.dumps({"version": 1, "records": []}), "keyed by task id"),
         (json.dumps({"version": 1, "records": {"a": {"state": "todo"}}}), "a: must be an object"),
         (json.dumps({"version": 1, "records": {"a": record_data(state="done")}}), "state 'done'"),
@@ -213,6 +214,21 @@ def test_a_replace_ref_cannot_swap_the_trusted_text(repo: Path) -> None:
     git(repo, "commit", "-qam", "swapped")
     git(repo, "replace", store.resolve(repo, "HEAD"), head)  # the new commit shows the old
     assert "pytest" not in store.tasks_at(repo, store.resolve(repo, "HEAD"))[0].acceptance
+
+
+def test_a_graft_cannot_put_a_pass_into_this_history(repo: Path, tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    git(repo, "worktree", "add", "-q", str(other), "-b", "side")
+    git(other, "commit", "-q", "--allow-empty", "-m", "side work")
+    side = store.resolve(other, "HEAD")
+    git(repo, "checkout", "-q", "--orphan", "unrelated")
+    git(repo, "commit", "-q", "-m", "no shared history")
+    head = store.resolve(repo, "HEAD")
+    grafts = repo / ".git" / "info" / "grafts"
+    grafts.parent.mkdir(exist_ok=True)
+    grafts.write_text(f"{head} {side}\n")  # git itself now reads side as head's parent
+    assert git(repo, "-c", "advice.graftFileDeprecated=false", "rev-parse", "HEAD^") == side + "\n"
+    assert not store.in_history(repo, side, head)
 
 
 def test_the_records_version_is_not_the_task_files(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -7,8 +7,9 @@ tamper-proof: anyone who can write the clone can write it.
 
 The task file can be read from a commit (:func:`tasks_at`), so that what is run is the
 text of a revision somebody trusts and never text that exists only in a work tree. Every
-git command here ignores replace refs (:func:`plain_git`): a local ``git replace`` could
-otherwise swap the trusted text, or a commit's history, for another.
+git command here ignores replace refs and grafts (:func:`plain_git`): a local ``git
+replace`` could otherwise swap the trusted text, or a commit's history, for another, and a
+``.git/info/grafts`` line could give a commit any parents.
 """
 
 from __future__ import annotations
@@ -25,7 +26,6 @@ from pathlib import Path
 
 from devloop import task_file as tf
 from devloop import task_records as tr
-from devloop.git import git
 from devloop.task_file import Task
 from devloop.task_records import PassedAt, Record, Regressed, TaskFile
 
@@ -40,8 +40,26 @@ class StoreError(Exception):
 
 
 def plain_git(root: Path, *args: str) -> str:
-    """Run git in ``root`` as :func:`devloop.git.git` does, with replace refs ignored."""
-    return git(root, "--no-replace-objects", *args)
+    """Run git in ``root`` with replace refs and grafts ignored; return its output.
+
+    No ``GIT_*`` variable is inherited. ``--no-replace-objects`` does not turn grafts off,
+    so the graft file is pointed at an empty one. A path that is not UTF-8 survives as
+    :func:`os.fsdecode` would give it.
+
+    Raises:
+        subprocess.CalledProcessError: git failed; its message is in ``stderr``.
+
+    """
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    done = subprocess.run(
+        ["git", "-C", str(root), "--no-replace-objects", *args],
+        env={**env, "GIT_GRAFT_FILE": os.devnull},
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+    )
+    return done.stdout
 
 
 def common_dir(root: Path) -> Path:
