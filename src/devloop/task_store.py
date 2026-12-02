@@ -1,0 +1,204 @@
+"""Where a task's record is kept, and how the task file is read from a commit.
+
+Records live in ``<git common dir>/devloop/task-records.json``: outside the work tree, so
+recording never dirties it, never committed, and shared by every worktree of the clone.
+Only :func:`read_records` and :func:`update_record` know that path. The file is not
+tamper-proof: anyone who can write the clone can write it.
+
+The task file can be read from a commit (:func:`tasks_at`), so that what is run is the
+text of a revision somebody trusts and never text that exists only in a work tree.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+from collections.abc import Mapping
+from pathlib import Path
+
+from devloop import task_file as tf
+from devloop import task_records as tr
+from devloop.git import git
+from devloop.task_file import Task
+from devloop.task_records import PassedAt, Record, Regressed, TaskFile
+
+RECORDS = "devloop/task-records.json"
+_RECORD_KEYS = {"state", "pr", "passed_at", "regressed"}
+
+
+class StoreError(Exception):
+    """A revision, the task file at it, or the records cannot be read."""
+
+
+def common_dir(root: Path) -> Path:
+    """Return the clone's common git folder, the same for every worktree of it."""
+    return Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+
+
+def _record(data: object) -> Record:
+    """Return the record ``data`` holds; raise ValueError naming what is wrong with it."""
+    if not isinstance(data, dict) or set(data) != _RECORD_KEYS:
+        raise ValueError(f"must be an object with exactly {', '.join(sorted(_RECORD_KEYS))}")
+    state, pr, at, bad = (data[key] for key in ("state", "pr", "passed_at", "regressed"))
+    if not isinstance(state, str) or not (pr is None or tf.is_int(pr, 1, sys.maxsize)):
+        raise ValueError("'state' must be text and 'pr' null or a number, 1 or more")
+    passed_at = regressed = None
+    if at is not None:
+        if not isinstance(at, dict) or set(at) != {"commit", "definition"}:
+            raise ValueError("'passed_at' must be null or an object with commit and definition")
+        if not all(isinstance(value, str) for value in at.values()):
+            raise ValueError("'passed_at' must hold text")
+        passed_at = PassedAt(at["commit"], at["definition"])
+    if bad is not None:
+        if not isinstance(bad, dict) or set(bad) != {"commit", "exit"}:
+            raise ValueError("'regressed' must be null or an object with commit and exit")
+        if not isinstance(bad["commit"], str) or not tf.is_int(bad["exit"], 1, 125):
+            raise ValueError("'regressed' must hold a commit and an exit code, 1 to 125")
+        regressed = Regressed(bad["commit"], bad["exit"])
+    record = Record(state, pr, passed_at, regressed)
+    problems = tr.record_problems(record)
+    if problems:
+        raise ValueError("; ".join(problems))
+    return record
+
+
+def parse_records(text: str) -> dict[str, Record]:
+    """Return the records ``text`` holds, by task id.
+
+    Raises:
+        tf.TaskFileError: the text is not a valid records file; every problem is named.
+
+    """
+    data = tf.read_json(text)
+    if not isinstance(data, dict) or set(data) != {"version", "records"}:
+        raise tf.TaskFileError(["the records must be an object with 'version' and 'records'"])
+    problems = tf.version_problems(data)
+    items = data["records"]
+    if problems or not isinstance(items, dict):
+        raise tf.TaskFileError(problems or ["'records' must be an object keyed by task id"])
+    records: dict[str, Record] = {}
+    for task_id, item in items.items():
+        try:
+            records[task_id] = _record(item)
+        except ValueError as error:
+            problems.append(f"{task_id}: {error}")
+    numbers = Counter(record.pr for record in records.values() if record.pr is not None)
+    problems += [
+        f"pull request {pr} is recorded for {n} tasks" for pr, n in numbers.items() if n > 1
+    ]
+    if problems:
+        raise tf.TaskFileError(problems)
+    return records
+
+
+def dump_records(records: Mapping[str, Record]) -> str:
+    """Return ``records`` as the text of a records file."""
+    items = {
+        task_id: {
+            "state": record.state,
+            "pr": record.pr,
+            "passed_at": record.passed_at and vars(record.passed_at),
+            "regressed": record.regressed and vars(record.regressed),
+        }
+        for task_id, record in sorted(records.items())
+    }
+    return json.dumps({"version": tf.VERSION, "records": items}, indent=2) + "\n"
+
+
+def read_records(root: Path) -> dict[str, Record]:
+    """Return every record of ``root``'s clone; none when nothing was ever recorded.
+
+    Raises:
+        StoreError: the records cannot be read or are not valid. A failed read is never
+            "no records": that would turn every pass into ``todo``.
+
+    """
+    path = common_dir(root) / RECORDS
+    try:
+        return parse_records(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError, tf.TaskFileError) as error:
+        raise StoreError(f"the records in {path} cannot be read: {error}") from error
+
+
+def update_record(root: Path, task_id: str, expected: Record, new: Record) -> bool:
+    """Replace one task's record with ``new`` if it still is ``expected``; say whether it was.
+
+    The check and the write happen under one lock, on the records as they are now, so a
+    change made while a command ran is never undone. The file is replaced whole, by a
+    rename: a reader, or an interruption, sees the old file or the new one.
+
+    Raises:
+        OSError: the file could not be written; the old file is as it was.
+        StoreError: the records there now cannot be read.
+
+    """
+    path = common_dir(root) / RECORDS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_suffix(".lock"), "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        records = read_records(root)
+        if records.get(task_id, Record()) != expected:
+            return False
+        records[task_id] = new
+        handle, name = tempfile.mkstemp(dir=path.parent, prefix="task-records.", suffix=".tmp")
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as temporary:
+                temporary.write(dump_records(records))
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            os.replace(name, path)
+        except BaseException:
+            Path(name).unlink(missing_ok=True)
+            raise
+    return True
+
+
+def resolve(root: Path, rev: str) -> str:
+    """Return the full id of the commit ``rev`` names; raise StoreError when it names none."""
+    try:
+        return git(root, "rev-parse", "--verify", "--end-of-options", f"{rev}^{{commit}}").strip()
+    except subprocess.CalledProcessError as error:
+        raise StoreError(f"{rev!r} is not a commit here: {error.stderr.strip()}") from error
+
+
+def tasks_at(root: Path, commit: str) -> tuple[Task, ...]:
+    """Return the tasks defined at ``commit``, read from git and never from the work tree.
+
+    Raises:
+        StoreError: the commit has no task file, it is not a regular file there (a link
+            could point anywhere), or it is not valid.
+
+    """
+    try:
+        entry = git(root, "ls-tree", commit, "--", tf.TASKS_FILE).strip()
+        if not entry:
+            raise StoreError(f"no {tf.TASKS_FILE} at {commit[:12]}")
+        mode, kind, blob = entry.split("\t")[0].split()
+        if kind != "blob" or not mode.startswith("100"):
+            raise StoreError(f"{tf.TASKS_FILE} is not a regular file at {commit[:12]}")
+        return tf.parse_tasks(git(root, "cat-file", "blob", blob))
+    except subprocess.CalledProcessError as error:
+        raise StoreError(f"git cannot read {commit[:12]}: {error.stderr.strip()}") from error
+    except UnicodeDecodeError as error:
+        raise StoreError(f"{tf.TASKS_FILE} at {commit[:12]} is not UTF-8 text") from error
+    except tf.TaskFileError as error:
+        raise StoreError(f"{tf.TASKS_FILE} at {commit[:12]} is not valid: {error}") from error
+
+
+def load(root: Path, rev: str | None = None) -> TaskFile:
+    """Return the tasks (the work tree's, or those at ``rev``) joined with their records.
+
+    Raises:
+        FileNotFoundError, tf.TaskFileError: the work tree's file is missing or not valid.
+        StoreError: ``rev``, its task file or the records cannot be read.
+
+    """
+    tasks = tf.read_tasks(root) if rev is None else tasks_at(root, resolve(root, rev))
+    return TaskFile(tasks, read_records(root))

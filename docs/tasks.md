@@ -59,3 +59,37 @@ It names every problem at once, and exits 1 when there is one (2 when there is n
 - an acceptance command holding a NUL character, which no shell can be given.
 
 The check runs no command, so it is safe in CI.
+
+## What devloop records about a task
+
+A task's state is not in the task file. devloop keeps a record for each task in
+`<git common dir>/devloop/task-records.json`: outside the work tree, so recording never
+dirties it, never committed, and shared by every worktree of the clone. A fresh clone has
+no records, and every task there reads as `todo` until it is verified. The records file is
+not tamper-proof: anyone who can write the clone can write it. A record has one of five
+states:
+
+| State | Meaning |
+|---|---|
+| `todo` | Not started. A task with no record is `todo`. |
+| `in_progress` | Being worked on, or passed once and failing now. |
+| `passed` | Its acceptance command exited 0 on a recorded commit. |
+| `merged` | Its pull request merged. |
+| `blocked` | Set aside; it is never chosen and never run. |
+
+A pass is recorded with the commit it ran on and a hash of the task's text. If the task
+is edited afterwards, the pass is for another text: the task reads as `stale`, which is
+"not judged", never "passed".
+
+## Which task is next
+
+The rule a session or a loop follows, in this order:
+
+1. a task that passed and now fails (a regression), before anything new;
+2. a `stale` task, to verify again;
+3. a task already in progress;
+4. the first `todo` task in the file.
+
+A task is started or resumed only when every task it depends on is `merged`. When nothing
+can start, the answer says which tasks are waiting and for what, so "stuck" never looks
+like "done".
