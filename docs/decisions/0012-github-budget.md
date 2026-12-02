@@ -52,6 +52,11 @@ choices, checked by the council, which can change without a new decision.
   read that decides whether to post it. It always sends a call's first attempt.
 - Each retry, and each retry not made, is a line on standard error with counts and
   seconds only.
+- The council's CI posts are not sent again blind: after a failure that may have
+  passed, the run reads the head's status and sends the post again only when the head
+  shows neither it nor a council's verdict it would keep; a failed read sends nothing
+  more. This is how the code reads "re-read": a read before the repeat, so CI never
+  becomes the author of a verdict. A maintainer's report is still sent again blind.
 - The base check, added after the questions were asked, is built with the short jobs'
   numbers, and so is the one label read `devloop size` makes. Neither was the owner's
   answer: both are open to them.

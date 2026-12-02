@@ -72,7 +72,8 @@ A call that still fails after the third try fails its step as before.
 - The token is sent only to `https://api.github.com/`, and no redirect is followed.
   The gate, the labels check and the council status send through the same code, so
   this holds for them too. They retry by the same rule (a read up to three times; of
-  their writes only the commit status, which is safe to send twice), within one limit
+  their writes only the commit status, which is safe to send twice; CI's council
+  status reads the head again before it repeats a post), within one limit
   per run ([decision 0012](decisions/0012-github-budget.md)). The gate, the labels
   check, the council status, the base check and the settings check each make at most
   4 retries and spend at most 120 seconds on GitHub's failures (the waits, and the

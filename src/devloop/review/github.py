@@ -272,7 +272,7 @@ def job_budget(
     return JobBudget(job_reads(clock, sleep), closing)
 
 
-def _to_stderr(line: str) -> None:
+def to_stderr(line: str) -> None:
     """Print a retry notice to standard error, where the job log shows it.
 
     A runner reads workflow commands there too: only statuses and counts are printed.
@@ -334,7 +334,7 @@ def _is_query(body: object) -> bool:
 def retrying(
     send: Http,
     budget: Budget,
-    say: Callable[[str], None] = _to_stderr,
+    say: Callable[[str], None] = to_stderr,
     *,
     repeat: bool = False,
 ) -> Http:
@@ -610,7 +610,7 @@ def post_review(
     comments: Sequence[Mapping[str, Any]],
     send: Http = http,
     budget: Budget | None = None,
-    say: Callable[[str], None] = _to_stderr,
+    say: Callable[[str], None] = to_stderr,
 ) -> None:
     """Post the review on the head commit, with ``comments`` as inline threads.
 

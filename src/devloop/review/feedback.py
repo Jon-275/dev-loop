@@ -25,7 +25,7 @@ import hashlib
 import json
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -34,11 +34,15 @@ from devloop.review import markers
 from devloop.review.github import (
     GITHUB_API,
     GITHUB_GRAPHQL,
+    RETRY_WAITS,
+    TRANSIENT_STATUS,
     Budget,
     Http,
     Reply,
+    Unavailable,
     http,
     retrying,
+    to_stderr,
 )
 from devloop.review.markdown import clean_title, has_words, read_heading
 from devloop.review.model import (
@@ -155,13 +159,34 @@ def request(
         reply = retrying(send, budget, repeat=repeat)(method, url, token, body)
     except ReviewError as error:  # unreachable, a refused URL, a redirect, not JSON
         raise FeedbackError(f"GitHub could not be read: {error}") from None
+    return _accepted(method, url, reply)
+
+
+def _accepted(method: str, url: str, reply: Reply) -> Reply:
+    """Return ``reply`` when it is below 400.
+
+    Raises:
+        FeedbackError: GitHub refused the call (:func:`_refusal`).
+
+    """
     if reply.status >= 400:
-        refused = FeedbackError(f"GitHub refused {method} {url.split('?')[0]} ({reply.status})")
-        refused.status = reply.status
-        message = reply.data.get("message") if isinstance(reply.data, dict) else None
-        refused.said = message if isinstance(message, str) else ""
-        raise refused
+        raise _refusal(method, url, reply)
     return reply
+
+
+def _refusal(method: str, url: str, reply: Reply) -> FeedbackError:
+    """Return the error for a reply of 400 or more, with GitHub's status and message."""
+    refused = FeedbackError(f"GitHub refused {method} {url.split('?')[0]} ({reply.status})")
+    refused.status = reply.status
+    message = reply.data.get("message") if isinstance(reply.data, dict) else None
+    refused.said = message if isinstance(message, str) else ""
+    return refused
+
+
+#: What a status post that may not be sent again blind does after a failure that may
+#: pass: it reads the head again first and says what it found (:func:`post_status`).
+#: The reader returns ``None`` to send the status again, or the word to return.
+Look = Callable[[], str | None]
 
 
 def post_status(
@@ -172,23 +197,84 @@ def post_status(
     *,
     send: Http = http,
     budget: Budget,
-) -> None:
-    """Post a commit status on ``sha``: the one write sent again without checking first.
+    look: Look | None = None,
+    say: Callable[[str], None] = to_stderr,
+) -> str:
+    """Post a commit status on ``sha``: the one write that may be sent again.
 
     A status posted twice is two equal records and the newest decides, so a lost reply
-    is answered by posting again. No other write has that property: a review, a comment
-    or an issue would be made twice (the model review checks that its post was not made
-    before it sends it again).
+    may be answered by posting again. No other write has that property: a review, a
+    comment or an issue would be made twice (the model review checks that its post was
+    not made before it sends it again).
+
+    Without ``look`` the post is sent again like a read (``retrying``). With ``look`` it
+    is sent once; after a 429, 500, 502, 503 or 504, or a lost reply, and while
+    ``budget`` allows the wait and one more failed attempt, the run waits, calls
+    ``look`` (a read, paid from the same budget) and sends the status again only if it
+    returns ``None`` and the budget still admits a first attempt. A late repeat can then
+    only follow a read that found nothing to cover (the council's status, decision 0012).
+
+    Returns:
+        ``"posted"``, or the word ``look`` returned when the status was not sent again.
 
     Raises:
         FeedbackError: ``repo`` or ``sha`` is not a repository's name or a full commit,
-            GitHub refused the status, or it still failed after the retries.
+            GitHub refused the status, it still failed after the retries, or ``look``
+            could not read the head (then nothing is sent again).
 
     """
     if not _REPO.fullmatch(repo) or not _COMMIT.fullmatch(sha):
         raise FeedbackError("a status needs a repository (owner/name) and a full commit")
     url = f"{GITHUB_API}/repos/{repo}/statuses/{sha}"
-    request("POST", url, token, dict(body), send=send, budget=budget, repeat=True)
+    if look is None:
+        request("POST", url, token, dict(body), send=send, budget=budget, repeat=True)
+        return "posted"
+    if not budget.admits():
+        raise FeedbackError(
+            "GitHub could not be read: GitHub was not asked: this run's time for its "
+            f"failures is used up ({budget.state()})"
+        )
+    for wait in (*RETRY_WAITS, None):
+        started = budget.clock()
+        reply: Reply | None = None
+        try:
+            reply = send("POST", url, token, dict(body))
+        except Unavailable as error:
+            lost = error
+        except ReviewError as error:  # a refused URL, a redirect, a success not JSON
+            raise FeedbackError(f"GitHub could not be read: {error}") from None
+        if reply is not None and reply.status not in TRANSIENT_STATUS:
+            _accepted("POST", url, reply)
+            return "posted"
+        budget.spent += budget.clock() - started
+        what = "no reply" if reply is None else str(reply.status)
+        if wait is None or not budget.allows(wait):
+            if wait is not None:
+                say(
+                    f"GitHub did not confirm the status ({what}); this run's retries are "
+                    f"used up ({budget.state()})"
+                )
+            if reply is None:
+                raise FeedbackError(f"GitHub could not be read: {lost}")
+            raise _refusal("POST", url, reply)
+        say(
+            f"GitHub did not confirm the status ({what}); reading the head in {wait:.0f} s "
+            f"before sending it again (retry {budget.used + 1} of {budget.retries} in this run)"
+        )
+        budget.sleep(wait)
+        budget.used += 1
+        budget.spent += wait
+        found = look()
+        if found is not None:
+            say(f"The status was not sent again: {found}")
+            return found
+        if not budget.admits():  # the read used what the post again would need
+            raise FeedbackError(
+                "GitHub could not be read: the status was not sent again: this run's time "
+                f"for GitHub's failures is used up ({budget.state()})"
+            )
+        say("The head does not show the status or a verdict to keep; sending it again")
+    raise AssertionError("unreachable: the last attempt returns or raises")
 
 
 def graphql(
