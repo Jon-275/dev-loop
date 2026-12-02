@@ -50,11 +50,6 @@ that read before another's post would write over it.
 
 from __future__ import annotations
 
-import argparse
-import os
-import sys
-
-from devloop import job_log
 from devloop.base_record import COMMIT, CONTEXT, NONE, Api, Record, write
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
@@ -188,35 +183,3 @@ def judge(
         return "kept", state, said
     api.post(current, state, said, run_url)
     return "posted", state, said
-
-
-def cli(args: argparse.Namespace) -> int:
-    """Run ``devloop base``: 0 when it said what it did, 2 when it could not judge.
-
-    The code does not say what the status is: a failure that was posted is 0. The
-    workflow reads ``result`` from ``$GITHUB_OUTPUT`` (``posted``, ``kept``, ``not-due``
-    or ``could-not-check``) and ``sha``, the head, which is written only once it is known.
-    ``could-not-check`` does not say a failure was written: on any exit but 0 the
-    workflow posts :func:`fallback` as a failure. A mark goes on the event's head,
-    always; the bare text goes on ``sha``, or on the event's head when there is none.
-    """
-    token = os.environ.get("GITHUB_TOKEN", "")
-    repo = args.repo or os.environ.get("GITHUB_REPOSITORY", "")
-    outputs = os.environ.get("GITHUB_OUTPUT", "")
-    if not token or "/" not in repo:
-        print("devloop base: needs GITHUB_TOKEN and the repository (--repo)", file=sys.stderr)
-        return 2
-    if not COMMIT.fullmatch(args.head) or not COMMIT.fullmatch(args.base):
-        print("devloop base: --head and --base are the event's full commits", file=sys.stderr)
-        return 2
-    try:
-        done, state, said = judge(
-            Api(token, repo), args.pr, args.event, args.head, args.base, args.run_url, outputs
-        )
-    except fb.FeedbackError as error:
-        write_outputs(outputs, result="could-not-check")
-        print(job_log.error(CONTEXT, f"could not check: {error}"))
-        return 2
-    write_outputs(outputs, result=done)
-    print(f"Base check on #{args.pr}: {done}" + (f": {state}: {said}" if state else ""))
-    return 0

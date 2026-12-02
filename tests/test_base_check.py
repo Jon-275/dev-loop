@@ -470,44 +470,6 @@ def test_a_push_back_whose_run_cannot_read_the_statuses_is_not_forgotten() -> No
     assert world.said() == ("failure", write(MIXED, Record(7, NONE)))
 
 
-def test_the_command_says_what_it_did_and_fails_when_it_could_not(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from devloop.cli import main
-
-    out = tmp_path / "out"
-    out.write_text("", encoding="utf-8")
-    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
-    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
-    argv = ["base", "--pr", "7", "--event", "edited", "--head", "a" * 40, "--base", "b" * 40]
-    assert main(argv) == 2 and "needs GITHUB_TOKEN" in capsys.readouterr().err
-    monkeypatch.setenv("GITHUB_TOKEN", "t")
-    assert main([*argv[:-1], "main"]) == 2 and "full commits" in capsys.readouterr().err
-    assert main([*argv[:-3], "main", "--base", "b" * 40]) == 2
-    with pytest.raises(SystemExit):  # an action devloop does not know is not "no check ran"
-        main(["base", "--pr", "7", "--event", "Labeled", "--head", "a" * 40, "--base", "b" * 40])
-    capsys.readouterr()
-    seen: list[tuple[object, ...]] = []
-
-    def judged(api: Api, *rest: object) -> tuple[str, str, str]:
-        seen.append((api.repo, *rest))
-        return "posted", "failure", "why"
-
-    monkeypatch.setattr(bc, "judge", judged)
-    assert main([*argv, "--run-url", "run", "--repo", "x/y"]) == 0  # a posted failure is 0
-    assert seen == [("x/y", 7, "edited", "a" * 40, "b" * 40, "run", str(out))]
-    assert "Base check on #7: posted: failure: why" in capsys.readouterr().out
-
-    def broken(*args: object) -> tuple[str, str, str]:
-        raise fb.FeedbackError("GitHub said 502")
-
-    monkeypatch.setattr(bc, "judge", broken)
-    assert main(argv) == 2
-    assert out.read_text(encoding="utf-8") == "result=posted\nresult=could-not-check\n"
-    assert "::error title=Base check::could not check: GitHub said 502" in capsys.readouterr().out
-
-
 def test_after_any_history_a_pass_means_every_check_ran_at_a_base_now_contained() -> None:
     """Pushes, retargets, labels, bases that grow, pushes back; jobs late, repeated, failing."""
     texts: set[str] = set()
