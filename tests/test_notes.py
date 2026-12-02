@@ -164,6 +164,18 @@ def test_nothing_is_written_or_read_through_a_link(
         notes.read(project)
 
 
+def test_a_link_at_dot_devloop_is_never_followed(project: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    (outside / "notes").mkdir(parents=True)
+    (outside / "notes" / "feat%2Fx.md").write_text("theirs\n", encoding="utf-8")
+    (project / ".devloop").rename(tmp_path / "was")
+    (project / ".devloop").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(notes.NotesError, match="link"):  # the open refuses it, not only git
+        notes._open(project, "feat%2Fx.md", os.O_WRONLY | os.O_CREAT, create=True)
+    with pytest.raises(notes.NotesError, match="link"):
+        notes.read(project)  # followed, it would read their file
+
+
 def test_a_fifo_at_the_file_is_refused_without_waiting(project: Path) -> None:
     (project / ".devloop" / "notes").mkdir()
     os.mkfifo(project / ".devloop" / "notes" / "feat%2Fx.md")
@@ -192,7 +204,7 @@ def test_only_the_end_of_a_large_file_is_read_and_the_rest_is_counted(
     monkeypatch.setattr(notes, "READ_CAP", size // 2)
     found = notes.read(project, limit=99)
     assert [note.tried for note in found.notes][0] == "5" and 0 < found.total < 6
-    assert size // 2 <= found.unread_bytes < size and found.damaged == 0
+    assert size // 2 < found.unread_bytes < size and (found.damaged, found.other_lines) == (0, 0)
 
 
 def test_every_line_that_is_not_a_note_of_the_branch_is_counted_and_named(project: Path) -> None:
