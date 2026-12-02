@@ -31,7 +31,8 @@ released commit. The wheel is identified by its version and the SHA-256 of its b
 and the one spelling of that identity is the pin line
 ``dev-loop==X.Y.Z --hash=sha256:<64 hex digits>``: ``devloop release-wheel`` writes it
 into the release notes, under the heading ``### The wheel``, so the notes say which
-file the release published.
+file the release published. ``review.yml`` and ``settings-check.yml`` take that line as
+their ``devloop`` input and install only the file with that hash.
 
 6. The hash recorded is the hash of the file that is uploaded: it is computed from the
    file, in the job that uploads it, and from nothing else.
@@ -186,7 +187,9 @@ def notes_with_pin(text: str, pin: str) -> str:
     return (
         f"{text.rstrip()}\n\n{PIN_HEADING}\n\n"
         "The wheel attached to this release, by its version and the SHA-256 of its "
-        "bytes:\n\n"
+        "bytes. To install it by hash, give this line as the `devloop` input of "
+        "`review.yml` and `settings-check.yml`; the other shared workflows do not take it "
+        "(docs/upgrading.md):\n\n"
         f"    {pin}\n"
     )
 

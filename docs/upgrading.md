@@ -79,8 +79,9 @@ Each is an error that names the link, and nothing is changed until you act:
   back, revert the pull request.
 - **`review.yml` and `settings-check.yml` refuse a requirement a package index would
   answer.** A `devloop` input that is not a pin, not `.` and has no `://` (a bare
-  `dev-loop`, or `dev-loop==X.Y.Z` with no hash) now fails the step and says so. It
-  could not have worked: the name on PyPI is not this project's.
+  `dev-loop`, or `dev-loop==X.Y.Z` with no hash) now fails the step and says so, as
+  does a relative path such as `./`. The name `dev-loop` is not registered on PyPI, so
+  such an input either failed or installed whatever someone registered under it.
 
 And one change that needs nothing from you: `.devloop/.gitignore` gains `tmp/` and
 `sync.lock` on the first sync.

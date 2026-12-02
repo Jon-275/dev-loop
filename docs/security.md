@@ -104,6 +104,34 @@ list and then moving the workflow's ref in each project. In dev-loop itself the
 reviews of that renewal run the base branch's copy and fail for the same reason, so
 the owner has to merge it past them.
 
+### What is not pinned
+
+- **The `anthropic` extra.** `dev-loop[anthropic]` installs the SDK and what it needs
+  at their newest versions, without hashes, into the job that holds the key. The build
+  constraints cover build tools, not these. A release pin
+  ([the release's wheel](#the-releases-wheel)) cannot name an extra: a reviewer that
+  needs the SDK stays on the URL form.
+- **A hash in a URL.** `...whl#sha256=...` in a URL requirement is not checked when uv
+  installs a tool (seen with uv 0.13.6: a wheel with another hash was installed). Only
+  the release pin is checked. The two workflows that take a secret accept such a URL
+  today.
+- **The replay job's packages.** `replay.yml`, which only dev-loop runs, by hand,
+  installs `google-genai`, `openai` and `requests` by version range, without hashes,
+  into a job that holds model keys and a read token.
+- **dev-loop's own CI.** `ci.yml` installs with `uv sync` and builds devloop without
+  the constraints. That job holds no secret and runs the pull request's own code.
+- **A tag.** `@<tag>` names whatever the tag points at, and a tag can be moved. Only a
+  full commit is fixed, for the `devloop` input and for the workflow you call.
+- **uv, Python and the runner image.** uv and Python are fixed by version, not by
+  hash, and the runner is `ubuntu-24.04` as GitHub provides it that day.
+- **PyPI must serve the listed files** (above).
+- **The hash check is a uv preview feature** (`--require-build-hashes`) in the pinned
+  uv 0.13.7. dev-loop's CI runs real builds with that version on every pull request,
+  so a change of uv version is tested against it there.
+- **Another source for the `devloop` input.** A fork that builds with other tools
+  fails to install until its tools are on the list.
+- **Installs outside the workflows**, such as `uv tool install` on your machine.
+
 ## The release's wheel
 
 From the first release after 0.13.0, a release carries one file: the wheel the release
@@ -114,14 +142,24 @@ version and the SHA-256 of its bytes, written as one line, the **pin**:
 dev-loop==X.Y.Z --hash=sha256:<64 hex digits>
 ```
 
-`review.yml` and `settings-check.yml`, the two shared workflows that take a secret,
-accept the pin as their `devloop` input. The step downloads
-`releases/download/vX.Y.Z/dev_loop-X.Y.Z-py3-none-any.whl` from `Jon-275/dev-loop`,
-computes the file's SHA-256, and installs the file only when it is the one in the pin,
-with no package index, no build and no network. A missing file, a failed download or
-another hash fails the step with an error that names the cause, and nothing is
-installed; `review.yml` then posts its failure status as for any review that could not
-run. The job that holds the key so builds nothing and asks PyPI for nothing.
+**Which workflows take it.** Two of the 16 steps in the shared workflows that install
+devloop take the pin: the ones in `review.yml` and `settings-check.yml`, the two that
+take a secret. The other 14 hold only the job's own `github.token` and install with
+`uv tool install`, which refuses the pin as a requirement it cannot parse ("Trailing
+`--hash=...` is not allowed", uv 0.13.6), before any network call. Give those the URL
+form. The pin is opt-in, and taken at those two steps only, by the owner's
+[decision 0013](decisions/0013-release-wheel-pin.md): it becomes the default everywhere only after one adopter has installed by pin and
+the install step is one shared piece.
+
+**What the step does.** It downloads
+`releases/download/vX.Y.Z/dev_loop-X.Y.Z-py3-none-any.whl` from `Jon-275/dev-loop`
+over the network, computes the file's SHA-256, and installs the file only when it is
+the one in the pin. The install itself is offline: no package index and no build. A
+missing file, a failed download or another hash fails the step with an error that
+names the cause, and nothing is installed; `review.yml` then posts its failure status
+as for any review that could not run. The job that holds the key so builds nothing and
+asks PyPI for nothing. The URL always names `Jon-275/dev-loop`, so a fork's own
+release cannot be installed by pin; a fork keeps the URL form ([decision 0013](decisions/0013-release-wheel-pin.md)).
 
 **Where the hash comes from.** From your own workflow file, on your default branch,
 where a pull request you reviewed put it. No job reads a hash from the release page.
@@ -141,39 +179,14 @@ The release page is only where you copy the pin from, once per upgrade, so:
 - The pin fixes devloop, not the workflow that installs it. Pin the workflow to a full
   commit too: a moved tag changes the steps around the install.
 
-The same two workflows refuse a `devloop` input that a package index would answer, such
-as `dev-loop==X.Y.Z` with no hash or a bare name: the name `dev-loop` on PyPI is not
-this project's, a wheel from there needs no build, and so no hash would be checked.
-They take the pin, a URL requirement (`git+https://...`) or `.`.
-
-### What is not pinned
-
-- **The `anthropic` extra.** `dev-loop[anthropic]` installs the SDK and what it needs
-  at their newest versions, without hashes, into the job that holds the key. The build
-  constraints cover build tools, not these. A release pin cannot name an extra: a
-  reviewer that needs the SDK stays on the URL form.
-- **A hash in a URL.** `...whl#sha256=...` in a URL requirement is not checked when uv
-  installs a tool (seen with uv 0.13.6: a wheel with another hash was installed). Only
-  the pin above is checked.
-- **The other shared workflows.** Only the two that take a secret install by pin. The
-  rest build from the URL you give them and fail on a pin.
-- **A fork's wheel.** The pin always names `Jon-275/dev-loop`'s release.
-- **The replay job's packages.** `replay.yml`, which only dev-loop runs, by hand,
-  installs `google-genai`, `openai` and `requests` by version range, without hashes,
-  into a job that holds model keys and a read token.
-- **dev-loop's own CI.** `ci.yml` installs with `uv sync` and builds devloop without
-  the constraints. That job holds no secret and runs the pull request's own code.
-- **A tag.** `@<tag>` names whatever the tag points at, and a tag can be moved. Only a
-  full commit is fixed, for the `devloop` input and for the workflow you call.
-- **uv, Python and the runner image.** uv and Python are fixed by version, not by
-  hash, and the runner is `ubuntu-24.04` as GitHub provides it that day.
-- **PyPI must serve the listed files** (above).
-- **The hash check is a uv preview feature** (`--require-build-hashes`) in the pinned
-  uv 0.13.7. dev-loop's CI runs real builds with that version on every pull request,
-  so a change of uv version is tested against it there.
-- **Another source for the `devloop` input.** A fork that builds with other tools
-  fails to install until its tools are on the list.
-- **Installs outside the workflows**, such as `uv tool install` on your machine.
+**What the two workflows refuse.** By the owner's [decision 0013](decisions/0013-release-wheel-pin.md), they take only three shapes of
+`devloop` input: the pin, a URL requirement (anything with `://`, such as
+`git+https://...`) or `.`. Anything else is refused before anything runs: a bare name
+(`dev-loop`), a version with no hash (`dev-loop==X.Y.Z`), another spelling of the name
+(`dev_loop==X.Y.Z`), a version range, an extra (`dev-loop[anthropic]==X.Y.Z`), and a
+relative path such as `./`. Each of these, but the path, is a request a package index
+would answer. The name `dev-loop` is not registered on PyPI, so anyone could register
+it, and a wheel from there needs no build, so no hash would be checked.
 
 ## What a failed post leaves on the run page
 
