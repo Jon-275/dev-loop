@@ -23,6 +23,8 @@ TAIL = f" [#7 tip {TIP}]"
 def test_a_description_ends_with_the_record_and_reads_back() -> None:
     said = write("fine", Record(7, TIP))
     assert said == "fine" + TAIL and read(said) == ("fine", Record(7, TIP))
+    assert read(write("later", Record(7, TIP, "ran"))) == ("later", Record(7, TIP, "ran"))
+    assert write("later", Record(7, TIP, "ran")) == f"later [#7 ran {TIP}]"
     long = write("x" * 200, Record(7, TIP))
     assert len(long) == 140 and read(long) == ("x" * (139 - len(TAIL)) + "…", Record(7, TIP))
 
@@ -41,6 +43,7 @@ def test_a_description_ends_with_the_record_and_reads_back() -> None:
         "fine" + TAIL.replace(TIP, TIP[:39]),
         "fine" + TAIL.replace(TIP, TIP.upper()),
         "fine" + TAIL.replace("tip", "base"),
+        "fine" + TAIL.replace("tip", "TIP"),
         f"fine [#7 base {TIP} tier 1]",  # the council's binding is not a record
     ],
 )
@@ -93,10 +96,28 @@ def test_the_record_is_found_under_statuses_posted_on_top_of_it() -> None:
         _status(OURS),
         _status(write("older", Record(7, "f" * 40))),
     ]
-    top, record = _api(listed).standing(HEAD, 7)
+    top, record, marks = _api(listed).standing(HEAD, 7)
     assert top == Posted("failure", listed[1]["description"], BOT_LOGIN)
-    assert record == Record(7, TIP)
-    assert _api([listed[0]], listed[1:]).standing(HEAD, 7) == (top, record)  # across pages
+    assert (record, marks) == (Record(7, TIP), ())
+    assert _api([listed[0]], listed[1:]).standing(HEAD, 7) == (top, record, ())  # across pages
+
+
+def test_the_marks_are_those_newer_than_the_record_oldest_first() -> None:
+    """A base a check ran against, not yet settled: found until a record is posted over it."""
+
+    def mark(sha: str, n: int = 7, by: str = BOT_LOGIN) -> dict[str, Any]:
+        return _status(write("later", Record(n, sha, "ran")), by)
+
+    listed = [
+        mark("2" * 40),
+        mark("9" * 40, n=8),
+        mark("8" * 40, by="someone"),
+        mark("1" * 40),
+        _status(OURS),
+        mark("0" * 40),  # older than the record: settled into it
+    ]
+    assert _api(listed).standing(HEAD, 7)[1:] == (Record(7, TIP), ("1" * 40, "2" * 40))
+    assert _api(listed[:4]).standing(HEAD, 7)[1:] == (None, ("1" * 40, "2" * 40))
 
 
 @pytest.mark.parametrize(
@@ -108,7 +129,7 @@ def test_the_record_is_found_under_statuses_posted_on_top_of_it() -> None:
 def test_what_is_not_the_workflow_account_s_record_for_this_number_is_no_record(
     listed: list[dict[str, Any]],
 ) -> None:
-    assert _api(listed).standing(HEAD, 7)[1] is None
+    assert _api(listed).standing(HEAD, 7)[1:] == (None, ())
 
 
 @pytest.mark.parametrize(

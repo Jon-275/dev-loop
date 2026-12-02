@@ -5,10 +5,14 @@ was judged against. It rides at the end of the status's description,
 ``<text> [#<number> tip <40 hex>]``, written and read by one pair of functions
 (:func:`write`, :func:`read`).
 
-A record counts only when the workflow account posted it for this pull request, and it
-is looked for through every ``Base check`` status on the commit, newest first: a status
-posted on top of it (another pull request on the same commit, another account, a failure
-that carries none) does not erase it.
+A status can instead end with a **mark**, ``[#<number> ran <40 hex>]``: a base that a
+check ran against on this head and that has not been settled into the record yet (the
+comparison failed, or there was no record). A later run settles it.
+
+A record or a mark counts only when the workflow account posted it for this pull
+request, whatever the status's state (so no other text of this status may end that way), and both are looked for through every ``Base check`` status on the commit,
+newest first: a status posted on top (another pull request on the same commit, another
+account, a failure that carries neither) does not erase them.
 """
 
 from __future__ import annotations
@@ -28,15 +32,19 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 #: The tip a record names when checks on a head ran against bases that do not follow
 #: one another: no base contains it, so only a new head passes.
 NONE = "0" * 40
-_RECORD = re.compile(r"(?P<text>.+) \[#(?P<pr>[1-9][0-9]*) tip (?P<tip>[0-9a-f]{40})\]")
+_TAIL = re.compile(r"(?P<text>.+) \[#(?P<pr>[1-9][0-9]*) (?P<kind>tip|ran) (?P<tip>[0-9a-f]{40})\]")
 
 
 @dataclass(frozen=True)
 class Record:
-    """What a ``Base check`` status records: the pull request and a base commit."""
+    """What a ``Base check`` status ends with: the pull request and a base commit.
+
+    ``kind`` is ``tip`` for the record itself and ``ran`` for a mark.
+    """
 
     pr: int
     tip: str
+    kind: str = "tip"
 
 
 def write(text: str, record: Record) -> str:
@@ -47,7 +55,7 @@ def write(text: str, record: Record) -> str:
             record within the limit.
 
     """
-    tail = f" [#{record.pr} tip {record.tip}]"
+    tail = f" [#{record.pr} {record.kind} {record.tip}]"
     room = DESCRIPTION_LIMIT - len(tail)
     if len(text) > room:
         text = text[: room - 1] + "…"
@@ -58,15 +66,15 @@ def write(text: str, record: Record) -> str:
 
 
 def read(description: str) -> tuple[str, Record] | None:
-    """Return a description's text and its record, or None when it has none.
+    """Return a description's text and its record or mark, or None when it has none.
 
-    None unless the whole description is one line of text and then one record as
-    :func:`write` writes it.
+    None unless the whole description is one line of text and then one record or mark
+    as :func:`write` writes it.
     """
-    found = _RECORD.fullmatch(description)
+    found = _TAIL.fullmatch(description)
     if found is None:
         return None
-    return found["text"], Record(int(found["pr"]), found["tip"])
+    return found["text"], Record(int(found["pr"]), found["tip"], found["kind"])
 
 
 @dataclass(frozen=True)
@@ -93,12 +101,16 @@ class Compared:
 class Api(PullReader):
     """The GitHub calls the base check needs, on top of the shared reads."""
 
-    def standing(self, sha: str, number: int) -> tuple[Posted | None, Record | None]:
-        """Return the newest ``Base check`` on ``sha``, and the record for ``number``.
+    def standing(
+        self, sha: str, number: int
+    ) -> tuple[Posted | None, Record | None, tuple[str, ...]]:
+        """Return the newest ``Base check`` on ``sha``, ``number``'s record and its marks.
 
         The record is that of the newest such status the workflow account posted that
-        reads as a record for this pull request, wherever it is in the list. The list
-        is every status on the commit, newest first, which names each poster.
+        reads as a record for this pull request, wherever it is in the list. The marks
+        are the bases of that account's marks for this pull request that are newer
+        than the record, oldest first: what has not been settled into it. The list is
+        every status on the commit, newest first, which names each poster.
 
         Raises:
             FeedbackError: the list cannot be read, is not a list of statuses, or does
@@ -107,10 +119,11 @@ class Api(PullReader):
 
         """
         top: Posted | None = None
+        marks: list[str] = []
         url: str | None = f"{GITHUB_API}/repos/{self.repo}/commits/{sha}/statuses?per_page=100"
         for _ in range(STATUS_PAGES):
             if url is None:
-                return top, None
+                return top, None, tuple(reversed(marks))
             reply = self._get(url)
             if not isinstance(reply.data, list):
                 raise fb.FeedbackError("GitHub's reply for the head's statuses is not a list")
@@ -127,13 +140,16 @@ class Api(PullReader):
                     login if isinstance(login, str) else "",
                 )
                 top = top or said
-                record = read(said.description) if said.creator == BOT_LOGIN else None
-                if record is not None and record[1].pr == number:
-                    return top, record[1]
+                ours = read(said.description) if said.creator == BOT_LOGIN else None
+                if ours is None or ours[1].pr != number:
+                    continue
+                if ours[1].kind == "tip":
+                    return top, ours[1], tuple(reversed(marks))
+                marks.append(ours[1].tip)
             url = reply.next_url
         if url is not None:
             raise fb.TooLong(f"the head has more than {STATUS_PAGES} pages of statuses")
-        return top, None
+        return top, None, tuple(reversed(marks))
 
     def compare(self, old: str, new: str) -> Compared:
         """Return GitHub's comparison of two commits.
