@@ -24,6 +24,7 @@ devloop doctor --check    # check nothing has drifted; run this in CI
 
 ## Commands
 
+- `devloop --version`: print the installed version, as `devloop X.Y.Z`.
 - `devloop init`: create `devloop.toml` and set up the project.
 - `devloop sync`: update every copy from its source. Edit the source, never a copy.
 - `devloop doctor [--check]`: list any problems. `--check` exits 1 if there are any.

@@ -24,6 +24,22 @@ change summons, saying safe with no P0 or P1, is a success. Anything not judged 
 report, another commit, a lower tier, a missing reviewer) is pending, never a pass
 (decision 0003). A tier outside ``council.require_status`` needs no council: success.
 
+Proof blocks. The council's rule is that every P0 and P1 finding comes with a command
+that was run. Where proof is required (:data:`PROOF_DEFAULT`, or ``--require-proof``),
+the report's body is read for blocks of this form, one per finding::
+
+    ```proof P1 open F1
+    $ <the command that was run>
+    <its output>
+    ```
+
+``open`` is a finding that stands on the judged head, so the frontmatter counts it;
+``fixed`` is one an earlier round found and a later commit fixed, with the command and
+output that showed it when it was found. :func:`parse_report` refuses a report whose
+blocks and counts disagree. It checks that the proof is there, well formed and counted.
+It runs nothing, so it cannot tell whether the output is real or shows the finding.
+No text from inside a block leaves this module: only ids, counts and line numbers.
+
 A status posted for a pull request ends with what was judged (:func:`bind`), and
 :func:`bound` reads it back: the one pair that writes and reads that binding.
 """
@@ -34,7 +50,8 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TypeGuard
+from pathlib import Path
+from typing import NoReturn, TypeGuard
 
 from devloop.council import Plan
 
@@ -59,8 +76,46 @@ _BOUND = re.compile(
 )
 
 
+#: Whether a report's proof blocks are read and held to its counts.
+PROOF_MODES = ("required", "off")
+#: The mode when the caller names none. The owner's choice: "off" reads no body, as
+#: every release before proof blocks did; "required" refuses a report that counts a P0
+#: or P1 with no proof block.
+PROOF_DEFAULT = "off"
+#: The states a finding with a proof block has: it stands, or an earlier round's was fixed.
+STATES = ("open", "fixed")
+#: The form, as a refusal shows it.
+PROOF_FORM = "```proof P1 open F1\n$ <the command that was run>\n<its output>\n```"
+#: A finding's id: letters, digits, dot, hyphen and underscore, so it is safe to print.
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")
+#: A line that opens a proof block: spaces, three or more backticks, ``proof``, the words.
+_OPENER = re.compile(r" *(?P<fence>`{3,})proof(?P<words>(?: +[^ `]+)*) *")
+#: A proof fence anywhere on a line, after a list marker or a quote mark too: three
+#: backticks or tildes, then ``proof`` in any case. Looked for in ASCII only.
+_PROOFLIKE = re.compile(r"[`~]{3,}\s*proof(?![A-Za-z0-9_-])", re.IGNORECASE)
+#: A line of backticks only: it closes a block opened with no more of them.
+_CLOSER = re.compile(r" *(`{3,}) *")
+#: A command line in a proof block.
+_COMMAND = re.compile(r"\$ +\S.*")
+#: Line breaks Python splits on and Markdown does not, and a carriage return alone: a
+#: report with one would read differently to devloop and to a person.
+_ODD_BREAK = re.compile("[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]|\r(?!\n)")
+
+
 class ReportError(ValueError):
     """Raised when a council report cannot be read or breaks the report format."""
+
+
+@dataclass(frozen=True)
+class Proof:
+    """One proof block: which finding it is for, never what it holds."""
+
+    id: str
+    severity: str
+    #: True for a finding that stands on the judged head, False for a fixed one.
+    open: bool
+    #: The line of the report the block opens on.
+    line: int
 
 
 @dataclass(frozen=True)
@@ -75,6 +130,8 @@ class Report:
     findings: dict[str, int]
     #: The merge base of the head the council read the change against, when the report says.
     base: str | None = None
+    #: The proof blocks in the body, in order; None when they were not read (mode "off").
+    proofs: tuple[Proof, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -133,9 +190,24 @@ def bound(description: str) -> tuple[str, Binding] | None:
     return found["text"], Binding(int(found["pr"]), found["base"], int(found["tier"]))
 
 
-def _fields(text: str) -> dict[str, object]:
-    """Return the report's frontmatter, each value parsed as JSON."""
-    lines = text.splitlines()
+class _Repeated(Exception):
+    """A JSON object in the frontmatter names a key twice."""
+
+
+def _once(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Return ``pairs`` as a dict, refusing a key named twice (the last would win)."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise _Repeated
+    return found
+
+
+def _fields(lines: Sequence[str], unique: bool = False) -> tuple[dict[str, object], int]:
+    """Return the report's frontmatter, each value parsed as JSON, and its closing line.
+
+    With ``unique`` an object that names a key twice is refused: a reader sees the first
+    count and JSON keeps the last.
+    """
     if not lines or lines[0].strip() != "---":
         raise ReportError("a council report must start with --- frontmatter")
     try:
@@ -153,13 +225,150 @@ def _fields(text: str) -> dict[str, object]:
         if key in fields:
             raise ReportError(f"{key} appears twice in the report")
         try:
-            fields[key] = json.loads(value.strip())
+            fields[key] = json.loads(value.strip(), object_pairs_hook=_once if unique else None)
+        except _Repeated:
+            raise ReportError(f"{key} names a key twice") from None
         except ValueError:
             raise ReportError(f"{key}: {value.strip()} is not valid JSON") from None
     for key in KEYS:
         if key not in fields:
             raise ReportError(f"{key} is missing from the report")
-    return fields
+    return fields, end
+
+
+def _block(lines: Sequence[str], at: int, number: int) -> tuple[int | None, list[str]]:
+    """Return where the block opened on ``lines[at]`` closes, and what is wrong inside it.
+
+    ``number`` is the opening line as the report numbers it. The close is None when
+    the block is never closed.
+    """
+    opener = _OPENER.fullmatch(lines[at])
+    fence = len(opener["fence"]) if opener else 3
+    problems: list[str] = []
+    body: list[str] = []
+    for j in range(at + 1, len(lines)):
+        closer = _CLOSER.fullmatch(lines[j])
+        if closer and len(closer[1]) >= fence:
+            if not body or not _COMMAND.fullmatch(body[0]):
+                problems.append(
+                    f"line {number}: the block must start with the command, on a line "
+                    "that starts with $ and a space"
+                )
+            if all(text.startswith("$ ") for text in body):
+                problems.append(
+                    f"line {number}: the block has no output after its command (for a "
+                    "command that prints nothing, add ; echo exit=$? and run it again)"
+                )
+            return j, problems
+        if _PROOFLIKE.search(lines[j]):
+            problems.append(
+                f"line {number + j - at}: a proof block opens inside the one opened on "
+                f"line {number}: close that one first"
+            )
+        if lines[j].strip():
+            body.append(lines[j].strip())
+    return None, [f"line {number}: the proof block is never closed"]
+
+
+def _proofs(lines: Sequence[str], start: int) -> tuple[list[Proof], list[str]]:
+    """Return the proof blocks in ``lines`` from index ``start`` on, and every problem.
+
+    Every line that holds a proof fence is a block or a problem, never skipped: the
+    fence must open its line, so one after a list marker, a bullet or a quote mark is a
+    problem. It counts wherever it is, inside another fenced block too. A problem names a line
+    number and an id at most: nothing else of the report's text.
+    """
+    proofs: list[Proof] = []
+    problems: list[str] = []
+    at = start
+    while at < len(lines):
+        number = at + 1
+        if not _PROOFLIKE.search(lines[at]):
+            at += 1
+            continue
+        opener = _OPENER.fullmatch(lines[at])
+        words = [word for word in opener["words"].split(" ") if word] if opener else []
+        if (
+            len(words) != 3
+            or words[0] not in SEVERITIES
+            or words[1] not in STATES
+            or not _ID.fullmatch(words[2])
+        ):
+            problems.append(
+                f"line {number}: a proof block opens on a line of its own (after spaces "
+                "only, never a list marker or a quote mark) with ```proof, a severity "
+                f"({', '.join(SEVERITIES)}), open or fixed, and an id of letters, digits, "
+                "dots, hyphens or underscores (32 at most), with spaces between and no tab"
+            )
+        elif any(words[2] == proof.id for proof in proofs):
+            problems.append(f"line {number}: the id {words[2]} is used twice")
+        else:
+            proofs.append(Proof(words[2], words[0], words[1] == "open", number))
+        end, inside = _block(lines, at, number)
+        problems += inside
+        if end is None:
+            break
+        at = end + 1
+    return proofs, problems
+
+
+def _refuse(problems: Sequence[str]) -> NoReturn:
+    """Raise the refusal that lists every problem with a report's proof, and the form."""
+    raise ReportError(
+        "the report's proof does not match its counts, so it is not judged:\n"
+        + "\n".join(f"- {problem}" for problem in problems)
+        + "\nEach finding the counts give for P0 and P1 needs its own block, and a "
+        "finding that was fixed is marked fixed and left out of the counts:\n"
+        + PROOF_FORM
+        + "\nRun the command and paste what it printed. Never change a count, a "
+        "severity or a state to make a report pass."
+    )
+
+
+def _held(counts: dict[str, int], proofs: Sequence[Proof]) -> list[str]:
+    """Return how the open proof blocks disagree with the frontmatter's ``counts``.
+
+    P0 and P1 must match exactly: a counted finding with no proof, or a block that
+    says a finding stands which the counts leave out, is a disagreement. Proof is not
+    asked of P2 and P3, so there the blocks may be fewer than the count, never more.
+    """
+    problems: list[str] = []
+    for severity in SEVERITIES:
+        ids = [proof.id for proof in proofs if proof.open and proof.severity == severity]
+        exact = severity in ("P0", "P1")
+        if len(ids) > counts[severity] or (exact and len(ids) != counts[severity]):
+            named = f" ({', '.join(ids)})" if ids else ""
+            problems.append(
+                f"the counts say {severity} {counts[severity]}, and the report has "
+                f"{len(ids)} open {severity} proof block(s){named}"
+            )
+    return problems
+
+
+def proof_line(report: Report) -> str:
+    """Return the line that says what was checked of ``report``'s proof, and names it.
+
+    Every block is counted and named, the fixed ones too. It never says proven: the
+    form was checked and no command was run.
+    """
+    if report.proofs is None:
+        return "Proof: not checked (proof blocks were not read; --require-proof reads them)."
+    if not report.proofs:
+        return (
+            "Proof: 0 blocks. The report counts no P0 or P1, so none is needed; "
+            "findings in its prose are not read."
+        )
+    groups: list[str] = []
+    for state, standing in (("open", True), ("fixed", False)):
+        for severity in SEVERITIES:
+            ids = [p.id for p in report.proofs if p.open is standing and p.severity == severity]
+            if ids:
+                groups.append(f"{state} {severity} {', '.join(ids)}")
+    return (
+        f"Proof: {len(report.proofs)} block(s), form checked, no command run: "
+        + "; ".join(groups)
+        + "."
+    )
 
 
 def _count(value: object) -> TypeGuard[int]:
@@ -167,9 +376,41 @@ def _count(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def parse_report(text: str) -> Report:
-    """Parse and validate the council report in ``text``."""
-    fields = _fields(text)
+def read_report(path: Path, proof: str | None = None) -> Report:
+    """Return the report at ``path``, parsed.
+
+    With proof required its line breaks are read as they are: a lone return is refused,
+    where text mode would make it a line feed.
+    """
+    mode = PROOF_DEFAULT if proof is None else proof
+    raw = path.read_bytes().decode() if mode == "required" else path.read_text("utf-8")
+    return parse_report(raw, mode)
+
+
+def parse_report(text: str, proof: str | None = None) -> Report:
+    """Parse and validate the council report in ``text``.
+
+    ``proof`` is "required" or "off"; None is :data:`PROOF_DEFAULT`. Required, the body's
+    proof blocks are read and held to the counts, and a report that breaks the form is
+    refused with every problem listed. Off, the body is not read, as before proof
+    blocks existed, and the report's ``proofs`` is None: not checked, never "none".
+
+    Raises:
+        ReportError: the report breaks the format, or its proof and its counts disagree.
+        ValueError: ``proof`` is not a mode.
+
+    """
+    mode = PROOF_DEFAULT if proof is None else proof
+    if mode not in PROOF_MODES:
+        raise ValueError(f"proof must be one of {', '.join(PROOF_MODES)}")
+    required = mode == "required"
+    if required and _ODD_BREAK.search(text):
+        raise ReportError(
+            "the report has a line break that is not a line feed (a form feed, a lone "
+            "carriage return or a Unicode separator): its lines cannot be told apart"
+        )
+    lines = text.replace("\r\n", "\n").split("\n") if required else text.splitlines()
+    fields, end = _fields(lines, unique=required)
     pr, head, tier = fields["pr"], fields["head"], fields["tier"]
     reviewers, verdict, findings = fields["reviewers"], fields["verdict"], fields["findings"]
     if not _count(pr) or pr == 0:
@@ -190,8 +431,22 @@ def parse_report(text: str) -> Report:
     if "base" in fields and (not isinstance(base, str) or not _SHA.fullmatch(base)):
         raise ReportError("base must be the full 40-character merge base the council read")
     counts = {severity: int(findings[severity]) for severity in SEVERITIES}
+    proofs: tuple[Proof, ...] | None = None
+    if required:
+        found, problems = _proofs(lines, end + 1)
+        problems += _held(counts, found)
+        if problems:
+            _refuse(problems)
+        proofs = tuple(found)
     return Report(
-        pr, head, tier, tuple(reviewers), verdict, counts, base if isinstance(base, str) else None
+        pr,
+        head,
+        tier,
+        tuple(reviewers),
+        verdict,
+        counts,
+        base if isinstance(base, str) else None,
+        proofs,
     )
 
 

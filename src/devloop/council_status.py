@@ -65,7 +65,7 @@ from devloop.council_report import (
     bind,
     bound,
     judge,
-    parse_report,
+    read_report,
 )
 from devloop.git import FULL_ID, git
 from devloop.pull_reader import COMPARE_FILES, Change, PullReader
@@ -423,7 +423,8 @@ def cli(args: argparse.Namespace, root: Path) -> int:
         )
         return 2
     try:
-        report = parse_report(args.report.read_text(encoding="utf-8")) if args.report else None
+        proof = "required" if getattr(args, "require_proof", False) else None
+        report = read_report(args.report, proof) if args.report else None  # the one posted
         outputs = os.environ.get("GITHUB_OUTPUT", "")
         api = Api(token, repo)
         # Only CI's own status may rest on a checkout behind the tip; a report's never.
