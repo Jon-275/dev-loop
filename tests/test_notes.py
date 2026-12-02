@@ -160,7 +160,9 @@ def test_every_new_file_counts_once_whatever_git_is_set_to_show(project: Path) -
     (project / "new").mkdir()
     for name in ("one", "two", "a\u2028b"):  # Python's splitlines splits at U+2028
         (project / "new" / name).write_text("x\n", encoding="utf-8")
-    assert notes.append(project)[1].uncommitted == 3
+    blob = git(project, "hash-object", "-w", "/dev/null").strip()  # a name that is not UTF-8:
+    git(project, "update-index", "--add", "--cacheinfo", f"100644,{blob},{os.fsdecode(b'\xe9')}")
+    assert notes.append(project)[1].uncommitted == 4
 
 
 def test_a_branch_name_is_one_file_name_inside_the_folder() -> None:
