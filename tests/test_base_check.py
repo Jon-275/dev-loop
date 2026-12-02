@@ -64,8 +64,6 @@ class World:
     #: The pull request's base branch's tip when the last job for #7 read it.
     seen: str = ""
     reads: int = 0
-    #: Whether the last job raised: what stands is then a failed read's failure.
-    raised: bool = False
     fail: str = ""
     head_repo: str | None = "o/r"
     shared: int = 0
@@ -169,9 +167,7 @@ class World:
         """Run the job for an event with that payload, now."""
         api = Api("t", "o/r", send=self, sleep=lambda _: None)
         live = self.branches.get(self.base, "")
-        self.raised = True
         done = judge(api, number, action, head, base, ref)[0]
-        self.raised = False
         if number == 7:  # a job that raised judged nothing: what stands was judged before
             self.seen = live
         return done
@@ -902,11 +898,7 @@ class Tally:
     broken: list[str] = field(default_factory=list)
     judged: int = 0  # steps at which every job has run and the base branch is there
     passes: int = 0
-    sound: int = 0  # of those steps, the ones where invariant 1 holds at the live tip
-    false: dict[str, int] = field(default_factory=dict)  # a sound head that fails, by text
-    gate: int = 0  # passes where the files from GitHub's recorded base are not the tip's
     texts: set[str] = field(default_factory=set)
-    most_reads: int = 0
 
 
 def histories(seeds: range, rewinds: bool = False) -> Tally:
@@ -985,20 +977,13 @@ def histories(seeds: range, rewinds: bool = False) -> Tally:
                 name = rng.choice(names)
                 if name != world.base:
                     del world.branches[name]
-            tally.most_reads = max(tally.most_reads, world.reads)
             state, said = world.said()
             found = read(said)
             tally.texts.add(found[0] if found else said)
             if late:
                 continue  # a job still in the queue has not said what its checks ran against
-            live = world.branches[world.base]
             tally.judged += 1
-            holds = not world.sound(live)
-            tally.sound += holds
             if state != "success":
-                if holds and state == "failure" and not world.raised:
-                    text = found[0] if found else said
-                    tally.false[text] = tally.false.get(text, 0) + 1
                 continue
             tally.passes += 1
             if found is None or found[1].pr != 7 or found[1].kind != "tip":
@@ -1009,11 +994,6 @@ def histories(seeds: range, rewinds: bool = False) -> Tally:
                 tally.broken.append(f"{seed}: the record is not a base the pull request has")
             elif world.sound(now):
                 tally.broken.append(f"{seed}: {world.sound(now)}")
-            was = world.fork(world.base_sha, world.head)
-            if set(world.changed(was, world.head)) & set(
-                world.changed(was, world.fork(now, world.head))
-            ):
-                tally.gate += 1
     return tally
 
 
