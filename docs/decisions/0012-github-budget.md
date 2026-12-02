@@ -60,7 +60,9 @@ choices, checked by the council, which can change without a new decision.
 
 Every devloop command that calls GitHub from Python. The shared workflows' shell calls
 (`gh api`, tried again after 2 and 4 seconds) keep their own rule. Not bounded: a
-request that succeeds slowly, and a connection that trickles past its timeout.
+request that succeeds slowly, and a connection that trickles past its timeout. The
+300-second step limit assumes each failed attempt ends within about 1.5 times the
+30-second timeout, which applies to each socket operation, not to the whole request.
 
 ## Date and source
 

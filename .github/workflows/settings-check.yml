@@ -27,7 +27,8 @@
 #
 # Only one run per repository works on the issue at a time. Its calls to GitHub use the
 # shared retry function, so one 502 does not fail the run; any call that still fails
-# fails the step. Creating the issue is the exception: it is never sent again without
+# fails the step. When the comparison breaks or runs out of time, the issue step still
+# runs, and the issue says the settings could not be judged. Creating the issue is the exception: it is never sent again without
 # first looking whether the issue is there.
 name: settings check
 
@@ -136,6 +137,8 @@ jobs:
             *) exit "$code" ;;
           esac
       - name: Open, update or close the issue
+        # Also after the comparison failed or ran out of time: no code is then "not judged".
+        if: ${{ !cancelled() && steps.doctor.outcome != 'skipped' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -179,6 +182,9 @@ jobs:
           fi
           {
             echo 'A setting differs from `devloop.toml`, or could not be judged.'
+            if [ -z "$CODE" ]; then
+              echo 'The comparison broke or ran out of time: the report may be cut short.'
+            fi
             echo 'This issue closes itself when a later run is clean.'
             echo
             echo '```'

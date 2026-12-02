@@ -6,7 +6,8 @@ title and the label together; a pull request or another title is never touched.
 Invariants.
 
 1. After any sequence of runs there is at most one open issue, and it is open exactly
-   when the last report differed or could not be judged. Its body is the last report.
+   when the last report differed or could not be judged, or the comparison did not
+   finish (it failed or ran out of time, so it set no code). Its body is the last report.
 2. A clean run with no open issue writes nothing.
 3. A ``gh`` call that fails fails the step: a lost write is never a green run.
 4. One run at a time per repository, so two runs cannot both open an issue.
@@ -66,6 +67,9 @@ if [ "$CODE" = 0 ]; then
 fi
 {
   echo 'A setting differs from `devloop.toml`, or could not be judged.'
+  if [ -z "$CODE" ]; then
+    echo 'The comparison broke or ran out of time: the report may be cut short.'
+  fi
   echo 'This issue closes itself when a later run is clean.'
   echo
   echo '```'
@@ -100,6 +104,8 @@ else
 fi
 """
 REPORT = GH_API + REST
+#: The issue step runs after the comparison failed or timed out too, not after it was skipped.
+ISSUE_STEP_RUNS = "${{ !cancelled() && steps.doctor.outcome != 'skipped' }}"
 #: The whole job, word for word.
 JOB: dict[str, Any] = {
     "name": "Check the repository settings",
@@ -134,6 +140,7 @@ JOB: dict[str, Any] = {
         },
         {
             "name": "Open, update or close the issue",
+            "if": ISSUE_STEP_RUNS,
             "env": {
                 "GH_TOKEN": "${{ github.token }}",
                 "GH_REPO": "${{ github.repository }}",
@@ -319,8 +326,13 @@ class Repo:
         sleep.write_text(f"#!/bin/sh\necho \"$1\" >> '{tmp_path}/slept'\n", encoding="utf-8")
         sleep.chmod(0o755)
 
-    def run(self, code: int, report: str = "differs    x", fail: str = "", once: str = "") -> int:
-        """Run the issue step after a report that exited ``code``; return the step's exit code."""
+    def run(
+        self, code: int | None, report: str = "differs    x", fail: str = "", once: str = ""
+    ) -> int:
+        """Run the issue step after a report that exited ``code``; return the step's exit code.
+
+        ``None`` is a comparison that did not finish: it set no code.
+        """
         (self.tmp / "settings-report.txt").write_text(report + "\n", encoding="utf-8")
         env = {
             "PATH": f"{self.tmp / 'bin'}:/usr/bin:/bin",
@@ -329,7 +341,7 @@ class Repo:
             "STATE": str(self.state),
             "FAIL": fail,
             "ONCE": once,
-            "CODE": str(code),
+            "CODE": "" if code is None else str(code),
             "TITLE": TITLE,
             "LABEL": LABEL,
             "RUN_URL": "https://example.invalid/run",
@@ -512,3 +524,25 @@ def test_only_the_create_is_sent_outside_the_retry_function() -> None:
     assert REST.count("gh api ") == 1 and ISSUE_CREATE in REST
     for call in ("PATCH", "/comments", "/labels", "-X GET"):
         assert all("gh_api " in line for line in REST.splitlines() if call in line), call
+
+
+def test_a_comparison_that_did_not_finish_opens_the_issue(tmp_path: Path) -> None:
+    """The doctor step failed or timed out: no code, so the settings were not judged."""
+    repo = Repo(tmp_path, _issue(1, "main is red: CI"))
+    assert repo.run(None, "partial report") == 0
+    (mine,) = [issue for issue in repo.open() if issue["title"] == TITLE]
+    assert "broke or ran out of time" in mine["body"]
+    assert "```\npartial report\n```" in mine["body"]
+    assert repo.run(1, "differs    x") == 0
+    (mine,) = [issue for issue in repo.open() if issue["title"] == TITLE]
+    assert "ran out of time" not in mine["body"]
+
+
+def test_the_issue_step_runs_after_a_comparison_that_failed_or_timed_out() -> None:
+    """A step with no ``if`` runs only after success: a timed-out doctor filed no issue."""
+    workflow = _load("settings-check.yml")
+    steps = workflow["jobs"]["check"]["steps"]
+    doctor = next(step for step in steps if step.get("id") == "doctor")
+    issue = steps[steps.index(doctor) + 1]
+    assert issue["name"] == "Open, update or close the issue"
+    assert issue["if"] == "${{ !cancelled() && steps.doctor.outcome != 'skipped' }}"

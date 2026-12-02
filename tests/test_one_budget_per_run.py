@@ -7,6 +7,7 @@ its time.
 
 from __future__ import annotations
 
+import random
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -24,7 +25,7 @@ from devloop.repo_read import Reader
 from devloop.review import feedback as fb
 from devloop.review import github as gh
 from devloop.review import labels as lb
-from devloop.review.github import JobBudget
+from devloop.review.github import TIMEOUT_SECONDS, JobBudget, Reply, Unavailable, job_budget
 
 API = "https://api.github.com"
 HEAD, BASE = "a" * 40, "b" * 40
@@ -320,3 +321,67 @@ def test_metrics_makes_one_budget_for_the_run(
     assert metrics.main(tmp_path, 1, None, env) == 1
     assert len(seen) == 2 and seen[0] is seen[1]
     assert (seen[0].retries, seen[0].seconds) == (6, 180.0)
+
+
+class Slow:
+    """GitHub failing in passing as a seeded script says, each failure taking ``took`` s."""
+
+    def __init__(self, seed: int, took: float) -> None:
+        """Start at time zero."""
+        self.rng, self.took, self.now = random.Random(seed), took, 0.0
+
+    def clock(self) -> float:
+        """Return the time."""
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        """Pass ``seconds`` at once."""
+        self.now += seconds
+
+    def __call__(self, method: str, url: str, token: str, body: object) -> Reply:
+        """Answer, or fail after ``took`` seconds: a lost reply or a 502."""
+        kind = self.rng.choice(["ok", "ok", "lost", "502"])
+        if kind != "ok":
+            self.now += self.took
+            if kind == "lost":
+                raise Unavailable("GitHub could not be reached (TimeoutError)")
+            return Reply(502, None)
+        if url.endswith("/pulls/7"):
+            return Reply(200, PULL)
+        if "/status?" in url:
+            return Reply(200, {"statuses": [], "total_count": 0})
+        return Reply(201 if method == "POST" else 200, [] if method == "GET" else {})
+
+
+def _short_run(job: str, world: Slow, budget: JobBudget) -> None:
+    """Run one short job against ``world`` with ``budget``."""
+    if job == "gate":
+        gate.evaluate(gate.Api("t", "o/r", "Gate", send=world, budget=budget), "o/r", 7, Gate())
+    elif job == "labels":
+        lb.run(lb.Github("t", "o/r", send=world, budget=budget), 7, "run", {}, ["accepted"])
+    elif job == "council":
+        council = council_status.Api("t", "o/r", send=world, budget=budget)
+        council_status.publish(council, 7, lambda: pytest.fail("no rules are read"), None, "run")
+    else:
+        base = BaseApi("t", "o/r", send=world, budget=budget)
+        base_check.judge(base, 7, "synchronize", HEAD, BASE, "main")
+
+
+@pytest.mark.parametrize("job", ["gate", "labels", "council", "base"])
+def test_a_short_job_ends_inside_its_step_when_failures_take_one_and_a_half_timeouts(
+    job: str,
+) -> None:
+    """Each failed attempt takes 45 s, not 30: the work is charged that, the run still fits.
+
+    The timeout applies to each socket operation, so one attempt can last longer than it.
+    Decision 0012 takes an attempt to end within about 1.5 times the timeout.
+    """
+    longest = 0.0
+    for seed in range(400):
+        world = Slow(seed, 1.5 * TIMEOUT_SECONDS)
+        try:
+            _short_run(job, world, job_budget(world.clock, world.sleep))
+        except (fb.FeedbackError, Unavailable):
+            pass  # a run that could not check: what it costs is the question here
+        longest = max(longest, world.now)
+    assert longest <= 300  # the step each short job runs in (test_budget_step_limits.py)

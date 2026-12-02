@@ -48,8 +48,8 @@ RETRY_WAITS = (15.0, 30.0)
 #: The replies that say "try again": too many requests, or GitHub's own failure.
 TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
 #: The most retries one run of the review, the feedback loop or the metrics makes over
-#: all its calls, and the most time they may take (waits and failed attempts, each taken
-#: to last ``TIMEOUT_SECONDS`` at most). The model's time budget leaves this much free
+#: all its calls, and the most time they may take (waits and failed attempts, each
+#: charged the time it took). The model's time budget leaves this much free
 #: (``parts.MODEL_BUDGET_SECONDS``). Requests that succeed are not counted here: they
 #: are part of the job's overhead.
 MAX_RETRIES = 6
@@ -225,10 +225,11 @@ class Budget:
     def charge(self, started: float) -> None:
         """Charge an attempt that failed in passing, started at ``started``.
 
-        It is charged ``TIMEOUT_SECONDS`` at most, as the two rules take it: an attempt
-        that timed out a little late still leaves the retry they kept room for.
+        The work pays what it took (the timeout is per socket operation, so a slow
+        GitHub leaves fewer retries); the reserve pays ``TIMEOUT_SECONDS`` at most.
         """
-        self.spent += min(self.clock() - started, TIMEOUT_SECONDS)
+        took = self.clock() - started
+        self.spent += min(took, TIMEOUT_SECONDS) if self.reserve else took
 
     def admits(self) -> bool:
         """Return whether a call's first attempt may be sent: a failed one still fits."""

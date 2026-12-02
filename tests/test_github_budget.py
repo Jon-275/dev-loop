@@ -209,3 +209,17 @@ def test_the_reserve_keeps_its_retry_when_github_times_out_a_little_late() -> No
     fb.post_status("o/r", SHA, {"state": "failure"}, "t", send=late, budget=closing)
     assert sum(world.sent.values()) == 2 and closing.used == 1
     assert closing.spent == gh.TIMEOUT_SECONDS + gh.RETRY_WAITS[0]  # not 30.2 s
+
+
+def test_the_work_is_charged_the_whole_time_of_a_late_timeout() -> None:
+    """The timeout is per socket operation: a work budget pays what the attempt took."""
+    world = World(0, down=0.0)
+    work = gh.job_budget(world.clock, world.sleep).work
+    replies = iter([gh.Reply(502, None), gh.Reply(200, {})])
+
+    def late(method: str, url: str, token: str, body: object) -> gh.Reply:
+        world.now += 45.0
+        return next(replies)
+
+    assert gh.retrying(late, work, lambda line: None)("GET", API, "t", None).status == 200
+    assert work.used == 1 and work.spent == 45.0 + 15.0
