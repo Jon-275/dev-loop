@@ -6,36 +6,41 @@ the head and the merge base. When the base changes and the head does not, none o
 can be run again against the new base (a run started by the edit tests the old merge),
 so this status says whether they still count.
 
-The base is the commit GitHub records for the pull request (``base.sha``). As seen on
-dev-loop: it is the base branch's tip when the pull request is opened or given another
-base branch; it did not move when that branch grew, nor on a push that did not contain
-the branch's newer tip (#155, #78); it moved to that tip on a push whose head had
-merged it in (#115, #97). The model review, the council's status and the merge gate
-read their files from the merge base with it.
+A check on a pull request ran against one of two commits. The checks that read the pull
+request's files (the model review, the council's status, the merge gate) read them from
+the merge base with the base commit GitHub records, ``base.sha``. The checks that run
+on the merge (the tests, the size count) ran on a merge into the base branch's tip of
+that moment. As seen on dev-loop, ``base.sha`` is the branch's tip when the pull request
+is opened or given another base branch; it did not move when the branch grew, nor on a
+push that did not contain the branch's newer tip (#155, #78); it moved to that tip on a
+push whose head had merged it in (#115, #97). So the two can differ, and both count.
 
-**A known gap.** The tests run on a merge into the branch's tip of that moment, which
-can be ahead of ``base.sha``. The record below is ``base.sha``, so after a push made
-while the base branch had grown it is behind what the tests ran on, and a later base
-that contains the record but not that tip passes. The record must become the tip the
-tests merged into before this status is required.
+The head's record (:mod:`devloop.base_record`) is the newest base that every check on it
+was judged against. :func:`judge` is told the event that started it:
 
-The head's record (:mod:`devloop.base_record`) is the newest base that every check
-which reads its files from ``base.sha`` was judged against. :func:`judge` is told the
-event that started it:
+- On an event that runs some check (opened, synchronize, reopened, ready_for_review,
+  labeled, unlabeled), checks ran against the event's ``base.sha`` and against the tip
+  of the event's base branch. The tip is read when the job runs: at or after the one
+  the tests merged into, unless the branch was moved back in between. Each is settled
+  into the record: the record moves forward to it when it can, stays when it already
+  contains it, and otherwise is marked :data:`MIXED`: checks on this head ran against
+  bases that cannot stand for one another, and only a new head clears it.
+- On opened and synchronize, a head with no record starts from those two.
+- Where a base cannot be settled yet (there is no record, or a read failed), it is kept
+  as a mark on the commit and a later run settles it. When the event's branch itself
+  could not be read, the mark names a digest of the event's base commit and branch
+  (:func:`devloop.base_record.digest`), and only a run that knows both settles it. A
+  branch that is gone is a base nothing contains.
+- The event counts only for the head it names: a late run for an earlier head leaves
+  its marks on that head and adds nothing to this one.
+- On every event the status is then judged against the tip of the pull request's base
+  branch as it is now: a success only when that tip contains the record and no file
+  the pull request changes was changed between the two merge bases. Then the record
+  moves forward to that tip.
 
-- On an event that starts every check on a head (opened, synchronize), a head with no
-  record gets the event's base.
-- On an event that runs some check (those and reopened, ready_for_review, labeled,
-  unlabeled), a check ran against the event's base. The record moves forward to it when
-  it can, stays when it already contains it, and otherwise is marked :data:`MIXED`:
-  checks on this head ran against bases that cannot stand for one another, and only a
-  new head clears it. Where that cannot be settled yet (there is no record, or a read
-  failed), the base is kept as a mark on the commit and the next run settles it. The
-  event counts only for the head it names: a late run for an earlier head leaves its
-  mark on that head and adds nothing to this one.
-- On every event the status is then judged: a success only when the pull request's base
-  contains the record and no file the pull request changes was changed between the two
-  merge bases. Then the record moves forward to that base.
+Not covered: a base branch moved back, between an event and its job, to a commit that
+still contains ``base.sha`` but not the tip the tests merged into. It needs push rights
+on the base branch.
 
 Not judged is never a pass (decision 0003). With no record the status is pending. A
 read that fails posts a failure where a commit is known to write on, and no post erases
@@ -67,7 +72,7 @@ import os
 import sys
 
 from devloop import job_log
-from devloop.base_record import COMMIT, CONTEXT, NONE, Api, Record, write
+from devloop.base_record import COMMIT, CONTEXT, NONE, Api, Record, digest, ref_ok, write
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
 from devloop.review.github import GITHUB_API
@@ -84,7 +89,7 @@ CONTAINED = "this head's checks ran against a base the current base contains"
 MOVED = "the base no longer contains the one this head was checked against: push"
 CHANGED = "the new base changed files this pull request changes: update the branch"
 TOO_MANY = "too many files to compare the old base with the new: update the branch"
-MIXED = "checks on this head ran against bases that cannot stand for one another: push"
+MIXED = "checks ran against bases that cannot stand for one another: update the branch"
 COULD_NOT = "Base check could not check this head; see the run"
 #: A failure that carries a mark: a check ran, and its base is still to be settled.
 UNSETTLED = "could not settle a base this head's checks ran against: re-run the job"
@@ -92,15 +97,16 @@ UNSETTLED = "could not settle a base this head's checks ran against: re-run the 
 NO_RECORD = "no record of the base this head's checks ran against: push to it"
 
 
-def fallback(number: int, event: str, base: str) -> str:
+def fallback(number: int, event: str, base: str, ref: str) -> str:
     """Return what a workflow posts, as a failure, when the command itself posted nothing.
 
-    The mark of the event's base where a check ran on that event, so the next run still
-    settles it; the bare "could not check" otherwise.
+    The mark of the event (its base commit and base branch, as a digest) where a check
+    ran on that event, so a later run that knows them reads the branch and settles it;
+    the bare "could not check" otherwise.
     """
     if event not in JUDGED:
         return COULD_NOT
-    return write(UNSETTLED, Record(number, base, "ran"))
+    return write(UNSETTLED, Record(number, digest(base, ref), "at"))
 
 
 def _forward(api: Api, head: str, old: str, new: str) -> str:
@@ -136,34 +142,56 @@ def _settle(api: Api, head: str, tip: str, ran: str) -> str:
 
 
 def judge(
-    api: Api, number: int, event: str, head: str, base: str, run_url: str = "", outputs: str = ""
+    api: Api,
+    number: int,
+    event: str,
+    head: str,
+    base: str,
+    ref: str,
+    run_url: str = "",
+    outputs: str = "",
 ) -> tuple[str, str, str]:
     """Judge pull request ``number`` after ``event`` and post its Base check status.
 
-    ``head`` and ``base`` are the event's: the commits its checks ran on and against.
-    Returns what was done (``posted``; ``kept`` when the head already says it;
-    ``not-due`` for a fork's pull request on a commit a branch here heads), then the
-    state and the text. ``outputs`` is ``$GITHUB_OUTPUT``: the workflow is told the head
-    (``sha``) as soon as it is known.
-
-    Raises:
-        FeedbackError: GitHub could not be read. A failure is posted first. When a
-            check of this event ran, that failure carries a mark of the base it ran
-            against, on the event's own head if the pull request could not be read, so
-            the next run settles it and a re-run is not needed to keep it. With no such
-            check and no pull request there is no commit to write on: nothing is posted.
-
+    ``head``, ``base`` and ``ref`` are the event's: the commit its checks ran on, the
+    base commit GitHub recorded then, and the base branch's name. What the event's
+    checks ran against is two commits: ``base`` (the checks that read files) and the
+    tip of ``ref`` (the checks that run on the merge), read now: it is at or after the
+    tip they used unless the branch was moved back in between. The base the pull
+    request has now is the tip of its base branch, read in the same run.
     """
     if event not in EVENTS:
         raise fb.FeedbackError(f"{event!r} is not an event the base check knows")
-    ran = base if event in JUDGED else None
+    own = event in JUDGED
     unread: fb.FeedbackError | None = None
-    mark = Record(number, ran, "ran") if ran is not None else None
+    tips: dict[str, str | None] = {}
+
+    def tip_of(name: str) -> str | None:
+        """Return branch ``name``'s tip, read once in this run."""
+        if name not in tips:
+            tips[name] = api.tip(name)
+        return tips[name]
+
+    def ran() -> list[str]:
+        """Return the commits this event's checks ran against (NONE: a branch that is gone)."""
+        end = tip_of(ref)
+        return [base, NONE if end is None else end]
+
+    def remember(sha: str, known: tuple[Record, ...] = ()) -> None:
+        """Post, as failures on ``sha``, the marks of this event that are not there yet."""
+        try:
+            new = [Record(number, fact, "ran") for fact in dict.fromkeys(ran())]
+        except fb.FeedbackError:  # the tip is not known: a later run that knows the branch reads it
+            new = [Record(number, digest(base, ref), "at")]
+        for one in new:
+            if one not in known:
+                api.post(sha, "failure", write(UNSETTLED, one), run_url)
+
     try:
         pull = api.pull(number)
     except fb.FeedbackError:
-        if mark is not None:
-            api.post(head, "failure", fallback(number, event, base), run_url)
+        if own:
+            remember(head)
         raise
     now, current = pull.base, pull.head.sha
     write_outputs(outputs, sha=current)
@@ -171,35 +199,58 @@ def judge(
         print(guard.notice(CONTEXT, number, current))
         return "not-due", "", ""
     if head != current:  # another head's event: it says nothing about this one
-        # What ran there is kept there, should that head come back: unless a branch here
-        # heads that commit (or that cannot be read), whose own status it would cover.
         url = f"{GITHUB_API}/repos/{api.repo}/commits/{head}/branches-where-head"
         try:
-            free = mark is not None and api._get(url).data == []
+            free = own and api._get(url).data == []
         except fb.FeedbackError as error:
             free, unread = False, error  # judge this head, then fail: the fallback marks it
         if free:
-            api.post(head, "failure", fallback(number, event, base), run_url)
-        ran = mark = None
+            remember(head)
+        own = False
+    marks: tuple[Record, ...] = ()
     try:
         if not isinstance(now, str) or not COMMIT.fullmatch(now):
             raise fb.FeedbackError("GitHub's reply for the pull request names no base commit")
+        here = pull.base_ref
+        if not isinstance(here, str):
+            raise fb.FeedbackError("GitHub's reply for the pull request names no base branch")
         top, found, marks = api.standing(current, number)
-        if any(other.kind != "ran" for other in marks):  # never passed over: decision 0003
-            raise fb.FeedbackError("a mark on this head is one this version cannot settle")
-        tip = found.tip if found is not None else ran if event in PUSHED else None
-        if tip is None:  # nothing says what the other checks ran against; remember this one
-            fresh = mark is not None and mark not in marks
-            state, said = "pending", write(NO_RECORD, mark) if fresh and mark else NO_RECORD
+        live = tip_of(here)  # the base the pull request has now
+        if live is None:
+            raise fb.FeedbackError("the pull request's base branch is not there")
+        facts: list[str] = []
+        waiting: list[Record] = []  # events known only by digest that this run cannot name
+        for left in marks:
+            if left.kind == "ran":
+                facts.append(left.tip)
+            elif own and left.tip == digest(base, ref):
+                continue  # this event's own, from a run that failed: settled below
+            elif left.tip == digest(now, here):  # an event at the base as it still is
+                facts += [now, live]
+            else:
+                waiting.append(left)
+        mine = ran() if own else []
+        facts += mine
+        tip = found.tip if found is not None else mine[0] if event in PUSHED and mine else None
+        if tip is None or waiting:
+            new = [Record(number, fact, "ran") for fact in dict.fromkeys(mine)]
+            new = [one for one in new if one not in marks]
+            text, state = (NO_RECORD, "pending") if tip is None else (UNSETTLED, "failure")
+            for one in new[:-1]:
+                api.post(current, state, write(text, one), run_url)
+            last = new[-1] if new else waiting[-1] if tip is not None else None
+            said = write(text, last) if last else text
         else:
-            known = [other.tip for other in marks]
-            for fact in dict.fromkeys((*known, *((ran,) if ran is not None else ()))):
-                tip = _settle(api, current, tip, fact)
-            why = MIXED if tip == NONE else _forward(api, current, tip, now)
+            for fact in dict.fromkeys(facts):
+                tip = NONE if NONE in (fact, tip) else _settle(api, current, tip, fact)
+            why = MIXED if tip == NONE else _forward(api, current, tip, live)
             state = "failure" if why else "success"
-            said = write(why or CONTAINED, Record(number, tip if why else now))
+            said = write(why or CONTAINED, Record(number, tip if why else live))
     except fb.FeedbackError:
-        api.post(current, "failure", write(UNSETTLED, mark) if mark else COULD_NOT, run_url)
+        if own:
+            remember(current, marks)
+        else:
+            api.post(current, "failure", COULD_NOT, run_url)
         raise
     ours = top is not None and top.creator == BOT_LOGIN
     done = "kept" if ours and top and (top.state, top.description) == (state, said) else "posted"
@@ -229,9 +280,13 @@ def cli(args: argparse.Namespace) -> int:
     if not COMMIT.fullmatch(args.head) or not COMMIT.fullmatch(args.base):
         print("devloop base: --head and --base are the event's full commits", file=sys.stderr)
         return 2
+    if not ref_ok(args.base_ref):
+        print("devloop base: --base-ref is the event's base branch", file=sys.stderr)
+        return 2
+    api = Api(token, repo)
     try:
         done, state, said = judge(
-            Api(token, repo), args.pr, args.event, args.head, args.base, args.run_url, outputs
+            api, args.pr, args.event, args.head, args.base, args.base_ref, args.run_url, outputs
         )
     except fb.FeedbackError as error:
         write_outputs(outputs, result="could-not-check")

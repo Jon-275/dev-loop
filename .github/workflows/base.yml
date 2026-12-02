@@ -27,7 +27,7 @@
 # where no status is due (a fork's pull request on a commit a branch here heads). When
 # devloop could not say what it did, or the run was cancelled or timed out, the last
 # step writes a failure: for an event on which a check ran, a mark of the event's base
-# on the event's own head, so the next run still settles it. For a fork's pull request
+# commit and branch on the event's own head, so a later run still settles it. For a fork's pull request
 # that step writes nothing on a commit a branch here heads, unless that cannot be read,
 # when it writes: a failure grants nothing. For a pull request from this repository it
 # does not ask. The shell posts no pending and no success.
@@ -72,6 +72,9 @@ jobs:
       EVENT: ${{ github.event.action }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      # The base branch's name is the author's choice among the branches here. It is
+      # passed as one quoted argument, hashed below, and never written anywhere.
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
       HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
@@ -111,7 +114,7 @@ jobs:
         run: |
           set +e
           devloop base --pr "$PR_NUMBER" --event "$EVENT" --head "$HEAD_SHA" --base "$BASE_SHA" \
-            --repo "$GITHUB_REPOSITORY" --run-url "$RUN_URL"
+            --base-ref="$BASE_REF" --repo "$GITHUB_REPOSITORY" --run-url "$RUN_URL"
           code=$?
           set -e
           result="$(sed -n 's/^result=//p' "$GITHUB_OUTPUT" | tail -n 1)"
@@ -159,7 +162,10 @@ jobs:
           case "$EVENT" in
             opened | synchronize | reopened | ready_for_review | labeled | unlabeled)
               if full "$BASE_SHA"; then
-                text="could not settle a base this head's checks ran against: re-run the job [#${PR_NUMBER} ran ${BASE_SHA}]"
+                # The event's base commit and branch as one digest, as devloop writes it:
+                # a later run that knows both reads the branch's tip and settles it.
+                at="$(printf '%s\n%s' "$BASE_SHA" "$BASE_REF" | shasum -a 256 | cut -c1-40)"
+                text="could not settle a base this head's checks ran against: re-run the job [#${PR_NUMBER} at ${at}]"
                 on="$HEAD_SHA"
               fi
               ;;

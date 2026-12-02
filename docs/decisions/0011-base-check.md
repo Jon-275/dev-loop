@@ -40,8 +40,10 @@ choices, checked by the council, which can change without a new decision.
   overlaps and up to 100 wait their turn.
 - Not covered, and said in `docs/base-check.md`: a base that grows with no event; a run
   that never started; two pull requests on one head; anyone who can write statuses.
-- Before the status is required, the record must be the tip the tests merged into, not
-  only the base commit GitHub records (a gap found in a trial on 2 December 2026).
+- A check ran against one of two commits: the base commit GitHub records (the checks
+  that read files) or the base branch's tip (the tests). Both are settled into the
+  record, and the status is judged against the branch's tip as it is now. A trial on
+  2 December 2026 showed the two can differ.
 - Before the status is required, the merge gate must read it for its own pull request
   and fail when the base job did not succeed.
 

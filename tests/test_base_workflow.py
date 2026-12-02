@@ -28,7 +28,7 @@ HEAD, BASE, NAMED = "a" * 40, "b" * 40, "c" * 40
 POST = (
     "set +e\n"
     'devloop base --pr "$PR_NUMBER" --event "$EVENT" --head "$HEAD_SHA" --base "$BASE_SHA" \\\n'
-    '  --repo "$GITHUB_REPOSITORY" --run-url "$RUN_URL"\n'
+    '  --base-ref="$BASE_REF" --repo "$GITHUB_REPOSITORY" --run-url "$RUN_URL"\n'
     "code=$?\n"
     "set -e\n"
     'result="$(sed -n \'s/^result=//p\' "$GITHUB_OUTPUT" | tail -n 1)"\n'
@@ -56,8 +56,11 @@ REPORT = (
     'case "$EVENT" in\n'
     "  opened | synchronize | reopened | ready_for_review | labeled | unlabeled)\n"
     '    if full "$BASE_SHA"; then\n'
+    "      # The event's base commit and branch as one digest, as devloop writes it:\n"
+    "      # a later run that knows both reads the branch's tip and settles it.\n"
+    """      at="$(printf '%s\\n%s' "$BASE_SHA" "$BASE_REF" | shasum -a 256 | cut -c1-40)"\n"""
     "      text=\"could not settle a base this head's checks ran against: re-run the job "
-    '[#${PR_NUMBER} ran ${BASE_SHA}]"\n'
+    '[#${PR_NUMBER} at ${at}]"\n'
     '      on="$HEAD_SHA"\n'
     "    fi\n"
     "    ;;\n"
@@ -96,6 +99,7 @@ BASE_JOB: dict[str, Any] = {
         "EVENT": "${{ github.event.action }}",
         "HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
         "BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+        "BASE_REF": "${{ github.event.pull_request.base.ref }}",
         "HEAD_REPO": "${{ github.event.pull_request.head.repo.full_name }}",
         "RUN_URL": (
             "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
@@ -192,6 +196,7 @@ def _post(tmp_path: Path, code: int, written: str) -> tuple[int, str]:
     fake.chmod(0o755)
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "GITHUB_OUTPUT": str(output), "PR_NUMBER": "7"}
     env |= {"EVENT": "edited", "HEAD_SHA": HEAD, "BASE_SHA": BASE, "RUN_URL": "run"}
+    env |= {"BASE_REF": "main"}
     done = subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", POST],
         env={**env, "GITHUB_REPOSITORY": "o/r"},
@@ -240,6 +245,7 @@ def _report(tmp_path: Path, heads: str = "0", **env: str) -> tuple[int, str, str
     fake.chmod(0o755)
     base = {"PATH": f"{bin_dir}:/usr/bin:/bin", "GITHUB_REPOSITORY": "o/r", "RUN_URL": "run"}
     base |= {"PR_NUMBER": "7", "EVENT": "labeled", "HEAD_SHA": HEAD, "BASE_SHA": BASE}
+    base |= {"BASE_REF": "main"}
     done = subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", REPORT],
         env={**base, "HEAD_REPO": "o/r", "SHA": NAMED, **env},
@@ -267,10 +273,14 @@ def test_the_last_step_posts_what_devloop_s_fallback_says(
 ) -> None:
     """The mark on the event's own head where a check ran; the bare failure on the head named."""
     marked = event != "edited" and base == BASE
-    text = bc.fallback(7, event, base) if marked else bc.COULD_NOT
-    code, _, asked = _report(tmp_path, EVENT=event, BASE_SHA=base)
-    assert (code, asked) == (0, _posted(HEAD if marked else NAMED, text))
+    for ref in ("main", "release/1.x", "a#b$(touch x);`id`&z=1", "-x"):  # the author's choice
+        text = bc.fallback(7, event, base, ref) if marked else bc.COULD_NOT
+        code, _, asked = _report(tmp_path, EVENT=event, BASE_SHA=base, BASE_REF=ref)
+        assert (code, asked) == (0, _posted(HEAD if marked else NAMED, text)), ref
+        assert ref not in asked or ref == "main"  # the name itself is never written
+    text = bc.fallback(7, event, base, "main") if marked else bc.COULD_NOT
     assert _report(tmp_path, EVENT=event, BASE_SHA=base, SHA="")[2] == _posted(HEAD, text)
+    assert not (tmp_path / "x").exists() and not Path("x").exists()  # nothing in the name ran
 
 
 @pytest.mark.parametrize(
