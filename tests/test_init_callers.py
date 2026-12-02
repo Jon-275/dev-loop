@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 import devloop.init as init_module
-from devloop import council
+from devloop import council, sync
 from devloop.init import CALLERS, InitError, Request, caller_path, init, init_callers, render
 from devloop.sync import SyncError
 
@@ -330,7 +330,7 @@ def test_a_workflows_folder_that_is_a_link_is_not_listed(tmp_path: Path) -> None
 def test_devloop_toml_is_written_under_the_lock_and_only_while_absent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real_write, real_locked = init_module._write, init_module._locked
+    real_write, real_locked = sync._write, sync._locked
 
     def write(root: Path, rel: str, data: bytes) -> None:
         with pytest.raises(SyncError, match="another devloop sync"), real_locked(root):
