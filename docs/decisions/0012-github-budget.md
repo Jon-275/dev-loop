@@ -21,8 +21,8 @@ of the questions:
 3. **What Python retries** stays as it is: HTTP 500, 502, 503 and 504, and what it
    retries today besides (HTTP 429 and a lost connection). It is not widened to every
    5xx, which the workflows' shell retries.
-4. **The council re-reads** after a repeated status post, as the labels check and the
-   gate do, so a late repeat cannot stand over a maintainer's verdict.
+4. **The council re-reads.** Asked "Should the council re-read after a repeated status
+   post, as labels and the gate do?", the owner answered "yes, re-read".
 5. **The settings check's doctor step** has a 300-second step limit.
 
 ## Why
