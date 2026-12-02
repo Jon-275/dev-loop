@@ -11,22 +11,29 @@ the pull request is pushed to or given another base branch, not when that branch
 The head's record (:mod:`devloop.base_record`) is the newest base that every check on it
 was judged against. :func:`judge` is told the event that started it:
 
-- On an event that starts every check on a new head (opened, synchronize), the head has
-  no record yet and gets the event's base.
+- On an event that starts every check on a head (opened, synchronize), a head with no
+  record gets the event's base.
 - On an event that runs some check (those and reopened, ready_for_review, labeled,
   unlabeled), a check ran against the event's base. The record moves forward to it when
   it can, stays when it already contains it, and otherwise is marked :data:`MIXED`:
-  checks on this head ran against two lines of history, and only a new head clears it.
-  The event counts only for the head it names; a late run for an earlier head adds nothing.
+  checks on this head ran against bases that cannot stand for one another, and only a
+  new head clears it. Where that cannot be settled yet (there is no record, or a read
+  failed), the base is kept as a mark on the commit and the next run settles it. The
+  event counts only for the head it names; a late run for an earlier head adds nothing.
 - On every event the status is then judged: a success only when the pull request's base
   contains the record and no file the pull request changes was changed between the two
   merge bases. Then the record moves forward to that base.
 
 Not judged is never a pass (decision 0003). With no record the status is pending. A
-read that fails after the head is known posts a failure; a post never erases a record,
-which is found under whatever was posted since. If the pull request itself cannot be
-read there is no commit to write on: nothing is posted and the run fails, and the
-workflow must say so on the event's head.
+read that fails posts a failure where a commit is known to write on, and no post erases
+a record or a mark, which are found under whatever was posted since. A run that fails
+may still have posted nothing (the post itself can fail), so the workflow must then
+write a bare failure on the head.
+
+The newest ``Base check`` on a commit is the last pull request's to post there. Two pull
+requests on one head each keep their own record, but a reader of the bare commit status
+sees whichever posted last: read it for one pull request through
+:meth:`devloop.base_record.Api.standing`.
 
 Runs for one pull request must not overlap: a status has no compare-and-set, so a run
 that read before another's post would write over it.
@@ -49,12 +56,16 @@ from devloop.review.model import BOT_LOGIN
 PUSHED = ("opened", "synchronize")
 #: Events on which some check runs against the event's base.
 JUDGED = (*PUSHED, "reopened", "ready_for_review", "labeled", "unlabeled")
+#: Every event the command takes. On ``edited`` no check runs.
+EVENTS = (*JUDGED, "edited")
 CONTAINED = "this head's checks ran against a base the current base contains"
 MOVED = "the base no longer contains the one this head was checked against: push"
 CHANGED = "the new base changed files this pull request changes: update the branch"
 TOO_MANY = "too many files to compare the old base with the new: update the branch"
-MIXED = "checks on this head ran against bases that do not follow one another: push"
+MIXED = "checks on this head ran against bases that cannot stand for one another: push"
 COULD_NOT = "Base check could not check this head; see the run"
+#: A failure that carries a mark: a check ran, and its base is still to be settled.
+UNSETTLED = "could not compare a base this head's checks ran against; see the run"
 #: Pending: nothing says what this head's checks ran against.
 NO_RECORD = "no record of the base this head's checks ran against: push to it"
 
@@ -103,49 +114,47 @@ def judge(
     (``sha``) as soon as it is known.
 
     Raises:
-        FeedbackError: GitHub could not be read. Once the head is known a failure is
-            posted on it first: one that keeps the record as far as it was settled, or
-            marks it :data:`MIXED` when a check of this event ran against a base that
-            could not be compared, since nothing else would remember that it did.
+        FeedbackError: GitHub could not be read. A failure is posted first. When a
+            check of this event ran, that failure carries a mark of the base it ran
+            against, on the event's own head if the pull request could not be read, so
+            the next run settles it and a re-run is not needed to keep it. With no such
+            check and no pull request there is no commit to write on: nothing is posted.
 
     """
-    pull = api.pull(number)
+    ran = base if event in JUDGED else None
+    mark = Record(number, ran, "ran") if ran is not None else None
+    try:
+        pull = api.pull(number)
+    except fb.FeedbackError:
+        if mark is not None:
+            api.post(head, "failure", write(UNSETTLED, mark), run_url)
+        raise
     now, current = pull.base, pull.head.sha
     write_outputs(outputs, sha=current)
     if not pull.head.due:
         print(guard.notice(CONTEXT, number, current))
         return "not-due", "", ""
-    ran = base if event in JUDGED and head == current else None
-    # A check of this event ran: if nothing can be read, that must not be forgotten. A
-    # push's new head has no record to spoil, so there a bare failure is enough.
-    tip: str | None = NONE if ran is not None and event not in PUSHED else None
+    if head != current:
+        ran = mark = None  # the event is another head's: it says nothing about this one
     try:
         if not isinstance(now, str) or not COMMIT.fullmatch(now):
             raise fb.FeedbackError("GitHub's reply for the pull request names no base commit")
-        top, found = api.standing(current, number)
-        if found is not None:
-            tip = NONE if ran is not None else found.tip  # NONE until it is settled
-            if ran is not None:
-                tip = _settle(api, current, found.tip, ran)
+        top, found, marks = api.standing(current, number)
+        tip = found.tip if found is not None else ran if event in PUSHED else None
+        if tip is None:  # nothing says what the other checks ran against; remember this one
+            fresh = mark is not None and ran not in marks
+            state, said = "pending", write(NO_RECORD, mark) if fresh and mark else NO_RECORD
         else:
-            tip = ran if event in PUSHED else None
-        if tip is None:
-            state, said = "pending", NO_RECORD
-        elif tip == NONE:
-            state, said = "failure", write(MIXED, Record(number, NONE))
-        else:
-            why = _forward(api, current, tip, now)
+            for fact in dict.fromkeys((*marks, *((ran,) if ran is not None else ()))):
+                tip = _settle(api, current, tip, fact)
+            why = MIXED if tip == NONE else _forward(api, current, tip, now)
             state = "failure" if why else "success"
             said = write(why or CONTAINED, Record(number, tip if why else now))
     except fb.FeedbackError:
-        failed = MIXED if tip == NONE else COULD_NOT
-        api.post(current, "failure", write(failed, Record(number, tip)) if tip else failed, run_url)
+        api.post(current, "failure", write(UNSETTLED, mark) if mark else COULD_NOT, run_url)
         raise
-    if (
-        top is not None
-        and top.creator == BOT_LOGIN
-        and (top.state, top.description) == (state, said)
-    ):
+    ours = top is not None and top.creator == BOT_LOGIN
+    if ours and top is not None and (top.state, top.description) == (state, said):
         return "kept", state, said
     api.post(current, state, said, run_url)
     return "posted", state, said
@@ -157,6 +166,8 @@ def cli(args: argparse.Namespace) -> int:
     The code does not say what the status is: a failure that was posted is 0. The
     workflow reads ``result`` from ``$GITHUB_OUTPUT`` (``posted``, ``kept``, ``not-due``
     or ``could-not-check``) and ``sha``, the head, which is written only once it is known.
+    ``could-not-check`` does not say a failure was written: on any exit but 0 the
+    workflow posts a bare failure on ``sha``, or on the event's head when there is none.
     """
     token = os.environ.get("GITHUB_TOKEN", "")
     repo = args.repo or os.environ.get("GITHUB_REPOSITORY", "")

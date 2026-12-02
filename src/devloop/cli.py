@@ -95,7 +95,9 @@ def _parser() -> argparse.ArgumentParser:
             )
         if name == "base":
             sub.add_argument("--pr", required=True, type=int, help="the pull request number")
-            sub.add_argument("--event", required=True, help="the event's action, such as edited")
+            from devloop.base_check import EVENTS
+
+            sub.add_argument("--event", required=True, choices=EVENTS, help="the event's action")
             sub.add_argument("--head", required=True, help="the event's head commit")
             sub.add_argument("--base", required=True, help="the event's base commit")
             sub.add_argument("--repo", default="", help="owner/name (default: GITHUB_REPOSITORY)")

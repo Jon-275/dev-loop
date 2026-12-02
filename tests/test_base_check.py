@@ -25,9 +25,12 @@ from devloop.review.model import BOT_LOGIN
 
 
 def test_devloop_s_own_texts_fit_beside_the_record() -> None:
-    for text in (bc.CONTAINED, bc.MOVED, bc.CHANGED, bc.TOO_MANY, bc.MIXED, bc.COULD_NOT):
+    for text in (bc.CONTAINED, bc.MOVED, bc.CHANGED, bc.TOO_MANY, bc.MIXED):
         rec = Record(9_999_999, "d" * 40)
         assert read(write(text, rec)) == (text, rec), text
+    for text in (bc.UNSETTLED, bc.NO_RECORD):
+        mark = Record(9_999_999, "d" * 40, "ran")
+        assert read(write(text, mark)) == (text, mark), text
 
 
 @dataclass
@@ -149,14 +152,21 @@ class World:
         self.event("edited")
 
 
-def _start() -> World:
-    """Return a world: ``main`` with two commits, #7 open with one commit on ``app.py``."""
+def _start(run: bool = True) -> World:
+    """Return a world: ``main`` with two commits, #7 open with one commit on ``app.py``.
+
+    Without ``run`` the checks of the opening ran and its job is still to run.
+    """
     world = World()
     world.grow("main", **{"app.py": "1", "auth.py": "1", "docs.md": "1"})
     world.grow("main", **{"other.py": "2"})
     world.head, world.base_sha = world.commit(world.branches["main"], **{"app.py": "mine"}), ""
     world.base_sha = world.branches["main"]
-    world.event("opened")
+    if run:
+        world.event("opened")
+    else:
+        world.stamps[world.head] = {world.base_sha}
+        world.events.append(("opened", world.head, world.base_sha))
     return world
 
 
@@ -303,6 +313,8 @@ def test_no_record_is_pending_whoever_else_wrote_one() -> None:
     forged["description"] = write(bc.CONTAINED, Record(7, world.base_sha))
     world.statuses[world.head].insert(0, forged)
     world.event("labeled")  # a check ran, but nothing says what the others ran against
+    assert world.said() == ("pending", write(bc.NO_RECORD, Record(7, world.base_sha, "ran")))
+    assert world.event("reopened") == "posted"  # not a push: it gives the head no record
     assert world.said() == ("pending", bc.NO_RECORD)
 
 
@@ -320,49 +332,86 @@ def test_a_fork_s_pull_request_on_a_commit_a_branch_here_heads_gets_no_status(
 def test_a_comparison_that_fails_is_a_failure_and_a_check_that_ran_is_not_forgotten(
     action: str,
 ) -> None:
-    """A base a check ran against that could not be compared can never be passed over."""
+    """The base a check ran against is kept as a mark, and the next run settles it."""
     world = _start()
-    recorded = world.base_sha
-    world.branches["side"] = world.commit(world.parents[recorded][0], **{"side.py": "1"})
+    world.branches["side"] = world.commit(world.parents[world.base_sha][0], **{"side.py": "1"})
     world.base, world.base_sha = "side", world.branches["side"]
     world.fail = "/compare/"
     with pytest.raises(fb.FeedbackError):
         world.event(action)
     world.fail = ""
-    kept = Record(7, recorded if action == "edited" else NONE)
-    text = bc.COULD_NOT if action == "edited" else MIXED
-    assert world.said() == ("failure", write(text, kept))
+    mark = write(bc.UNSETTLED, Record(7, world.base_sha, "ran"))
+    assert world.said() == ("failure", bc.COULD_NOT if action == "edited" else mark)
     world.retarget("main")
-    assert world.said()[0] == ("success" if action == "edited" else "failure")
+    if action == "edited":  # no check ran at the other base: the record still holds
+        assert world.said()[0] == "success"
+    else:
+        assert world.said() == ("failure", write(MIXED, Record(7, NONE)))
 
 
-@pytest.mark.parametrize(("action", "after"), [("edited", "success"), ("labeled", "failure")])
-def test_statuses_that_cannot_be_read_are_a_failure_that_erases_no_record(
-    action: str, after: str
-) -> None:
+@pytest.mark.parametrize("action", ["edited", "labeled"])
+def test_statuses_that_cannot_be_read_are_a_failure_the_next_run_clears(action: str) -> None:
+    """Nothing moved: one unreadable reply must not cost the head its pass for good."""
     world = _start()
     world.fail = "/commits/"  # the list of statuses, not the post
     with pytest.raises(fb.FeedbackError):
         world.event(action)
     world.fail = ""
     assert world.said()[0] == "failure"
-    world.event("edited")
-    assert world.said()[0] == after
+    assert world.event("edited") == "posted" and world.said()[0] == "success"
 
 
-def test_a_pull_request_that_cannot_be_read_posts_nothing_and_names_no_head(
+def test_a_pull_request_that_cannot_be_read_still_keeps_what_a_check_ran_against(
     tmp_path: Path,
 ) -> None:
     world = _start()
+    world.branches["side"] = world.commit(world.parents[world.base_sha][0], **{"side.py": "1"})
     world.fail, before, out = "/pulls/7", world.posts(), tmp_path / "out"
     out.write_text("", encoding="utf-8")
     api = Api("t", "o/r", send=world, sleep=lambda _: None)
     with pytest.raises(fb.FeedbackError):
         judge(api, 7, "edited", world.head, world.base_sha, outputs=str(out))
-    assert world.posts() == before and out.read_text(encoding="utf-8") == ""
+    assert world.posts() == before and out.read_text(encoding="utf-8") == ""  # no check ran
+    world.base, world.base_sha = "side", world.branches["side"]
+    with pytest.raises(fb.FeedbackError):
+        world.event("labeled")
+    assert world.said() == ("failure", write(bc.UNSETTLED, Record(7, world.base_sha, "ran")))
     world.fail = ""
+    world.retarget("main")
+    assert world.said() == ("failure", write(MIXED, Record(7, NONE)))
+    assert out.read_text(encoding="utf-8") == ""
     judge(api, 7, "edited", world.head, world.base_sha, outputs=str(out))
     assert out.read_text(encoding="utf-8") == f"sha={world.head}\n"
+
+
+def test_a_first_job_that_runs_late_meets_what_ran_in_the_meantime() -> None:
+    """No record yet, a review at another base, then the push's own job: not a pass."""
+    world = World()
+    world.grow("main", **{"app.py": "1"})
+    world.grow("main", **{"other.py": "2"})
+    world.head = world.commit(world.branches["main"], **{"app.py": "mine"})
+    first = ("opened", world.head, world.branches["main"])
+    world.branches["side"] = world.commit(world.parents[first[2]][0], **{"side.py": "1"})
+    world.base, world.base_sha = "side", world.branches["side"]
+    world.event("labeled")
+    world.base, world.base_sha = "main", world.branches["main"]
+    world.event("edited")
+    assert world.run(*first) == "posted"
+    assert world.said() == ("failure", write(MIXED, Record(7, NONE)))
+
+
+def test_a_push_back_whose_run_cannot_read_the_statuses_is_not_forgotten() -> None:
+    world = _start()
+    first = world.head
+    world.push(**{"app.py": "more"})
+    world.branches["side"] = world.commit(world.parents[world.base_sha][0], **{"side.py": "1"})
+    world.base, world.base_sha, world.head = "side", world.branches["side"], first
+    world.fail = "/commits/"
+    with pytest.raises(fb.FeedbackError):
+        world.event("synchronize")
+    world.fail = ""
+    world.retarget("main")
+    assert world.said() == ("failure", write(MIXED, Record(7, NONE)))
 
 
 def test_the_command_says_what_it_did_and_fails_when_it_could_not(
@@ -379,6 +428,10 @@ def test_the_command_says_what_it_did_and_fails_when_it_could_not(
     assert main(argv) == 2 and "needs GITHUB_TOKEN" in capsys.readouterr().err
     monkeypatch.setenv("GITHUB_TOKEN", "t")
     assert main([*argv[:-1], "main"]) == 2 and "full commits" in capsys.readouterr().err
+    assert main([*argv[:-3], "main", "--base", "b" * 40]) == 2
+    with pytest.raises(SystemExit):  # an action devloop does not know is not "no check ran"
+        main(["base", "--pr", "7", "--event", "Labeled", "--head", "a" * 40, "--base", "b" * 40])
+    capsys.readouterr()
     seen: list[tuple[object, ...]] = []
 
     def judged(api: Api, *rest: object) -> tuple[str, str, str]:
@@ -400,45 +453,60 @@ def test_the_command_says_what_it_did_and_fails_when_it_could_not(
 
 
 def test_after_any_history_a_pass_means_every_check_ran_at_a_base_now_contained() -> None:
-    """Pushes, retargets, labels, bases that grow, pushes back, late and repeated runs."""
+    """Pushes, retargets, labels, bases that grow, pushes back; jobs late, repeated, failing."""
     texts: set[str] = set()
-    for seed in range(300):
+    for seed in range(400):
         rng = random.Random(seed)
-        world = _start()
-        heads = [world.head]
+        world = _start(run=seed % 3 > 0)  # in a third, the first job waits in the queue
+        heads: list[str] = [world.head]
+        late: list[tuple[str, str, str]] = world.events[:1] if seed % 3 == 0 else []
         world.branches["side"] = world.commit(world.parents[world.base_sha][0], **{"s.py": "1"})
         world.branches["ahead"] = world.commit(world.base_sha, **{"auth.py": "2"})
         world.branches["old"] = world.parents[world.base_sha][0]  # main, one commit ago
-        for _ in range(rng.randrange(1, 14)):
-            act = rng.randrange(7)
+        for _ in range(rng.randrange(1, 16)):
+            act = rng.randrange(9)
             if act == 0:
                 world.push(**{rng.choice(["app.py", "auth.py", "other.py"]): rng.choice("123")})
                 heads.append(world.head)
             elif act == 1:
                 world.retarget(rng.choice(["main", "side", "ahead", "old"]))
             elif act == 2:
-                world.event(rng.choice(["labeled", "reopened", "edited"]))
+                world.event(rng.choice(bc.EVENTS))
             elif act == 3:
                 world.grow(rng.choice(["main", "ahead"]), **{rng.choice(["auth.py", "x.py"]): "9"})
             elif act == 4:  # a push back to an earlier head: every check runs again
                 world.head, world.base_sha = rng.choice(heads), world.branches[world.base]
                 world.event("synchronize")
-            elif act == 5:  # a late run, or a re-run, of any earlier job
-                world.run(*rng.choice(world.events))
+            elif act == 5:  # a late run, or a re-run, of an earlier job
+                world.run(*(late.pop(0) if late else rng.choice(world.events)))
+            elif act == 6:  # a job that fails on a read: what it knew must not be lost
+                world.fail = rng.choice(["/compare/", "/commits/", "/pulls/7"])
+                try:
+                    world.event(rng.choice(bc.EVENTS))
+                except fb.FeedbackError:
+                    pass
+                world.fail = ""
+            elif act == 7:  # the checks run, the job waits in the queue
+                action = rng.choice(bc.EVENTS)
+                if action in bc.JUDGED:
+                    world.stamps.setdefault(world.head, set()).add(world.base_sha)
+                world.events.append((action, world.head, world.base_sha))
+                late.append(world.events[-1])
             else:
+                world.event("edited")  # settles whatever an earlier job left
                 before, standing = world.posts(), world.said()
-                world.event("edited")
-                assert (world.posts(), world.said()) == (before, standing), "an edit posted"
+                world.event("edited")  # nothing changed since: nothing is posted
+                assert (world.posts(), world.said()) == (before, standing), f"{seed}"
             state, said = world.said()
             found = read(said)
             texts.add(found[0] if found else said)
-            if state != "success":
-                continue
+            if state != "success" or late:
+                continue  # a job still in the queue has not said what its checks ran against
             assert found is not None and found[1] == Record(7, world.base_sha)
             fork = world.fork(world.base_sha, world.head)
             mine = set(world.changed(fork, world.head))
             for stamp in world.stamps[world.head]:
-                assert stamp in world.before(world.base_sha), "a check ran at a base not contained"
+                assert stamp in world.before(world.base_sha), f"{seed}: a base not contained"
                 moved = world.changed(world.fork(stamp, world.head), fork)
-                assert not mine & set(moved), "a file of the diff changed between the bases"
-    assert texts >= {bc.CONTAINED, bc.MOVED, bc.CHANGED, MIXED}  # every outcome was reached
+                assert not mine & set(moved), f"{seed}: a file changed between the bases"
+    assert texts >= {bc.CONTAINED, bc.MOVED, bc.CHANGED, MIXED, bc.UNSETTLED, bc.NO_RECORD}
