@@ -1,0 +1,1 @@
+- **The `devloop.toml` schema is one module per section.** The code of `src/devloop/config.py` moves into `src/devloop/config/`, a module for each section. Nothing an adopter sees changes: the same files load to the same values, the same files are refused in the same words, and other code still imports every name from `devloop.config`.

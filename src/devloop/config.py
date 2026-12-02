@@ -2,123 +2,94 @@
 
 The file is the only place a project differs from the framework. Validation is strict:
 unknown sections and keys are errors, so a typo never silently falls back to a default.
+
+Other code imports from ``devloop.config`` only: the names in ``__all__``. The sections'
+own modules are in the ``config`` folder beside this file.
 """
 
 from __future__ import annotations
 
+#: The folder the sections' modules are in. While they move there one pull request at a
+#: time, this line lets ``devloop.config.<section>`` be imported though this is a module;
+#: it goes when what is left here becomes the folder's ``__init__``.
+__path__ = [__file__.removesuffix(".py")]
+
 import re
 import tomllib
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
+from devloop.config.framework import Framework
+from devloop.config.pr import PR, ExcludeBlock, _blocks
+from devloop.config.review import (
+    ACCEPTED_SEVERITIES,
+    BUILT_IN_REVIEWERS,
+    REVIEWED_FILES,
+    REVIEWER_KINDS,
+    SEVERITIES,
+    Review,
+    Reviewer,
+    _reviewers,
+    _severities,
+)
+from devloop.config.tiers import TIERS, _tier_map, _tiers
+from devloop.config.values import (
+    CONFIG_FILE,
+    ConfigError,
+    _bool,
+    _non_empty,
+    _non_negative_int,
+    _optional_path,
+    _pos_int,
+    _rel_path,
+    _str,
+    _strs,
+    _strs_value,
+    _table,
+)
 from devloop.tools import TOOLS
 
-CONFIG_FILE = "devloop.toml"
-SEVERITIES = ("P1", "P2", "P3")
-#: Severities ``review.blocking_severities`` accepts: P0, from configs written for 0.2,
-#: is accepted and matches no finding.
-ACCEPTED_SEVERITIES = ("P0", *SEVERITIES)
-#: The kinds of model API a reviewer can use.
-REVIEWER_KINDS = ("gemini", "openai", "anthropic")
-#: Reviewers devloop knows by name, with their kind; any other name must set ``kind``.
-BUILT_IN_REVIEWERS = {
-    "gemini": "gemini",
-    "reflection": "openai",
-    "anthropic": "anthropic",
-}
-#: The file types a reviewer reads by default: code, and the configuration that ships it.
-REVIEWED_FILES = (
-    "*.py",
-    "*.pyi",
-    "*.toml",
-    "*.yml",
-    "*.yaml",
-    "*.sh",
-    "*.sql",
-    "**/Dockerfile",
-    "Dockerfile",
-    "**/Dockerfile.*",
-    "Dockerfile.*",
-)
-_NAME = re.compile(r"^[a-z][a-z0-9-]*$")
-_ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
-TIERS = (1, 2, 3)
+__all__ = [
+    "ACCEPTED_SEVERITIES",
+    "BUILT_IN_REVIEWERS",
+    "CONFIG_FILE",
+    "DEFAULT_SECTIONS",
+    "DEFAULT_SKILLS",
+    "FORK_APPROVAL_POLICIES",
+    "GATE_DOCUMENTS",
+    "GATE_FRONT_PAGES",
+    "MERGE_METHODS",
+    "OTHER_STATUSES",
+    "PR",
+    "REVIEWED_FILES",
+    "REVIEWER_KINDS",
+    "SEVERITIES",
+    "SKIP",
+    "TIERS",
+    "Agents",
+    "Changelog",
+    "Config",
+    "ConfigError",
+    "Council",
+    "Docs",
+    "ExcludeBlock",
+    "Framework",
+    "Gate",
+    "GateCheck",
+    "GitHub",
+    "Labels",
+    "Lessons",
+    "Review",
+    "Reviewer",
+    "Skills",
+    "gate_light",
+    "load_config",
+    "parse_config",
+]
+
 _LABEL = re.compile(r"^[a-z][a-z0-9-]*$")
-
-
-class ConfigError(ValueError):
-    """Raised when ``devloop.toml`` is missing, malformed or holds an invalid value."""
-
-
-@dataclass(frozen=True)
-class Framework:
-    """``[framework]``: the framework version the project's templates are pinned to."""
-
-    version: str
-
-
-@dataclass(frozen=True)
-class ExcludeBlock:
-    """Generated lines inside a hand-written file: from the ``start`` line to the ``end`` line."""
-
-    path: str
-    start: str
-    end: str
-
-
-@dataclass(frozen=True)
-class PR:
-    """``[pr]``: size limit, what is left out of the count, and the label that waives it."""
-
-    max_lines: int = 800
-    exclude: tuple[str, ...] = ()
-    exclude_blocks: tuple[ExcludeBlock, ...] = ()
-    large_label: str = "large-pr-approved"
-
-
-@dataclass(frozen=True)
-class Reviewer:
-    """``[review.reviewers.NAME]``: one model reviewer's API, model, key and dimensions.
-
-    Every field may be left empty: a built-in reviewer fills it in. ``base_url`` comes from
-    the trusted checkout's config, never the pull request's, so a key goes only there.
-    """
-
-    kind: str = ""
-    model: str = ""
-    base_url: str = ""
-    key: str = ""
-    dimensions: dict[str, str] = field(default_factory=dict)
-    #: The prompt's instruction for the reply's ``summary`` field ("" for the default).
-    summary: str = ""
-
-
-@dataclass(frozen=True)
-class Review:
-    """``[review]``: who reviews each tier, what blocks a merge, and what is reviewed.
-
-    ``high_effort`` globs pick the pull requests a model reviews at high effort; ``feedback``
-    and ``lessons`` are files the review prompt learns from (empty: none).
-    """
-
-    providers: dict[int, tuple[str, ...]] = field(default_factory=dict)
-    blocking_severities: tuple[str, ...] = ("P1", "P2")
-    lenses_dir: str = "devloop/lenses"
-    files: tuple[str, ...] = REVIEWED_FILES
-    high_effort: tuple[str, ...] = ("*",)
-    feedback: str = ""
-    lessons: str = ""
-    reviewers: dict[str, Reviewer] = field(default_factory=dict)
-    #: Refuse to send a diff or a file that holds a likely secret.
-    secret_scan: bool = True
-    #: Globs of files the secret scan skips.
-    secret_allow: tuple[str, ...] = ()
-    #: The most characters an approved outside pull request may send; 0 is no limit.
-    outside_max_chars: int = 150_000
-    #: The most reviews one reviewer gives one pull request; 0 is no cap.
-    max_rounds: int = 0
 
 
 @dataclass(frozen=True)
@@ -481,143 +452,6 @@ def parse_config(text: str) -> Config:
     )
 
 
-def _table(data: Mapping[str, Any], name: str, keys: set[str] | None) -> dict[str, Any]:
-    """Return section ``name`` (empty if absent), rejecting keys outside ``keys``."""
-    value = data.get(name, {})
-    if not isinstance(value, dict):
-        raise ConfigError(f"[{name}] must be a table")
-    if keys is not None:
-        for key in value:
-            if key not in keys:
-                raise ConfigError(f"unknown key {name}.{key} in {CONFIG_FILE}")
-    return value
-
-
-def _str(table: Mapping[str, Any], where: str, key: str, default: str) -> str:
-    """Return the non-empty string at ``key``, or ``default`` when absent."""
-    value = table.get(key, default)
-    if not isinstance(value, str) or not value:
-        raise ConfigError(f"{where} must be a non-empty string")
-    return value
-
-
-def _bool(value: object, where: str) -> bool:
-    """Return ``value`` if it is true or false."""
-    if not isinstance(value, bool):
-        raise ConfigError(f"{where} must be true or false")
-    return value
-
-
-def _pos_int(value: object, where: str) -> int:
-    """Return ``value`` if it is an integer greater than zero (booleans are not)."""
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ConfigError(f"{where} must be a positive integer")
-    return value
-
-
-def _non_negative_int(value: object, where: str) -> int:
-    """Return ``value`` if it is an integer of zero or more (booleans are not)."""
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ConfigError(f"{where} must be an integer of zero or more")
-    return value
-
-
-def _strs_value(value: object, where: str) -> tuple[str, ...]:
-    """Return ``value`` as a tuple if it is a list of non-empty strings."""
-    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
-        raise ConfigError(f"{where} must be a list of non-empty strings")
-    return tuple(value)
-
-
-def _strs(
-    table: Mapping[str, Any], where: str, key: str, default: tuple[str, ...]
-) -> tuple[str, ...]:
-    """Return the list of strings at ``key``, or ``default`` when absent."""
-    if key not in table:
-        return default
-    return _strs_value(table[key], where)
-
-
-def _tier_key(key: str, where: str) -> int:
-    """Convert a TOML tier key (``"1"``) to a tier number, rejecting anything else."""
-    if key not in {str(t) for t in TIERS}:
-        raise ConfigError(f"{where}: tier keys are 1, 2 or 3, not {key!r}")
-    return int(key)
-
-
-def _tier_map[T](value: object, where: str, convert: Callable[[object, str], T]) -> dict[int, T]:
-    """Validate a ``{tier: value}`` table, converting each value with ``convert``."""
-    if not isinstance(value, dict):
-        raise ConfigError(f"{where} must be a table of tier = value")
-    return {(_tier_key(str(k), where)): convert(v, f"{where}.{k}") for k, v in value.items()}
-
-
-def _tiers(table: dict[str, Any]) -> dict[int, tuple[str, ...]]:
-    """Validate ``[tiers]``: globs for tiers 1 and 3; tier 2 is everything else."""
-    tiers: dict[int, tuple[str, ...]] = _tier_map(table, "tiers", _strs_value)
-    if 2 in tiers:
-        raise ConfigError("tier 2 is the default for unmatched files; list only tiers 1 and 3")
-    return tiers
-
-
-def _non_empty(
-    table: Mapping[str, Any], where: str, key: str, default: tuple[str, ...]
-) -> tuple[str, ...]:
-    """Return the list of strings at ``key`` (``default`` when absent); it may not be empty."""
-    values = _strs(table, where, key, default)
-    if not values:
-        raise ConfigError(f"{where} must name at least one pattern")
-    return values
-
-
-def _optional_path(table: Mapping[str, Any], where: str, key: str) -> str:
-    """Return the relative path at ``key``, or ``""`` when absent."""
-    return _rel_path(_str(table, where, key, "-"), where) if key in table else ""
-
-
-def _reviewers(table: Mapping[str, Any]) -> dict[str, Reviewer]:
-    """Validate ``[review.reviewers.NAME]`` tables; an unknown name must set ``kind``."""
-    reviewers: dict[str, Reviewer] = {}
-    for name, entry in table.items():
-        where = f"review.reviewers.{name}"
-        if not _NAME.fullmatch(name):
-            raise ConfigError(f"{where}: a reviewer name is a lower-case word")
-        if not isinstance(entry, dict):
-            raise ConfigError(f"[{where}] must be a table")
-        for key in entry:
-            if key not in {"kind", "model", "base_url", "key", "dimensions", "summary"}:
-                raise ConfigError(f"unknown key {where}.{key} in {CONFIG_FILE}")
-        kind = _str(entry, f"{where}.kind", "kind", BUILT_IN_REVIEWERS.get(name, "-"))
-        if kind not in REVIEWER_KINDS:
-            raise ConfigError(f"{where}.kind must be one of {REVIEWER_KINDS}")
-        model = _str(entry, f"{where}.model", "model", "-") if "model" in entry else ""
-        url = _str(entry, f"{where}.base_url", "base_url", "-") if "base_url" in entry else ""
-        if url and not url.startswith("https://"):
-            raise ConfigError(f"{where}.base_url must be an https:// URL")
-        key = _str(entry, f"{where}.key", "key", "-") if "key" in entry else ""
-        if key and not _ENV_NAME.fullmatch(key):
-            raise ConfigError(f"{where}.key must name an environment variable (A_KEY)")
-        dims = entry.get("dimensions", {})
-        if not isinstance(dims, dict) or not all(
-            isinstance(v, str) and v and re.fullmatch(r"[A-Za-z0-9]+", k) for k, v in dims.items()
-        ):
-            raise ConfigError(f"{where}.dimensions must be a table of TAG = name")
-        summary = _str(entry, f"{where}.summary", "summary", "-") if "summary" in entry else ""
-        reviewers[name] = Reviewer(kind, model, url, key, dict(dims), summary)
-    return reviewers
-
-
-def _severities(table: Mapping[str, Any], default: tuple[str, ...]) -> tuple[str, ...]:
-    """Validate ``review.blocking_severities`` against P1 to P3."""
-    values = _strs(table, "review.blocking_severities", "blocking_severities", default)
-    for value in values:
-        if value not in ACCEPTED_SEVERITIES:
-            raise ConfigError(
-                f"review.blocking_severities: {value!r} is not one of {ACCEPTED_SEVERITIES}"
-            )
-    return values
-
-
 def _prefixes(table: Mapping[str, Any], default: tuple[str, ...]) -> tuple[str, ...]:
     """Validate ``labels.prefixes``: lower-case words, written without the colon."""
     values = _strs(table, "labels.prefixes", "prefixes", default)
@@ -638,14 +472,6 @@ def _tools(table: Mapping[str, Any], default: tuple[str, ...]) -> tuple[str, ...
     return values
 
 
-def _rel_path(value: str, where: str) -> str:
-    """Require ``value`` to be a relative POSIX path that stays inside the project."""
-    path = PurePosixPath(value)
-    if path.is_absolute() or ".." in path.parts or "\\" in value:
-        raise ConfigError(f"{where}: {value!r} must be a relative path inside the project")
-    return path.as_posix()
-
-
 def _targets(table: Mapping[str, Any], default: Agents) -> tuple[str, ...]:
     """Validate ``agents.skills_targets``: at least one folder, each inside the project."""
     values = _strs(table, "agents.skills_targets", "skills_targets", default.skills_targets)
@@ -662,22 +488,6 @@ def _require_status(table: Mapping[str, Any], default: tuple[int, ...]) -> tuple
     ):
         raise ConfigError("council.require_status must be a list of tiers (1, 2 or 3)")
     return tuple(value)
-
-
-def _blocks(value: object) -> tuple[ExcludeBlock, ...]:
-    """Validate ``pr.exclude_blocks``: a list of ``{path, start, end}`` tables."""
-    where = "pr.exclude_blocks"
-    if not isinstance(value, list):
-        raise ConfigError(f"{where} must be a list of {{ path, start, end }} tables")
-    blocks = []
-    for i, item in enumerate(value):
-        if not isinstance(item, dict) or set(item) != {"path", "start", "end"}:
-            raise ConfigError(f"{where}[{i}] must have exactly path, start and end")
-        path, start, end = (
-            _str(item, f"{where}[{i}].{k}", k, "") for k in ("path", "start", "end")
-        )
-        blocks.append(ExcludeBlock(_rel_path(path, f"{where}[{i}].path"), start, end))
-    return tuple(blocks)
 
 
 def _changelog(table: Mapping[str, Any]) -> Changelog:
