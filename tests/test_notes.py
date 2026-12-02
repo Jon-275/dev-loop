@@ -218,17 +218,28 @@ def test_every_line_that_is_not_a_note_of_the_branch_is_counted_and_named(projec
         {**record, "devloop": {**record["devloop"], "commit": "abc"}},
         {**record, "caller": {**record["caller"], "gates": [{"name": "t", "result": "ok"}]}},
         {**record, "time": "soon"},
+        {**record, "time": "2026-12-01T09:30:05.123456+00:00:00.123456"},  # 42 characters
+        {**record, "branch": "x" * 256},
+        {**record, "caller": {**record["caller"], "tokens": True}},  # a bool is not a count
+        {**record, "devloop": {**record["devloop"], "uncommitted": True}},
+        {
+            **record,
+            "caller": {**record["caller"], "gates": [{"name": "t", "result": "passed"}] * 21},
+        },
         [record],
     ]
+    utf8 = {**record, "caller": {**record["caller"], "tried": "é"}}
     with path.open("ab") as file:
         file.write(b"a hand-written line\n\n# heading\n")
         file.write(b"".join(b"devloop-note: " + json.dumps(r).encode() + b"\n" for r in bad))
+        file.write(b"devloop-note: " + json.dumps(utf8, ensure_ascii=False).encode() + b"\n")
         file.write(b"devloop-note: " + b"[" * 50_000 + b"\n")
+        file.write(b"devloop-note: " + b"[" * 80_000 + b"]" * 80_000 + b"\n")  # RecursionError
         file.write(b"devloop-note: " + json.dumps({**record, "branch": "other"}).encode() + b"\n")
         file.write(b"devloop-no")
     found = notes.read(project)
     assert [note.tried for note in found.notes] == ["real"]
-    assert (found.damaged, found.foreign, found.other_lines) == (len(bad) + 2, 1, 2)
+    assert (found.damaged, found.foreign, found.other_lines) == (len(bad) + 4, 1, 2)
     assert found.newest_damaged
 
 
@@ -288,6 +299,29 @@ def test_no_branch_no_repository_and_bad_values_are_exit_2_and_write_nothing(
     assert not (project / ".devloop" / "notes").exists()
     with pytest.raises(SystemExit):  # a note is only for the branch checked out
         add(project, "--branch", "main")
+
+
+def test_a_note_over_a_cap_is_never_written(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ran, said = [notes.Gate("t", 0)] * 11, [notes.Report("t", "passed")] * 10
+    with pytest.raises(notes.NotesError, match="at most 20 gate results"):
+        notes.append(project, gates=ran, reported=said)
+    with pytest.raises(notes.NotesError, match="whole numbers"):
+        notes.append(project, tokens=True)
+    fake_git(monkeypatch, project, "x" * 256)
+    with pytest.raises(notes.NotesError, match="too long"):
+        notes.append(project)
+    fake_git(monkeypatch, project, "feat/x")
+    notes.append(project, gates=ran, reported=said[1:], tokens=0)  # 20 gates: the most
+    assert notes.read(project).total == 1
+
+
+def test_a_branch_name_that_is_not_utf8_is_exit_2_not_a_traceback(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (project / ".git" / "HEAD").write_bytes(b"ref: refs/heads/bad\xff\n")
+    assert add(project, "--tried", "x") == 2
+    assert cli.main(["notes", "show", "--root", str(project)]) == 2
+    assert capsys.readouterr().err.count("not UTF-8") == 2
 
 
 def test_a_file_kept_by_hand_at_the_branch_path_is_named_not_read(project: Path) -> None:

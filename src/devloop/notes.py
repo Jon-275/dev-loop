@@ -117,11 +117,13 @@ class Notes:
 
 
 def _git(root: Path, *args: str) -> str:
-    """Run git in ``root``; a git that cannot be run is a :class:`NotesError`."""
+    """Run git in ``root``; a git that cannot be run or prints no UTF-8 is a :class:`NotesError`."""
     try:
         return git(root, *args)
     except OSError as error:
         raise NotesError(f"git could not be run: {error}") from error
+    except UnicodeDecodeError as error:  # a branch or path name that is not UTF-8
+        raise NotesError(f"git printed text that is not UTF-8 ({error.reason})") from error
 
 
 def main_checkout(root: Path) -> Path:
