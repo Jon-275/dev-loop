@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 import pytest
+from process_helpers import gone
 
 from devloop.bench import runner
 from devloop.bench.tasks import TASKS, Task
@@ -286,18 +287,6 @@ def test_a_link_left_where_the_scorecard_is_written_is_not_written_through(tmp_p
 # ``devloop.session``: the command line, the environment, the log and the stop.
 
 
-def _gone(pid: int, seconds: float = 5.0) -> bool:
-    """Return whether process ``pid`` stopped within ``seconds``."""
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        time.sleep(0.01)
-    return False
-
-
 def test_the_claude_command_line_is_exactly_this() -> None:
     """Every argument, in order: a changed flag is a changed benchmark."""
     assert runner.claude_command("/bin/claude")("fix it") == [
@@ -388,7 +377,7 @@ def test_what_an_agent_left_running_is_stopped_when_it_exits(tmp_path: Path) -> 
     )
     run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o")
     assert run.agent_exit == 0
-    assert _gone(int(pid_file.read_text(encoding="utf-8")))
+    assert gone(int(pid_file.read_text(encoding="utf-8")))
 
 
 def test_an_agent_ended_by_a_signal_keeps_its_negative_exit(tmp_path: Path) -> None:
