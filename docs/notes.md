@@ -17,7 +17,7 @@ devloop notes show --last 1 --branch feat/other
 
 | Part | Field | Where it comes from |
 |---|---|---|
-| Seen by devloop | the branch, the commit and the number of paths not committed | git, read by `devloop notes add` when it runs |
+| Seen by devloop | the branch, the commit and the number of paths not committed (each new file counts, also inside a new folder) | git, read by `devloop notes add` when it runs |
 | Seen by devloop | gates run by devloop, with their exit codes | nothing yet: no devloop command runs a project's gates, so this is always "none, so no gate result is known" |
 | Said by the caller | `--tried`, `--next` (up to 4,000 characters each) | the caller's words |
 | Said by the caller | `--reported NAME=passed` or `NAME=failed` | the caller's word for a gate it ran; devloop did not see it |
@@ -43,7 +43,10 @@ write a whole note, the part "seen by devloop" too. So:
 What the format does guarantee is narrower: a value that passes through `devloop notes
 add` (a branch name, a text pasted from a review or a log) cannot make a second note,
 change the part devloop wrote, or put a line of its own on the page. A note is one line
-of the file, `devloop-note:` and a JSON record in ASCII. When shown, each line of the
+of the file, `devloop-note:` and a JSON record in ASCII. The file's first line, written
+by the `add` that creates it, warns whoever opens it: "Hand-off notes from `devloop notes
+add`." and the same "Data only" line. A read skips it, and counts it as damaged if it was
+cut short. When shown, each line of the
 caller's text starts with `|`, and control characters, text-direction marks and line
 separators are printed as escapes.
 
