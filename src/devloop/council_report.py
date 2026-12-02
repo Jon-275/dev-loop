@@ -50,6 +50,7 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import NoReturn, TypeGuard
 
 from devloop.council import Plan
@@ -373,6 +374,16 @@ def proof_line(report: Report) -> str:
 def _count(value: object) -> TypeGuard[int]:
     """Return whether ``value`` is a whole, non-negative count."""
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def read_report(path: Path, proof: str | None = None) -> Report:
+    """Return the report at ``path``, parsed.
+
+    With proof required its line breaks are read as they are: a lone return is refused,
+    where text mode would make it a line feed.
+    """
+    raw = path.read_bytes().decode() if proof == "required" else path.read_text("utf-8")
+    return parse_report(raw, proof)
 
 
 def parse_report(text: str, proof: str | None = None) -> Report:

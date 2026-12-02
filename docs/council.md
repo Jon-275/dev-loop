@@ -151,37 +151,33 @@ so does `--post` with the flag, before anything is read from GitHub:
 | A line break that is not a line feed (a form feed, a lone carriage return, a Unicode separator), or a count named twice in `findings` | refused |
 
 A refused report is not judged: exit 2, the problems listed (a block's with its line
-number, a count's with the ids found; an odd line break or a count named twice is
-reported alone, before the body is read), no verdict line, and with `--post` nothing is posted, so the status on the head is left as
-it was. If that status is an earlier report's "safe" for the same head, it still
-stands: post a report that is accepted. A proof fence counts wherever it is, inside
-another fenced block or in a sentence too, so a report cannot show the form as an
-example. The fence is looked for in plain ASCII: a look-alike (a Cyrillic "о" in
-`proof`, a fullwidth grave, a zero-width space among the backticks) is not caught. A
-rendered page does not show a block's first line at all, so any fenced block can look
-like a proof block there; the check counts blocks in the form and cannot find a
-finding written another way.
+number, a count's with the ids found; an odd line break or a count named twice alone,
+before the body is read), no verdict line. With `--post` nothing is posted, so an
+earlier "safe" for the same head still stands: post a report that is accepted. The
+report that is posted is the one read and checked at the moment of posting.
 
-A `Proof:` line, printed before the verdict, counts the blocks and names each by its
-id, the fixed ones too. `--post` prints no `Proof:` line. Nothing from inside a block is printed or posted.
+A proof fence counts wherever it is, in another fenced block or a sentence too, so a
+report cannot show the form as an example, and a block's output cannot quote a proof
+fence. The fence is looked for in ASCII: a look-alike (a Cyrillic "о" in `proof`, a
+fullwidth grave, a zero-width space) is not caught. A rendered page does not show a
+block's first line, so any fenced block can look like a proof block there.
 
-What the check shows, and what it does not. devloop checks that each P0 and P1 the
-report counts has a proof block in this form, and that no block marks open a finding
-the counts leave out. It does not run the command. It cannot tell whether the output
-is real, whether it shows the finding, whether a finding marked `fixed` is fixed, or
-whether the prose holds a finding with no block. A report that counts P0 0 and P1 0
-needs no block, so a report can pass without one; a report that counts a P0 or P1
-never passes, and is judged with its proof and refused without it. The author of a report can make it pass
-by changing a count, a severity or a state: the check does not stop that, and a reader
-of the report can see it.
+A `Proof:` line before the verdict counts the blocks and names each by its id; `--post`
+prints none. Nothing from inside a block is printed or posted.
 
-Without `--require-proof` the body is not read, and the verdict and the exit code are
-what earlier releases gave. One thing changes: `devloop council report` prints a new
-line, `Proof: not checked…`, before the verdict line, so read the verdict from the
-last line, not by counting lines. With the flag, a report that counts no P0 or P1, holds
-no proof fence and has no odd line break gives the same verdict as without it; one
-that quotes a proof fence in its prose, or has a form feed in it, is refused. There is no
-`devloop.toml` setting for it yet.
+What the check shows: each P0 and P1 the report counts has a block in this form, and no
+block marks open a finding the counts leave out. It does not run the command, and cannot
+tell whether the output is real, shows the finding, or whether a `fixed` finding is
+fixed, or find a finding the prose holds with no block. A report that counts P0 0 and
+P1 0 needs no block; one that counts a P0 or P1 never passes. Its author can make it
+pass by changing a count, a severity or a state; a reader of the report can see that.
+
+Without `--require-proof` the body is not read, and the verdict and exit code are what
+earlier releases gave; one new line, `Proof: not checked…`, comes before the verdict
+line, so read the verdict from the last line. With the flag, a report that counts no P0
+or P1, holds no proof fence and has no odd line break gives the same verdict; one that
+quotes a proof fence or has a form feed is refused. There is no `devloop.toml` setting
+for it yet.
 
 ## The Council review status
 

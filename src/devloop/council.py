@@ -850,11 +850,10 @@ def _read(args: argparse.Namespace) -> Report | None:
     ``--require-proof`` holds the report's proof blocks to its counts; without it the
     report module's own default decides.
     """
-    from devloop.council_report import ReportError, parse_report
+    from devloop.council_report import ReportError, read_report
 
     try:
-        text = args.report.read_text(encoding="utf-8")
-        return parse_report(text, "required" if args.require_proof else None)
+        return read_report(args.report, "required" if args.require_proof else None)
     except (ReportError, OSError, UnicodeDecodeError) as error:
         print(f"devloop council report: {error}", file=sys.stderr)
         return None

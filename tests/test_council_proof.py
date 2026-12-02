@@ -400,3 +400,26 @@ def test_a_post_with_required_proof_is_refused_before_github_is_asked(
     report.write_text(_text(_block("P1", "open", "F1"), head, P1=1), encoding="utf-8")
     assert main([*argv, "--require-proof"]) == 0
     assert len(entered) == 2
+
+
+def test_a_lone_return_on_disk_is_refused_and_the_post_reads_the_checked_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Text mode would make the return a line feed; the post path checks what it posts."""
+    import argparse
+
+    from devloop import council_status
+
+    root, head = _repo(tmp_path)
+    report = tmp_path / "review-pr12.md"
+    report.write_bytes(
+        _text(_block("P1", "open", "F1"), head, P1=1).replace("\n", "\r", 3).encode()
+    )
+    argv = ["report", "--root", str(root), "--report", str(report), "--base", "main"]
+    assert main([*argv, "--require-proof"]) == 2
+    assert "line break that is not a line feed" in capsys.readouterr().err
+    report.write_text(_text("Proof: prose.\n", head, P1=1), encoding="utf-8")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    args = argparse.Namespace(pr=12, repo="o/r", report=report, require_proof=True, run_url="")
+    assert council_status.cli(args, root) == 2  # refused before an Api exists
+    assert "the counts say P1 1" in capsys.readouterr().err
