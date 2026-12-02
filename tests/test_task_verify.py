@@ -619,7 +619,7 @@ def test_a_folder_link_or_a_converted_file_reads_as_changed(world: World, tmp_pa
     (world.root / "lib" / "code.py").unlink()
     git(world.root, "checkout", "--", "lib/code.py")  # git writes it with CRLF
     assert git(world.root, "status", "--porcelain") == ""
-    assert tv.tree_state(world.root)[1] == ["lib/code.py"]  # fail-closed, as documented
+    assert tv.tree_state(world.root)[1] == [f"lib/code.py ({tv.RAW_ONLY})"]  # fail-closed
 
 
 def test_git_working_on_another_folder_is_not_judged(world: World, tmp_path: Path) -> None:
@@ -665,7 +665,73 @@ def test_a_cache_that_hides_itself_names_the_ignore_line_to_commit(world: World)
     (world.root / ".pytest_cache" / ".gitignore").write_text("*\n")
     cause = causes(tv.verify(world.root, rev="HEAD", ids=["a"]))["a"]
     assert "commit a line '.pytest_cache/' to .gitignore" in cause
+    (world.root / ".gitignore").write_text("*\n")  # one at the top hides itself
+    cause = causes(tv.verify(world.root, rev="HEAD", ids=["a"]))["a"]
+    assert ".gitignore (an untracked .gitignore: commit it or remove it)" in cause
     (world.root / ".gitignore").write_text(".pytest_cache/\n")
     git(world.root, "add", ".gitignore")
     git(world.root, *COMMIT, "-m", "ignore the cache")
     assert causes(tv.verify(world.root, rev="HEAD", ids=["a"]))["a"] == "passed: "
+
+
+def test_a_submodule_is_not_judged(world: World, tmp_path: Path) -> None:
+    world.exit("a", 0)
+    sub = tmp_path / "sub"
+    git(sub.parent, "init", "-q", str(sub))
+    (sub / "s.sh").write_text("exit 1\n")
+    git(sub, "add", "-A")
+    git(sub, *COMMIT, "-m", "sub")
+    git(world.root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "sub")
+    git(world.root, *COMMIT, "-m", "a submodule")
+    cause = causes(tv.verify(world.root, rev="HEAD", ids=["a"]))["a"]
+    assert cause.endswith("cannot be judged: submodules are not verified (1 path(s): sub)")
+    assert world.runs() == [] and store.read_records(world.root) == {}
+
+
+def test_the_raw_compare_reads_modes_skips_fifos_and_hashes_sha256(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "repo"
+    git(tmp_path, "init", "-q", "--object-format=sha256", str(root))
+    (root / "empty").write_text("")
+    (root / "tool.sh").write_text("exit 0\n")
+    git(root, "add", "-A")
+    git(root, *COMMIT, "-m", "files")
+    head = git(root, "rev-parse", "HEAD").strip()
+    other = tmp_path / "other"  # GIT_* in the environment never points git elsewhere
+    git(tmp_path, "init", "-q", str(other))
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "no-index"))
+    assert tv.tree_state(root) == (head, [])
+    (root / "tool.sh").chmod(0o755)  # the same bytes, another mode
+    assert tv.changed_files(root, head) == ["tool.sh"]
+    (root / "tool.sh").chmod(0o644)
+    (root / "empty").unlink()
+    os.mkfifo(root / "empty")  # read, it would block; hashed, it would match the empty blob
+    found: list[list[str]] = []
+    reader = threading.Thread(target=lambda: found.append(tv.changed_files(root, head)))
+    reader.start()
+    reader.join(timeout=10)
+    if reader.is_alive():
+        os.close(os.open(root / "empty", os.O_WRONLY | os.O_NONBLOCK))  # let it end
+        pytest.fail("reading a FIFO blocked")
+    assert found == [["empty"]]
+
+
+def test_a_command_that_moves_git_elsewhere_is_reported(world: World, tmp_path: Path) -> None:
+    (tmp_path / "elsewhere").mkdir()
+    world.also("a", f"git config core.worktree {tmp_path / 'elsewhere'}")
+    report = causes(tv.verify(world.root, rev="HEAD"))
+    assert report["a"].startswith(
+        "not judged: the tree could not be read after it ran: git's work tree here is"
+    )
+    assert report["b"] == "not judged: not run: the work tree changed while a ran"
+
+
+def test_a_fail_already_recorded_is_still_checked_against_this_history(world: World) -> None:
+    tree = git(world.root, "rev-parse", "HEAD^{tree}").strip()
+    elsewhere = git(world.root, "commit-tree", tree, "-m", "not in this history").strip()
+    record = Record("in_progress", None, PassedAt(elsewhere, "v1:x"), Regressed(world.head(), 1))
+    store.update_record(world.root, "a", Record(), record)
+    report = tv.verify(world.root, rev="HEAD", ids=["a"])
+    assert "is not in this history" in causes(report)["a"] and report.exit_code == 3

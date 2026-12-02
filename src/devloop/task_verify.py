@@ -51,14 +51,22 @@ Runner = Callable[[Task, Path, Path], Ran]
 
 
 class Unreadable(Exception):
-    """git's view of the tree cannot be trusted to be ``root``'s, so it is not read."""
+    """The tree cannot be judged: git reads another folder, or it holds a submodule."""
+
+
+#: Why a path that only the byte-for-byte compare sees is not clean.
+RAW_ONLY = (
+    "bytes differ from HEAD: converted on checkout by .gitattributes (eol, LFS, filter),"
+    " or a stale index"
+)
 
 
 def tree_state(root: Path) -> tuple[str, list[str]]:
     """Return ``HEAD``'s full id and every path that keeps the work tree from being clean.
 
     A path is listed when its bytes or mode differ from ``HEAD``'s (:func:`changed_files`,
-    which trusts no index, attribute or filter), when git's status names it (changed,
+    which trusts no index, attribute or filter; tagged when git's status does not see it),
+    when git's status names it (changed,
     staged or untracked), when it is marked assume-unchanged or skip-worktree, or when it
     is untracked and only a rule outside the commit hides it: ``.git/info/exclude``,
     ``core.excludesFile``, or a ``.gitignore`` that is itself untracked. Files that the
@@ -67,7 +75,8 @@ def tree_state(root: Path) -> tuple[str, list[str]]:
 
     Raises:
         subprocess.CalledProcessError: a git command failed, so the tree was not read.
-        Unreadable: git's work tree is not ``root`` (``core.worktree``, or a bare clone).
+        Unreadable: git's work tree is not ``root`` (``core.worktree``, or a bare clone),
+            or ``HEAD`` holds a submodule, which is not verified.
 
     """
     top = plain_git(root, "rev-parse", "--show-toplevel").strip()
@@ -92,9 +101,11 @@ def tree_state(root: Path) -> tuple[str, list[str]]:
     per_directory = ("--exclude-per-directory=.gitignore", "-z")
     untracked = plain_git(root, *strict, "ls-files", "-o", *per_directory)
     ignored = plain_git(root, *strict, "ls-files", "-o", "-i", "--directory", *per_directory)
-    paths = changed_files(root, head)
-    paths += [entry[3:] for entry in status.split("\0") if entry]
-    paths += [f"{entry[2:]} (hidden)" for entry in listed.split("\0") if entry[:1] not in ("", "H")]
+    seen = [entry[3:] for entry in status.split("\0") if entry]
+    hidden = [entry[2:] for entry in listed.split("\0") if entry[:1] not in ("", "H")]
+    raw = changed_files(root, head)
+    paths = [path if path in seen + hidden else f"{path} ({RAW_ONLY})" for path in raw]
+    paths += seen + [f"{path} (hidden)" for path in hidden]
     paths += [f"{entry} (excluded locally)" for entry in untracked.split("\0") if entry]
     paths += [_ignore_file(entry) for entry in ignored.split("\0") if entry]
     paths = [path for path in paths if path]
@@ -122,41 +133,52 @@ def changed_files(root: Path, head: str) -> list[str]:
     Each file is read and hashed as git hashes a blob, with no index, attribute or filter
     involved, so neither a stale index nor a clean filter can make a change look committed.
     A file that git converts on checkout (line endings, Git LFS, a smudge filter) therefore
-    reads as changed. A path under a symbolic link to a folder reads as changed. Submodules
-    are left to git's status. Cost: every tracked file is read in full, each time.
+    reads as changed. A path under a symbolic link to a folder reads as changed.
+    Cost: every tracked file is read in full, each time.
 
     Raises:
         subprocess.CalledProcessError: git could not list ``head``'s tree.
+        Unreadable: ``head`` holds a submodule (a ``160000`` entry), whose own index could
+            hide a change: it is not read.
 
     """
     algorithm = plain_git(root, "rev-parse", "--show-object-format").strip()
     real = root.resolve()
-    changed = []
+    changed, submodules = [], []
     for entry in plain_git(root, "ls-tree", "-r", "-z", "--full-tree", head).split("\0"):
         if not entry:
             continue
         meta, path = entry.split("\t", 1)
         mode, kind, blob = meta.split()
-        if kind == "blob" and _blob_id(real, path, algorithm) != (mode, blob):
+        if mode == "160000":
+            submodules.append(path)
+        elif kind == "blob" and _blob_id(real, path, algorithm) != (mode, blob):
             changed.append(path)
+    if submodules:
+        raise Unreadable(f"submodules are not verified ({_paths(submodules)})")
     return changed
 
 
 def _blob_id(real: Path, path: str, algorithm: str) -> tuple[str, str] | None:
-    """Return the git mode and blob id of ``real / path`` as it is now; None if it has none."""
+    """Return the git mode and blob id of ``real / path`` as it is now; None if it has none.
+
+    The file is opened without following a link and without waiting, so a FIFO swapped in
+    never blocks the read, and it is read only if the opened file is a regular file.
+    """
     file = real / path
     try:
         if Path(os.path.realpath(file.parent)) != file.parent:
             return None  # a folder on the way is a link: the bytes are elsewhere
-        info = os.lstat(file)
-        if stat.S_ISLNK(info.st_mode):
+        if stat.S_ISLNK(os.lstat(file).st_mode):
             target = os.fsencode(os.readlink(file))
             digest = hashlib.new(algorithm, b"blob %d\0%s" % (len(target), target))
             return "120000", digest.hexdigest()
-        if not stat.S_ISREG(info.st_mode):
-            return None
-        digest = hashlib.new(algorithm, b"blob %d\0" % info.st_size)
-        with open(file, "rb") as handle:
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        with open(os.open(file, flags), "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            digest = hashlib.new(algorithm, b"blob %d\0" % info.st_size)
             while chunk := handle.read(1 << 20):
                 digest.update(chunk)
     except OSError:
@@ -351,7 +373,8 @@ def _judge(root: Path, task: Task, head: str, run: Runner, log: Path) -> Outcome
     try:
         tree = tree_state(root)
     except (subprocess.CalledProcessError, Unreadable) as error:
-        raise _TreeChanged(task.id, f"git failed after it ran: {_why(error)}") from error
+        cause = f"the tree could not be read after it ran: {_why(error)}"
+        raise _TreeChanged(task.id, cause) from error
     if tree != (head, []):
         what = _paths(tree[1]) if tree[1] else f"HEAD moved to {tree[0][:12]}"
         raise _TreeChanged(task.id, f"the work tree changed while it ran ({what})")
@@ -366,12 +389,12 @@ def _judge(root: Path, task: Task, head: str, run: Runner, log: Path) -> Outcome
     new = tr.move(task, record, Passed(head) if ran == 0 else Failed(head, ran))
     verdict = "passed" if ran == 0 else "failed" if new is record else "regressed"
     done = Outcome(task.id, verdict, "" if ran == 0 else f"exit {ran}", ran, log, seconds)
-    if new == record:
-        return done
     passed_at = record.passed_at
     if ran and passed_at is not None and not in_history(root, passed_at.commit, head):
         cause = f"exit {ran}, but its pass at {passed_at.commit[:12]} is not in this history"
         return Outcome(task.id, "not judged", cause, ran, log, seconds)
+    if new == record:
+        return done
     try:
         if not update_record(root, task.id, record, new):
             cause = "its record changed while the command ran"
@@ -432,7 +455,7 @@ def verify(
     try:
         head, dirty = tree_state(root)
     except (subprocess.CalledProcessError, Unreadable) as error:
-        cause = f"git could not read the work tree: {_why(error)}"
+        cause = f"the work tree cannot be judged: {_why(error)}"
         return Report(commit, "", tuple(Outcome(t.id, "not judged", cause) for t in order))
     if dirty:
         cause = f"the work tree is not clean ({_paths(dirty)})"

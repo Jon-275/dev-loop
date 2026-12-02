@@ -111,8 +111,14 @@ merged run first, so a regression shows before anything new.
   It follows that a file git converts when it checks it out (line endings set by
   `.gitattributes` or `core.autocrlf`, a Git LFS file, any smudge filter) reads as
   changed, and nothing is judged: verify refuses what it cannot read as committed rather
-  than trust a conversion. So does a tracked path reached through a symbolic link to a
-  folder. Submodules are judged by `git status` alone.
+  than trust a conversion. A repository whose committed `.gitattributes` converts files
+  on checkout is therefore never judged; the owner decided to keep it so
+  ([decision 0015](decisions/0015-acceptance-commands-local-and-fail-closed.md)). Such a
+  file is reported with its cause: "bytes differ from HEAD: converted on checkout by
+  .gitattributes (eol, LFS, filter), or a stale index". A tracked path reached through a
+  symbolic link to a folder reads as changed too.
+  Submodules are not verified: if `HEAD` holds one, nothing is judged ("submodules are
+  not verified"), since a submodule's own index or filter could hide a change in it.
   Files ignored by the committed `.gitignore` files (`.venv`, `.env`) are not looked at.
   An untracked file that only a local rule hides (`.git/info/exclude`,
   `core.excludesFile`, or a `.gitignore` that is not committed) counts as a change. A
@@ -168,9 +174,9 @@ variables) and your files: **this is not a sandbox**. Run it on your own machine
 plan you have read. A process that starts its own session escapes the kill at the
 timeout.
 
-`devloop tasks verify` refuses to run in GitHub Actions (exit 2). That is how it is built
-today, not a decision: whether acceptance commands may ever run in CI is open for the
-owner.
+`devloop tasks verify` refuses to run in GitHub Actions (exit 2): acceptance commands run
+on your own machine only, as the owner decided
+([decision 0015](decisions/0015-acceptance-commands-local-and-fail-closed.md)).
 
 To set a task aside, set its record's `state` to `blocked` in the records file by hand;
 there is no command for it yet.
