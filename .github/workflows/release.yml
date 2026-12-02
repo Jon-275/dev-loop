@@ -1,23 +1,30 @@
 # Tags and publishes a new version of dev-loop when its release pull request merges.
 # This is dev-loop's own workflow, not a shared one.
 #
-# On every push to main it asks `devloop release-due` one question: did this commit
-# change the version in pyproject.toml to one that has no tag yet? If so, and
-# CHANGELOG.md has that version's `## <version> - <date>` section, it creates the tag
-# `v<version>` on this commit and publishes a release with that section as its notes.
+# On every push to main it builds the wheel of the pushed commit, with the build tools
+# fixed by hash, installs devloop from that file, and asks `devloop release-due` one
+# question: did this commit change the version in pyproject.toml to one that has no tag
+# yet? If so, and CHANGELOG.md has that version's `## <version> - <date>` section, it
+# records the wheel (`devloop release-wheel` adds its pin line, version and SHA-256, to the
+# notes), then creates the tag `v<version>` on this commit and publishes a release with
+# that section as its notes and the wheel as its one file, in one command. Last, with no
+# token, it downloads the published wheel and fails if it is not the file it built.
 #
 # It does nothing when the version is the one the commit's first parent has, or when the
 # tag exists, so a later push never tags a later commit and a second run for the same
 # commit creates nothing. It fails, and creates nothing, when the new version is not
-# X.Y.Z, when the changelog has no section with an entry for it, or when the tags could
-# not be read.
+# X.Y.Z, when the changelog has no section with an entry for it, when the tags could not
+# be read, or when the build did not leave exactly this version's one wheel.
 #
 # An existing tag is never moved: the tag is checked before anything is created, and
 # `gh release create` with a tag that exists attaches to it where it is.
 #
+# The hash in the notes is where an adopter copies the pin from, once, into their own
+# workflow; no job trusts it at run time (docs/security.md).
+#
 # Security: it runs only on a push to main, never on a pull request, so everything it
-# runs has been merged. devloop is installed from this commit's own checkout. Only the
-# one job can write contents, and only its last step holds the token.
+# runs has been merged. devloop is built from this commit's own checkout. Only the one
+# job can write contents, and only the step that creates the release holds the token.
 name: Release
 
 on:
@@ -47,7 +54,7 @@ jobs:
           python-version: "3.12.14"
           enable-cache: false
 
-      - name: Install devloop from this commit
+      - name: Build the wheel of this commit and install devloop from it
         run: |
           constraints="$RUNNER_TEMP/devloop-build-constraints.txt"
           cat > "$constraints" <<'CONSTRAINTS'
@@ -58,17 +65,51 @@ jobs:
           tomlkit==0.15.3 --hash=sha256:a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1
           trove-classifiers==2026.9.21.13 --hash=sha256:8b1ff4f9c191b1040b71c37f1e445ab99732911e3cd91de52838453a854d7a17
           CONSTRAINTS
-          uv tool install --build-constraints "$constraints" --require-build-hashes .
+          uv build --wheel --build-constraints "$constraints" --require-build-hashes --out-dir "$RUNNER_TEMP/dist" .
+          uv tool install --offline --no-cache --no-config --no-index --no-build --no-python-downloads "$RUNNER_TEMP"/dist/dev_loop-*.whl
 
       - name: Decide whether this commit is a release
         id: due
         run: devloop release-due --output "$RUNNER_TEMP/release-notes.md"
 
-      - name: Create the tag and publish the release
+      - name: Record the wheel (its SHA-256 and its pin line, added to the notes)
+        id: wheel
+        if: steps.due.outputs.release == 'true'
+        run: devloop release-wheel --dist "$RUNNER_TEMP/dist" --notes "$RUNNER_TEMP/release-notes.md"
+
+      - name: Create the tag and publish the release with its wheel
         if: steps.due.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.due.outputs.tag }}
+          WHEEL: ${{ steps.wheel.outputs.wheel }}
         run: >-
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
-          --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
+          --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md" "$WHEEL"
+
+      - name: Check the published wheel is the file that was recorded
+        if: steps.due.outputs.release == 'true'
+        env:
+          TAG: ${{ steps.due.outputs.tag }}
+          NAME: ${{ steps.wheel.outputs.name }}
+          SHA256: ${{ steps.wheel.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          published="$RUNNER_TEMP/published.whl"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${NAME}"
+          if ! curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-redirs 3 --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 10 \
+            --max-time 120 --output "$published" -- "$url"
+          then
+            echo "::error title=Release::the release was created, but its wheel could not be downloaded from ${url}; check the release by hand"
+            exit 1
+          fi
+          if ! read -r actual _ < <(sha256sum "$published")
+          then
+            actual=""
+          fi
+          if [ "$actual" != "$SHA256" ]
+          then
+            echo "::error title=Release::the wheel published at ${url} is not the file this job built (sha256 ${SHA256}, published ${actual:-unknown}); check the release by hand"
+            exit 1
+          fi

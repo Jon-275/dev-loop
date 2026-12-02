@@ -57,6 +57,7 @@ def _parser() -> argparse.ArgumentParser:
         ("bench", "run a coding agent on the conformance benchmark's tasks (local only)"),
         ("release-notes", "print a version's section of the changelog, as its release notes"),
         ("release-due", "in CI, say whether a push to main is a new version to tag and publish"),
+        ("release-wheel", "in CI, record the wheel built for a release: its hash and pin line"),
     ):
         sub = commands.add_parser(name, help=text)
         sub.add_argument("--root", type=Path, default=Path.cwd(), help="project root")
@@ -84,6 +85,9 @@ def _parser() -> argparse.ArgumentParser:
             sub.add_argument("--version", help="X.Y.Z (default: the version in pyproject.toml)")
         if name == "release-due":
             sub.add_argument("--output", required=True, type=Path, help="write the notes here")
+        if name == "release-wheel":
+            sub.add_argument("--dist", required=True, type=Path, help="the folder of the build")
+            sub.add_argument("--notes", required=True, type=Path, help="add the pin line here")
         if name == "gate":
             sub.add_argument("--pr", required=True, type=int, help="the pull request number")
             sub.add_argument("--repo", required=True, help="owner/name")
@@ -297,12 +301,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         from devloop.base_check import cli as base_cli
 
         return base_cli(args)
-    if args.command in ("release-notes", "release-due"):
+    if args.command in ("release-notes", "release-due", "release-wheel"):
         from devloop import release
 
         try:
             if args.command == "release-notes":
                 return release.main_notes(root, args.version)
+            if args.command == "release-wheel":
+                return release.main_wheel(root, args.dist, args.notes, os.environ)
             return release.main_due(root, args.output, os.environ)
         except ConfigError as exc:
             print(f"devloop: {exc}", file=sys.stderr)

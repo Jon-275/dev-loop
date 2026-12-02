@@ -7,6 +7,7 @@ case nothing is marked for release.
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -271,3 +272,109 @@ def test_release_notes_prints_the_section_of_the_project_or_the_named_version(
     done = capsys.readouterr()
     assert done.out == "" and "has no '## 9.9.9 - <YYYY-MM-DD>' section" in done.err
     assert cli.main(["release-notes", "--root", str(project), "--version", "1.4.0rc1"]) == 1
+
+
+# The wheel of a release: what is recorded is the file that will be uploaded, or nothing.
+
+SHA = hashlib.sha256(b"wheel").hexdigest()
+PIN = f"dev-loop==1.4.0 --hash=sha256:{SHA}"
+
+
+def _built(tmp_path: Path, *names: str) -> tuple[Path, Path, dict[str, str]]:
+    """Make a project at 1.4.0 with a build folder holding ``names``, and its notes file."""
+    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "1.4.0"\n')
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / ".gitignore").write_text("*")  # uv build leaves one
+    for name in names:
+        (dist / name).write_bytes(b"wheel")
+    notes = tmp_path / "notes.md"
+    notes.write_text(NOTES)
+    environ = {"GITHUB_OUTPUT": str(tmp_path / "out"), "GITHUB_STEP_SUMMARY": str(tmp_path / "sum")}
+    return dist, notes, environ
+
+
+def test_the_pin_line_is_the_version_and_the_hash_and_nothing_else() -> None:
+    assert release.wheel_name("1.4.0") == "dev_loop-1.4.0-py3-none-any.whl"
+    assert release.pin_line("1.4.0", SHA) == PIN
+    for version, sha in [
+        ("1.4", SHA),
+        ("v1.4.0", SHA),
+        ("1.4.0", SHA[:-1]),
+        ("1.4.0", SHA.upper()),
+    ]:
+        with pytest.raises(release.ReleaseError):
+            release.pin_line(version, sha)
+    with pytest.raises(release.ReleaseError):
+        release.wheel_name("1.4.0rc1")
+
+
+def test_the_wheel_is_recorded_with_the_hash_of_its_bytes(tmp_path: Path) -> None:
+    dist, notes, environ = _built(tmp_path, "dev_loop-1.4.0-py3-none-any.whl")
+    assert release.main_wheel(tmp_path, dist, notes, environ) == 0
+    assert notes.read_text() == release.notes_with_pin(NOTES, PIN)
+    assert notes.read_text().startswith(NOTES) and notes.read_text().endswith(f"\n\n    {PIN}\n")
+    assert notes.read_text().count("--hash=sha256:") == 1
+    wheel = dist / "dev_loop-1.4.0-py3-none-any.whl"
+    assert (tmp_path / "out").read_text() == (
+        f"wheel={wheel}\nsha256={SHA}\nname=dev_loop-1.4.0-py3-none-any.whl\n"
+    )
+    assert PIN in (tmp_path / "sum").read_text()
+    assert [path.name for path in tmp_path.iterdir() if path.name.endswith(".tmp")] == []
+
+
+@pytest.mark.parametrize(
+    ("names", "code", "reason"),
+    [
+        ((), 1, "it holds no wheel"),
+        (("dev_loop-1.4.0-py3-none-any.whl", "dev_loop-1.3.9-py3-none-any.whl"), 1, "it holds"),
+        (("dev_loop-1.3.9-py3-none-any.whl",), 1, "must hold the one wheel dev_loop-1.4.0-"),
+        (("other-1.4.0-py3-none-any.whl",), 1, "must hold the one wheel"),
+    ],
+)
+def test_a_build_that_is_not_this_versions_one_wheel_records_nothing(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    names: tuple[str, ...],
+    code: int,
+    reason: str,
+) -> None:
+    dist, notes, environ = _built(tmp_path, *names)
+    assert release.main_wheel(tmp_path, dist, notes, environ) == code
+    assert reason in capsys.readouterr().err
+    assert notes.read_text() == NOTES and not (tmp_path / "out").exists()
+    assert not (tmp_path / "sum").exists()
+
+
+def test_what_cannot_be_read_is_an_error_and_records_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dist, notes, environ = _built(tmp_path, "dev_loop-1.4.0-py3-none-any.whl")
+    assert release.main_wheel(tmp_path, tmp_path / "absent", notes, environ) == 2
+    assert release.main_wheel(tmp_path, dist, tmp_path / "no-notes.md", environ) == 2
+    (dist / "dev_loop-1.4.0-py3-none-any.whl").unlink()
+    (dist / "dev_loop-1.4.0-py3-none-any.whl").mkdir()  # named like the wheel, not a file
+    assert release.main_wheel(tmp_path, dist, notes, environ) == 2
+    assert capsys.readouterr().err.count("could not check") == 3
+    assert notes.read_text() == NOTES and not (tmp_path / "out").exists()
+
+
+def test_notes_that_name_a_wheel_are_not_given_a_second_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dist, notes, environ = _built(tmp_path, "dev_loop-1.4.0-py3-none-any.whl")
+    assert release.main_wheel(tmp_path, dist, notes, environ) == 0
+    once = notes.read_text()
+    (tmp_path / "out").unlink()
+    assert release.main_wheel(tmp_path, dist, notes, environ) == 1
+    assert "already name a wheel" in capsys.readouterr().err
+    assert notes.read_text() == once and not (tmp_path / "out").exists()
+
+
+def test_the_cli_records_the_wheel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dist, notes, environ = _built(tmp_path, "dev_loop-1.4.0-py3-none-any.whl")
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    argv = ["release-wheel", "--root", str(tmp_path), "--dist", str(dist), "--notes", str(notes)]
+    assert cli.main(argv) == 0
+    assert PIN in notes.read_text() and f"sha256={SHA}\n" in (tmp_path / "out").read_text()

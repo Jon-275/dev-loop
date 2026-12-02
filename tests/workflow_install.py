@@ -25,8 +25,16 @@ WRITE = (
 FLAGS = '--build-constraints "$constraints" --require-build-hashes'
 #: The whole install step of a shared workflow.
 INSTALL = f'{WRITE}uv tool install {FLAGS} "$DEVLOOP"\n'
-#: The same in dev-loop's own release workflow, which installs its own checkout.
-INSTALL_HERE = f"{WRITE}uv tool install {FLAGS} .\n"
+#: What uv is given to install a wheel that is already on disk: no index, no build, no
+#: download of anything, and no configuration file.
+WHEEL_ONLY = "--offline --no-cache --no-config --no-index --no-build --no-python-downloads"
+#: Where the build of dev-loop's own release workflow goes.
+DIST = '"$RUNNER_TEMP/dist"'
+#: dev-loop's own release workflow: build the wheel of this commit, and install that file.
+BUILD_HERE = (
+    f"{WRITE}uv build --wheel {FLAGS} --out-dir {DIST} .\n"
+    f'uv tool install {WHEEL_ONLY} "$RUNNER_TEMP"/dist/dev_loop-*.whl\n'
+)
 #: The drift check, which runs devloop without installing it.
 DRIFT_CHECK = f'{WRITE}uvx {FLAGS} --from "$DEVLOOP" devloop doctor --check\n'
 #: The replay, which installs devloop from a checkout beside gtm_toolkit's packages.
