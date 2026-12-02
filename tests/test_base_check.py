@@ -250,16 +250,19 @@ def test_a_check_that_ran_at_a_base_further_on_moves_the_record_there() -> None:
     assert world.said()[0] == "failure"
 
 
-def _mixed(world: World) -> None:
+def _mixed(world: World, action: str = "labeled") -> None:
     """Have a check run on the head at a base that does not follow the recorded one."""
     world.branches["side"] = world.commit(world.parents[world.base_sha][0], **{"side.py": "1"})
     world.retarget("side")
-    world.event("labeled")
+    world.event(action)
 
 
-def test_a_check_that_ran_at_a_base_that_does_not_follow_fails_until_a_new_head() -> None:
+@pytest.mark.parametrize("action", ["reopened", "ready_for_review", "labeled", "unlabeled"])
+def test_a_check_that_ran_at_a_base_that_does_not_follow_fails_until_a_new_head(
+    action: str,
+) -> None:
     world = _start()
-    _mixed(world)
+    _mixed(world, action)
     assert world.said() == ("failure", write(MIXED, Record(7, NONE)))
     for branch in ("main", "side", "main"):
         world.retarget(branch)
