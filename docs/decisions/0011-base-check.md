@@ -20,6 +20,14 @@ The owner accepted, on 1 December 2026, the design put to them with four costs n
 
 Requiring the status is a later change to branch protection, and is the owner's.
 
+On 2 December 2026 the owner was shown the one case the rule cannot see and three ways
+to treat it (close it in code, accept it with a ruleset, or keep the status as
+information only), and answered "Accept with ruleset". The case: a base branch
+force-pushed, or deleted and made again, before a run has read its tip for an event,
+to a commit that still contains the recorded base commit. It is accepted, not closed in
+code. A project that requires the status forbids force-pushes and deletions, with a
+ruleset, on every branch a pull request may have as its base.
+
 ## Why
 
 Checks cannot be run again against a new base without a new head: a run started by the
@@ -47,6 +55,10 @@ choices, checked by the council, which can change without a new decision.
   2 December 2026 showed the two can differ.
 - Before the status is required, the merge gate must read it for its own pull request
   and fail when the base job did not succeed.
+- Before the status is required, the ruleset above is in place (`docs/base-check.md`,
+  "Before you require it"). Whoever may bypass that ruleset, and repository
+  administrators (who can rename a branch and change the ruleset), are trusted not to
+  use the case. Closing the case in code is not owed.
 
 ## Scope
 
