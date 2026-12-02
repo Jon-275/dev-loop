@@ -15,16 +15,25 @@ from __future__ import annotations
 __path__ = [__file__.removesuffix(".py")]
 
 import tomllib
-from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any
 
 from devloop.config.agents import Agents, _targets, _tools
 from devloop.config.changelog import DEFAULT_SECTIONS, Changelog, _changelog
 from devloop.config.council import Council, _require_status
 from devloop.config.docs import Docs
 from devloop.config.framework import Framework
+from devloop.config.gate import (
+    _GATE_KEYS,
+    GATE_DOCUMENTS,
+    GATE_FRONT_PAGES,
+    OTHER_STATUSES,
+    Gate,
+    GateCheck,
+    _gate,
+    gate_light,
+)
+from devloop.config.github import FORK_APPROVAL_POLICIES, MERGE_METHODS, SKIP, GitHub, _github
 from devloop.config.labels import Labels, _prefixes
 from devloop.config.lessons import Lessons, _lessons
 from devloop.config.pr import PR, ExcludeBlock, _blocks
@@ -93,85 +102,6 @@ __all__ = [
     "load_config",
     "parse_config",
 ]
-
-
-#: What a file under ``docs/`` may end with to be a document for the merge gate.
-GATE_DOCUMENTS = ("md", "svg", "png", "jpg", "jpeg", "gif", "webp")
-#: Front pages at the root that are documents for the merge gate.
-GATE_FRONT_PAGES = ("README.md", "CONTRIBUTING.md", "SUPPORT.md", "CODE_OF_CONDUCT.md")
-
-
-def gate_light(changelog_dir: str = "changes") -> tuple[str, ...]:
-    """Return the gate's default documents: docs, changelog fragments and the front pages."""
-    docs = tuple(f"docs/**/*.{kind}" for kind in GATE_DOCUMENTS)
-    return (*docs, f"{changelog_dir}/*.md", *GATE_FRONT_PAGES)
-
-
-@dataclass(frozen=True)
-class GateCheck:
-    """One check run the merge gate needs: its name, and the id of the app that makes it."""
-
-    name: str
-    app: int
-
-
-@dataclass(frozen=True)
-class Gate:
-    """``[gate]``: the one merge status, its two lanes and the reviews the strict lane needs.
-
-    In ``light`` and ``control`` globs ``*`` stays inside one folder and ``**`` crosses
-    folders. ``control`` adds to the built-in control files; it cannot remove one.
-    """
-
-    context: str = "Merge gate"
-    light: tuple[str, ...] = gate_light()
-    control: tuple[str, ...] = ()
-    statuses: tuple[str, ...] = ("Review labels",)
-    checks: tuple[GateCheck, ...] = ()
-    light_blocks: tuple[str, ...] = ("Review labels",)
-    trusted_bots: tuple[str, ...] = ("dependabot[bot]",)
-    max_light_files: int = 100
-
-
-#: The value that tells ``devloop doctor --repo`` not to judge a ``[github]`` setting.
-SKIP = "skip"
-#: GitHub's names for who needs approval before a fork's workflows run.
-FORK_APPROVAL_POLICIES = (
-    "first_time_contributors_new_to_github",
-    "first_time_contributors",
-    "all_external_contributors",
-)
-#: The ways a pull request can be merged, as ``github.merge_methods`` names them.
-MERGE_METHODS = ("merge", "squash", "rebase")
-
-
-@dataclass(frozen=True)
-class GitHub:
-    """``[github]``: the repository settings ``devloop doctor --repo`` expects to find.
-
-    The defaults are the baseline of ``docs/github-settings.md``, so a project lists only
-    what it does differently on purpose. Any key may be ``"skip"``: it is then not judged.
-    ``required_checks`` empty means the project has not said which checks it requires, so
-    that setting is reported as not judged.
-    """
-
-    required_checks: tuple[str, ...] | str = ()
-    required_checks_bound: bool | str = True
-    require_pull_request: bool | str = True
-    enforce_admins: bool | str = True
-    allow_force_pushes: bool | str = False
-    allow_deletions: bool | str = False
-    conversation_resolution: bool | str = True
-    #: true: required; false: not required; "advice": CODEOWNERS is advice, not required.
-    code_owner_review: bool | str = "advice"
-    default_token_read_only: bool | str = True
-    sha_pinning_required: bool | str = True
-    fork_pr_approval: str = "all_external_contributors"
-    secret_scanning: bool | str = True
-    push_protection: bool | str = True
-    private_vulnerability_reporting: bool | str = True
-    delete_branch_on_merge: bool | str = True
-    merge_methods: tuple[str, ...] | str = ("merge",)
 
 
 @dataclass(frozen=True)
@@ -336,159 +266,4 @@ def parse_config(text: str) -> Config:
         ),
         gate=_gate(_table(data, "gate", _GATE_KEYS), changelog.dir, wait_for, reviewers),
         github=_github(_table(data, "github", {f.name for f in fields(GitHub)})),
-    )
-
-
-_GATE_KEYS = {
-    "context",
-    "light",
-    "control",
-    "statuses",
-    "checks",
-    "light_blocks",
-    "trusted_bots",
-    "max_light_files",
-}
-
-
-def _globs(table: Mapping[str, Any], key: str, default: tuple[str, ...]) -> tuple[str, ...]:
-    """Return the gate's path globs at ``key``: each a relative path inside the project."""
-    values = _strs(table, f"gate.{key}", key, default)
-    for value in values:
-        if value.startswith("/") or "\\" in value or ".." in value.split("/"):
-            raise ConfigError(f"gate.{key}: {value!r} must be a relative path inside the project")
-    return values
-
-
-def _gate_checks(value: object) -> tuple[GateCheck, ...]:
-    """Validate ``gate.checks``: a list of ``{ name, app }`` tables, ``app`` an app's id."""
-    where = "gate.checks"
-    if not isinstance(value, list):
-        raise ConfigError(f"{where} must be a list of {{ name, app }} tables")
-    checks = []
-    for i, item in enumerate(value):
-        if not isinstance(item, dict) or set(item) != {"name", "app"}:
-            raise ConfigError(f"{where}[{i}] must have exactly name and app")
-        name = _str(item, f"{where}[{i}].name", "name", "")
-        checks.append(GateCheck(name, _pos_int(item["app"], f"{where}[{i}].app")))
-    return tuple(checks)
-
-
-#: Statuses other devloop jobs post, whatever the configuration.
-OTHER_STATUSES = ("Review labels", "Council review", "Base check")
-
-
-def _gate(
-    table: Mapping[str, Any],
-    changelog_dir: str,
-    wait_for: tuple[str, ...],
-    reviewers: Mapping[str, Reviewer],
-) -> Gate:
-    """Validate ``[gate]``.
-
-    ``light`` defaults to the documents with the configured changelog folder, and
-    ``statuses`` to the reviews ``labels.wait_for`` names plus ``Review labels``. The
-    strict lane must need something, every signal has its own name, and the gate never
-    waits for its own status. Its status has a name no other devloop job posts (the
-    labels check, the council, a reviewer or a ``labels.wait_for`` status): that job
-    would write its own result under the gate's name.
-    """
-    d = Gate()
-    context = _str(table, "gate.context", "context", d.context)
-    if not context.isprintable() or len(context) > 100:
-        raise ConfigError("gate.context must be one line of at most 100 characters")
-    derived = tuple(dict.fromkeys((*wait_for, *d.statuses)))
-    statuses = _strs(table, "gate.statuses", "statuses", derived)
-    checks = _gate_checks(table.get("checks", []))
-    light_blocks = _strs(table, "gate.light_blocks", "light_blocks", d.light_blocks)
-    needed = [*statuses, *(check.name for check in checks)]
-    if not needed:
-        raise ConfigError("gate.statuses and gate.checks are both empty: the strict lane needs one")
-    if len(set(needed)) != len(needed):
-        raise ConfigError("gate.statuses and gate.checks name a status or a check twice")
-    if context in (*needed, *light_blocks):
-        raise ConfigError(f"gate.context {context!r}: the gate cannot wait for its own status")
-    reviews = [f"{name.capitalize()} review" for name in (*BUILT_IN_REVIEWERS, *reviewers)]
-    if context.casefold() in {name.casefold() for name in (*OTHER_STATUSES, *wait_for, *reviews)}:
-        raise ConfigError(f"gate.context {context!r} is a status another devloop job posts")
-    return Gate(
-        context=context,
-        light=_globs(table, "light", gate_light(changelog_dir)),
-        control=_globs(table, "control", d.control),
-        statuses=statuses,
-        checks=checks,
-        light_blocks=light_blocks,
-        trusted_bots=_strs(table, "gate.trusted_bots", "trusted_bots", d.trusted_bots),
-        max_light_files=_pos_int(
-            table.get("max_light_files", d.max_light_files), "gate.max_light_files"
-        ),
-    )
-
-
-def _switch(table: Mapping[str, Any], key: str, default: bool | str) -> bool | str:
-    """Return the ``[github]`` setting at ``key``: true, false or ``"skip"``."""
-    value = table.get(key, default)
-    if isinstance(value, bool):
-        return value
-    if value == SKIP:
-        return SKIP
-    raise ConfigError(f'github.{key} must be true, false or "{SKIP}"')
-
-
-def _names(
-    table: Mapping[str, Any], key: str, default: tuple[str, ...] | str
-) -> tuple[str, ...] | str:
-    """Return the ``[github]`` list at ``key``, each name once, or ``"skip"``."""
-    if table.get(key, default) == SKIP:
-        return SKIP
-    values = _strs(table, f"github.{key}", key, tuple(default))
-    if len(set(values)) != len(values):
-        raise ConfigError(f"github.{key} names a check twice")
-    return values
-
-
-def _github(table: Mapping[str, Any]) -> GitHub:
-    """Validate ``[github]``: each setting is its expected value or ``"skip"``."""
-    d = GitHub()
-    owner = table.get("code_owner_review", d.code_owner_review)
-    if not isinstance(owner, bool) and owner not in ("advice", SKIP):
-        raise ConfigError(f'github.code_owner_review must be true, false, "advice" or "{SKIP}"')
-    approval = table.get("fork_pr_approval", d.fork_pr_approval)
-    if not isinstance(approval, str) or approval not in (*FORK_APPROVAL_POLICIES, SKIP):
-        raise ConfigError(
-            f'github.fork_pr_approval must be one of {FORK_APPROVAL_POLICIES} or "{SKIP}"'
-        )
-    methods = table.get("merge_methods", list(d.merge_methods))
-    if methods != SKIP and (
-        not isinstance(methods, list)
-        or not methods
-        or not all(isinstance(m, str) and m in MERGE_METHODS for m in methods)
-        or len(set(methods)) != len(methods)
-    ):
-        raise ConfigError(
-            f'github.merge_methods must be a list of {MERGE_METHODS}, each once, or "{SKIP}"'
-        )
-    switches = {
-        key: _switch(table, key, getattr(d, key))
-        for key in (
-            "required_checks_bound",
-            "require_pull_request",
-            "enforce_admins",
-            "allow_force_pushes",
-            "allow_deletions",
-            "conversation_resolution",
-            "default_token_read_only",
-            "sha_pinning_required",
-            "secret_scanning",
-            "push_protection",
-            "private_vulnerability_reporting",
-            "delete_branch_on_merge",
-        )
-    }
-    return GitHub(
-        required_checks=_names(table, "required_checks", d.required_checks),
-        code_owner_review=owner,
-        fork_pr_approval=approval,
-        merge_methods=SKIP if methods == SKIP else tuple(methods),
-        **switches,
     )
