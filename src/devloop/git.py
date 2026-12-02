@@ -7,7 +7,8 @@ import re
 import subprocess
 from pathlib import Path
 
-#: A full commit id, SHA-1 or SHA-256: what GitHub and git name a commit by.
+#: A full commit id, SHA-1 or SHA-256. A shorter or longer run of hex digits can be a
+#: branch's name.
 FULL_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
