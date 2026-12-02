@@ -59,6 +59,14 @@ benchmark itself is killed with SIGKILL, the agent keeps running until its own l
 its record then stays `running`, which `devloop.session.read_record` reports as
 `abandoned`.
 
+The agent's log is Claude Code's `stream-json` output, one event per line, so a session
+stopped at the time limit still has its log up to that point. From it the record takes
+the model and the session's tokens (input, output, cache read, cache write, summed over
+every model the session used), and from `claude --version` the CLI's version. A figure
+the tool did not give is `null` with the reason under `not_known`, never 0: a session
+that was stopped has no token count. These three are what the tool printed. Nothing
+checks them, and the agent can write the log, so do not use them as a limit.
+
 ## The fixture
 
 A tiny ledger project with a seeded bug (refunds are dropped from the total), records in

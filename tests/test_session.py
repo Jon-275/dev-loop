@@ -485,3 +485,208 @@ def test_a_result_that_could_be_read_two_ways_cannot_be_built(
     """Timed out with exit 0, or exited with a negative code, is not a result."""
     with pytest.raises(ValueError, match="cannot have"):
         session.Result(state, code, number, 1.0, tmp_path, tmp_path, None, True)
+
+
+def test_the_minimal_environment_inherits_only_the_listed_and_named_variables() -> None:
+    """A token in the caller's shell is not passed unless the caller names it."""
+    shell = {"PATH": "/bin", "HOME": "/h", "A_TOKEN": "t", "GIT_DIR": "g", "PROXY": "p"}
+    env = session.minimal_env(inherit=["PROXY", "ABSENT"], extra={"SET": "s"}, environ=shell)
+    first = f"{Path(sys.executable).parent}{os.pathsep}/bin"
+    assert env.values == {"PATH": first, "HOME": "/h", "PROXY": "p", "SET": "s"}
+    assert (env.mode, env.not_passed) == ("minimal", 2)
+
+
+INIT = {"type": "system", "subtype": "init", "model": "model-a", "claude_code_version": "1"}
+ONE = {
+    "inputTokens": 1,
+    "outputTokens": 2,
+    "cacheReadInputTokens": 3,
+    "cacheCreationInputTokens": 4,
+}
+NO_RESULT = "the log has no result line: the session did not finish"
+BAD_USAGE = "the result line's modelUsage is missing or not token counts"
+
+
+def lines(*events: object) -> list[bytes]:
+    """Return a log's lines: each event as JSON, bytes as they are."""
+    return [e if isinstance(e, bytes) else json.dumps(e).encode() + b"\n" for e in events]
+
+
+def test_claude_s_model_and_whole_session_tokens_are_read_from_its_log() -> None:
+    """The first init line's model; the last result line's usage, summed over its models."""
+    other = {**ONE, "inputTokens": 10, "costUSD": 0.5}
+    found = session.claude_report(
+        lines(
+            b"not json\n",
+            b"\xff\xfe\n",
+            [1],
+            INIT,
+            {**INIT, "model": "later"},
+            {"type": "result", "modelUsage": {"model-a": ONE}},
+            {"type": "result", "usage": {"input_tokens": 99}, "modelUsage": {"a": ONE, "b": other}},
+        )
+    )
+    assert (found.model, found.tokens) == ("model-a", session.Tokens(11, 4, 6, 8))
+    assert found.not_known == {} and found.cli_version is None
+
+
+@pytest.mark.parametrize(
+    ("usage", "tokens", "reason"),
+    [
+        ({"m": {k: 0 for k in ONE}}, session.Tokens(0, 0, 0, 0), None),  # 0 because it said 0
+        (None, None, BAD_USAGE),
+        ({}, None, BAD_USAGE),
+        ({"m": {**ONE, "outputTokens": True}}, None, BAD_USAGE),
+        ({"m": {**ONE, "outputTokens": -1}}, None, BAD_USAGE),
+        ({"m": {**ONE, "outputTokens": "7"}}, None, BAD_USAGE),
+        ({"m": {"inputTokens": 1}}, None, BAD_USAGE),
+        ({"m": ONE, "n": 5}, None, BAD_USAGE),
+    ],
+)
+def test_tokens_are_zero_only_when_the_tool_said_zero(
+    usage: object, tokens: session.Tokens | None, reason: str | None
+) -> None:
+    """Anything missing or malformed is not known, with the reason; never a partial sum."""
+    found = session.claude_report(lines(INIT, {"type": "result", "modelUsage": usage}))
+    assert found.tokens == tokens and found.not_known.get("tokens") == reason
+
+
+def test_a_log_with_no_result_or_no_init_line_gives_none_with_the_reason() -> None:
+    """A session that did not finish reported no tokens; that is not 0."""
+    found = session.claude_report(lines(INIT, {"type": "assistant", "usage": {"input_tokens": 9}}))
+    assert (found.model, found.tokens) == ("model-a", None)
+    assert found.not_known == {"tokens": NO_RESULT}
+    found = session.claude_report(lines({"type": "system", "subtype": "init", "model": 5}))
+    assert found.model is None and found.not_known["model"].startswith("the log has no init line")
+
+
+def claude_request(tmp_path: Path, code: str, timeout: float = 30) -> session.Request:
+    """Return a request whose tool is ``claude`` and whose agent runs ``code``."""
+    return session.Request(**{**request(tmp_path, code, timeout).__dict__, "tool": "claude"})
+
+
+def test_a_stopped_session_still_names_its_model_and_its_tokens_are_not_known(
+    tmp_path: Path,
+) -> None:
+    """The init line was written before the stop; no result line was."""
+    code = f"import json, time\nprint(json.dumps({INIT!r}), flush=True)\ntime.sleep(60)\n"
+    asked = claude_request(tmp_path, code, timeout=0.5)
+    result = session.launch(asked)
+    assert result.state == "timed_out"
+    assert (result.reported.model, result.reported.tokens) == ("model-a", None)
+    assert result.reported.not_known == {
+        "tokens": NO_RESULT,
+        "cli_version": "the request names no version command",
+    }
+    said = session.read_record(asked.record)["reported"]
+    assert isinstance(said, dict) and said["tokens"] is None and said["model"] == "model-a"
+    assert said["not_known"] == dict(result.reported.not_known)
+
+
+def test_the_report_is_read_from_the_file_the_session_wrote_not_from_its_path(
+    tmp_path: Path,
+) -> None:
+    """A file the agent put where the log was is not what devloop reads."""
+    forged = json.dumps({**INIT, "model": "forged"})
+    code = (
+        "import json, os, sys\n"
+        f"print(json.dumps({INIT!r}), flush=True)\n"
+        "log = sys.argv[2]\n"
+        "os.unlink(log)\n"
+        f"open(log, 'w').write({forged!r} + chr(10))\n"
+    )
+    asked = claude_request(tmp_path, code)
+    asked = session.Request(**{**asked.__dict__, "argv": (*asked.argv, str(asked.log))})
+    assert session.launch(asked).reported.model == "model-a"
+    assert "forged" in asked.log.read_text(encoding="utf-8")
+
+
+def test_a_tool_devloop_cannot_read_reports_nothing_known(tmp_path: Path) -> None:
+    """No reader for the tool is a reason, not an empty report."""
+    reported = session.launch(request(tmp_path, f"print({json.dumps(INIT)!r})")).reported
+    assert (reported.model, reported.tokens) == (None, None)
+    assert reported.not_known["tokens"] == "devloop has no reader for the tool 'fake'"
+
+
+VERSIONS = [
+    ("print('2.1.0 (Some Code)'); print('more')", "2.1.0 (Some Code)", ""),
+    ("print('  1.2\\x1b[0m\\x07  ')", "1.2[0m", ""),
+    ("print('v' * 5000)", "v" * 100, ""),
+    ("", None, "the version command printed nothing in time"),
+    (
+        "import sys; print('on stderr', file=sys.stderr)",
+        None,
+        "the version command printed nothing",
+    ),
+    ("import time; time.sleep(60)", None, "the version command printed nothing in time"),
+    ("import sys\nwhile True: sys.stdout.write('x' * 65536)", "x" * 100, ""),
+]
+
+
+@pytest.mark.parametrize(("code", "version", "reason"), VERSIONS)
+def test_the_version_is_the_first_line_bounded_or_not_known_with_the_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str, version: str | None, reason: str
+) -> None:
+    """A binary that hangs, floods or prints nothing cannot hold up or fill anything."""
+    monkeypatch.setattr(session, "_REAP", 0.5)
+    pid_file = tmp_path / "pid"
+    binary = tmp_path / "tool.py"
+    binary.write_text(
+        f"import os\nopen({str(pid_file)!r}, 'w').write(str(os.getpid()))\n{code}\n",
+        encoding="utf-8",
+    )
+    started = time.monotonic()
+    found = session.cli_version([sys.executable, str(binary)], {"PATH": os.environ["PATH"]})
+    assert time.monotonic() - started < 10
+    assert found[0] == version and found[1].startswith(reason)
+    assert gone(int(written(pid_file)))
+
+
+def test_a_version_command_that_cannot_be_run_is_not_known(tmp_path: Path) -> None:
+    """The launch goes on: the version is None, with the reason."""
+    found = session.cli_version([str(tmp_path / "absent"), "--version"], {})
+    assert found == (None, "the version command could not be run: FileNotFoundError")
+
+
+def test_a_request_for_a_tool_holds_its_full_path_and_the_minimal_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The binary is looked up once on the session's own PATH; a token is not inherited."""
+    binary = tmp_path / "bin" / "claude"
+    binary.parent.mkdir()
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    binary.chmod(0o755)
+    monkeypatch.setenv("PATH", str(binary.parent))
+    monkeypatch.setenv("A_TOKEN", "t")
+    settings = session.Settings(("Read", "Bash(git *)"), 7)
+    asked = session.request("claude", "do it", tmp_path / "w", 60, settings, tmp_path / "o")
+    assert asked.argv == tuple(session.claude_argv(str(binary), "do it", settings.allowed_tools, 7))
+    assert asked.version_argv == (str(binary), "--version")
+    assert (asked.log, asked.record) == (tmp_path / "o/agent.log", tmp_path / "o/session.json")
+    assert asked.environment.mode == "minimal" and "A_TOKEN" not in asked.environment.values
+    assert (asked.tool, asked.prompt, asked.cwd, asked.timeout) == (
+        "claude",
+        "do it",
+        tmp_path / "w",
+        60,
+    )
+    elsewhere = session.minimal_env(extra={"PATH": str(tmp_path)})
+    with pytest.raises(FileNotFoundError, match="claude not found; install Claude Code"):
+        session.request("claude", "do it", tmp_path, 60, settings, tmp_path, environment=elsewhere)
+
+
+@pytest.mark.parametrize(
+    ("tool", "prompt", "message"),
+    [
+        ("codex", "do it", "unknown tool 'codex'; the tools are: claude"),
+        ("claude", "--dangerously-skip-permissions", "cannot be empty or start with '-'"),
+        ("claude", " \n", "cannot be empty or start with '-'"),
+    ],
+)
+def test_a_request_for_an_unknown_tool_or_an_option_like_prompt_is_refused(
+    tmp_path: Path, tool: str, prompt: str, message: str
+) -> None:
+    """Only a tool in the table is ever run, and a prompt is never read as an option."""
+    settings = session.Settings((), 1)
+    with pytest.raises(ValueError, match=message):
+        session.request(tool, prompt, tmp_path, 60, settings, tmp_path)

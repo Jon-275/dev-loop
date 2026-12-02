@@ -1,7 +1,8 @@
 """Start one coding-agent CLI session and report how it ended.
 
 The benchmark (``devloop.bench.runner``) starts its agents here, and a loop of sessions
-can: :func:`launch` takes a :class:`Request` and returns a :class:`Result`. A session is
+can: :func:`request` builds a :class:`Request` for a tool in :data:`TOOLS`, and
+:func:`launch` runs it and returns a :class:`Result`. A session is
 one new process, so it begins with no memory of an earlier one.
 
 What this module does: runs the tool's command line in its own process group under a
@@ -17,6 +18,10 @@ What it does not do, so that nothing here is read as a safety claim:
   network and any file the user can, the log and the record included.
 - A process that left the group (its own session) is not stopped and cannot be detected;
   it can still write to the log after the session ended.
+- The CLI version, the model and the tokens are what the tool printed. The agent can
+  write the log and replace the binary, so they are a report and nothing checks them.
+- The minimal environment only keeps variables from being inherited. With ``HOME`` an
+  agent can still read the user's files.
 - If the harness is killed with SIGKILL, the agent's group keeps running. The record
   then stays ``running``, which :func:`read_record` reports as ``abandoned``.
 """
@@ -28,39 +33,95 @@ import hashlib
 import json
 import math
 import os
+import select
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from types import FrameType
 from typing import Literal
 
 State = Literal["exited", "signalled", "timed_out", "interrupted"]
+#: The variables a session inherits by default; none of them is a login or a token.
+MINIMAL = (
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "TMPDIR",
+    "TZ",
+)
 #: The harness's signals that end a session; SIGKILL cannot be handled.
 STOPPING = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 #: How often the wait looks for a signal, and how long a killed agent may take to go.
 _SLICE = 0.1
 _REAP = 5.0
 _PRIVATE = 0o600
+_VERSION_BYTES = 4096
+_TRUST = (
+    "printed by the tool and its version command, not verified: the agent can write the "
+    "log and replace the binary"
+)
 _NEW = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+#: The log is also read back, through the same handle, for what the session reported.
+_NEW_LOG = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_APPEND
 
 
 @dataclass(frozen=True)
 class Environment:
-    """What a session starts with: built by :func:`inherited_env`."""
+    """What a session starts with: built by :func:`minimal_env` or :func:`inherited_env`."""
 
-    #: ``inherited``: the caller's own, less what :func:`inherited_env` drops.
+    #: ``minimal`` or ``inherited``.
     mode: str
     values: Mapping[str, str]
     #: How many of the caller's variables were not passed.
     not_passed: int
+
+
+@dataclass(frozen=True)
+class Settings:
+    """What a session asks its tool to allow. The tool applies it; devloop enforces nothing."""
+
+    allowed_tools: tuple[str, ...]
+    max_turns: int
+
+
+@dataclass(frozen=True)
+class Tokens:
+    """The tokens a session reported, by kind."""
+
+    input: int
+    output: int
+    cache_read: int
+    cache_write: int
+
+
+@dataclass(frozen=True)
+class Reported:
+    """What a session said about itself. None is not known, with the reason in ``not_known``.
+
+    These come from the tool's own output and its ``--version``. The agent can write the
+    log and can replace the binary, so they are a report: nothing here is verified, and a
+    budget must not rely on them alone.
+    """
+
+    cli_version: str | None = None
+    model: str | None = None
+    tokens: Tokens | None = None
+    not_known: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -78,6 +139,8 @@ class Request:
     log: Path
     record: Path
     environment: Environment
+    #: The command that prints the CLI's version; empty when there is none to ask.
+    version_argv: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -97,6 +160,7 @@ class Result:
     children_killed: bool | None
     #: False when the killed agent was still there after five seconds.
     kill_confirmed: bool
+    reported: Reported = field(default_factory=Reported)
 
     def __post_init__(self) -> None:
         """Refuse a result that could be read two ways."""
@@ -122,8 +186,10 @@ def claude_argv(
     In print mode a tool call that would prompt is denied: ``acceptEdits`` approves file
     edits, and each Bash command needs its allow rule, one argument per rule. The rules
     may be added to whatever the user's own settings allow (Claude Code's docs do not
-    say), and ``--no-session-persistence``
-    keeps the session from being saved or resumed.
+    say), and ``--no-session-persistence`` keeps the session from being saved or
+    resumed. ``stream-json`` makes the log one event per line as it happens, so a
+    stopped session's log still names the model, and a finished one's ends with its
+    tokens (:func:`claude_report`).
     """
     return [
         binary,
@@ -134,6 +200,9 @@ def claude_argv(
         "--max-turns",
         str(max_turns),
         "--no-session-persistence",
+        "--output-format",
+        "stream-json",
+        "--verbose",
         "--allowedTools",
         *allowed_tools,
     ]
@@ -142,6 +211,25 @@ def claude_argv(
 def _devloop_first(path: str) -> str:
     """Return ``path`` with this devloop's and its Python's folder first."""
     return os.pathsep.join([str(Path(sys.executable).parent), path])
+
+
+def minimal_env(
+    inherit: Sequence[str] = (),
+    extra: Mapping[str, str] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> Environment:
+    """Return the environment with only the :data:`MINIMAL` variables and those named.
+
+    ``inherit`` names more variables to copy from the caller (a login variable, a proxy);
+    ``extra`` sets values. Nothing else is inherited, so a token in the caller's shell
+    is not in the session's starting environment. This devloop is first on ``PATH``.
+    """
+    source = os.environ if environ is None else environ
+    names = {*MINIMAL, *inherit}
+    values = {name: source[name] for name in sorted(names) if name in source}
+    values.update(extra or {})
+    values["PATH"] = _devloop_first(values.get("PATH", ""))
+    return Environment("minimal", values, len(set(source) - set(values)))
 
 
 def inherited_env(environ: Mapping[str, str] | None = None) -> Environment:
@@ -155,6 +243,125 @@ def inherited_env(environ: Mapping[str, str] | None = None) -> Environment:
     values["PATH"] = _devloop_first(values.get("PATH", ""))
     values.pop("VIRTUAL_ENV", None)
     return Environment("inherited", values, len(set(source) - set(values)))
+
+
+@dataclass(frozen=True)
+class Tool:
+    """How to start one agent CLI and read what it reported."""
+
+    #: binary, prompt, settings -> the command line.
+    command: Callable[[str, str, Settings], list[str]]
+    #: binary -> the command line that prints the CLI's version.
+    version: Callable[[str], list[str]]
+    #: the log's lines -> the model and tokens found in them.
+    report: Callable[[Iterable[bytes]], Reported]
+    install: str
+
+
+def claude_report(lines: Iterable[bytes]) -> Reported:
+    """Return the model and tokens in a Claude Code ``stream-json`` log.
+
+    The model is the first ``system``/``init`` line's; the tokens are the last ``result``
+    line's ``modelUsage``, summed over its models, which covers subagents too. A line
+    that is not such an event is skipped: a log in another format gives nothing known.
+    """
+    model: object = None
+    usage: object = None
+    results = 0
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:  # not JSON, or not UTF-8: not an event
+            continue
+        if not isinstance(event, dict):
+            continue
+        if (event.get("type"), event.get("subtype")) == ("system", "init") and model is None:
+            model = event.get("model")
+        elif event.get("type") == "result":
+            results += 1
+            usage = event.get("modelUsage")
+    not_known: dict[str, str] = {}
+    if not isinstance(model, str) or not model:
+        not_known["model"] = "the log has no init line that names a model"
+        model = None
+    tokens = _claude_tokens(usage)
+    if results == 0:
+        not_known["tokens"] = "the log has no result line: the session did not finish"
+    elif tokens is None:
+        not_known["tokens"] = "the result line's modelUsage is missing or not token counts"
+    return Reported(model=model, tokens=tokens, not_known=not_known)
+
+
+def _claude_tokens(usage: object) -> Tokens | None:
+    """Return the sum of a ``modelUsage`` table, or None unless every count is there."""
+    if not isinstance(usage, dict) or not usage:
+        return None
+    kinds = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
+    totals = [0, 0, 0, 0]
+    for model in usage.values():
+        if not isinstance(model, dict):
+            return None
+        for index, kind in enumerate(kinds):
+            count = model.get(kind)
+            if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                return None
+            totals[index] += count
+    return Tokens(*totals)
+
+
+#: The agent CLIs a session can start, by tool name. Nothing else is ever run.
+TOOLS: dict[str, Tool] = {
+    "claude": Tool(
+        command=lambda binary, prompt, settings: claude_argv(
+            binary, prompt, settings.allowed_tools, settings.max_turns
+        ),
+        version=lambda binary: [binary, "--version"],
+        report=claude_report,
+        install="install Claude Code and sign in: https://code.claude.com/docs",
+    )
+}
+
+
+def request(
+    tool: str,
+    prompt: str,
+    cwd: Path,
+    timeout: float,
+    settings: Settings,
+    out: Path,
+    binary: str | None = None,
+    environment: Environment | None = None,
+) -> Request:
+    """Return the request that runs ``tool`` on ``prompt`` in ``cwd``, files under ``out``.
+
+    The binary (the tool's name unless ``binary`` is given) is looked up once, on the
+    session's own ``PATH``, and the request holds its full path. Without ``environment``
+    the session gets :func:`minimal_env`. Raises ValueError for a tool that is not in
+    :data:`TOOLS` or a prompt the tool could read as an option, and FileNotFoundError
+    when the binary is not there.
+    """
+    if tool not in TOOLS:
+        raise ValueError(f"unknown tool {tool!r}; the tools are: {', '.join(sorted(TOOLS))}")
+    if not prompt.strip() or prompt.startswith("-"):
+        raise ValueError(
+            "a prompt cannot be empty or start with '-': the tool reads it as an option"
+        )
+    environment = minimal_env() if environment is None else environment
+    found = shutil.which(binary or tool, path=environment.values.get("PATH", ""))
+    if found is None:
+        raise FileNotFoundError(f"{binary or tool} not found; {TOOLS[tool].install}")
+    path = str(Path(found).absolute())
+    return Request(
+        tool=tool,
+        argv=tuple(TOOLS[tool].command(path, prompt, settings)),
+        prompt=prompt,
+        cwd=cwd,
+        timeout=timeout,
+        log=out / "agent.log",
+        record=out / "session.json",
+        environment=environment,
+        version_argv=tuple(TOOLS[tool].version(path)),
+    )
 
 
 def launch(request: Request) -> Result:
@@ -175,7 +382,7 @@ def launch(request: Request) -> Result:
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
-            sink = os.open(request.log, _NEW | os.O_APPEND, _PRIVATE)
+            sink = os.open(request.log, _NEW_LOG, _PRIVATE)
         except OSError:  # no record exists yet, so the lock is nobody's: a retry can start
             _lock_path(request.record).unlink()
             raise
@@ -314,6 +521,9 @@ def _noting(pending: list[int]) -> Iterator[bool]:
 def _run(request: Request, sink: int, pending: list[int], facts: dict[str, object]) -> Result:
     """Start the agent, wait, kill its group and write the final record."""
     _write(request.record, {**facts, "state": "running"})
+    version: tuple[str | None, str] = (None, "the request names no version command")
+    if request.version_argv:
+        version = cli_version(request.version_argv, request.environment.values)
     started = time.monotonic()
     try:
         # Its own process group, so a stop reaches everything the agent started.
@@ -344,6 +554,7 @@ def _run(request: Request, sink: int, pending: list[int], facts: dict[str, objec
         state: State = "interrupted" if ended == "interrupted" else "timed_out"
         if ended == "ended" and code is not None:
             state = "exited" if code >= 0 else "signalled"
+        reported = _reported(request, sink, version)
         result = Result(
             state=state,
             exit_code=code if state == "exited" else None,
@@ -353,6 +564,7 @@ def _run(request: Request, sink: int, pending: list[int], facts: dict[str, objec
             record=request.record,
             children_killed=children_killed,
             kill_confirmed=confirmed,
+            reported=reported,
         )
         measured = {
             "exit_code": result.exit_code,
@@ -362,9 +574,71 @@ def _run(request: Request, sink: int, pending: list[int], facts: dict[str, objec
             "kill_confirmed": confirmed,
             "log_bytes": os.fstat(sink).st_size,
         }
-        final = {**facts, "state": state, "pgid": agent.pid, "measured": measured}
+        said = {"trust": _TRUST, **asdict(reported)}
+        final = {**facts, "state": state, "pgid": agent.pid, "measured": measured, "reported": said}
         _write(request.record, {**final, "reason": reason} if reason else final)
     return result
+
+
+def cli_version(argv: Sequence[str], env: Mapping[str, str]) -> tuple[str | None, str]:
+    """Run the tool's version command; return its first line, or None and why not.
+
+    It runs like a session: no input, its own process group, killed when done. It has
+    five seconds and at most 4 KiB is read, so a binary that hangs or floods cannot hold
+    up or fill anything. The line is what the binary printed, which proves nothing.
+    """
+    read, write = os.pipe()
+    try:
+        probe = subprocess.Popen(
+            list(argv),
+            cwd=tempfile.gettempdir(),
+            env=dict(env),
+            stdin=subprocess.DEVNULL,
+            stdout=write,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as error:
+        os.close(read)
+        return None, f"the version command could not be run: {type(error).__name__}"
+    finally:
+        os.close(write)
+    data, deadline = b"", time.monotonic() + _REAP
+    try:
+        while len(data) < _VERSION_BYTES and b"\n" not in data:
+            ready, _, _ = select.select([read], [], [], max(0.0, deadline - time.monotonic()))
+            chunk = os.read(read, _VERSION_BYTES - len(data)) if ready else b""
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        _stop(probe)
+        os.close(read)
+    line = data.decode("utf-8", "replace").split("\n")[0]
+    line = "".join(char for char in line if char.isprintable()).strip()[:100]
+    return (line, "") if line else (None, "the version command printed nothing in time")
+
+
+def _reported(request: Request, sink: int, version: tuple[str | None, str]) -> Reported:
+    """Return what the session reported, read from the harness's own handle on the log.
+
+    Reading by path would follow whatever the agent put there since; the handle still
+    names the file the session wrote to.
+    """
+    tool = TOOLS.get(request.tool)
+    if tool is None:
+        unknown = f"devloop has no reader for the tool {request.tool!r}"
+        found = Reported(not_known={"model": unknown, "tokens": unknown})
+    else:
+        try:
+            with os.fdopen(os.dup(sink), "rb") as lines:
+                lines.seek(0)
+                found = tool.report(lines)
+        except OSError as error:  # not known, with the reason: the session's ending is kept
+            unread = f"the log could not be read: {type(error).__name__}"
+            found = Reported(not_known={"model": unread, "tokens": unread})
+    not_known = {**found.not_known, **({} if version[0] else {"cli_version": version[1]})}
+    return Reported(version[0], found.model, found.tokens, not_known)
 
 
 def _wait(

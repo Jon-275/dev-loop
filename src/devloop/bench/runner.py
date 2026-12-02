@@ -82,11 +82,17 @@ class Run:
 
 
 def run_task(
-    task: Task, tool: str, command: AgentCommand, out: Path, timeout: int = DEFAULT_TIMEOUT
+    task: Task,
+    tool: str,
+    command: AgentCommand,
+    out: Path,
+    timeout: int = DEFAULT_TIMEOUT,
+    version: Sequence[str] = (),
 ) -> Run:
     """Run the agent on ``task`` in a fresh fixture under ``out`` and judge the result.
 
-    Raises FileNotFoundError when the agent's binary does not exist.
+    ``version`` is the command that prints the agent CLI's version, for the session's
+    record. Raises FileNotFoundError when the agent's binary does not exist.
     """
     work = out / task.name / "work"
     log = out / task.name / "agent.log"
@@ -101,6 +107,7 @@ def run_task(
         log=log,
         record=out / task.name / "session.json",
         environment=session.inherited_env(),
+        version_argv=tuple(version),
     )
     ended = session.launch(request)
     if ended.state == "interrupted":
@@ -233,9 +240,10 @@ def main(argv: Sequence[str]) -> int:
         return 2
     out.mkdir(parents=True, exist_ok=True)
     command = AGENTS[args.tool](binary)
+    version = session.TOOLS[args.tool].version(binary)
     runs: list[Run] = []
     for name in names:
-        runs.append(run_task(TASKS[name], args.tool, command, out, args.timeout))
+        runs.append(run_task(TASKS[name], args.tool, command, out, args.timeout, version))
         _save(runs, args.tool, out, names)  # after each task: a stopped run keeps its results
     print(scorecard(runs, args.tool), end="")
     print(f"Runs, agent logs and the scorecard: {out}")
