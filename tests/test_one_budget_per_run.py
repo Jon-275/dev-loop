@@ -182,7 +182,7 @@ class SpentAfter:
     """Answers every request, and uses up the work budget once ``when`` has been answered."""
 
     def __init__(
-        self, work: gh.Budget, when: Callable[[str, str], bool], world: gh.Http | None = None
+        self, work: gh.Budget, when: Callable[[str, str], bool], world: hc.Http | None = None
     ) -> None:
         """Keep the budget to spend, which request spends it, and any world that answers."""
         self.work, self.when, self.world = work, when, world
