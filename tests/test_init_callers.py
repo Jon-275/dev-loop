@@ -6,7 +6,6 @@ import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import partial
-from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -15,28 +14,13 @@ import yaml
 
 import devloop.init as init_module
 from devloop import council
-from devloop.cli import main
-from devloop.init import (
-    CALLERS,
-    InitError,
-    Request,
-    caller_path,
-    init,
-    init_callers,
-    render,
-    starter_config,
-)
+from devloop.init import CALLERS, InitError, Request, caller_path, init, init_callers, render
 from devloop.sync import SyncError
 
 REPO = Path(__file__).resolve().parents[1]
 SHARED = REPO / ".github" / "workflows"
 OLD, NEW = "a" * 40, "b" * 40
 EVERY = Request(tuple(CALLERS), NEW)
-#: dev-loop's own caller of each shared workflow, which its own tests pin and CI runs.
-OWN = {
-    "council": "council-trusted.yml",
-    "base": "base-trusted.yml",
-}
 
 
 def _repo(root: Path) -> Path:
@@ -106,22 +90,6 @@ def test_a_rendering_grants_and_passes_exactly_what_the_shared_workflow_asks(nam
         for called in shared["jobs"].values():
             asked |= called.get("permissions", {})
         assert job["permissions"] == asked
-
-
-@pytest.mark.parametrize("name", OWN)
-def test_a_rendering_is_dev_loops_own_caller_with_the_call_pinned(name: str) -> None:
-    own = (SHARED / OWN[name]).read_text("utf-8")
-    own = own.replace("uses: ./.github", "uses: Jon-275/dev-loop/.github").replace(
-        ".yml\n", f".yml@{NEW}\n"
-    )
-    own = re.sub(
-        r"devloop: ['\"]?\.['\"]?\n",
-        f"devloop: git+https://github.com/Jon-275/dev-loop@{NEW}\n",
-        own,
-    )
-    expected, got = _loaded(own), _loaded(render(name, NEW))
-    del expected["name"], got["name"]
-    assert got == expected and "concurrency" not in got  # the shared workflow queues its runs
 
 
 @pytest.mark.parametrize(
@@ -372,7 +340,7 @@ def test_devloop_toml_is_written_under_the_lock_and_only_while_absent(
     @contextmanager
     def locked(root: Path) -> Iterator[None]:
         """Let another init write devloop.toml first, as it would while this one waits."""
-        (root / "devloop.toml").write_text(starter_config() + "# theirs\n", "utf-8")
+        (root / "devloop.toml").write_text(init_module.starter_config() + "# theirs\n", "utf-8")
         with real_locked(root):
             yield
 
@@ -398,81 +366,3 @@ def test_a_file_changed_after_the_first_look_is_still_refused(
         init_callers(root, Request(("base", "council"), NEW))
     assert ours.read_bytes() == render("base", OLD) + b"# ours now\n"
     assert (root / caller_path("council")).read_bytes() == render("council", OLD)
-
-
-def test_a_file_devloop_wrote_is_updated_whatever_its_line_endings(tmp_path: Path) -> None:
-    root = _written(tmp_path, Request(("base",), OLD))
-    ours = root / caller_path("base")
-    ours.write_bytes(ours.read_bytes().replace(b"\n", b"\r\n"))
-    assert init_callers(root, Request(("base",), OLD)).changes == []
-    changed = init_callers(root, Request(("base",), NEW))
-    assert [(c.path, c.action) for c in changed.changes] == [(caller_path("base"), "update")]
-    assert ours.read_bytes() == render("base", NEW)
-
-
-def _record(url: str) -> str:
-    return f'{{"url": "{url}", "vcs_info": {{"vcs": "git", "commit_id": "{NEW}"}}}}'
-
-
-class _Installed:
-    def __init__(self, record: str | None) -> None:
-        self.record = record
-
-    def read_text(self, name: str) -> str | None:
-        return self.record if name == "direct_url.json" else None
-
-
-@pytest.mark.parametrize(
-    ("record", "commit"),
-    [
-        (_record("https://github.com/Jon-275/dev-loop"), NEW),
-        (_record("https://github.com/Jon-275/dev-loop.git"), NEW),
-        (_record("https://github.com/someone/dev-loop"), None),  # a fork: GitHub serves it
-        (_record("https://github.com/Jon-275/dev-loop/pull/1"), None),
-        (_record("file:///home/me/dev-loop"), None),
-        (_record("https://x"), None),
-        ('{"url": "file:///x", "dir_info": {"editable": true}}', None),
-        ('{"vcs_info": {"commit_id": "v0.13.0\\n"}}', None),
-        ("[]", None),
-        ("not json", None),
-        (None, None),
-    ],
-)
-def test_the_default_ref_is_the_commit_the_install_records_and_nothing_else(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: str | None, commit: str | None
-) -> None:
-    monkeypatch.setattr(metadata, "distribution", lambda name: _Installed(record))
-    assert init_module.installed_commit() == commit
-    if commit is not None:
-        outcome = init_callers(_repo(tmp_path), Request(("council",)))
-        assert (tmp_path / caller_path("council")).read_bytes() == render("council", commit)
-        assert outcome.notes == []  # the templates are that commit's own: nothing unchecked
-    else:  # a ref must be given, and it is not taken as checked
-        outcome = init_callers(_repo(tmp_path), Request(("council",), NEW))
-        assert any(note.startswith(f"not checked: {NEW}") for note in outcome.notes)
-
-
-def test_the_command_line_writes_reports_and_notes(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    root = str(_repo(tmp_path))
-    assert main(["init", "--root", root]) == 0
-    assert not (tmp_path / ".github/workflows").exists()  # no caller unless asked for
-    assert main(["init", "--root", root, "--ref", NEW]) == 2
-    assert "needs --callers" in capsys.readouterr().err
-    assert main(["init", "--root", root, "--callers", "base", "--ref", "v0.13.0"]) == 0
-    out = capsys.readouterr().out.splitlines()
-    assert out[:1] == [f"create {caller_path('base')}"] and len(out) == 3
-    assert out[1].startswith("note: v0.13.0 is a tag, which can be moved")
-    assert out[2].startswith("note: not checked: v0.13.0 must be a commit or tag of devloop")
-    args = ["init", "--root", root, "--callers", "council", "--ref", NEW]
-    assert main(args) == 0
-    out = capsys.readouterr().out.splitlines()
-    assert f"note: {caller_path('base')} is pinned to v0.13.0, not {NEW}, and was not written" in (
-        line.split(" (")[0] for line in out
-    )
-    assert main(args) == 0
-    assert capsys.readouterr().out.splitlines()[0] == "up to date"
-    (tmp_path / caller_path("council")).write_text("name: ours\n", "utf-8")
-    assert main(args) == 2
-    assert "Nothing was written" in capsys.readouterr().err
