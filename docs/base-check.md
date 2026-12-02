@@ -109,8 +109,14 @@ may have as its base. Any branch can be a base, so that is every branch:
 }
 ```
 
-What it costs: nobody the ruleset binds can rebase a pushed branch or delete a merged
-one. Whoever is on its bypass list can, and is trusted not to use the case.
+What it costs: nobody the ruleset binds can rebase or amend a pushed branch, or delete
+any branch. GitHub's automatic deletion of merged head branches stops too (its
+documentation says repository rules can prevent it), so someone on the bypass list
+deletes them.
+
+Who is still trusted not to use the case: whoever is on the ruleset's bypass list, and
+repository administrators, who can rename a branch a ruleset covers (a rename and a new
+branch of the old name move a base back with no force-push) and can change the ruleset.
 
 ## What it does not cover
 

@@ -56,8 +56,9 @@ choices, checked by the council, which can change without a new decision.
 - Before the status is required, the merge gate must read it for its own pull request
   and fail when the base job did not succeed.
 - Before the status is required, the ruleset above is in place (`docs/base-check.md`,
-  "Before you require it"). Whoever may bypass that ruleset is trusted not to use the
-  case. A change that would close the case in code is welcome but is not owed.
+  "Before you require it"). Whoever may bypass that ruleset, and repository
+  administrators (who can rename a branch and change the ruleset), are trusted not to
+  use the case. Closing the case in code is not owed.
 
 ## Scope
 
