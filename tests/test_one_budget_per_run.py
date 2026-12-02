@@ -21,12 +21,13 @@ from devloop.base_record import Api as BaseApi
 from devloop.config import Gate
 from devloop.council_report import Binding, Verdict, bind
 from devloop.gate import reader as gate
+from devloop.github_client import TIMEOUT_SECONDS, Reply, Unavailable
 from devloop.pull_reader import PullReader
 from devloop.repo_read import Reader
 from devloop.review import feedback as fb
 from devloop.review import github as gh
 from devloop.review import labels as lb
-from devloop.review.github import TIMEOUT_SECONDS, JobBudget, Reply, Unavailable, job_budget
+from devloop.review.github import JobBudget, job_budget
 
 API = "https://api.github.com"
 HEAD, BASE = "a" * 40, "b" * 40
