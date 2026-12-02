@@ -146,17 +146,31 @@ def test_the_validation_caller_whole() -> None:
     }
 
 
-@pytest.mark.parametrize("branch", ["true", "1.0", "null", "no", "0x1F", "release/1.0"])
-def test_a_branch_name_reaches_the_workflow_as_the_same_text(branch: str) -> None:
-    flow = _loaded(render("drift", NEW, branch))
+@pytest.mark.parametrize("name", ["drift", "validation"])
+@pytest.mark.parametrize("branch", ["true", "1.0", "null", "no", "0x1F", "release/1.0", "b" * 100])
+def test_a_branch_name_reaches_the_workflow_as_the_same_text(name: str, branch: str) -> None:
+    flow = _loaded(render(name, NEW, branch))
     assert flow["on"]["push"] == {"branches": [branch]}
-    assert flow["on"]["pull_request"]["branches"] == [branch]
+    assert flow["on"]["pull_request"].get("branches", [branch]) == [branch]
 
 
 @pytest.mark.parametrize(
     ("ref", "branch"),
-    [(NEW, bad) for bad in ("a]", "-x", "a#b", "${{x}}", "main\n", 'a"', "", None)]
-    + [(bad, "main") for bad in ("v١.٢.٣", "v0.13.0\n", "v01.2.3", "v0.013.0", "a" * 39, "a" * 41, "A" * 40, "main", "")],
+    [(NEW, bad) for bad in ("a]", "-x", "a#b", "b" * 101, "${{x}}", "main\n", 'a"', "", None)]
+    + [
+        (bad, "main")
+        for bad in (
+            "v١.٢.٣",
+            "v0.13.0\n",
+            "v01.2.3",
+            "v0.013.0",
+            "a" * 39,
+            "a" * 41,
+            "A" * 40,
+            "main",
+            "",
+        )
+    ],
 )
 def test_a_value_that_is_not_a_ref_or_a_branch_is_refused(ref: str, branch: str | None) -> None:
     with pytest.raises(InitError):
@@ -314,6 +328,15 @@ def _another_caller(root: Path) -> None:
     (root / ".github/workflows/ci.yml").write_text(text, "utf-8")
 
 
+def _hygiene_caller(root: Path) -> None:
+    """Add a caller of the combined workflow, as projects that adopted devloop early have."""
+    (root / ".github/workflows").mkdir(parents=True)
+    text = (
+        "jobs:\n  hygiene:\n    uses: Jon-275/dev-loop/.github/workflows/pr-hygiene.yml@v0.13.0\n"
+    )
+    (root / ".github/workflows/pr.yml").write_text(text, "utf-8")
+
+
 def _not_a_repository(root: Path) -> None:
     (root / ".git").rmdir()
 
@@ -330,6 +353,8 @@ REFUSED: list[tuple[Callable[[Path], None] | None, Request, str]] = [
     (_workflows_link, Request(("size",), NEW), ".github/workflows is a link"),
     (_github_link, Request(("size",), NEW), ".github is a link"),
     (_another_caller, Request(("council", "size"), NEW), "ci.yml (already calls pr-size.yml"),
+    (_hygiene_caller, Request(("size",), NEW), "pr.yml (already calls pr-hygiene.yml"),
+    (_hygiene_caller, Request(("validation",), NEW, "main"), "pr.yml (already calls pr-hygiene"),
     (_not_a_repository, Request(("size",), NEW), "not the top of a git repository"),
     (None, Request(("size", "nothing"), NEW), "unknown caller 'nothing'"),
     (None, Request(("size", "size"), NEW), "each caller once"),

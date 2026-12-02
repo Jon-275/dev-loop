@@ -69,8 +69,8 @@ without `--callers`. The callers of the model reviews, the labels check and the 
 gate are not written yet; copy those from each workflow's header.
 
 - **The default branch.** `validation` and `drift` run on pushes to the default branch
-  and name it, so they need `--default-branch`. It has no default: a wrong name is a
-  check that never runs.
+  and name it, so they need `--default-branch`, up to 100 characters. Today it has no
+  default, because a wrong name is a check that never runs.
 - **The ref.** Every call and every `devloop` input in the files of one run names the
   same ref. It is the commit the installed devloop was built from, when the install
   records one and came from `https://github.com/Jon-275/dev-loop` (an install from a
@@ -90,8 +90,8 @@ gate are not written yet; copy those from each workflow's header.
   names each file and nothing is written. To change a caller, edit it and keep it out
   of later runs, or move it aside, run init, and make the edit again. Keep these files
   out of a YAML formatter: a reformatted file no longer verifies. A caller of the
-  combined `pr-hygiene.yml` is not noticed: remove it when you add `validation` and
-  `size`.
+  combined `pr-hygiene.yml` counts as a caller of `validation`'s and `size`'s workflows,
+  since it runs the same checks: remove it when you add either.
 - **Stopped part-way.** Each file takes its place in one step. Run the same command
   again and it finishes; a second run changes nothing.
 - **What it does not do.** It creates no secret, label or branch protection, and adds no

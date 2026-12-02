@@ -47,7 +47,7 @@ _COMMIT = r"[0-9a-f]{40}"
 _NUMBER = r"(?:0|[1-9][0-9]*)"
 _TAG = rf"v{_NUMBER}\.{_NUMBER}\.{_NUMBER}"
 _REF = rf"(?:{_COMMIT}|{_TAG})"
-_BRANCH = r"[A-Za-z0-9][A-Za-z0-9._/-]*"
+_BRANCH = r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}"
 _SEAL = re.compile(
     rf"# devloop:caller (?P<name>[a-z-]+) ref=(?P<ref>{_REF})(?: branch=(?P<branch>{_BRANCH}))?"
     r"(?P<hash> sha256:[0-9a-f]{64})"
@@ -64,6 +64,12 @@ CALLERS: dict[str, tuple[str, ...]] = {
     "base": ("base.yml",),
     "metrics": ("metrics.yml",),
     "settings": ("settings-check.yml",),
+}
+#: Other shared workflows that run a caller's checks under the same names: a caller of
+#: one is a duplicate too. ``pr-hygiene.yml`` is validation's and size's checks in one.
+_SAME_CHECKS: dict[str, tuple[str, ...]] = {
+    "validation": ("pr-hygiene.yml",),
+    "size": ("pr-hygiene.yml",),
 }
 
 
@@ -179,7 +185,7 @@ def render(name: str, ref: str, branch: str | None = None) -> bytes:
         if branch is None or not re.fullmatch(_BRANCH, branch):
             raise InitError(
                 f"caller {name!r} runs on pushes to the default branch: pass its name with "
-                "--default-branch (letters, digits, '.', '_', '/' and '-')"
+                "--default-branch (up to 100 letters, digits, '.', '_', '/' and '-')"
             )
         seal += f" branch={branch}"
         body = body.replace("__BRANCH__", branch)
@@ -234,11 +240,12 @@ def _plan(root: Path, wanted: dict[str, bytes]) -> list[Change]:
     if not refused:  # only now are the workflows read: no link leads out of the project
         for name, shared in CALLERS.items():
             if caller_path(name) in wanted:
-                for workflow in shared:
+                for workflow in shared + _SAME_CHECKS.get(name, ()):
                     for other, _, _ in _callers(root, workflow):
                         if other != caller_path(name):
                             refused[other] = (
-                                f"already calls {workflow}, as {caller_path(name)} would"
+                                f"already calls {workflow}, which runs checks "
+                                f"{caller_path(name)} would"
                             )
     if refused:
         named = ", ".join(f"{rel} ({why})" for rel, why in sorted(refused.items()))
