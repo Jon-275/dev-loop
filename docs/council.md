@@ -106,7 +106,72 @@ recorded is not the one GitHub compares. `base` is optional, and nothing require
 yet: a report that names none is not held to one, so it can still be posted as safe
 after a retarget. Its verdict says "base not named", on the status too, and the post
 says so in its log. With `--paths` there is no comparison, so no merge base is printed
-or checked. A report that cannot be read is an error (exit 2).
+or checked. A report that cannot be read is an error (exit 2), and so
+is one whose proof was required and is refused (below).
+
+### Proof blocks
+
+The council's rule is that every P0 and P1 finding comes with a command that was run.
+A report can carry that proof in a form `devloop council report` reads: one fenced
+block per finding, beside the prose that explains it.
+
+````markdown
+1. **P1 (security): a 404 that is not "branch gone" reads as "no such branch".** (F1)
+
+   ```proof P1 open F1
+   $ gh api repos/o/r/branches/nope-missing
+   {"message": "Branch not found", "status": "404"}
+   ```
+````
+
+- The first line is three or more backticks, `proof`, the severity, `open` or `fixed`,
+  and an id that is the finding's alone in this report (letters, digits, dots, hyphens
+  and underscores, 32 at most), with single spaces between them.
+- Inside, first the command on a line that starts with `$ `, then what it printed, at
+  least one line. For a command that prints nothing, add `; echo exit=$?`. More `$ `
+  lines are more commands.
+- `open` is a finding that stands on the head the report judges: the frontmatter's
+  `findings` counts it. `fixed` is a finding an earlier round found and a later commit
+  fixed: the block holds the command and output that showed it when it was found, and
+  the counts leave it out. A finding left for the owner still stands: it is `open`.
+- The block may be indented with spaces, as in a list. If the output holds three
+  backticks, open and close the block with more. A block ends at the first line of
+  backticks alone that is at least as long as its opening.
+
+`devloop council report --require-proof --report <file>` holds the report to this, and
+so does `--post` with the flag, before anything is read from GitHub:
+
+| The body and the counts | Result |
+|---|---|
+| Open P0 and P1 blocks equal the P0 and P1 counts; open P2 and P3 blocks are no more than theirs | judged as above |
+| A P0 or P1 is counted and has no open block of its severity | refused |
+| A block says a finding is open that the counts leave out | refused |
+| A line that reads as a proof fence and is not in the form: other words, `Proof`, `~~~`, a tab, no command, no output, never closed, an id used twice | refused |
+| A line break that is not a line feed (a form feed, a lone carriage return, a Unicode separator), or a count named twice in `findings` | refused |
+
+A refused report is not judged: exit 2, every problem listed with its line number, no
+verdict line, and with `--post` nothing is posted, so the status on the head is left as
+it was. If that status is an earlier report's "safe" for the same head, it still
+stands: post a report that is accepted. A proof fence counts wherever it is, inside
+another fenced block too, so a report cannot show the form as an example.
+
+A `Proof:` line, printed before the verdict, counts the blocks and names each by its
+id, the fixed ones too. Nothing from inside a block is printed or posted.
+
+What the check shows, and what it does not. devloop checks that each P0 and P1 the
+report counts has a proof block in this form, and that no block marks open a finding
+the counts leave out. It does not run the command. It cannot tell whether the output
+is real, whether it shows the finding, whether a finding marked `fixed` is fixed, or
+whether the prose holds a finding with no block. A report that counts P0 0 and P1 0
+needs no block, so a report can pass without one; a report that counts a P0 or P1
+never passes, and is judged with its proof and refused without it. The author of a report can make it pass
+by changing a count, a severity or a state: the check does not stop that, and a reader
+of the report can see it.
+
+Without `--require-proof` the body is not read, as in every earlier release, and the
+`Proof:` line says "not checked". Reports written before proof blocks, and any report
+that counts no P0 or P1, give the same verdict with the flag as without it. There is no
+`devloop.toml` setting for it yet.
 
 ## The Council review status
 
@@ -177,7 +242,7 @@ change writes nothing. If the head itself cannot be read there is no commit to w
 on, and the job fails.
 
 Exit 0 is success, 1 pending or failure, 2 not judged: missing settings, an unreadable
-report, or a change or rules that could not be read. A fork's pull request whose status is not
+report, a report refused for its proof, or a change or rules that could not be read. A fork's pull request whose status is not
 due (see [the security model](security.md)) is exit 0 with nothing written.
 
 Call the shared `council.yml` on every push to a pull request, so a new head never keeps

@@ -39,11 +39,14 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from importlib import resources
 from pathlib import Path, PurePosixPath
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from devloop.config import CONFIG_FILE, Config, ConfigError, load_config, parse_config
 from devloop.git import git
 from devloop.review.gitread import every_changed
+
+if TYPE_CHECKING:
+    from devloop.council_report import Report
 
 KEYS = ("name", "title", "summoned_by", "tiers", "reviewer")
 REQUIRED = ("Mandate", "Checks", "Severity anchors", "Proof methods")
@@ -841,23 +844,40 @@ def _given(root: Path, paths: Sequence[str]) -> list[str]:
     return given
 
 
+def _read(args: argparse.Namespace) -> Report | None:
+    """Return ``args.report`` parsed, or None with the reason printed: not judged.
+
+    ``--require-proof`` holds the report's proof blocks to its counts; without it the
+    report module's own default decides.
+    """
+    from devloop.council_report import ReportError, parse_report
+
+    try:
+        text = args.report.read_text(encoding="utf-8")
+        return parse_report(text, "required" if args.require_proof else None)
+    except (ReportError, OSError, UnicodeDecodeError) as error:
+        print(f"devloop council report: {error}", file=sys.stderr)
+        return None
+
+
 def _report(
     args: argparse.Namespace, head: str, chosen: Plan, required: Sequence[int], base: str | None
 ) -> int:
-    """Judge ``args.report`` for ``head``: 0 success, 1 failure or pending, 2 unreadable.
+    """Judge ``args.report`` for ``head``: 0 success, 1 failure or pending, 2 not judged.
+
+    Not judged: the report cannot be read, or its proof was required and is refused.
 
     ``base`` is the merge base the files were read against, or None with ``--paths``.
 
     By the working tree's rules the line says it is a preview, so it cannot pass for the
     verdict where only the last line is read.
     """
-    from devloop.council_report import ReportError, judge, parse_report
+    from devloop.council_report import judge, proof_line
 
-    try:
-        report = parse_report(args.report.read_text(encoding="utf-8"))
-    except (ReportError, OSError, UnicodeDecodeError) as error:
-        print(f"devloop council report: {error}", file=sys.stderr)
+    report = _read(args)
+    if report is None:
         return 2
+    print(proof_line(report))  # before the verdict, which stays the last line
     verdict = judge(report, head, chosen, required, args.pr, base)
     label = " (a preview, not the verdict)" if args.rules == "worktree" else ""
     print(f"Council review{label}: {verdict.state}: {verdict.description}")
@@ -899,6 +919,11 @@ def main(argv: Sequence[str]) -> int:
             sub.add_argument("--post", action="store_true", help="post it as the PR's status")
             sub.add_argument("--repo", help="owner/name (default: GITHUB_REPOSITORY or gh)")
             sub.add_argument("--run-url", default="", help="the status's link")
+            sub.add_argument(
+                "--require-proof",
+                action="store_true",
+                help="refuse a report whose P0 and P1 counts and proof blocks disagree",
+            )
     args = parser.parse_args(list(argv))
     if args.action == "library":
         for name, card in library().items():
@@ -925,6 +950,8 @@ def main(argv: Sequence[str]) -> int:
         if posting:  # by the default branch's rules as GitHub names its tip: no file here
             from devloop.council_status import cli
 
+            if args.report is not None and args.require_proof and _read(args) is None:
+                return 2  # refused before anything is read from GitHub or posted
             return cli(args, root)
         if args.rules == "worktree":
             config = load_config(root / CONFIG_FILE)
