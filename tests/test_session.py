@@ -306,6 +306,35 @@ def test_a_record_that_cannot_be_written_still_stops_the_agent_and_raises(
     assert isinstance(record["pgid"], int) and group_gone(record["pgid"])
 
 
+def test_a_stop_signal_is_replayed_to_the_caller_also_when_the_final_record_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record's error is raised, and the caller's own handler still gets the signal."""
+    agent = "import os, signal, time\nos.kill(os.getppid(), signal.SIGTERM)\ntime.sleep(60)"
+    asked = request(tmp_path, agent)
+    replace, calls, got = os.replace, [0], []
+
+    def full(source: str, target: Path) -> None:
+        calls[0] += 1
+        if calls[0] == 3:  # the final record
+            raise OSError("disk full")
+        replace(source, target)
+
+    def mine(number: int, frame: object) -> None:
+        """Stand for the caller's own handler."""
+        got.append(number)
+
+    before = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, mine)
+    monkeypatch.setattr(os, "replace", full)
+    try:
+        with pytest.raises(OSError, match="disk full"):
+            session.launch(asked)
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert got == [signal.SIGTERM]
+
+
 def test_a_log_that_cannot_be_opened_leaves_nothing_and_a_retry_starts(tmp_path: Path) -> None:
     """No empty record and no lock are left behind, so the same session can be started again."""
     asked = request(tmp_path, "print('x')")
@@ -408,6 +437,37 @@ def test_the_log_and_record_are_private_and_hold_no_value_and_no_prompt(tmp_path
     for path in (asked.log, asked.record):
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert asked.log.read_text(encoding="utf-8").startswith("True ")
+
+
+SHOWN = "<prompt: 15 characters>"
+
+
+@pytest.mark.parametrize(
+    ("argument", "shown"),
+    [
+        ("--prompt=the prompt text", f"--prompt={SHOWN}"),
+        ("a:the prompt text:b:the prompt text", f"a:{SHOWN}:b:{SHOWN}"),
+    ],
+)
+def test_a_prompt_inside_an_argument_is_left_out_of_the_record(
+    tmp_path: Path, argument: str, shown: str
+) -> None:
+    """The prompt's text is replaced wherever it is in an argument, not only as a whole one."""
+    asked = request(tmp_path, "")
+    asked = session.Request(**{**asked.__dict__, "argv": (*asked.argv[:2], argument)})
+    assert session.launch(asked).exit_code == 0
+    text = asked.record.read_text(encoding="utf-8")
+    assert "the prompt text" not in text
+    assert json.loads(text)["command"][2] == shown
+
+
+def test_an_empty_prompt_replaces_only_an_empty_argument(tmp_path: Path) -> None:
+    """An empty prompt is in every string; the other arguments are kept as they are."""
+    asked = request(tmp_path, "")
+    asked = session.Request(**{**asked.__dict__, "argv": (*asked.argv[:2], ""), "prompt": ""})
+    assert session.launch(asked).exit_code == 0
+    command = json.loads(asked.record.read_text(encoding="utf-8"))["command"]
+    assert command == [*asked.argv[:2], "<prompt: 0 characters>"]
 
 
 def test_the_inherited_environment_drops_git_and_the_virtualenv_only() -> None:
