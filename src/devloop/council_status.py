@@ -189,26 +189,20 @@ def _verdict_for(standing: Verdict | None, number: int) -> Binding | None:
 
 
 def _stands(
-    api: Api,
-    head: str,
-    number: int,
-    base: str | None,
-    tier: int | None,
-    meant: Verdict | None = None,
+    api: Api, head: str, number: int, base: str | None, tier: int | None, ours: Verdict | None
 ) -> bool:
     """Return whether a council's verdict for this pull request stands on ``head``.
 
     For a run that failed. ``base`` and ``tier`` are the merge base and the tier when
     the run had read them: the verdict must then name them too. When it had not, the
-    number decides. ``meant`` is the verdict the run was posting when it failed: when
-    the head shows it, the post landed, and it stands too. False when the status cannot
-    be read either.
+    number decides. ``ours``, the verdict the run was posting, stands when the head shows
+    it: the post landed. False when the status cannot be read either.
     """
     try:
         now = api.current(head)
     except fb.FeedbackError:
         return False
-    if meant is not None and now == meant:
+    if now is not None and now == ours:
         return True
     said = _verdict_for(now, number)
     return said is not None and base in (None, said.base) and tier in (None, said.tier)
@@ -352,7 +346,15 @@ def publish(
         return None
     base: str | None = None
     tier: int | None = None
-    meant: Verdict | None = None  # the verdict being posted, once it is
+
+    def could_not_check(ours: Verdict | None = None) -> None:
+        """Post, from the reserve, that CI could not check, unless a verdict stands."""
+        if report is None:  # CI's status must say something on every head it was asked about
+            last = api.closing()  # the reserve: tried even when the work used up its time
+            if not _stands(last, head, number, base, tier, ours):  # a verdict is not replaced
+                last.post(head, Verdict("failure", COULD_NOT_CHECK), run_url)
+            write_outputs(outputs, result="could-not-check")
+
     try:
         change = api.change(pull)
         base = change.merge_base
@@ -374,29 +376,27 @@ def publish(
         if not verdict.description.startswith(full):  # cut to fit: the log has it whole
             print(f"In full: {full}")
         standing = _standing(api, head, verdict) if report is None else None
-        if standing is not None and verdict.state == "pending":
-            if _verdict_for(standing, number) == judged:
-                write_outputs(outputs, result="kept")
-                return Verdict(standing.state, "kept the verdict already on this head")
-            # What it says is not echoed: anyone may have written it.
-            if standing.state in VERDICT_STARTS and not any(w in standing.description for w in OWN):
-                said = JUDGED_AGAIN.format(
-                    state=standing.state, pr=number, base=judged.base[:12], tier=judged.tier
-                )
-                print(job_log.notice(CONTEXT, said))
-        if standing == verdict:
-            print("Nothing posted: the head already says this")
-            write_outputs(outputs, result="kept")
-            return verdict
-        # The post is the last call: a run that fails after it was sent may have posted it.
-        meant = verdict
-        api.post(head, verdict, run_url)
     except (fb.FeedbackError, CouncilError, ReportError):
-        if report is None:  # CI's status must say something on every head it was asked about
-            last = api.closing()  # the reserve: tried even when the work used up its time
-            if not _stands(last, head, number, base, tier, meant):  # a verdict is not replaced
-                last.post(head, Verdict("failure", COULD_NOT_CHECK), run_url)
-            write_outputs(outputs, result="could-not-check")
+        could_not_check()
+        raise
+    if standing is not None and verdict.state == "pending":
+        if _verdict_for(standing, number) == judged:
+            write_outputs(outputs, result="kept")
+            return Verdict(standing.state, "kept the verdict already on this head")
+        # What it says is not echoed: anyone may have written it.
+        if standing.state in VERDICT_STARTS and not any(w in standing.description for w in OWN):
+            said = JUDGED_AGAIN.format(
+                state=standing.state, pr=number, base=judged.base[:12], tier=judged.tier
+            )
+            print(job_log.notice(CONTEXT, said))
+    if standing == verdict:
+        print("Nothing posted: the head already says this")
+        write_outputs(outputs, result="kept")
+        return verdict
+    try:  # a post that fails, or whose reply is lost, is reported too
+        api.post(head, verdict, run_url)
+    except fb.FeedbackError:
+        could_not_check(verdict)
         raise
     write_outputs(outputs, result="posted")
     return verdict

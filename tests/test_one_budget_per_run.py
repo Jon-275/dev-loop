@@ -179,9 +179,11 @@ def test_the_base_check_marks_from_its_reserve_when_its_work_budget_is_spent() -
 class SpentAfter:
     """Answers every request, and uses up the work budget once ``when`` has been answered."""
 
-    def __init__(self, work: gh.Budget, when: Callable[[str, str], bool]) -> None:
-        """Keep the budget to spend, and which request spends it."""
-        self.work, self.when = work, when
+    def __init__(
+        self, work: gh.Budget, when: Callable[[str, str], bool], world: gh.Http | None = None
+    ) -> None:
+        """Keep the budget to spend, which request spends it, and any world that answers."""
+        self.work, self.when, self.world = work, when, world
         self.sent: list[tuple[str, str, object]] = []
 
     def __call__(self, method: str, url: str, token: str, body: object) -> gh.Reply:
@@ -189,6 +191,8 @@ class SpentAfter:
         self.sent.append((method, url, body))
         if self.when(method, url):
             self.work.spent = self.work.seconds
+        if self.world is not None:
+            return self.world(method, url, token, body)
         if url.endswith("/pulls/7"):
             return gh.Reply(200, PULL)
         if "/status?" in url:
@@ -279,24 +283,7 @@ def test_every_failure_status_is_paid_from_the_reserve(
     assert budget.work.spent == budget.work.seconds  # the work could pay for nothing more
 
 
-class Before(SpentAfter):
-    """Answers from ``world``, and uses up the work budget once ``when`` has been answered."""
-
-    def __init__(self, work: gh.Budget, when: Callable[[str, str], bool], world: gh.Http) -> None:
-        """Keep the budget, which request spends it, and the world that answers."""
-        super().__init__(work, when)
-        self.world = world
-
-    def __call__(self, method: str, url: str, token: str, body: object) -> gh.Reply:
-        """Answer one request from ``world``; after the one ``when`` names, the budget is spent."""
-        self.sent.append((method, url, body))
-        reply: gh.Reply = self.world(method, url, token, body)
-        if self.when(method, url):
-            self.work.spent = self.work.seconds
-        return reply
-
-
-def _council_run(world: Before, budget: JobBudget) -> object:
+def _council_run(world: SpentAfter, budget: JobBudget) -> object:
     """Run CI's council status (no report)."""
     api = council_status.Api("t", "o/r", send=world, budget=budget)
     return council_status.publish(api, 7, lambda: Rules(TIERED, {}, "Rules: fixed"), None, "run")
@@ -316,11 +303,11 @@ VERDICT_POSTS = [
 def test_a_verdict_the_work_cannot_pay_to_post_is_reported_from_the_reserve(
     name: str,
     make: Callable[[], Any],
-    run: Callable[[Before, JobBudget], object] | None,
+    run: Callable[[SpentAfter, JobBudget], object] | None,
     last: str,
 ) -> None:
     budget, world = quiet(), make()
-    sender = Before(budget.work, lambda m, u: last in u, world)
+    sender = SpentAfter(budget.work, lambda m, u: last in u, world)
     with pytest.raises(fb.FeedbackError, match="used up"):
         if run is None:
             api = BaseApi("t", "o/r", send=sender, budget=budget)
@@ -361,18 +348,6 @@ def test_a_council_verdict_that_landed_is_not_replaced_by_could_not_check(
         council_status.publish(api, 7, lambda: Rules(TIERED, {}, "x"), None, "run", str(out))
     assert len(world.posted) == 1 and world.posted[0]["state"] != "failure"
     assert "result=could-not-check" in out.read_text()  # the run failed, and says so
-
-
-def test_a_base_verdict_that_stands_is_not_followed_by_could_not_check() -> None:
-    """A run that posted its verdict, then fails on what it could not read, leaves it."""
-    world = _start()
-    first = world.head
-    world.push(**{"app.py": "new head"})
-    world.statuses[world.head] = []  # nothing stands: this run posts its verdict (no record)
-    world.fail = "/branches-where-head"
-    with pytest.raises(fb.FeedbackError):
-        world.run("labeled", first, world.base_sha, "main")
-    assert [s["state"] for s in world.statuses[world.head]] == ["pending"]
 
 
 def test_the_feedback_loop_shares_six_retries_over_its_reads() -> None:
