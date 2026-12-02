@@ -14,14 +14,19 @@ from __future__ import annotations
 #: it goes when what is left here becomes the folder's ``__init__``.
 __path__ = [__file__.removesuffix(".py")]
 
-import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from devloop.config.agents import Agents, _targets, _tools
+from devloop.config.changelog import DEFAULT_SECTIONS, Changelog, _changelog
+from devloop.config.council import Council, _require_status
+from devloop.config.docs import Docs
 from devloop.config.framework import Framework
+from devloop.config.labels import Labels, _prefixes
+from devloop.config.lessons import Lessons, _lessons
 from devloop.config.pr import PR, ExcludeBlock, _blocks
 from devloop.config.review import (
     ACCEPTED_SEVERITIES,
@@ -34,6 +39,7 @@ from devloop.config.review import (
     _reviewers,
     _severities,
 )
+from devloop.config.skills import DEFAULT_SKILLS, Skills
 from devloop.config.tiers import TIERS, _tier_map, _tiers
 from devloop.config.values import (
     CONFIG_FILE,
@@ -49,7 +55,6 @@ from devloop.config.values import (
     _strs_value,
     _table,
 )
-from devloop.tools import TOOLS
 
 __all__ = [
     "ACCEPTED_SEVERITIES",
@@ -88,124 +93,6 @@ __all__ = [
     "load_config",
     "parse_config",
 ]
-
-_LABEL = re.compile(r"^[a-z][a-z0-9-]*$")
-
-
-@dataclass(frozen=True)
-class Labels:
-    """``[labels]``: the label words a reply starts with, and the reviews to wait for.
-
-    ``devloop labels`` stays pending until every commit status in ``wait_for`` and every
-    check run in ``wait_for_checks`` has finished on the head.
-    """
-
-    prefixes: tuple[str, ...] = ("accepted", "rejected")
-    wait_for: tuple[str, ...] = ()
-    wait_for_checks: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class Lessons:
-    """``[lessons]``: the bug-class seed, the generated lessons page and where rules go.
-
-    ``devloop lessons`` counts accepted findings (``review.feedback``) into the seeded
-    classes, writes ``doc``, the top rules between the ``lessons:start`` and
-    ``lessons:end`` markers of ``agents``, and the reviewers' patterns (``review.lessons``).
-    ``repo`` (``owner/name``) makes PR numbers links; empty leaves them plain.
-    """
-
-    seed: str = "devloop/lessons_seed.json"
-    doc: str = "docs/lessons-learned.md"
-    agents: str = "AGENTS.md"
-    repo: str = ""
-
-
-@dataclass(frozen=True)
-class Agents:
-    """``[agents]``: the coding agents in use and where rendered skills go."""
-
-    tools: tuple[str, ...] = ("claude", "codex", "gemini", "antigravity", "cursor", "copilot")
-    skills_targets: tuple[str, ...] = (".claude/skills", ".agents/skills", ".github/skills")
-    commit_attribution: bool = False
-
-
-#: The framework skills a new project renders: every skill devloop ships.
-DEFAULT_SKILLS: tuple[str, ...] = (
-    "address-review",
-    "council-build",
-    "council-design",
-    "council-review",
-    "decision-record",
-    "devloop-setup",
-    "lessons-intake",
-    "pr-workflow",
-    "python-package",
-    "release",
-    "review-locally",
-    "split-stack",
-    "stateful-change",
-    "testing-and-ci",
-    "validate-model-change",
-)
-
-
-@dataclass(frozen=True)
-class Skills:
-    """``[skills]``: framework skills to render, and the project's own skills folder."""
-
-    include: tuple[str, ...] = DEFAULT_SKILLS
-    project: str = "devloop/skills"
-
-
-@dataclass(frozen=True)
-class Council:
-    """``[council]``: where role cards live, reviewer budget per tier, required status."""
-
-    roles_dir: str = "devloop/council"
-    max_reviewers: dict[int, int] = field(default_factory=lambda: {1: 5, 2: 2})
-    require_status: tuple[int, ...] = (1,)
-    #: Library packs the owner chose not to add; their signals are not warned about.
-    declined: tuple[str, ...] = ()
-
-
-DEFAULT_SECTIONS = {
-    "breaking": "Breaking changes",
-    "added": "Added",
-    "changed": "Changed",
-    "fixed": "Fixed",
-    "security": "Security",
-}
-
-
-@dataclass(frozen=True)
-class Changelog:
-    """``[changelog]``: fragment folder, changelog file, sections, and paths needing an entry."""
-
-    dir: str = "changes"
-    file: str = "CHANGELOG.md"
-    sections: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_SECTIONS))
-    code: tuple[str, ...] = ("src/*", ".github/*", "pyproject.toml")
-
-
-@dataclass(frozen=True)
-class Docs:
-    """``[docs]``: which files are documentation, and which tests read documents.
-
-    A pull request that changes only documentation skips the code checks but still runs
-    the test files matching ``tests`` that mention a ``.md`` file.
-    """
-
-    files: tuple[str, ...] = (
-        "*.md",
-        "docs/*.svg",
-        "docs/*.png",
-        "docs/*.jpg",
-        "docs/*.jpeg",
-        "docs/*.gif",
-        "docs/*.webp",
-    )
-    tests: tuple[str, ...] = ("tests/*test_*.py",)
 
 
 #: What a file under ``docs/`` may end with to be a document for the merge gate.
@@ -449,75 +336,6 @@ def parse_config(text: str) -> Config:
         ),
         gate=_gate(_table(data, "gate", _GATE_KEYS), changelog.dir, wait_for, reviewers),
         github=_github(_table(data, "github", {f.name for f in fields(GitHub)})),
-    )
-
-
-def _prefixes(table: Mapping[str, Any], default: tuple[str, ...]) -> tuple[str, ...]:
-    """Validate ``labels.prefixes``: lower-case words, written without the colon."""
-    values = _strs(table, "labels.prefixes", "prefixes", default)
-    for value in values:
-        if not _LABEL.fullmatch(value):
-            raise ConfigError(f"labels.prefixes: {value!r} must be a lower-case word, no colon")
-    return values
-
-
-def _tools(table: Mapping[str, Any], default: tuple[str, ...]) -> tuple[str, ...]:
-    """Validate ``agents.tools`` against the supported tools, each named once."""
-    values = _strs(table, "agents.tools", "tools", default)
-    for value in values:
-        if value not in TOOLS:
-            raise ConfigError(f"agents.tools: unknown tool {value!r}; known: {sorted(TOOLS)}")
-    if len(set(values)) != len(values):
-        raise ConfigError("agents.tools: a tool is listed twice")
-    return values
-
-
-def _targets(table: Mapping[str, Any], default: Agents) -> tuple[str, ...]:
-    """Validate ``agents.skills_targets``: at least one folder, each inside the project."""
-    values = _strs(table, "agents.skills_targets", "skills_targets", default.skills_targets)
-    if not values:
-        raise ConfigError("agents.skills_targets must name at least one folder")
-    return tuple(_rel_path(v, "agents.skills_targets") for v in values)
-
-
-def _require_status(table: Mapping[str, Any], default: tuple[int, ...]) -> tuple[int, ...]:
-    """Validate ``council.require_status``: a list of tier numbers."""
-    value = table.get("require_status", list(default))
-    if not isinstance(value, list) or not all(
-        isinstance(v, int) and not isinstance(v, bool) and v in TIERS for v in value
-    ):
-        raise ConfigError("council.require_status must be a list of tiers (1, 2 or 3)")
-    return tuple(value)
-
-
-def _changelog(table: Mapping[str, Any]) -> Changelog:
-    """Validate ``[changelog]``; a section key is the ``<section>`` in a fragment's name."""
-    d = Changelog()
-    sections = table.get("sections", d.sections)
-    if not isinstance(sections, dict) or not sections:
-        raise ConfigError("changelog.sections must be a table of name = heading")
-    for key, heading in sections.items():
-        if not re.fullmatch(r"[a-z]+", key) or not isinstance(heading, str) or not heading:
-            raise ConfigError(f"changelog.sections.{key}: a lower-case name and a heading")
-    return Changelog(
-        dir=_rel_path(_str(table, "changelog.dir", "dir", d.dir), "changelog.dir"),
-        file=_rel_path(_str(table, "changelog.file", "file", d.file), "changelog.file"),
-        sections=dict(sections),
-        code=_strs(table, "changelog.code", "code", d.code),
-    )
-
-
-def _lessons(table: Mapping[str, Any]) -> Lessons:
-    """Validate ``[lessons]``: three paths inside the project and an optional ``owner/name``."""
-    d = Lessons()
-    repo = table.get("repo", "")
-    if not isinstance(repo, str) or (repo and not re.fullmatch(r"[\w.-]+/[\w.-]+", repo)):
-        raise ConfigError("lessons.repo must be owner/name")
-    return Lessons(
-        seed=_rel_path(_str(table, "lessons.seed", "seed", d.seed), "lessons.seed"),
-        doc=_rel_path(_str(table, "lessons.doc", "doc", d.doc), "lessons.doc"),
-        agents=_rel_path(_str(table, "lessons.agents", "agents", d.agents), "lessons.agents"),
-        repo=repo,
     )
 
 
