@@ -26,6 +26,7 @@ from workflow_install import (
     DRIFT_CHECK,
     FLAGS,
     INSTALL,
+    INSTALL_KEYED,
     PIN,
     REPLAY,
     ROOT,
@@ -46,7 +47,7 @@ INSTALLS = re.compile(
 #: File names that only look like one.
 NOT_COMMANDS = re.compile(r"\b(uv\.lock|uv\.toml|pip\.conf)\b")
 #: The only texts a step that names an installer may have.
-BUILD_STEPS = {INSTALL: 16, BUILD_HERE: 1, DRIFT_CHECK: 1, REPLAY: 1}
+BUILD_STEPS = {INSTALL: 14, INSTALL_KEYED: 2, BUILD_HERE: 1, DRIFT_CHECK: 1, REPLAY: 1}
 #: Steps that run an installer without the constraints, each with why that is accepted.
 NOT_BUILDS = {
     # dev-loop's own CI: no secret, a read-only token, and it runs the pull request's
@@ -109,7 +110,7 @@ def test_every_step_that_names_an_installer_is_one_of_the_known_steps() -> None:
     for text in BUILD_STEPS:
         commands = [line for line in text.removeprefix(WRITE).splitlines() if _installs(line)]
         assert text.startswith(WRITE) and FLAGS in "".join(commands) and commands
-        if text == BUILD_HERE:
+        if text in (INSTALL_KEYED, BUILD_HERE):
             # Each command builds under the hashed tools, or installs a file and builds nothing.
             assert all(FLAGS in line or WHEEL_ONLY in line for line in commands)
         assert "--no-require-build-hashes" not in text and "|" not in text and ";" not in text

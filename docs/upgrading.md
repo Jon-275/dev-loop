@@ -9,6 +9,8 @@ Upgrade in its own pull request:
    `devloop doctor` reports a problem while the two differ, and when the value is
    written any other way, such as `"1.4.2"`.
 3. Point every shared workflow call at the new tag, and its `devloop` input with it.
+   In the jobs that install by hash, the input is the new release's pin instead
+   ([the release's wheel](security.md#the-releases-wheel)).
 4. Run `devloop sync`. It rewrites the managed blocks of `AGENTS.md`, every rendered skill
    and the adapters, and leaves the project's own text and skills untouched.
 5. Read the changelog's entries for each version you skip, especially "Breaking
@@ -60,6 +62,28 @@ Each is an error that names the link, and nothing is changed until you act:
   the status goes back to pending, with a notice on the run. Post the report again with
   the new release. Whoever posts reports needs the new release installed too: a verdict
   posted by an older one is dropped the same way. A new push needed a new report already.
+
+- **Installing by hash, if you choose to.** From this release on, a release carries its
+  wheel, and its notes end with the wheel's pin, `dev-loop==X.Y.Z --hash=sha256:...`
+  ([the release's wheel](security.md#the-releases-wheel)). To use it, in the same pull
+  request that moves the workflow refs to the release:
+    1. In the jobs that call `review.yml` and `settings-check.yml`, and only those, set
+       `devloop:` to the pin, in quotes.
+    2. Check the pin before you commit it: against the release job's own run, or by
+       rebuilding the tag.
+    3. Leave `devloop: git+https://...@<commit>` in every other job: the other shared
+       workflows do not take a pin and fail on one, as does any workflow ref older than
+       this release.
+
+  Nothing changes if you do not: the `git+https://` form works as before, and so does
+  `.` in dev-loop itself. A reviewer that needs `dev-loop[anthropic]` keeps the URL
+  form. Releases up to 0.13.0 have no wheel, so a pin for one fails to download. To go
+  back, revert the pull request.
+- **`review.yml` and `settings-check.yml` refuse a requirement a package index would
+  answer.** A `devloop` input that is not a pin, not `.` and has no `://` (a bare
+  `dev-loop`, or `dev-loop==X.Y.Z` with no hash) now fails the step and says so, as
+  does a relative path such as `./`. The name `dev-loop` is not registered on PyPI, so
+  such an input either failed or installed whatever someone registered under it.
 
 And one change that needs nothing from you: `.devloop/.gitignore` gains `tmp/` and
 `sync.lock` on the first sync.

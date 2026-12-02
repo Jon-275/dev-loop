@@ -30,7 +30,7 @@ from typing import Any
 
 import pytest
 import yaml
-from workflow_install import INSTALL
+from workflow_install import INSTALL_KEYED
 from workflow_retry import GH_API, ISSUE_CREATE
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
@@ -123,7 +123,7 @@ JOB: dict[str, Any] = {
         {
             "name": "Install devloop",
             "env": {"DEVLOOP": "${{ inputs.devloop }}"},
-            "run": INSTALL,
+            "run": INSTALL_KEYED,
         },
         {
             "name": "Compare the settings with devloop.toml",
@@ -174,7 +174,9 @@ def test_it_takes_a_devloop_to_install_and_an_optional_token() -> None:
             "inputs": {
                 "devloop": {
                     "description": (
-                        "Where to install devloop from (a uv requirement, or . in dev-loop itself)"
+                        "Where to install devloop from: a release pin (dev-loop==X.Y.Z "
+                        "--hash=sha256:<64 hex digits>), a URL requirement (git+https://...), "
+                        "or . in dev-loop itself"
                     ),
                     "required": True,
                     "type": "string",

@@ -36,3 +36,4 @@ nav:
       - dev-loop's own model review: decisions/0009-own-model-review.md
       - What a Council review verdict is for: decisions/0010-council-verdict-identity.md
       - Checks stand only for a base they ran against: decisions/0011-base-check.md
+      - Installing devloop by a release's pin: decisions/0013-release-wheel-pin.md
