@@ -30,8 +30,9 @@ a record or a mark, which are found under whatever was posted since. Where the p
 request cannot be read, that failure goes on the event's own head with no fork guard
 applied, since nothing is known of the pull request: a failure, never a pass. A run that
 fails may still have posted nothing (the post itself can fail), so on any exit but 0 the
-workflow writes :func:`fallback` on the head: for an event on which a check ran, that
-is the mark again, since a bare failure would forget it.
+workflow writes :func:`fallback`: for an event on which a check ran, the mark again, on
+the event's own head (a bare failure would forget it; on another head it would be
+false); otherwise the bare failure, on the head the run named or the event's.
 
 GitHub keeps at most 1,000 statuses of one name on a commit. Past that no post is
 taken, and what stands there is stale, so whatever gates on this status must also fail
@@ -185,8 +186,8 @@ def cli(args: argparse.Namespace) -> int:
     workflow reads ``result`` from ``$GITHUB_OUTPUT`` (``posted``, ``kept``, ``not-due``
     or ``could-not-check``) and ``sha``, the head, which is written only once it is known.
     ``could-not-check`` does not say a failure was written: on any exit but 0 the
-    workflow posts :func:`fallback` as a failure on ``sha``, or on the event's head when
-    there is none.
+    workflow posts :func:`fallback` as a failure. A mark goes on the event's head,
+    always; the bare text goes on ``sha``, or on the event's head when there is none.
     """
     token = os.environ.get("GITHUB_TOKEN", "")
     repo = args.repo or os.environ.get("GITHUB_REPOSITORY", "")
