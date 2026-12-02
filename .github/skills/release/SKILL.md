@@ -31,7 +31,10 @@ prior site active until the new downloads have been verified.
    first: the workflow does nothing for a version whose tag exists.
 7. **Check** the workflow's run and the default branch's CI on the merge commit, then
    `gh release view v<version>`, and install from the new tag once to confirm it reports
-   the new version.
+   the new version. In devloop the release has one file, the wheel, and its notes end
+   with the wheel's pin (`dev-loop==<version> --hash=sha256:...`): check the pin is the
+   one the run's "Record the wheel" step printed, and that the last step, which
+   downloads the published wheel and compares it, passed.
 8. **If the workflow failed, or the project has none.** It creates nothing when the
    changelog has no `## <version> - <date>` section, the section has no entry, or the
    version is not `X.Y.Z`. Re-run a run that only broke (a network error). Otherwise fix the cause in its own PR. A
@@ -39,6 +42,11 @@ prior site active until the new downloads have been verified.
    so then publish by hand on the release's merge commit:
    `devloop release-notes --version <version> > <notes>`, then
    `gh release create v<version> --target <merge sha> --notes-file <notes>`.
+   In devloop a release also carries its wheel, so build and record it first, on the
+   merge commit:
+   `uv build --wheel --build-constraints build-constraints.txt --require-build-hashes --out-dir <dist>`,
+   then `devloop release-wheel --dist <dist> --notes <notes>`, and give
+   `gh release create` the wheel's path as its last argument.
 
 ## When not to use
 

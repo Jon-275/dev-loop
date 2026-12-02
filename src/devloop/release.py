@@ -1,4 +1,4 @@
-"""``devloop release-notes`` and ``devloop release-due``: what a release says, and when one is due.
+"""``devloop release-notes``, ``release-due`` and ``release-wheel``: what a release is.
 
 A release is a tag ``v<version>`` on the commit that set that version on the default
 branch, and a published release whose notes are that version's changelog section. The
@@ -25,10 +25,27 @@ Invariants:
    other spelling is refused.
 5. Whatever cannot be read (the tags, the parent commit, ``pyproject.toml``) is an
    error, never "not due" and never "due".
+
+The wheel. A release also carries one wheel, built by the release workflow from the
+released commit. The wheel is identified by its version and the SHA-256 of its bytes,
+and the one spelling of that identity is the pin line
+``dev-loop==X.Y.Z --hash=sha256:<64 hex digits>``: ``devloop release-wheel`` writes it
+into the release notes, under the heading ``### The wheel``, so the notes say which
+file the release published.
+
+6. The hash recorded is the hash of the file that is uploaded: it is computed from the
+   file, in the job that uploads it, and from nothing else.
+7. The notes get the pin line, and the job its ``wheel`` and ``sha256`` outputs, only
+   when the folder holds exactly one wheel and its name is this version's. Anything
+   else is refused or an error, and the notes are left as they were.
+8. The notes get the pin line once: notes that already have the heading, as a line of
+   its own, are refused. The same words inside a line are only text.
 """
 
 from __future__ import annotations
 
+import hashlib
+import os
 import re
 import subprocess
 import sys
@@ -44,6 +61,9 @@ from devloop.git import file_at, git
 #: A released version: three numbers, none with a leading zero.
 VERSION = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
 PYPROJECT = "pyproject.toml"
+#: The line in the notes above the pin line; notes that have it as a line have their pin.
+PIN_HEADING = "### The wheel"
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 class ReleaseError(ValueError):
@@ -108,6 +128,67 @@ def notes(changelog: str, version: str) -> str:
     if all(re.match(r"#{1,6}(\s|$)", line) for line in text.splitlines() if line.strip()):
         raise ReleaseError(f"the changelog's section for {version} has no entry under any heading")
     return text + "\n"
+
+
+def wheel_name(version: str) -> str:
+    """Return the file name of the wheel of ``version``.
+
+    Raises:
+        ReleaseError: ``version`` is not ``X.Y.Z``.
+
+    """
+    return f"dev_loop-{check_version(version)}-py3-none-any.whl"
+
+
+def pin_line(version: str, sha256: str) -> str:
+    """Return the line that names one wheel: its version and the SHA-256 of its bytes.
+
+    Raises:
+        ReleaseError: ``version`` is not ``X.Y.Z``, or ``sha256`` is not 64 lower-case
+            hex digits.
+
+    """
+    if not _SHA256.fullmatch(sha256):
+        raise ReleaseError(f"{sha256!r} is not a SHA-256: it must be 64 lower-case hex digits")
+    return f"dev-loop=={check_version(version)} --hash=sha256:{sha256}"
+
+
+def built_wheel(dist: Path, version: str) -> tuple[Path, str]:
+    """Return the one wheel in ``dist`` and the SHA-256 of its bytes.
+
+    Raises:
+        ReleaseError: ``dist`` holds no wheel, more than one, or one whose name is not
+            the name of the wheel of ``version``.
+        ReadError: ``dist`` or the wheel cannot be read.
+
+    """
+    expected = wheel_name(version)
+    try:
+        wheels = sorted(path.name for path in dist.iterdir() if path.name.endswith(".whl"))
+        if wheels != [expected]:
+            found = ", ".join(wheels) or "no wheel"
+            raise ReleaseError(f"{dist} must hold the one wheel {expected}; it holds {found}")
+        digest = hashlib.sha256((dist / expected).read_bytes()).hexdigest()
+    except OSError as error:
+        raise ReadError(f"the built wheel cannot be read: {error}") from None
+    return dist / expected, digest
+
+
+def notes_with_pin(text: str, pin: str) -> str:
+    """Return the release notes ``text`` with the wheel's ``pin`` line added at the end.
+
+    Raises:
+        ReleaseError: the notes already have the pin's heading as a line of its own.
+
+    """
+    if any(line.rstrip() == PIN_HEADING for line in text.splitlines()):
+        raise ReleaseError("the release notes already name a wheel")
+    return (
+        f"{text.rstrip()}\n\n{PIN_HEADING}\n\n"
+        "The wheel attached to this release, by its version and the SHA-256 of its "
+        "bytes:\n\n"
+        f"    {pin}\n"
+    )
 
 
 def unreleased(version: str, tags: Collection[str]) -> bool:
@@ -260,4 +341,43 @@ def main_due(root: Path, output: Path, environ: Mapping[str, str]) -> int:
         return 2
     print(f"Release {release.tag} is due on this commit (the version was {previous}).")
     _write_outputs(outputs, {"release": "true", "version": release.version, "tag": release.tag})
+    return 0
+
+
+def main_wheel(root: Path, dist: Path, notes_file: Path, environ: Mapping[str, str]) -> int:
+    """Record the wheel built in ``dist``: add its pin line to the notes and say where it is.
+
+    ``dist`` and ``notes_file``, when relative, are under ``root``, as ``pyproject.toml``
+    is. Writes ``wheel`` (the file's absolute path), ``sha256`` and ``name`` to
+    ``$GITHUB_OUTPUT`` and appends the pin line to the job summary. Exit code 0 is a
+    wheel recorded, 1 a refused one, 2 could not check; the notes are replaced whole, by
+    a rename, so they are either as they were or have the pin.
+    """
+    dist, notes_file = (root / dist).absolute(), (root / notes_file).absolute()
+    try:
+        version = project_version(_read(root / PYPROJECT))
+        if version is None:
+            raise ReadError(f"{PYPROJECT} has no project.version")
+        wheel, digest = built_wheel(dist, version)
+        pin = pin_line(version, digest)
+        text = notes_with_pin(_read(notes_file), pin)
+        draft = notes_file.with_name(notes_file.name + ".tmp")
+        try:
+            draft.write_text(text, encoding="utf-8")
+            os.replace(draft, notes_file)
+        finally:
+            draft.unlink(missing_ok=True)
+        summary = environ.get("GITHUB_STEP_SUMMARY", "")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as out:
+                out.write(f"The wheel of this release:\n\n    {pin}\n")
+        outputs = {"wheel": str(wheel), "sha256": digest, "name": wheel.name}
+        _write_outputs(environ.get("GITHUB_OUTPUT", ""), outputs)
+    except ReleaseError as error:
+        print(job_log.error("Release", f"{error}; nothing was created"), file=sys.stderr)
+        return 1
+    except (ReadError, OSError) as error:
+        print(job_log.error("Release", f"could not check: {error}"), file=sys.stderr)
+        return 2
+    print(f"The wheel of this release: {pin}")
     return 0
