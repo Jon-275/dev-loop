@@ -519,6 +519,7 @@ def test_claude_s_model_and_whole_session_tokens_are_read_from_its_log() -> None
         lines(
             b"not json\n",
             b"\xff\xfe\n",
+            b"[" * 100_000 + b"\n",  # nested past Python's recursion limit
             [1],
             INIT,
             {**INIT, "model": "later"},
@@ -599,6 +600,17 @@ def test_the_report_is_read_from_the_file_the_session_wrote_not_from_its_path(
     asked = session.Request(**{**asked.__dict__, "argv": (*asked.argv, str(asked.log))})
     assert session.launch(asked).reported.model == "model-a"
     assert "forged" in asked.log.read_text(encoding="utf-8")
+
+
+def test_a_log_line_nested_too_deep_to_parse_still_leaves_a_final_record(
+    tmp_path: Path,
+) -> None:
+    """The agent writes the log: a line no parser can read is skipped, never raised."""
+    code = f"import json\nprint(json.dumps({INIT!r}))\nprint('[' * 100000)\n"
+    asked = claude_request(tmp_path, code)
+    result = session.launch(asked)
+    assert (result.state, result.reported.model) == ("exited", "model-a")
+    assert session.read_record(asked.record)["state"] == "exited"
 
 
 def test_a_tool_devloop_cannot_read_reports_nothing_known(tmp_path: Path) -> None:

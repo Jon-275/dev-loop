@@ -271,7 +271,7 @@ def claude_report(lines: Iterable[bytes]) -> Reported:
     for line in lines:
         try:
             event = json.loads(line)
-        except ValueError:  # not JSON, or not UTF-8: not an event
+        except (ValueError, RecursionError):  # not JSON, not UTF-8, or nested too deep
             continue
         if not isinstance(event, dict):
             continue
