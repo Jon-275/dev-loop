@@ -49,7 +49,8 @@ written for a later one rather than guess at it.
 devloop tasks check
 ```
 
-It names every problem at once, and exits 1 when there is one (2 when there is no file):
+It names every problem at once, and exits 1 when there is one (2 when there is no file,
+or it cannot be read):
 
 - a key it does not know (so `depend_on` is never read as "no dependencies"), a key
   written twice, a missing key, or a value of the wrong kind;
