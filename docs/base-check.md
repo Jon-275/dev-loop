@@ -30,16 +30,21 @@ check then runs again.
 | failure | the base no longer contains the one this head was checked against: push | push, or update the branch; or move the base back |
 | failure | the new base changed files this pull request changes: update the branch | update the branch |
 | failure | too many files to compare the old base with the new: update the branch | update the branch |
-| failure | checks on this head ran against bases that cannot stand for one another: push | push: only a new head clears it |
-| failure | could not settle a base this head's checks ran against: re-run the job | re-run the job, or wait for the next event |
+| failure | checks ran against bases that cannot stand for one another: update the branch | update the branch, or push: only a new head clears it |
+| failure | could not settle a base this head's checks ran against: re-run the job | re-run the job of the event that failed (after a later event the status links to that event's run instead), or push. The next event settles it by itself only when the failed event was not a push and the pull request still has the same base commit and branch |
 | failure | Base check could not check this head; see the run | re-run the job |
 | pending | no record of the base this head's checks ran against: push to it | push; expected on a pull request that was open before the workflow existed |
 
-Most texts end with `[#<number> tip <commit>]`, the record: the newest base that the
-checks which read the pull request's files ran against (forty zeros when no base can
-stand for all of them). For the tests, see what the status does not cover.
+Most texts end with `[#<number> tip <commit>]`, the record: the newest base that every
+check on this head ran against (forty zeros when no base can stand for all of them).
+A check ran against one of two commits: the checks that read the pull request's files
+used the base commit GitHub records for it, and the tests ran on a merge into the base
+branch's tip, which can be a later commit. Both count.
 `[#<number> ran <commit>]` is a mark: a base a check ran against that the record does
-not take in yet; the next run compares it with the record.
+not take in yet; the next run compares it with the record. `[#<number> at <digest>]` is
+a mark for an event whose run could not say which tip its tests merged into (the
+branch could not be read, or the run failed, timed out or was cancelled): a later run
+that knows that event's base commit and branch reads the tip and takes it in.
 
 ## The rule
 
@@ -57,7 +62,8 @@ tests have then not run with whatever else the new base holds, as on any branch 
 is not up to date.
 
 A label, a reopen and "ready for review" also run checks. Each such event says which
-base its checks ran against, and the record moves forward to it when it can. If checks
+two commits its checks ran against (the recorded base commit and the base branch's
+tip), and the record moves forward to them when it can. If checks
 on one head ran against bases that cannot stand for one another, only a new head clears
 it.
 
@@ -88,16 +94,17 @@ before the caller existed is pending until it is pushed to.
 
 ## What it does not cover
 
-- **A base branch that grows with no event on the pull request.** As seen on dev-loop,
-  GitHub records a pull request's base commit when it is opened or given another base
-  branch. That commit did not move when the base branch grew, nor on a push that did
-  not contain the branch's newer tip; it moved to that tip on a push whose head had
-  merged it in ("Update branch"). This is what a project accepts today when it does not
-  require branches to be up to date.
-- **The tests after a push made while the base branch had grown.** The tests run on a
-  merge into the branch's newer tip, but the record is the base commit GitHub records,
-  which is behind it. A later change of base to a commit that contains the record but
-  not that tip passes. This is a known gap, to be closed before the status is required.
+- **A base branch that grows with no event on the pull request.** Nothing runs, so the
+  status is not judged again until the next event. Then the record moves forward to
+  the branch's tip, which is a pass when the pull request's own diff is unchanged. This
+  is what a project accepts today when it does not require branches to be up to date.
+- **A base branch moved back before its tip was read.** A run reads the branch's tip
+  when it runs: the event's own job, or a later run when that job failed or was
+  cancelled. If the branch is force-pushed before then to a commit that still contains
+  the recorded base commit but not the tip the tests merged into, the status cannot
+  know. A pull request's author can do this when the base is a branch of their own, and
+  chooses the moment. Until the status can rule it out, forbid force-pushes, with a
+  ruleset, on every branch a pull request may have as its base.
 - **The tests against what else the new base holds.** A pass says the pull request's
   own diff is the one the checks read, not that the tests ran on the new merge.
 - **GitHub moving a pull request to another base itself**, after its base branch is
