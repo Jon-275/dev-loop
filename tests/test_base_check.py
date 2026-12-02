@@ -173,13 +173,9 @@ def _start(run: bool = True) -> World:
     return world
 
 
-def test_opening_records_the_base_and_passes() -> None:
+def test_opening_records_the_base_and_an_event_that_changes_nothing_posts_nothing() -> None:
     world = _start()
     assert world.said() == ("success", write(bc.CONTAINED, Record(7, world.base_sha)))
-
-
-def test_an_event_that_changes_nothing_posts_nothing() -> None:
-    world = _start()
     before = world.posts()
     assert [world.event(a) for a in ("edited", "labeled", "reopened")] == ["kept"] * 3
     assert world.posts() == before
