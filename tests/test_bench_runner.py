@@ -6,6 +6,7 @@ is tested end to end (fixture, agent run, checks, scorecard) without a real agen
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import sys
@@ -444,3 +445,46 @@ def test_bench_refuses_a_time_limit_under_a_second(
     code = main(["bench", "--command", sys.executable, "--timeout", seconds, "--out", str(out)])
     assert code == 2 and not out.exists()
     assert "--timeout must be at least 1 second" in capsys.readouterr().err
+
+
+def _unconfirmed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every session end as one whose killed agent was still there after the wait."""
+    launch = session.launch
+
+    def still_there(request: session.Request) -> session.Result:
+        return dataclasses.replace(launch(request), kill_confirmed=False)
+
+    monkeypatch.setattr(session, "launch", still_there)
+
+
+def test_a_task_whose_agent_was_not_confirmed_stopped_is_not_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Files an agent may still be changing are never judged; the reason is shown and saved."""
+    _unconfirmed(monkeypatch)
+    monkeypatch.setattr(checks, "run", lambda *a: pytest.fail("the task was judged"))
+    run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, ""), tmp_path / "out")
+    assert run.results == [] and run.not_judged == runner.STILL_RUNNING
+    report = runner.scorecard([run], "claude")
+    assert "| fix-bug | not judged |" in report
+    assert f"Not judged (1):\n\n- fix-bug: {runner.STILL_RUNNING}" in report
+    assert "0 of 0 checks passed; 1 of 1 tasks not judged." in report
+
+
+def test_bench_exits_3_and_saves_the_reason_when_a_task_is_not_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No check failed, but a task was not judged: that is not a pass."""
+    _unconfirmed(monkeypatch)
+    script = tmp_path / "agent.py"
+    script.write_text("", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setitem(
+        runner.AGENTS, "claude", lambda binary: lambda p: [sys.executable, binary, p]
+    )
+    out = tmp_path / "out"
+    assert main(["bench", "--command", str(script), "--task", "fix-bug", "--out", str(out)]) == 3
+    assert runner.STILL_RUNNING in capsys.readouterr().out
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert saved["tasks"][0]["not_judged"] == runner.STILL_RUNNING
+    assert saved["tasks"][0]["checks"] == []
