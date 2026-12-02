@@ -39,32 +39,49 @@ class StoreError(Exception):
     """A revision, the task file at it, or the records cannot be read."""
 
 
-def plain_git(root: Path, *args: str) -> str:
-    """Run git in ``root`` with replace refs and grafts ignored; return its output.
+def git_bytes(root: Path, *args: str) -> bytes:
+    """Run git in ``root`` with replace refs and grafts ignored; return its output as bytes.
 
     No ``GIT_*`` variable is inherited. ``--no-replace-objects`` does not turn grafts off,
-    so the graft file is pointed at an empty one. A path that is not UTF-8 survives as
-    :func:`os.fsdecode` would give it.
+    so the graft file is pointed at an empty one.
 
     Raises:
-        subprocess.CalledProcessError: git failed; its message is in ``stderr``.
+        subprocess.CalledProcessError: git failed; its message is in ``stderr``, as text.
 
     """
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     done = subprocess.run(
         ["git", "-C", str(root), "--no-replace-objects", *args],
         env={**env, "GIT_GRAFT_FILE": os.devnull},
-        check=True,
+        check=False,
         capture_output=True,
-        encoding="utf-8",
-        errors="surrogateescape",
     )
+    if done.returncode:
+        stderr = done.stderr.decode("utf-8", "surrogateescape")
+        raise subprocess.CalledProcessError(done.returncode, done.args, done.stdout, stderr)
     return done.stdout
 
 
+def plain_git(root: Path, *args: str) -> str:
+    """Run git as :func:`git_bytes` does; return its output as text.
+
+    A path that is not UTF-8 survives as :func:`os.fsdecode` would give it. File contents
+    are not read this way: they must be UTF-8, which :func:`tasks_at` checks.
+
+    Raises:
+        subprocess.CalledProcessError: git failed; its message is in ``stderr``.
+
+    """
+    return git_bytes(root, *args).decode("utf-8", "surrogateescape")
+
+
 def common_dir(root: Path) -> Path:
-    """Return the clone's common git folder, the same for every worktree of it."""
-    return Path(plain_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+    """Return the clone's common git folder, the same for every worktree of it.
+
+    Only git's final newline is removed: a folder's name may end in a space.
+    """
+    found = plain_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(found.removesuffix("\n"))
 
 
 def in_history(root: Path, commit: str, head: str) -> bool:
@@ -178,7 +195,9 @@ def update_record(root: Path, task_id: str, expected: Record, new: Record) -> bo
 
     Raises:
         OSError: the file could not be written; the old file is as it was.
-        StoreError: the records there now cannot be read.
+        StoreError: the records there now cannot be read, or ``new`` would make them a
+            file no read accepts (a record that is not valid, or a pull request another
+            task already has); nothing was written.
 
     """
     path = common_dir(root) / RECORDS
@@ -189,10 +208,17 @@ def update_record(root: Path, task_id: str, expected: Record, new: Record) -> bo
         if records.get(task_id, Record()) != expected:
             return False
         records[task_id] = new
+        text = dump_records(records)
+        try:
+            parse_records(text)  # never write a file that no later read would accept
+        except tf.TaskFileError as error:
+            raise StoreError(
+                f"recording {task_id} would leave records no read accepts: {error}"
+            ) from error
         handle, name = tempfile.mkstemp(dir=path.parent, prefix="task-records.", suffix=".tmp")
         try:
             with os.fdopen(handle, "w", encoding="utf-8") as temporary:
-                temporary.write(dump_records(records))
+                temporary.write(text)
                 temporary.flush()
                 os.fsync(temporary.fileno())
             os.replace(name, path)
@@ -217,7 +243,8 @@ def tasks_at(root: Path, commit: str) -> tuple[Task, ...]:
 
     Raises:
         StoreError: the commit has no task file, it is not a regular file there (a link
-            could point anywhere), or it is not valid.
+            could point anywhere), or it is not valid UTF-8 text, as :func:`tf.read_tasks`
+            requires of the work tree's file.
 
     """
     try:
@@ -227,7 +254,7 @@ def tasks_at(root: Path, commit: str) -> tuple[Task, ...]:
         mode, kind, blob = entry.split("\t")[0].split()
         if kind != "blob" or not mode.startswith("100"):
             raise StoreError(f"{tf.TASKS_FILE} is not a regular file at {commit[:12]}")
-        return tf.parse_tasks(plain_git(root, "cat-file", "blob", blob))
+        return tf.parse_tasks(git_bytes(root, "cat-file", "blob", blob).decode("utf-8"))
     except subprocess.CalledProcessError as error:
         raise StoreError(f"git cannot read {commit[:12]}: {error.stderr.strip()}") from error
     except UnicodeDecodeError as error:
