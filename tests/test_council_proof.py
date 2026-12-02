@@ -423,3 +423,17 @@ def test_a_lone_return_on_disk_is_refused_and_the_post_reads_the_checked_report(
     args = argparse.Namespace(pr=12, repo="o/r", report=report, require_proof=True, run_url="")
     assert council_status.cli(args, root) == 2  # refused before an Api exists
     assert "the counts say P1 1" in capsys.readouterr().err
+
+
+def test_the_reader_follows_the_default_when_no_mode_is_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the default required and no flag, a lone return on disk is still refused."""
+    root, head = _repo(tmp_path)
+    report = tmp_path / "review-pr12.md"
+    report.write_bytes(
+        _text(_block("P1", "open", "F1"), head, P1=1).replace("\n", "\r", 3).encode()
+    )
+    monkeypatch.setattr(council_report, "PROOF_DEFAULT", "required")
+    with pytest.raises(council_report.ReportError, match="not a line feed"):
+        council_report.read_report(report)

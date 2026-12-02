@@ -382,8 +382,9 @@ def read_report(path: Path, proof: str | None = None) -> Report:
     With proof required its line breaks are read as they are: a lone return is refused,
     where text mode would make it a line feed.
     """
-    raw = path.read_bytes().decode() if proof == "required" else path.read_text("utf-8")
-    return parse_report(raw, proof)
+    mode = PROOF_DEFAULT if proof is None else proof
+    raw = path.read_bytes().decode() if mode == "required" else path.read_text("utf-8")
+    return parse_report(raw, mode)
 
 
 def parse_report(text: str, proof: str | None = None) -> Report:
