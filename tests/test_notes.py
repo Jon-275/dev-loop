@@ -38,7 +38,7 @@ def project(tmp_path: Path) -> Path:
 
 def fake_git(monkeypatch: pytest.MonkeyPatch, root: Path, branch: str) -> None:
     """Answer the module's git calls from a table: any branch name, and no process per call."""
-    replies = {"worktree": f"worktree {root}\n", "branch": f"{branch}\n", "rev-parse": "a" * 40}
+    replies = {"worktree": f"worktree {root}\0", "branch": f"{branch}\n", "rev-parse": "a" * 40}
     monkeypatch.setattr(notes, "_git", lambda _root, *args: replies.get(args[0], ""))
 
 
@@ -85,8 +85,9 @@ def test_after_any_appends_and_cuts_every_whole_note_reads_back(
                 try:
                     notes.append(project, tried=text)
                     whole.append(text)
-                except notes.NotesError:
-                    damaged += keep is not None and keep > 1  # byte 1 is only the line end
+                except notes.NotesError:  # what this append left after the last line end
+                    tail = path.read_bytes().rpartition(b"\n")[2] if keep else b""
+                    damaged += tail not in (b"", notes.HEADER)  # a header cut whole is not damaged
         found = notes.read(project, limit=99)
         assert [note.tried for note in found.notes] == whole[::-1], seed
         assert (found.damaged, found.other_lines, found.foreign) == (damaged, 0, 0), seed
@@ -132,6 +133,34 @@ def test_no_value_can_forge_a_note_or_a_line(
     found = notes.read(project)
     assert found.notes == (written,) and written.tried == HOSTILE and written.branch == branch
     assert (found.total, found.damaged, found.other_lines, found.foreign) == (1, 0, 0, 0)
+
+
+def test_the_file_opens_with_one_header_that_a_read_skips(project: Path) -> None:
+    path, _ = notes.append(project, tried="one")
+    notes.append(project, tried="two")
+    assert path.read_bytes().startswith(notes.HEADER + b"\n")
+    assert path.read_bytes().count(notes.HEADER) == 1
+    found = notes.read(project)
+    assert (found.total, found.damaged, found.other_lines, found.newest_damaged) == (2, 0, 0, False)
+    path.write_bytes(notes.HEADER[:20])  # a header cut short is damaged, not a hand-written line
+    found = notes.read(project)
+    assert (found.damaged, found.other_lines, found.newest_damaged) == (1, 0, True)
+
+
+def test_a_main_checkout_whose_path_has_a_quote_and_a_line_end_keeps_notes(tmp_path: Path) -> None:
+    project = make_project(tmp_path / 'a"b\nc')
+    assert add(project, "--tried", "x") == 0
+    found = notes.read(project)
+    assert found.total == 1 and found.path == project / ".devloop" / "notes" / "feat%2Fx.md"
+
+
+def test_every_new_file_counts_once_whatever_git_is_set_to_show(project: Path) -> None:
+    git(project, "config", "status.showUntrackedFiles", "no")
+    git(project, "config", "core.quotePath", "false")
+    (project / "new").mkdir()
+    for name in ("one", "two", "a\u2028b"):  # Python's splitlines splits at U+2028
+        (project / "new" / name).write_text("x\n", encoding="utf-8")
+    assert notes.append(project)[1].uncommitted == 3
 
 
 def test_a_branch_name_is_one_file_name_inside_the_folder() -> None:
@@ -209,7 +238,7 @@ def test_only_the_end_of_a_large_file_is_read_and_the_rest_is_counted(
 
 def test_every_line_that_is_not_a_note_of_the_branch_is_counted_and_named(project: Path) -> None:
     path, _ = notes.append(project, tried="real")
-    record = json.loads(path.read_bytes().split(b": ", 1)[1])
+    record = json.loads(path.read_bytes().split(notes.PREFIX)[1])
     bad = [
         {**record, "v": True},
         {**record, "v": 2},
