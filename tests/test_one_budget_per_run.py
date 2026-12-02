@@ -24,6 +24,7 @@ from devloop.repo_read import Reader
 from devloop.review import feedback as fb
 from devloop.review import github as gh
 from devloop.review import labels as lb
+from devloop.review.github import JobBudget
 
 API = "https://api.github.com"
 HEAD, BASE = "a" * 40, "b" * 40
@@ -168,6 +169,108 @@ def test_the_base_check_marks_from_its_reserve_when_its_work_budget_is_spent() -
     with pytest.raises(fb.FeedbackError, match="used up"):
         base_check.judge(api, 7, "synchronize", HEAD, BASE, "main")
     assert world.posts() == ["failure"] and len(world.sent) == 1
+
+
+class SpentAfter:
+    """Answers every request, and uses up the work budget once ``when`` has been answered."""
+
+    def __init__(self, work: gh.Budget, when: Callable[[str, str], bool]) -> None:
+        """Keep the budget to spend, and which request spends it."""
+        self.work, self.when = work, when
+        self.sent: list[tuple[str, str, object]] = []
+
+    def __call__(self, method: str, url: str, token: str, body: object) -> gh.Reply:
+        """Answer one request; after the one ``when`` names, the work budget is spent."""
+        self.sent.append((method, url, body))
+        if self.when(method, url):
+            self.work.spent = self.work.seconds
+        if url.endswith("/pulls/7"):
+            return gh.Reply(200, PULL)
+        if "/status?" in url:
+            return gh.Reply(200, {"statuses": [], "total_count": 0})
+        return gh.Reply(201 if method == "POST" else 200, {})
+
+    def posts(self) -> list[tuple[str, object]]:
+        """Return the state and description of each status posted."""
+        return [(b["state"], b["description"]) for _, _, b in self.sent if isinstance(b, dict)]
+
+
+def _pull_read(method: str, url: str) -> bool:
+    """Spend the work budget once the pull request (the head) has been read."""
+    return url.endswith("/pulls/7")
+
+
+def _pending(method: str, url: str) -> bool:
+    """Spend the work budget once the pending status has been posted."""
+    return method == "POST"
+
+
+def _labels(world: SpentAfter, budget: JobBudget) -> None:
+    """Run the labels check."""
+    lb.run(lb.Github("t", "o/r", send=world, budget=budget), 7, "run", {}, ["accepted"])
+
+
+def _base(event: str) -> Callable[[SpentAfter, JobBudget], None]:
+    """Return a run of the base check after ``event`` on this head."""
+
+    def run(world: SpentAfter, budget: JobBudget) -> None:
+        base_check.judge(
+            BaseApi("t", "o/r", send=world, budget=budget), 7, event, HEAD, BASE, "main"
+        )
+
+    return run
+
+
+def _too_long(monkeypatch: pytest.MonkeyPatch, budget: JobBudget) -> None:
+    """Make the threads' listing too long, after it used up the work budget."""
+
+    def listing(*args: object, **kwargs: object) -> list[Any]:
+        budget.work.spent = budget.work.seconds
+        raise fb.TooLong("more than 200 requests")
+
+    monkeypatch.setattr(fb, "pr_threads", listing)
+
+
+#: Every place a run that could not check posts its failure from the reserve, with the
+#: work budget used up after the head was read: the run, when it spends, and what it posts.
+CLOSING_SITES = [
+    (
+        "gate",
+        lambda w, b: gate.evaluate(
+            gate.Api("t", "o/r", "Gate", send=w, budget=b), "o/r", 7, Gate()
+        ),
+        _pull_read,
+        False,
+        ["failure"],
+    ),
+    ("labels", _labels, _pending, False, ["pending", "failure"]),
+    ("labels-too-long", _labels, lambda m, u: False, True, ["pending", "failure"]),
+    ("base-judged", _base("synchronize"), _pull_read, False, ["failure"]),
+    ("base-edited", _base("edited"), _pull_read, False, ["failure"]),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "run", "when", "too_long", "states"), CLOSING_SITES, ids=[s[0] for s in CLOSING_SITES]
+)
+def test_every_failure_status_is_paid_from_the_reserve(
+    name: str,
+    run: Callable[[SpentAfter, JobBudget], object],
+    when: Callable[[str, str], bool],
+    too_long: bool,
+    states: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    budget = quiet()
+    world = SpentAfter(budget.work, when)
+    if too_long:
+        _too_long(monkeypatch, budget)
+    try:
+        run(world, budget)
+    except fb.FeedbackError:
+        pass
+    assert [state for state, _ in world.posts()] == states
+    assert budget.work.spent == budget.work.seconds  # the work could pay for nothing more
 
 
 def test_the_feedback_loop_shares_six_retries_over_its_reads() -> None:

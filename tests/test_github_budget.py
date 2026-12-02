@@ -193,3 +193,19 @@ def test_the_reserve_sends_a_first_attempt_whatever_it_has_spent() -> None:
     closing.spent = closing.seconds
     fb.post_status("o/r", SHA, {"state": "failure"}, "t", send=world.send, budget=closing)
     assert sum(world.sent.values()) == 1
+
+
+def test_the_reserve_keeps_its_retry_when_github_times_out_a_little_late() -> None:
+    """An attempt is charged the 30 s timeout at most, so 75 s still holds one retry."""
+    world = World(0, down=0.0)
+    closing = gh.job_budget(world.clock, world.sleep).closing
+    replies = iter([gh.Reply(502, None), gh.Reply(201, {})])
+
+    def late(method: str, url: str, token: str, body: object) -> gh.Reply:
+        world.sent[url] = world.sent.get(url, 0) + 1
+        world.now += gh.TIMEOUT_SECONDS + 0.2
+        return next(replies)
+
+    fb.post_status("o/r", SHA, {"state": "failure"}, "t", send=late, budget=closing)
+    assert sum(world.sent.values()) == 2 and closing.used == 1
+    assert closing.spent == gh.TIMEOUT_SECONDS + gh.RETRY_WAITS[0]  # not 30.2 s

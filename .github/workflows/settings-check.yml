@@ -52,7 +52,7 @@ jobs:
   check:
     name: Check the repository settings
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10 # the doctor step's limit, and room for the steps after it
     permissions:
       contents: read
       issues: write

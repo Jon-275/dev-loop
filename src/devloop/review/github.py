@@ -222,6 +222,14 @@ class Budget:
         """Return whether one more retry fits: its wait, and a request that times out."""
         return self.used < self.retries and self.spent + wait + TIMEOUT_SECONDS <= self.seconds
 
+    def charge(self, started: float) -> None:
+        """Charge an attempt that failed in passing, started at ``started``.
+
+        It is charged ``TIMEOUT_SECONDS`` at most, as the two rules take it: an attempt
+        that timed out a little late still leaves the retry they kept room for.
+        """
+        self.spent += min(self.clock() - started, TIMEOUT_SECONDS)
+
     def admits(self) -> bool:
         """Return whether a call's first attempt may be sent: a failed one still fits."""
         return self.reserve or self.spent + TIMEOUT_SECONDS <= self.seconds
@@ -367,7 +375,7 @@ def retrying(
                 lost = error
             if reply is not None and reply.status not in TRANSIENT_STATUS:
                 return reply
-            budget.spent += budget.clock() - started
+            budget.charge(started)
             what = "no reply" if reply is None else str(reply.status)
             if wait is None or not budget.allows(wait):
                 if wait is not None:
@@ -570,7 +578,7 @@ def _post_batch(
             what = str(reply.status)
         if budget is None:
             raise Unconfirmed(f"{failure}; {unknown}")
-        budget.spent += budget.clock() - started
+        budget.charge(started)
         # Room for the wait, the listing and one more post.
         if wait is None or not budget.allows(wait + TIMEOUT_SECONDS):
             if wait is not None:

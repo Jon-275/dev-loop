@@ -104,7 +104,7 @@ REPORT = GH_API + REST
 JOB: dict[str, Any] = {
     "name": "Check the repository settings",
     "runs-on": "ubuntu-24.04",
-    "timeout-minutes": 5,
+    "timeout-minutes": 10,
     "permissions": PERMISSIONS,
     # One run at a time: two that both find no open issue would each open one.
     "concurrency": {

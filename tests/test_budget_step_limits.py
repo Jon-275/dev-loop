@@ -33,6 +33,12 @@ def _steps(name: str) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     return [(job, step) for job in workflow["jobs"].values() for step in job["steps"]]
 
 
+def _after(job: dict[str, Any], step: dict[str, Any]) -> int:
+    """Return the minutes the steps after ``step`` need: their own limit, or one each."""
+    later = job["steps"][job["steps"].index(step) + 1 :]
+    return sum(int(one.get("timeout-minutes", 1)) for one in later)
+
+
 def _step(name: str, command: str) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return the one step of a workflow that runs ``command``, with its job."""
     found = [(job, step) for job, step in _steps(name) if command in str(step.get("run", ""))]
@@ -45,7 +51,10 @@ def test_a_short_jobs_budget_fits_its_step(name: str, command: str, closes: bool
     job, step = _step(name, command)
     limit = step.get("timeout-minutes")
     assert type(limit) is int, f"{name}: the step that runs {command!r} has no time limit"
-    assert limit <= job["timeout-minutes"]
+    # The step's limit fires first and leaves the job time for the steps after it (the
+    # one that reports a run that could not check): a job limit at or under it would
+    # cancel the job, and those steps, first.
+    assert limit + _after(job, step) < job["timeout-minutes"]
     budget = gh.job_budget()
     most = budget.work.seconds + (budget.closing.seconds if closes else 0)
     # Each further call on the reserve may add one attempt: the council's read of the
