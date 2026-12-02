@@ -70,6 +70,8 @@ devloop doctor --check    # check nothing has drifted; run this in CI
   main checkout (never committed): the commit devloop saw, and what you tried and what is next.
 - `devloop bench`: run a coding agent on the conformance benchmark's tasks, on your own
   machine only ([benchmark](docs/benchmark.md)).
+- `devloop tasks check`: validate a plan's task file, `.devloop/tasks.json`, and name
+  every problem ([task file](docs/tasks.md)).
 
 Full documentation: [concepts](docs/concepts.md), [adoption](docs/adoption.md),
 [configuration](docs/configuration.md) and [skills](docs/skills.md). Build it with

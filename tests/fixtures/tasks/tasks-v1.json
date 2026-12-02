@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "parse-header",
+      "title": "Parse the header",
+      "tier": 2,
+      "files": ["src/app/header.py", "tests/test_header.py"],
+      "acceptance": ".venv/bin/python -m pytest tests/test_header.py -q"
+    },
+    {
+      "id": "render-page",
+      "title": "Render the page",
+      "tier": 3,
+      "files": ["src/app/page.py", "tests/test_page.py"],
+      "acceptance": ".venv/bin/python -m pytest tests/test_page.py -q",
+      "depends_on": ["parse-header"],
+      "timeout": 900
+    }
+  ]
+}
