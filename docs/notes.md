@@ -56,6 +56,10 @@ outlive the session that wrote it. In the file name `/` is written `%2F` and `%`
 from a branch name. Each note also names its whole branch, and a read returns only the
 notes of the branch asked for.
 
+- A branch whose file name would be over 255 bytes (each `/` is three bytes, `%2F`)
+  cannot have notes: `add` and `show` stop with exit code 2 and write nothing.
+- A bare repository has no main checkout, so its worktrees cannot have notes: the
+  command stops with exit code 2.
 - Nothing is written or read through a link: not `.devloop`, not `notes`, not the file.
   The file must be a regular file with one name.
 - `add` refuses to write a file git would commit (one that is tracked, or not ignored).
@@ -73,7 +77,8 @@ notes of the branch asked for.
 A notes file only grows, and its reader is an agent with a limited context, so a read is
 capped and says what it left out:
 
-- the newest notes first, 3 unless `--last` says otherwise;
+- the newest notes first, 3 unless `--last` says otherwise, each as "Note 3 of N",
+  where N counts the branch's valid notes in the part of the file that was read;
 - how many older notes were left out;
 - how many lines were damaged, were for another branch, or were not written by devloop,
   and whether the newest line is a damaged one;

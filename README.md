@@ -64,7 +64,8 @@ devloop doctor --check    # check nothing has drifted; run this in CI
   `Council review` verdict for a change ([the council](docs/council.md);
   [skills](docs/skills.md): `council-design`, `council-build`, `council-review`).
 - `devloop notes add|show`: append a hand-off note for the branch to `.devloop/notes/`
-  (never committed), or print the newest ones for the next session ([notes](docs/notes.md)).
+  in the main checkout (never committed), or print the newest ones for the next session
+  ([notes](docs/notes.md)).
 - `devloop bench`: run a coding agent on the conformance benchmark's tasks, on your own
   machine only ([benchmark](docs/benchmark.md)).
 
