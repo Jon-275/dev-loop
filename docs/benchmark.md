@@ -31,7 +31,7 @@ were not run. A check that cannot run, for example because the agent left
 must be a folder that holds no earlier run: no scorecard, and no folder of a chosen task.
 Exit 0 means
 every check passed, 1 a check failed, 2 the benchmark could not run (for example, the
-agent CLI is missing). The logs stay on your machine; do not paste them anywhere public.
+agent CLI is missing), 3 no check failed but a task was not judged. The logs stay on your machine; do not paste them anywhere public.
 
 The agent runs in print mode (`claude -p`) with file edits accepted and pre-approved to
 run only `git`, Python and `devloop`; any other command is denied, since print mode
@@ -45,7 +45,9 @@ The agent is started by `devloop.session`, in its own process group. It gets you
 shell's whole environment except `GIT_*` and `VIRTUAL_ENV`, so a token exported in that
 shell is readable by the agent: run the benchmark from a shell without them. Stopping
 the agent kills its process group; a process that put itself in a new session is not in
-the group and is not stopped.
+the group and is not stopped. If the agent is still there five seconds after it was
+killed, its files could still change, so that task is not judged: the scorecard names it
+with the reason.
 
 Next to each task's log is `session.json`, the session's record: how it ended (`exited`
 with the exit code, `signalled`, `timed_out`, `interrupted`), the seconds, the command
