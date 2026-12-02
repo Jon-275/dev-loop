@@ -121,7 +121,11 @@ def _task_problems(number: int, data: object) -> list[str]:
         ("title", "must be text", _is_text),
         ("tier", "must be 1, 2 or 3", lambda v: is_int(v, 1, 3)),
         ("files", "must list at least one path pattern, each once", lambda v: _strings(v, 1)),
-        ("acceptance", "must be a shell command", _is_text),
+        (
+            "acceptance",
+            "must be a shell command, with no NUL",
+            lambda v: _is_text(v) and "\0" not in str(v),
+        ),
         ("depends_on", "must list task ids, each once", lambda v: _strings(v, 0)),
         ("timeout", f"must be seconds, 1 to {MAX_TIMEOUT}", lambda v: is_int(v, 1, MAX_TIMEOUT)),
     )

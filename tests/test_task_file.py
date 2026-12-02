@@ -68,6 +68,13 @@ def test_a_file_written_by_version_1_loads() -> None:
         (text(definition(files=[])), "one: 'files'"),
         (text(definition(files="src")), "one: 'files'"),
         (text(definition(acceptance="  ")), "one: 'acceptance'"),
+        (
+            text(definition(acceptance="true\0rm -rf x")),
+            "one: 'acceptance' must be a shell command, with no NUL",
+        ),
+        (text(definition("a" * 65)), "id '" + "a" * 65 + "'"),
+        (text(definition(files=["src/a.py", "src/a.py"])), "one: 'files'"),
+        (text(definition(depends_on=["two", "two"]), definition("two")), "one: 'depends_on'"),
         (text(definition(timeout=0)), "one: 'timeout'"),
         (text(definition(timeout=1.0)), "one: 'timeout'"),
         (text(definition(timeout=3601)), "one: 'timeout'"),
@@ -89,6 +96,11 @@ def test_a_file_written_by_version_1_loads() -> None:
 def test_check_names_each_problem(source: str, named: str) -> None:
     found = problems(source)
     assert any(named in problem for problem in found), found
+
+
+def test_an_id_may_be_64_characters_and_no_more() -> None:
+    assert tf.parse_tasks(text(definition("a" * 64)))[0].id == "a" * 64
+    assert problems(text(definition("a" * 65)))
 
 
 def test_every_problem_is_named_at_once() -> None:

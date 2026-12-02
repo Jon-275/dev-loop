@@ -36,7 +36,7 @@ it.
 | `title` | One line saying what the task is. |
 | `tier` | 1, 2 or 3: the task's [risk tier](configuration.md). |
 | `files` | The path patterns the task may touch, at least one. Recorded, not yet enforced. |
-| `acceptance` | One shell command that exits 0 when the task is done. Write it before the code. |
+| `acceptance` | One shell command that exits 0 when the task is done, with no NUL character. Write it before the code. |
 | `depends_on` | Optional. The ids of the tasks that must be merged before this one starts. |
 | `timeout` | Optional. Seconds the acceptance command may run: 1 to 3600, 600 when left out. |
 
@@ -56,5 +56,6 @@ It names every problem at once, and exits 1 when there is one (2 when there is n
 - two tasks with the same id;
 - a `depends_on` id that no task has;
 - a dependency cycle, with its path: `dependency cycle: a -> c -> b -> a`.
+- an acceptance command holding a NUL character, which no shell can be given.
 
 The check runs no command, so it is safe in CI.
