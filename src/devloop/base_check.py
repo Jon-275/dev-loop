@@ -6,10 +6,22 @@ the head and the merge base. When the base changes and the head does not, none o
 can be run again against the new base (a run started by the edit tests the old merge),
 so this status says whether they still count.
 
-The base is the commit GitHub records for the pull request (``base.sha``): it moves when
-the pull request is pushed to or given another base branch, not when that branch grows.
-The head's record (:mod:`devloop.base_record`) is the newest base that every check on it
-was judged against. :func:`judge` is told the event that started it:
+The base is the commit GitHub records for the pull request (``base.sha``). As seen on
+dev-loop: it is the base branch's tip when the pull request is opened or given another
+base branch; it did not move when that branch grew, nor on a push that did not contain
+the branch's newer tip (#155, #78); it moved to that tip on a push whose head had
+merged it in (#115, #97). The model review, the council's status and the merge gate
+read their files from the merge base with it.
+
+**A known gap.** The tests run on a merge into the branch's tip of that moment, which
+can be ahead of ``base.sha``. The record below is ``base.sha``, so after a push made
+while the base branch had grown it is behind what the tests ran on, and a later base
+that contains the record but not that tip passes. The record must become the tip the
+tests merged into before this status is required.
+
+The head's record (:mod:`devloop.base_record`) is the newest base that every check
+which reads its files from ``base.sha`` was judged against. :func:`judge` is told the
+event that started it:
 
 - On an event that starts every check on a head (opened, synchronize), a head with no
   record gets the event's base.

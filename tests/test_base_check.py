@@ -1,9 +1,11 @@
 """Tests for the Base check status (devloop.base_check).
 
-The identity: a head of a pull request has a record, the newest base that every check on
-it was judged against. The invariant: ``Base check`` is a success on a head only if every
-base a check on that head ran against is contained in the pull request's base, and no
-file the pull request changes was changed between the two. An event that changes nothing
+The identity: a head of a pull request has a record, the newest base that every check
+which reads its files from GitHub's recorded base was judged against. The invariant:
+``Base check`` is a success on a head only if every such base is contained in the pull
+request's base, and no file the pull request changes was changed between the two. The
+tests, which run on a merge into the branch's tip, are not covered yet (a known gap).
+An event that changes nothing
 posts nothing; no record, or a read that failed, is never a success.
 """
 
@@ -40,9 +42,11 @@ class World:
     """A fake GitHub with pull request #7 (and #8 on the same head), commits and branches.
 
     A commit is its parents and its files. The pull request's base commit is the one
-    GitHub records: it moves on a push and on a change of base branch, not when the
-    branch grows. ``stamps`` holds, for each head, every base a check on it ran against:
-    what the status must answer for.
+    GitHub records, as seen on dev-loop: it moves on a change of base branch and on a
+    push whose head has merged the branch's tip in (:meth:`update`, #115), not on a
+    plain push (#155) and not when the branch grows. ``stamps`` holds, for each head,
+    every base a check
+    that reads its files from that commit ran against: what the status must answer for.
     """
 
     parents: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -144,8 +148,14 @@ class World:
         return judge(api, number, action, head, base)[0]
 
     def push(self, **files: str) -> None:
-        """Push a commit: GitHub records the base branch's tip of that moment."""
-        self.head, self.base_sha = self.commit(self.head, **files), self.branches[self.base]
+        """Push a commit: the base GitHub records stays where it was."""
+        self.head = self.commit(self.head, **files)
+        self.event("synchronize")
+
+    def update(self) -> None:
+        """Merge the base branch's tip into the head and push: the recorded base moves to it."""
+        tip = self.branches[self.base]
+        self.head, self.base_sha = self.commit(self.head, tip), tip
         self.event("synchronize")
 
     def retarget(self, branch: str) -> None:
@@ -537,8 +547,11 @@ def test_after_any_history_a_pass_means_every_check_ran_at_a_base_now_contained(
                 world.event(rng.choice(bc.EVENTS))
             elif act == 3:
                 world.grow(rng.choice(["main", "ahead"]), **{rng.choice(["auth.py", "x.py"]): "9"})
+            elif act == 4 and rng.random() < 0.5:  # "Update branch"
+                world.update()
+                heads.append(world.head)
             elif act == 4:  # a push back to an earlier head: every check runs again
-                world.head, world.base_sha = rng.choice(heads), world.branches[world.base]
+                world.head = rng.choice(heads)
                 world.event("synchronize")
             elif act == 5:  # a late run, or a re-run, of an earlier job
                 world.run(*(late.pop(0) if late else rng.choice(world.events)))
