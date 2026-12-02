@@ -192,8 +192,9 @@ ALL_SEVEN = "opened, synchronize, reopened, ready_for_review, edited, labeled, u
         (PUSHES, "edited, labeled, unlabeled"),
         (ALL_SEVEN.replace("unlabeled", "closed"), "unlabeled"),  # "labeled" is not it
         (ALL_SEVEN.replace(", edited", ""), "edited"),
+        (ALL_SEVEN.replace(", labeled", ""), "labeled"),  # "unlabeled" is not it either
     ],
-    ids=["all", "pushes-only", "no-unlabeled", "no-edited"],
+    ids=["all", "pushes-only", "no-unlabeled", "no-edited", "no-labeled"],
 )
 def test_a_caller_of_the_base_workflow_is_told_each_event_it_leaves_out(
     tmp_path: Path, types: str, missing: str
