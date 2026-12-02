@@ -1,0 +1,22 @@
+# The Council review status, through devloop's shared council.yml. pull_request_target
+# runs the default branch's copy of this file; the job holds no secret and never checks
+# out the pull request. `edited` is among the events because a change of base changes
+# the files judged. No concurrency here: council.yml queues its own runs.
+name: devloop council
+
+'on':
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  council:
+    uses: Jon-275/dev-loop/.github/workflows/council.yml@__REF__
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    with:
+      devloop: "git+https://github.com/Jon-275/dev-loop@__REF__"

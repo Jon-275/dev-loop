@@ -45,6 +45,49 @@ the job to copy. The two workflows that take a secret, `review.yml` and
 The review caller runs on `pull_request_target`, so it holds secrets: it must never check
 out or run the pull request's code. `review.yml` only reads the pull request through git.
 
+### Let `devloop init` write the callers
+
+`devloop init --callers` writes a caller file for each name you give it, from templates
+that ship with devloop, all pinned to one ref:
+
+```bash
+devloop init --callers council,base
+```
+
+| Caller | File in `.github/workflows/` | Calls | Needs |
+|---|---|---|---|
+| `council` | `devloop-council.yml` | `council.yml` | a council ([the council](council.md)) |
+| `base` | `devloop-base.yml` | `base.yml` | report it only ([Base check](base-check.md)) |
+
+Which callers a project has is its own choice: init writes only the ones named, and none
+without `--callers`. The other callers are not written yet; copy those from each
+workflow's header.
+
+- **The ref.** Every call and every `devloop` input in the files of one run names the
+  same ref. It is the commit the installed devloop was built from, when the install
+  records one (an install from git does). Otherwise pass `--ref` with a commit, or with
+  a release tag of the installed version; init says that a tag can be moved. Init does
+  not contact GitHub, so it prints a note when it could not know that the ref holds the
+  workflows its templates were written for. A caller file that was not written and names
+  another ref is named too.
+- **What init replaces.** The first line of each file is a seal: the caller's name, the
+  values it was rendered with and a hash of the rest. Init replaces a file only while
+  that seal verifies, so only a file it wrote and nobody changed. Anything else at a
+  caller's path (a file you edited, a file of your own, a link) refuses the whole run,
+  and so does another workflow that already makes the same call, which would run every
+  check twice. The error names each file and nothing is written. To change a caller,
+  edit it and keep it out of later runs, or move it aside, run init, and make the edit
+  again. Keep these files out of a YAML formatter: a reformatted file no longer
+  verifies.
+- **Stopped part-way.** Each file takes its place in one step. Run the same command
+  again and it finishes; a second run changes nothing.
+- **What it does not do.** It creates no secret, label or branch protection, and adds no
+  `merge_group` trigger. A `pull_request_target` caller (`council`, `base`) first
+  reports on the pull request after the one that adds it, so require its status only
+  after that ([rule 10](status-checks.md#10-introduce-a-required-status-in-three-steps)).
+  Require the statuses (`Council review`), not the jobs' check runs, and never a job that
+  can be skipped: a skipped job reports success.
+
 ## 3. Secrets
 
 | Secret | Used by | Notes |

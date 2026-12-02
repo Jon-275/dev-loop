@@ -1,12 +1,80 @@
-"""``devloop init``: give a project a ``devloop.toml`` and render everything from it."""
+"""``devloop init``: give a project a ``devloop.toml`` and render everything from it.
+
+With ``--callers`` it also writes the workflow files that call devloop's shared
+workflows, from the templates in ``templates/callers``, all pinned to one ref.
+
+A caller file is devloop's while its first line is a seal that verifies: the caller's
+name, the values it was rendered with and a hash of the rest of the file. That line is
+the record of what init wrote, kept in the file itself, so no record can fall behind a
+file. Init replaces only a file that is absent or whose seal verifies. Any other file at
+a caller's path (changed since, not devloop's, a link) refuses the whole run before
+anything is written, and so does another workflow that already makes the same call.
+
+Each file takes its place in one step (sync's temporary file and rename, under sync's
+lock), so a run that is stopped is finished by running the same command again.
+"""
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from importlib import metadata, resources
 from pathlib import Path
 
 from devloop import __version__
 from devloop.config import CONFIG_FILE, DEFAULT_SKILLS, Agents, load_config
-from devloop.sync import Change, apply
+from devloop.council import _callers
+from devloop.sync import (
+    TEMPORARY_DIR,
+    Change,
+    SyncError,
+    _locked,
+    _own_folder,
+    _same,
+    _write,
+    apply,
+)
+
+#: Where the shared workflows and devloop itself come from. Never an input.
+SOURCE = "Jon-275/dev-loop"
+WORKFLOWS = ".github/workflows"
+#: A ref a caller may be pinned to: a commit, or a release tag. ASCII only, matched whole.
+_COMMIT = r"[0-9a-f]{40}"
+_TAG = r"v[0-9]+\.[0-9]+\.[0-9]+"
+_REF = rf"(?:{_COMMIT}|{_TAG})"
+_SEAL = re.compile(
+    rf"# devloop:caller (?P<name>[a-z-]+) ref=(?P<ref>{_REF})"
+    r"(?P<hash> sha256:[0-9a-f]{64})"
+)
+_PINS = re.compile(rf"{re.escape(SOURCE)}(?:/{WORKFLOWS}/[a-z-]+\.yml)?@({_REF})(?![0-9A-Za-z.])")
+
+#: Each caller init can write, and the shared workflows it calls.
+CALLERS: dict[str, tuple[str, ...]] = {
+    "council": ("council.yml",),
+    "base": ("base.yml",),
+}
+
+
+class InitError(SyncError):
+    """Raised when init is asked for callers it cannot write; nothing was written."""
+
+
+@dataclass(frozen=True)
+class Request:
+    """The callers to write and the values to render them with."""
+
+    callers: tuple[str, ...]
+    ref: str | None = None
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """What an init changed, and what its user should know that is not a change."""
+
+    changes: list[Change]
+    notes: list[str] = field(default_factory=list)
 
 
 def _quoted(values: tuple[str, ...]) -> str:
@@ -42,11 +110,205 @@ project = "devloop/skills"
 
 
 def init(root: Path) -> list[Change]:
-    """Write ``devloop.toml`` if absent, then render AGENTS.md, skills and adapters."""
+    """Write ``devloop.toml`` if absent, then render AGENTS.md, skills and adapters.
+
+    The file takes its place in one step, so a stopped init never leaves half of one,
+    which every later run would refuse to load.
+    """
     path = root / CONFIG_FILE
     created: list[Change] = []
     if not path.exists():
-        root.mkdir(parents=True, exist_ok=True)
-        path.write_text(starter_config(), encoding="utf-8")
+        _own_folder(root, TEMPORARY_DIR)
+        _write(root, CONFIG_FILE, starter_config().encode())
         created.append(Change(CONFIG_FILE, "create"))
     return created + apply(root, load_config(path))
+
+
+def caller_path(name: str) -> str:
+    """Return the project path of the workflow file for caller ``name``."""
+    return f"{WORKFLOWS}/devloop-{name}.yml"
+
+
+def installed_commit() -> str | None:
+    """Return the commit the installed devloop was built from, when its install says.
+
+    An install from git records it (``direct_url.json``); a local or editable install
+    and one from a wheel do not, and then there is no ref to take for granted.
+    """
+    try:
+        record = metadata.distribution("dev-loop").read_text("direct_url.json")
+        commit = json.loads(record or "{}").get("vcs_info", {}).get("commit_id")
+    except (metadata.PackageNotFoundError, json.JSONDecodeError, AttributeError):
+        return None
+    return commit if isinstance(commit, str) and re.fullmatch(_COMMIT, commit) else None
+
+
+def render(name: str, ref: str) -> bytes:
+    """Return caller ``name``'s workflow file, sealed, pinned to ``ref``.
+
+    Raises:
+        InitError: an unknown caller, or a value that is not a ref.
+
+    """
+    if name not in CALLERS:
+        raise InitError(f"unknown caller {name!r}; the callers are {', '.join(CALLERS)}")
+    if not re.fullmatch(_REF, ref):
+        raise InitError("--ref must be a 40-character commit or a release tag like v1.2.3")
+    raw = resources.files("devloop").joinpath("templates", "callers", f"{name}.yml")
+    body = raw.read_text("utf-8")
+    seal = f"# devloop:caller {name} ref={ref}"
+    body = body.replace("__REF__", ref)
+    return f"{seal}{_digest(seal, body)}\n{body}".encode()
+
+
+def _digest(seal: str, body: str) -> str:
+    """Return the hash field of a seal: of the seal's other fields and the file's body."""
+    return " sha256:" + hashlib.sha256(f"{seal}\n{body}".encode()).hexdigest()
+
+
+def _refusal(root: Path, rel: str, wanted: bytes) -> str | None:
+    """Return why init may not write ``rel``, or ``None`` when the file is init's to write.
+
+    Read straight from disk each time: it is asked again under the lock, before a write.
+    """
+    for folder in (".github", WORKFLOWS):
+        place = root / folder
+        if place.is_symlink() or (place.exists() and not place.is_dir()):
+            return f"{folder} is a link or not a folder"
+    path = root / rel
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        return "a link or not a regular file"
+    if not path.exists() or _same(path.read_bytes(), wanted):
+        return None
+    try:
+        first, _, body = path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8").partition("\n")
+    except UnicodeDecodeError:
+        return "not written by devloop"
+    seal = _SEAL.fullmatch(first)
+    if seal is None:
+        return "not written by devloop"
+    if _digest(first[: seal.start("hash")], body) != seal["hash"]:
+        return "changed since devloop wrote it"
+    return None
+
+
+def _plan(root: Path, wanted: dict[str, bytes]) -> list[Change]:
+    """Return the caller files to create or update, or refuse them all.
+
+    Raises:
+        InitError: one or more files are not init's to write, or another workflow
+            already calls a shared workflow a chosen caller calls. Every one is named.
+
+    """
+    refused = {rel: why for rel, data in wanted.items() if (why := _refusal(root, rel, data))}
+    if not refused:  # only now are the workflows read: no link leads out of the project
+        for name, shared in CALLERS.items():
+            if caller_path(name) in wanted:
+                for workflow in shared:
+                    for other, _, _ in _callers(root, workflow):
+                        if other != caller_path(name):
+                            refused[other] = (
+                                f"already calls {workflow}, as {caller_path(name)} would"
+                            )
+    if refused:
+        named = ", ".join(f"{rel} ({why})" for rel, why in sorted(refused.items()))
+        raise InitError(
+            f"{len(refused)} workflow file(s) stand in the way: {named}. Nothing was written. "
+            "Move or delete each (or the job that makes the call) and run the same command again"
+        )
+    return [
+        Change(rel, "update" if (root / rel).exists() else "create")
+        for rel, data in sorted(wanted.items())
+        if not (root / rel).exists() or not _same((root / rel).read_bytes(), data)
+    ]
+
+
+def _resolve(request: Request) -> tuple[str, list[str]]:
+    """Return the one ref every caller of this run is pinned to, and notes about it.
+
+    Raises:
+        InitError: no ref was given and the install records none, or the ref is a tag
+            of another minor version than the installed devloop's templates.
+
+    """
+    installed = installed_commit()
+    ref = request.ref or installed
+    if ref is None:
+        raise InitError(
+            "this devloop was not installed from a git commit, so there is no ref to pin "
+            "the callers to: pass --ref <commit>, the commit of the devloop release to call"
+        )
+    notes = []
+    if re.fullmatch(_TAG, ref):
+        if ref[1:].split(".")[:2] != __version__.split(".")[:2]:
+            raise InitError(
+                f"--ref {ref} is not a release of the installed devloop {__version__}, whose "
+                "templates these are; install that release, or pass a ref of this one"
+            )
+        notes.append(f"{ref} is a tag, which can be moved: pin a commit with --ref <commit>")
+    if ref != installed:
+        notes.append(
+            f"not checked: {ref} must be a commit or tag of devloop {__version__} in {SOURCE}, "
+            "whose templates these are"
+        )
+    return ref, notes
+
+
+def _other_pins(root: Path, written: set[str], ref: str) -> list[str]:
+    """Return a note for each caller file not written by this run that names another ref."""
+    notes = []
+    for name in CALLERS:
+        path = root / caller_path(name)
+        if caller_path(name) in written or path.is_symlink() or not path.is_file():
+            continue
+        pins = set(_PINS.findall(path.read_bytes().decode("utf-8", "replace"))) - {ref}
+        if pins:
+            notes.append(
+                f"{caller_path(name)} is pinned to {', '.join(sorted(pins))}, not {ref}, and "
+                "was not written (not in --callers)"
+            )
+    return notes
+
+
+def init_callers(root: Path, request: Request) -> Outcome:
+    """Do :func:`init`, then write the requested caller workflows, all at one ref.
+
+    Everything that can refuse the run is checked before anything is written, and the
+    caller files are checked again under sync's lock, just before they are written.
+
+    Raises:
+        InitError: see :func:`render`, :func:`_resolve` and :func:`_plan`; also a
+            repeated caller, or a ``root`` that is not the top of a git repository.
+
+    """
+    names = request.callers
+    if not names or len(set(names)) != len(names):
+        raise InitError(f"--callers needs each caller once; the callers are {', '.join(CALLERS)}")
+    ref, notes = _resolve(request)
+    wanted = {caller_path(name): render(name, ref) for name in names}
+    if not (root / ".git").exists():
+        raise InitError(f"{root} is not the top of a git repository: GitHub reads workflows there")
+    _own_folder(root, TEMPORARY_DIR)
+    _plan(root, wanted)
+    changes = init(root)
+    with _locked(root):
+        for change in (mine := _plan(root, wanted)):
+            _write(root, change.path, wanted[change.path])
+        temporary = root / TEMPORARY_DIR
+        if temporary.is_dir() and not any(temporary.iterdir()):
+            temporary.rmdir()
+    return Outcome(changes + mine, notes + _other_pins(root, set(wanted), ref))
+
+
+def from_flags(root: Path, callers: str | None, ref: str | None) -> Outcome:
+    """Run ``devloop init`` as the command line asks: with callers, or as it always was.
+
+    Raises:
+        InitError: ``--ref`` without ``--callers``; a flag is never silently ignored.
+
+    """
+    if callers is None:
+        if ref is not None:
+            raise InitError("--ref needs --callers")
+        return Outcome(init(root))
+    return init_callers(root, Request(tuple(callers.split(",")), ref))

@@ -1,0 +1,370 @@
+"""``devloop init --callers``: the caller workflows it writes, and the files it never touches."""
+
+import os
+import random
+import re
+from collections.abc import Callable
+from functools import partial
+from importlib import metadata
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+import devloop.init as init_module
+from devloop import council
+from devloop.cli import main
+from devloop.init import CALLERS, InitError, Request, caller_path, init, init_callers, render
+
+REPO = Path(__file__).resolve().parents[1]
+SHARED = REPO / ".github" / "workflows"
+OLD, NEW = "a" * 40, "b" * 40
+EVERY = Request(tuple(CALLERS), NEW)
+#: dev-loop's own caller of each shared workflow, which its own tests pin and CI runs.
+OWN = {
+    "council": "council-trusted.yml",
+    "base": "base-trusted.yml",
+}
+
+
+def _repo(root: Path) -> Path:
+    (root / ".git").mkdir(parents=True)
+    return root
+
+
+def _tree(root: Path) -> dict[str, object]:
+    """Everything under ``root`` but ``.git``: a file's bytes, a link's target, a folder."""
+    found: dict[str, object] = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if rel.split("/")[0] != ".git":
+            found[rel] = (
+                ("link", os.readlink(path))
+                if path.is_symlink()
+                else path.read_bytes()
+                if path.is_file()
+                else "folder"
+            )
+    return found
+
+
+def _loaded(text: bytes | str) -> dict[str, Any]:
+    data: dict[Any, Any] = yaml.safe_load(text)
+    if True in data:  # YAML 1.1 reads an unquoted key `on` as True
+        data["on"] = data.pop(True)
+    return data
+
+
+def _written(root: Path, request: Request = EVERY) -> Path:
+    """Write the request's callers into a new project at ``root``."""
+    init_callers(_repo(root), request)
+    return root
+
+
+def test_no_rendering_is_a_caller_doctor_warns_about(tmp_path: Path) -> None:
+    root = _written(tmp_path)
+    assert council.caller_warnings(root) == council.base_caller_warnings(root) == []
+    # The rules judged something: each call is found, and a rendering without an event warns.
+    for name in ("council", "base"):
+        (found,) = council._callers(root, f"{name}.yml")
+        assert found[0] == caller_path(name)
+        path = root / caller_path(name)
+        path.write_text(path.read_text("utf-8").replace(", edited", ""), "utf-8")
+    assert len(council.caller_warnings(root)) == len(council.base_caller_warnings(root)) == 1
+
+
+@pytest.mark.parametrize("name", CALLERS)
+def test_a_rendering_grants_and_passes_exactly_what_the_shared_workflow_asks(name: str) -> None:
+    text = render(name, NEW).decode()
+    assert set(init_module._PINS.findall(text)) == {NEW} and "__" not in text  # one ref
+    assert text.count(NEW) == 1 + 2 * len(CALLERS[name])  # the seal, then each call's two pins
+    flow = _loaded(text)
+    assert flow["permissions"] == {"contents": "read"}
+    assert [job["uses"].split("/")[-1] for job in flow["jobs"].values()] == [
+        f"{shared}@{NEW}" for shared in CALLERS[name]
+    ]
+    for job in flow["jobs"].values():
+        assert set(job) == {"uses", "permissions", "with"}  # no steps, no secrets, no condition
+        shared = _loaded((SHARED / job["uses"].split("/")[-1].split("@")[0]).read_text("utf-8"))
+        assert job["uses"].startswith("Jon-275/dev-loop/.github/workflows/")
+        assert job["with"] == {"devloop": f"git+https://github.com/Jon-275/dev-loop@{NEW}"}
+        inputs = shared["on"]["workflow_call"]["inputs"]
+        assert {key for key, value in inputs.items() if value["required"]} == set(job["with"])
+        asked = dict(shared["permissions"])  # what GitHub needs granted to start the call
+        for called in shared["jobs"].values():
+            asked |= called.get("permissions", {})
+        assert job["permissions"] == asked
+
+
+@pytest.mark.parametrize("name", OWN)
+def test_a_rendering_is_dev_loops_own_caller_with_the_call_pinned(name: str) -> None:
+    own = (SHARED / OWN[name]).read_text("utf-8")
+    own = own.replace("uses: ./.github", "uses: Jon-275/dev-loop/.github").replace(
+        ".yml\n", f".yml@{NEW}\n"
+    )
+    own = re.sub(
+        r"devloop: ['\"]?\.['\"]?\n",
+        f"devloop: git+https://github.com/Jon-275/dev-loop@{NEW}\n",
+        own,
+    )
+    expected, got = _loaded(own), _loaded(render(name, NEW))
+    del expected["name"], got["name"]
+    assert got == expected and "concurrency" not in got  # the shared workflow queues its runs
+
+
+@pytest.mark.parametrize("ref", ["v١.٢.٣", "v0.13.0\n", "a" * 39, "a" * 41, "A" * 40, "main", ""])
+def test_a_value_that_is_not_a_ref_is_refused(ref: str) -> None:
+    with pytest.raises(InitError):
+        render("council", ref)
+
+
+@pytest.mark.parametrize("seed", range(25))
+def test_after_any_runs_and_edits_each_file_is_devloops_rendering_or_the_projects(
+    tmp_path: Path, seed: int
+) -> None:
+    """The end state: init wrote what it was asked, and never a file that was not its own."""
+    rng = random.Random(seed)
+    init(_repo(tmp_path / "bare"))
+    root = _repo(tmp_path / "project")
+    model: dict[str, tuple[bool, bytes]] = {}  # path -> (init may replace it, its bytes)
+    for _ in range(8):
+        path = caller_path(rng.choice(list(CALLERS)))
+        match rng.choice(["init", "init", "edit", "foreign", "delete", "crlf"]):
+            case "init":
+                names = tuple(rng.sample(list(CALLERS), rng.randint(1, len(CALLERS))))
+                request = Request(names, rng.choice([OLD, NEW]))
+                chosen = {caller_path(name): render(name, request.ref or "") for name in names}
+                before = _tree(root)
+                if any(not model[rel][0] for rel in chosen if rel in model):
+                    with pytest.raises(InitError):
+                        init_callers(root, request)
+                    assert _tree(root) == before, f"seed {seed}: a refused run wrote something"
+                    continue
+                init_callers(root, request)
+                for rel, data in chosen.items():
+                    same = rel in model and model[rel][1].replace(b"\r\n", b"\n") == data
+                    model[rel] = (True, model[rel][1] if same else data)
+                assert init_callers(root, request).changes == [], f"seed {seed}: not idempotent"
+            case "edit" if path in model:
+                model[path] = (False, model[path][1] + b"# ours now\n")
+            case "foreign":
+                model[path] = (False, b"name: the project's own\n")
+            case "delete":
+                model.pop(path, None)
+                (root / path).unlink(missing_ok=True)
+            case "crlf" if path in model:
+                model[path] = (model[path][0], model[path][1].replace(b"\n", b"\r\n"))
+        if path in model:
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_bytes(model[path][1])
+        if (root / "devloop.toml").exists():  # nothing else in the project is init's concern
+            expected = _tree(tmp_path / "bare") | {rel: data for rel, (_, data) in model.items()}
+            if (root / ".github/workflows").exists():
+                expected[".github/workflows"] = "folder"
+            assert _tree(root) == expected, f"seed {seed}"
+
+
+@pytest.mark.parametrize("half", [False, True])
+def test_a_run_stopped_at_any_step_is_finished_by_the_same_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, half: bool
+) -> None:
+    def start(root: Path) -> Path:
+        """One caller at the old ref and no devloop.toml: a create and an update are due."""
+        _written(root, Request(("council",), OLD))
+        (root / "devloop.toml").unlink()
+        return root
+
+    request = Request(("council", "base"), NEW)
+    init_callers(start(tmp_path / "reference"), request)
+    expected = _tree(tmp_path / "reference")
+    assert ".devloop/tmp" not in expected
+    replace_file, write_file, write_text = os.replace, Path.write_bytes, Path.write_text
+    step = 0
+    while True:
+        root, done = start(tmp_path / f"run{step}"), 0
+
+        def fail_at_step(real: Callable[..., object], path: Path, data: bytes | str) -> object:
+            nonlocal done
+            done += 1
+            if done == step + 1:  # noqa: B023 - the loop variable is read within this pass
+                if half and real is not replace_file:
+                    real(path, data[: len(data) // 2])
+                raise OSError("interrupted")
+            return real(path, data)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "replace", partial(fail_at_step, replace_file))
+            for name, real in (("write_bytes", write_file), ("write_text", write_text)):
+                method = partial(fail_at_step, real)
+                patch.setattr(Path, name, lambda self, data, _m=method: _m(self, data))
+            try:
+                init_callers(root, request)
+            except OSError:
+                init_callers(root, request)
+                assert _tree(root) == expected, f"stopped at step {step + 1}"
+                assert init_callers(root, request).changes == []
+                step += 1
+                continue
+        break
+    assert step >= 6  # devloop.toml and two callers, each a write and a rename
+
+
+def _foreign(root: Path) -> None:
+    (root / ".github/workflows").mkdir(parents=True)
+    (root / caller_path("base")).write_text("name: ours\n", "utf-8")
+
+
+def _changed(root: Path) -> None:
+    _foreign(root)
+    (root / caller_path("base")).write_bytes(render("base", OLD) + b"# ours now\n")
+
+
+def _resealed_by_hand(root: Path) -> None:
+    _foreign(root)
+    text = render("base", OLD).decode().replace(f"ref={OLD}", f"ref={NEW}")
+    (root / caller_path("base")).write_text(text, "utf-8")
+
+
+def _file_link(root: Path) -> None:
+    (root / ".github/workflows").mkdir(parents=True)
+    (root / caller_path("base")).symlink_to(root.parent / "outside" / "file.yml")
+
+
+def _folder_at_file(root: Path) -> None:
+    (root / caller_path("base")).mkdir(parents=True)
+
+
+def _workflows_link(root: Path) -> None:
+    (root / ".github").mkdir()
+    (root / ".github/workflows").symlink_to(root.parent / "outside", target_is_directory=True)
+
+
+def _github_link(root: Path) -> None:
+    (root / ".github").symlink_to(root.parent / "outside", target_is_directory=True)
+
+
+def _another_caller(root: Path) -> None:
+    (root / ".github/workflows").mkdir(parents=True)
+    text = "jobs:\n  base:\n    uses: Jon-275/dev-loop/.github/workflows/base.yml@v0.13.0\n"
+    (root / ".github/workflows/ci.yml").write_text(text, "utf-8")
+
+
+def _not_a_repository(root: Path) -> None:
+    (root / ".git").rmdir()
+
+
+REFUSED: list[tuple[Callable[[Path], None] | None, Request, str]] = [
+    (_foreign, Request(("council", "base"), NEW), "devloop-base.yml (not written by devloop)"),
+    (_changed, Request(("council", "base"), NEW), "(changed since devloop wrote it)"),
+    (_resealed_by_hand, Request(("base",), NEW), "(changed since devloop wrote it)"),
+    (_file_link, Request(("council", "base"), NEW), "(a link or not a regular file)"),
+    (_folder_at_file, Request(("base",), NEW), "(a link or not a regular file)"),
+    (_workflows_link, Request(("base",), NEW), ".github/workflows is a link"),
+    (_github_link, Request(("base",), NEW), ".github is a link"),
+    (_another_caller, Request(("council", "base"), NEW), "ci.yml (already calls base.yml"),
+    (_not_a_repository, Request(("base",), NEW), "not the top of a git repository"),
+    (None, Request(("base", "nothing"), NEW), "unknown caller 'nothing'"),
+    (None, Request(("base", "base"), NEW), "each caller once"),
+    (None, Request((), NEW), "each caller once"),
+    (None, Request(("base",), "v0.12.9"), "not a release of the installed devloop"),
+    (None, Request(("base",)), "pass --ref <commit>"),
+]
+
+
+@pytest.mark.parametrize(("arrange", "request_", "why"), REFUSED, ids=[r[2] for r in REFUSED])
+def test_a_refused_run_writes_nothing_at_all(
+    tmp_path: Path, arrange: Callable[[Path], None] | None, request_: Request, why: str
+) -> None:
+    root = _repo(tmp_path / "project")
+    (tmp_path / "outside").mkdir()
+    if arrange is not None:
+        arrange(root)
+    before = _tree(tmp_path)
+    with pytest.raises(InitError) as refused:
+        init_callers(root, request_)
+    assert why in str(refused.value)
+    assert _tree(tmp_path) == before  # no devloop.toml, no AGENTS.md, no other caller
+
+
+def test_a_file_changed_after_the_first_look_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _written(tmp_path, Request(("base", "council"), OLD))
+    ours = root / caller_path("base")
+
+    def edit_meanwhile(*args: object) -> list[object]:
+        ours.write_bytes(ours.read_bytes() + b"# ours now\n")
+        return []
+
+    monkeypatch.setattr(init_module, "apply", edit_meanwhile)
+    with pytest.raises(InitError, match="changed since devloop wrote it"):
+        init_callers(root, Request(("base", "council"), NEW))
+    assert ours.read_bytes() == render("base", OLD) + b"# ours now\n"
+    assert (root / caller_path("council")).read_bytes() == render("council", OLD)
+
+
+def test_a_file_devloop_wrote_is_updated_whatever_its_line_endings(tmp_path: Path) -> None:
+    root = _written(tmp_path, Request(("base",), OLD))
+    ours = root / caller_path("base")
+    ours.write_bytes(ours.read_bytes().replace(b"\n", b"\r\n"))
+    assert init_callers(root, Request(("base",), OLD)).changes == []
+    changed = init_callers(root, Request(("base",), NEW))
+    assert [(c.path, c.action) for c in changed.changes] == [(caller_path("base"), "update")]
+    assert ours.read_bytes() == render("base", NEW)
+
+
+class _Installed:
+    def __init__(self, record: str | None) -> None:
+        self.record = record
+
+    def read_text(self, name: str) -> str | None:
+        return self.record if name == "direct_url.json" else None
+
+
+@pytest.mark.parametrize(
+    ("record", "commit"),
+    [
+        (f'{{"url": "https://x", "vcs_info": {{"vcs": "git", "commit_id": "{NEW}"}}}}', NEW),
+        ('{"url": "file:///x", "dir_info": {"editable": true}}', None),
+        ('{"vcs_info": {"commit_id": "v0.13.0\\n"}}', None),
+        ("[]", None),
+        ("not json", None),
+        (None, None),
+    ],
+)
+def test_the_default_ref_is_the_commit_the_install_records_and_nothing_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: str | None, commit: str | None
+) -> None:
+    monkeypatch.setattr(metadata, "distribution", lambda name: _Installed(record))
+    assert init_module.installed_commit() == commit
+    if commit is not None:
+        outcome = init_callers(_repo(tmp_path), Request(("council",)))
+        assert (tmp_path / caller_path("council")).read_bytes() == render("council", commit)
+        assert outcome.notes == []  # the templates are that commit's own: nothing unchecked
+
+
+def test_the_command_line_writes_reports_and_notes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = str(_repo(tmp_path))
+    assert main(["init", "--root", root]) == 0
+    assert not (tmp_path / ".github/workflows").exists()  # no caller unless asked for
+    assert main(["init", "--root", root, "--ref", NEW]) == 2
+    assert "needs --callers" in capsys.readouterr().err
+    assert main(["init", "--root", root, "--callers", "base", "--ref", "v0.13.0"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[:1] == [f"create {caller_path('base')}"] and len(out) == 3
+    assert out[1].startswith("note: v0.13.0 is a tag, which can be moved")
+    assert out[2].startswith("note: not checked: v0.13.0 must be a commit or tag of devloop")
+    args = ["init", "--root", root, "--callers", "council", "--ref", NEW]
+    assert main(args) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert f"note: {caller_path('base')} is pinned to v0.13.0, not {NEW}, and was not written" in (
+        line.split(" (")[0] for line in out
+    )
+    assert main(args) == 0
+    assert capsys.readouterr().out.splitlines()[0] == "up to date"
+    (tmp_path / caller_path("council")).write_text("name: ours\n", "utf-8")
+    assert main(args) == 2
+    assert "Nothing was written" in capsys.readouterr().err
