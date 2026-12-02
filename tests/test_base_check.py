@@ -393,6 +393,49 @@ def test_a_pull_request_that_cannot_be_read_still_keeps_what_a_check_ran_against
     assert out.read_text(encoding="utf-8") == f"sha={world.head}\n"
 
 
+def test_every_unsettled_base_is_settled_not_only_the_newest_or_the_oldest() -> None:
+    """Two jobs failed at two bases; either one alone would let the other be passed over."""
+    for order in (("ahead", "side"), ("side", "ahead")):
+        world = _start()
+        world.branches["side"] = world.commit(world.parents[world.base_sha][0], **{"s.py": "1"})
+        world.branches["ahead"] = world.commit(world.base_sha, **{"x.py": "1"})
+        for branch in order:
+            world.base, world.base_sha, world.fail = branch, world.branches[branch], "/commits/"
+            with pytest.raises(fb.FeedbackError):
+                world.event("labeled")
+            world.fail = ""
+        world.retarget("ahead")
+        assert world.said() == ("failure", write(MIXED, Record(7, NONE))), order
+
+
+def test_a_late_job_for_an_earlier_head_that_fails_marks_nothing_on_this_one() -> None:
+    world = _start()
+    world.branches["side"] = world.commit(world.parents[world.base_sha][0], **{"s.py": "1"})
+    stale = ("labeled", world.head, world.branches["side"])
+    world.push(**{"app.py": "new head"})
+    world.fail = "/commits/"
+    with pytest.raises(fb.FeedbackError):
+        world.run(*stale)
+    world.fail = ""
+    assert world.said() == ("failure", bc.COULD_NOT)
+    assert world.event("edited") == "posted" and world.said()[0] == "success"
+
+
+def test_what_the_workflow_posts_when_the_command_posted_nothing_keeps_the_mark() -> None:
+    """All of GitHub was down for a label at another base: the fallback must not forget it."""
+    world = _start()
+    world.branches["side"] = world.commit(world.parents[world.base_sha][0], **{"s.py": "1"})
+    side = world.branches["side"]
+    assert bc.fallback(7, "edited", side) == bc.COULD_NOT
+    said = bc.fallback(7, "labeled", side)
+    assert said == write(bc.UNSETTLED, Record(7, side, "ran"))
+    world.stamps[world.head].add(side)  # the review ran there; the job posted nothing
+    posted: dict[str, object] = {"context": CONTEXT, "state": "failure", "description": said}
+    world.statuses[world.head].insert(0, {**posted, "creator": {"login": BOT_LOGIN}})
+    world.event("edited")
+    assert world.said() == ("failure", write(MIXED, Record(7, NONE)))
+
+
 def test_a_first_job_that_runs_late_meets_what_ran_in_the_meantime() -> None:
     """No record yet, a review at another base, then the push's own job: not a pass."""
     world = World()

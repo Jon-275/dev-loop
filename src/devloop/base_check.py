@@ -26,9 +26,16 @@ was judged against. :func:`judge` is told the event that started it:
 
 Not judged is never a pass (decision 0003). With no record the status is pending. A
 read that fails posts a failure where a commit is known to write on, and no post erases
-a record or a mark, which are found under whatever was posted since. A run that fails
-may still have posted nothing (the post itself can fail), so the workflow must then
-write a bare failure on the head.
+a record or a mark, which are found under whatever was posted since. Where the pull
+request cannot be read, that failure goes on the event's own head with no fork guard
+applied, since nothing is known of the pull request: a failure, never a pass. A run that
+fails may still have posted nothing (the post itself can fail), so on any exit but 0 the
+workflow writes :func:`fallback` on the head: for an event on which a check ran, that
+is the mark again, since a bare failure would forget it.
+
+GitHub keeps at most 1,000 statuses of one name on a commit. Past that no post is
+taken, and what stands there is stale, so whatever gates on this status must also fail
+when the job that posts it did not succeed.
 
 The newest ``Base check`` on a commit is the last pull request's to post there. Two pull
 requests on one head each keep their own record, but a reader of the bare commit status
@@ -65,9 +72,20 @@ TOO_MANY = "too many files to compare the old base with the new: update the bran
 MIXED = "checks on this head ran against bases that cannot stand for one another: push"
 COULD_NOT = "Base check could not check this head; see the run"
 #: A failure that carries a mark: a check ran, and its base is still to be settled.
-UNSETTLED = "could not compare a base this head's checks ran against; see the run"
+UNSETTLED = "could not settle a base this head's checks ran against: re-run the job"
 #: Pending: nothing says what this head's checks ran against.
 NO_RECORD = "no record of the base this head's checks ran against: push to it"
+
+
+def fallback(number: int, event: str, base: str) -> str:
+    """Return what a workflow posts, as a failure, when the command itself posted nothing.
+
+    The mark of the event's base where a check ran on that event, so the next run still
+    settles it; the bare "could not check" otherwise.
+    """
+    if event not in JUDGED:
+        return COULD_NOT
+    return write(UNSETTLED, Record(number, base, "ran"))
 
 
 def _forward(api: Api, head: str, old: str, new: str) -> str:
@@ -127,7 +145,7 @@ def judge(
         pull = api.pull(number)
     except fb.FeedbackError:
         if mark is not None:
-            api.post(head, "failure", write(UNSETTLED, mark), run_url)
+            api.post(head, "failure", fallback(number, event, base), run_url)
         raise
     now, current = pull.base, pull.head.sha
     write_outputs(outputs, sha=current)
@@ -167,7 +185,8 @@ def cli(args: argparse.Namespace) -> int:
     workflow reads ``result`` from ``$GITHUB_OUTPUT`` (``posted``, ``kept``, ``not-due``
     or ``could-not-check``) and ``sha``, the head, which is written only once it is known.
     ``could-not-check`` does not say a failure was written: on any exit but 0 the
-    workflow posts a bare failure on ``sha``, or on the event's head when there is none.
+    workflow posts :func:`fallback` as a failure on ``sha``, or on the event's head when
+    there is none.
     """
     token = os.environ.get("GITHUB_TOKEN", "")
     repo = args.repo or os.environ.get("GITHUB_REPOSITORY", "")
