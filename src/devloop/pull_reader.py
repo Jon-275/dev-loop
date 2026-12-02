@@ -45,6 +45,8 @@ class Pull:
     base: object
     commits: object
     changed_files: object
+    #: The base branch's name, as GitHub gave it: author-chosen, not yet checked.
+    base_ref: object = None
 
 
 @dataclass(frozen=True)
@@ -101,6 +103,7 @@ class PullReader:
             base.get("sha") if isinstance(base, dict) else None,
             data.get("commits") if isinstance(data, dict) else None,
             data.get("changed_files") if isinstance(data, dict) else None,
+            base.get("ref") if isinstance(base, dict) else None,
         )
 
     def change(self, pull: Pull) -> Change:

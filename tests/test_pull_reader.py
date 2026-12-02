@@ -30,3 +30,12 @@ def test_a_named_status_with_no_state_is_not_read_as_none() -> None:
     fake.raw_status = {"context": "Base check", "description": "fine"}
     with pytest.raises(fb.FeedbackError, match="GitHub's Base check status has no state"):
         _reader(fake).status(HEAD, "Base check")
+
+
+def test_the_pull_request_s_base_branch_is_read_with_its_base_commit() -> None:
+    """One read gives both: the name, as GitHub gave it, is not yet checked."""
+    fake = Fake(["src/app.py"])
+    fake.pulls = [{**fake.pulls[0], "base": {"ref": "release/1.x", "repo": {"full_name": "o/r"}}}]
+    assert _reader(fake).pull(7).base_ref == "release/1.x"
+    fake.pulls = [{**fake.pulls[0], "base": {"repo": {"full_name": "o/r"}}}]
+    assert _reader(fake).pull(7).base_ref is None

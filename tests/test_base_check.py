@@ -457,6 +457,23 @@ def test_what_the_workflow_posts_when_the_command_posted_nothing_keeps_the_mark(
     assert world.said() == ("failure", write(MIXED, Record(7, NONE)))
 
 
+def test_a_mark_this_version_cannot_settle_is_never_passed_over() -> None:
+    """An ``at`` mark names no commit to compare: a pass on top of it would bury it."""
+    world = _start()
+    said = write(bc.UNSETTLED, Record(7, "d" * 40, "at"))
+    at: dict[str, object] = {"state": "failure", "context": CONTEXT, "description": said}
+    at["creator"] = {"login": BOT_LOGIN}
+    world.statuses[world.head].insert(0, at)
+    for action in ("labeled", "edited"):
+        with pytest.raises(fb.FeedbackError, match="cannot settle"):
+            world.event(action)
+        assert world.said()[0] == "failure"
+    assert (
+        Record(7, "d" * 40, "at")
+        in Api("t", "o/r", send=world, sleep=lambda _: None).standing(world.head, 7)[2]
+    )
+
+
 def test_a_first_job_that_runs_late_meets_what_ran_in_the_meantime() -> None:
     """No record yet, a review at another base, then the push's own job: not a pass."""
     world = World()

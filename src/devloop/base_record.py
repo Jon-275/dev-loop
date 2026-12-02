@@ -9,6 +9,10 @@ A status can instead end with a **mark**, ``[#<number> ran <40 hex>]``: a base t
 check ran against on this head and that has not been settled into the record yet (the
 comparison failed, or there was no record). A later run settles it.
 
+A status can also end ``[#<number> at <40 hex>]``: a check ran on an event whose base
+branch could not be read. The 40 characters are a digest of that event's base commit
+and base branch name (:func:`digest`), so only a run that knows both can settle it.
+
 A record or a mark counts only when the workflow account posted it for this pull
 request, whatever the status's state (so no other text of this status may end that
 way), and both are looked for through every ``Base check`` status on the commit,
@@ -18,8 +22,10 @@ account, a failure that carries neither) does not erase them.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
+from urllib.parse import quote
 
 from devloop.council_report import DESCRIPTION_LIMIT
 from devloop.pull_reader import COMPARE_FILES, STATUS_PAGES, PullReader
@@ -33,14 +39,49 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 #: The tip a record names when checks on a head ran against bases that do not follow
 #: one another: no base contains it, so only a new head passes.
 NONE = "0" * 40
-_TAIL = re.compile(r"(?P<text>.+) \[#(?P<pr>[1-9][0-9]*) (?P<kind>tip|ran) (?P<tip>[0-9a-f]{40})\]")
+_TAIL = re.compile(
+    r"(?P<text>.+) \[#(?P<pr>[1-9][0-9]*) (?P<kind>tip|ran|at) (?P<tip>[0-9a-f]{40})\]"
+)
+
+
+#: A branch name devloop will ask GitHub about: what git itself allows in a branch's
+#: name, and no more than 255 bytes. Checked before the name is put, percent-encoded,
+#: in a URL.
+_BAD_REF = re.compile(
+    r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{|//|^/|/$|^\.|/\.|\.$|\.lock$|\.lock/|^@$|^-|^HEAD$"
+)
+#: What GitHub says, with a 404, when a repository it can read has no such branch. A 404
+#: with other words is a repository or a token it could not read: a failed read.
+_NO_BRANCH = "Branch not found"
+
+
+def ref_ok(ref: object) -> bool:
+    """Return whether ``ref`` is a branch name as git allows one, in UTF-8."""
+    if not isinstance(ref, str):
+        return False
+    try:
+        size = len(ref.encode())
+    except UnicodeError:  # stray bytes from the environment: not a name to ask about
+        return False
+    return 0 < size <= 255 and not _BAD_REF.search(ref)
+
+
+def digest(base: str, ref: str) -> str:
+    """Return what an ``at`` mark names: an event's base commit and base branch, as 40 hex.
+
+    The branch name itself is never written in a status: its author chose it. The
+    digest tells two pairs apart only when ``base`` is a commit id and ``ref`` passes
+    :func:`ref_ok` (neither then holds a line break): the caller checks both.
+    """
+    return hashlib.sha256(f"{base}\n{ref}".encode()).hexdigest()[:40]
 
 
 @dataclass(frozen=True)
 class Record:
     """What a ``Base check`` status ends with: the pull request and a base commit.
 
-    ``kind`` is ``tip`` for the record itself and ``ran`` for a mark.
+    ``kind`` is ``tip`` for the record itself and ``ran`` for a mark of a base commit.
+    For an ``at`` mark, ``tip`` is not a commit but a :func:`digest`.
     """
 
     pr: int
@@ -104,13 +145,13 @@ class Api(PullReader):
 
     def standing(
         self, sha: str, number: int
-    ) -> tuple[Posted | None, Record | None, tuple[str, ...]]:
+    ) -> tuple[Posted | None, Record | None, tuple[Record, ...]]:
         """Return the newest ``Base check`` on ``sha``, ``number``'s record and its marks.
 
         The record is that of the newest such status the workflow account posted that
         reads as a record for this pull request, wherever it is in the list. The marks
-        are the bases of that account's marks for this pull request that are newer
-        than the record, oldest first: what has not been settled into it. The list is
+        are that account's marks for this pull request that are newer than the record,
+        oldest first: what has not been settled into it. The list is
         every status on the commit, newest first, which names each poster.
 
         Raises:
@@ -120,7 +161,7 @@ class Api(PullReader):
 
         """
         top: Posted | None = None
-        marks: list[str] = []
+        marks: list[Record] = []
         url: str | None = f"{GITHUB_API}/repos/{self.repo}/commits/{sha}/statuses?per_page=100"
         for _ in range(STATUS_PAGES):
             if url is None:
@@ -146,11 +187,38 @@ class Api(PullReader):
                     continue
                 if ours[1].kind == "tip":
                     return top, ours[1], tuple(reversed(marks))
-                marks.append(ours[1].tip)
+                marks.append(ours[1])
             url = reply.next_url
         if url is not None:
             raise fb.TooLong(f"the head has more than {STATUS_PAGES} pages of statuses")
         return top, None, tuple(reversed(marks))
+
+    def tip(self, ref: str) -> str | None:
+        """Return the commit branch ``ref`` is at now, or None when there is no such branch.
+
+        None only when GitHub says so in its own words; any other 404 is a failed read.
+
+        Raises:
+            FeedbackError: the name is not a branch name, the branch cannot be read, or
+                the reply is for another branch (a renamed one) or names no commit.
+
+        """
+        if not ref_ok(ref):
+            raise fb.FeedbackError("the base branch's name is not one git allows")
+        url = f"{GITHUB_API}/repos/{self.repo}/branches/{quote(ref, safe='')}"
+        try:
+            data = self._get(url).data
+        except fb.FeedbackError as error:
+            if error.status == 404 and error.said == _NO_BRANCH:
+                return None
+            raise
+        commit = data.get("commit") if isinstance(data, dict) else None
+        sha = commit.get("sha") if isinstance(commit, dict) else None
+        if not isinstance(data, dict) or data.get("name") != ref:
+            raise fb.FeedbackError("GitHub's reply is not for the base branch that was asked")
+        if not isinstance(sha, str) or not COMMIT.fullmatch(sha):
+            raise fb.FeedbackError("GitHub's reply for the base branch names no commit")
+        return sha
 
     def compare(self, old: str, new: str) -> Compared:
         """Return GitHub's comparison of two commits.
