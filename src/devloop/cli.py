@@ -55,6 +55,7 @@ def _parser() -> argparse.ArgumentParser:
         ("agent", "add an opted-in commit trailer or install its commit-msg hook"),
         ("council", "check the council's role cards, or plan which roles review a change"),
         ("bench", "run a coding agent on the conformance benchmark's tasks (local only)"),
+        ("notes", "add to or show the branch's hand-off notes (never committed)"),
         ("release-notes", "print a version's section of the changelog, as its release notes"),
         ("release-due", "in CI, say whether a push to main is a new version to tag and publish"),
     ):
@@ -275,6 +276,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from devloop.bench.runner import main as bench_main
 
         return bench_main(argv[1:])
+    if argv[:1] == ["notes"]:  # the notes parse their own arguments
+        from devloop.notes import main as notes_main
+
+        return notes_main(argv[1:])
     if argv[:1] == ["review"]:  # the review parses its own arguments
         from devloop.review.command import main as review_main
 
