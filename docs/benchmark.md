@@ -38,8 +38,8 @@ run only `git`, Python and `devloop`; any other command is denied, since print m
 cannot ask. These rules name commands and are not a sandbox: Python and `git` can
 still reach the network and any file you can. It is limited to 50 turns and saves no session. It uses your own Claude Code
 login, so your own settings, `CLAUDE.md` and plugins load as well: a result that differs
-from another maintainer's can come from that, and allow rules in your own settings are
-added to the benchmark's.
+from another maintainer's can come from that, and allow rules in your own settings may
+be added to the benchmark's (Claude Code's documentation does not say).
 
 The agent is started by `devloop.session`, in its own process group. It gets your
 shell's whole environment except `GIT_*` and `VIRTUAL_ENV`, so a token exported in that

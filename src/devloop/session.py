@@ -42,7 +42,8 @@ def claude_argv(
 
     In print mode a tool call that would prompt is denied: ``acceptEdits`` approves file
     edits, and each Bash command needs its allow rule, one argument per rule. The rules
-    are added to whatever the user's own settings allow, and ``--no-session-persistence``
+    may be added to whatever the user's own settings allow (Claude Code's docs do not
+    say), and ``--no-session-persistence``
     keeps the session from being saved or resumed.
     """
     return [
