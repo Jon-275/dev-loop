@@ -4,7 +4,8 @@ States. CI posts a status (pending, a pass where no council is needed, or "could
 check"); its reply may be lost after GitHub made it; a maintainer may post a council's
 verdict at any moment. Invariant C1: CI sends its status a second time only after a
 read, made after the first try, showed neither that status nor a verdict CI keeps; a
-failed read ends the run with nothing sent again. A maintainer's own post is still sent
+failed read ends the run with only "could not check" sent after it, from the reserve.
+A maintainer's own post is still sent
 again blind, so its verdict ends on top.
 """
 
@@ -110,14 +111,14 @@ def test_a_lost_pending_that_was_not_made_is_sent_again_after_the_read(
     assert state == "pending" and outputs["result"] == "posted"
 
 
-def test_a_read_that_fails_before_the_repeat_ends_the_run_with_nothing_sent_again(
+def test_a_read_that_fails_before_the_repeat_sends_only_could_not_check_after(
     tmp_path: Path,
 ) -> None:
     fake = Flaky(["lost"])
     fake.fail_reads_after = 1  # the run's own read works; the one before the repeat does not
     with pytest.raises(fb.FeedbackError):
         _ci(fake, tmp_path)
-    assert len(fake.sends) == 1
+    assert [s["description"] for s in fake.sends[1:]] == [COULD_NOT_CHECK]  # never pending
 
 
 def test_a_maintainer_s_report_is_sent_again_blind_so_it_ends_on_top(tmp_path: Path) -> None:
