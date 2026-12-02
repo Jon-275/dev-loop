@@ -87,10 +87,11 @@ before the caller existed is pending until it is pushed to.
 
 ## What it does not cover
 
-- **A base branch that grows with no event on the pull request.** As far as we have
-  seen, GitHub records a pull request's base commit when it is pushed to or given
-  another base branch, not when that branch grows. This is what a project accepts today
-  when it does not require branches to be up to date.
+- **A base branch that grows with no event on the pull request.** GitHub records a
+  pull request's base commit when it is opened or given another base branch. On
+  dev-loop that commit did not move when the base branch grew, nor on a push (the
+  push's tests ran on a merge into the branch's newer tip). This is what a project
+  accepts today when it does not require branches to be up to date.
 - **The tests against what else the new base holds.** A pass says the pull request's
   own diff is the one the checks read, not that the tests ran on the new merge.
 - **GitHub moving a pull request to another base itself**, after its base branch is

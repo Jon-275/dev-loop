@@ -40,9 +40,9 @@ class World:
     """A fake GitHub with pull request #7 (and #8 on the same head), commits and branches.
 
     A commit is its parents and its files. The pull request's base commit is the one
-    GitHub records: it moves on a push and on a change of base branch, not when the
-    branch grows. ``stamps`` holds, for each head, every base a check on it ran against:
-    what the status must answer for.
+    GitHub records: it moves on a change of base branch, not on a push and not when the
+    branch grows (seen on dev-loop). ``stamps`` holds, for each head, every base a check
+    that reads its files from that commit ran against: what the status must answer for.
     """
 
     parents: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -144,8 +144,8 @@ class World:
         return judge(api, number, action, head, base)[0]
 
     def push(self, **files: str) -> None:
-        """Push a commit: GitHub records the base branch's tip of that moment."""
-        self.head, self.base_sha = self.commit(self.head, **files), self.branches[self.base]
+        """Push a commit: the base GitHub records stays where it was."""
+        self.head = self.commit(self.head, **files)
         self.event("synchronize")
 
     def retarget(self, branch: str) -> None:
@@ -538,7 +538,7 @@ def test_after_any_history_a_pass_means_every_check_ran_at_a_base_now_contained(
             elif act == 3:
                 world.grow(rng.choice(["main", "ahead"]), **{rng.choice(["auth.py", "x.py"]): "9"})
             elif act == 4:  # a push back to an earlier head: every check runs again
-                world.head, world.base_sha = rng.choice(heads), world.branches[world.base]
+                world.head = rng.choice(heads)
                 world.event("synchronize")
             elif act == 5:  # a late run, or a re-run, of an earlier job
                 world.run(*(late.pop(0) if late else rng.choice(world.events)))

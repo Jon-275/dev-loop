@@ -6,8 +6,11 @@ the head and the merge base. When the base changes and the head does not, none o
 can be run again against the new base (a run started by the edit tests the old merge),
 so this status says whether they still count.
 
-The base is the commit GitHub records for the pull request (``base.sha``): it moves when
-the pull request is pushed to or given another base branch, not when that branch grows.
+The base is the commit GitHub records for the pull request (``base.sha``): the base
+branch's tip when the pull request was opened or last given another base branch. It
+does not move on a push, nor when that branch grows (seen on dev-loop, 2 December 2026).
+The model review, the council's status and the merge gate read their files from it. The
+tests run on a merge into the branch's tip of that moment, which may be ahead of it.
 The head's record (:mod:`devloop.base_record`) is the newest base that every check on it
 was judged against. :func:`judge` is told the event that started it:
 
