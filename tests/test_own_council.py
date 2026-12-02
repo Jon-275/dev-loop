@@ -45,7 +45,6 @@ def _tracked() -> list[str]:
         "src/devloop/sync.py",
         "src/devloop/skills/pr-workflow/SKILL.md",
         "src/devloop/council_status.py",
-        "src/devloop/config.py",
         "src/devloop/config/values.py",
         "src/devloop/config/__init__.py",
     ],

@@ -3,16 +3,12 @@
 The file is the only place a project differs from the framework. Validation is strict:
 unknown sections and keys are errors, so a typo never silently falls back to a default.
 
-Other code imports from ``devloop.config`` only: the names in ``__all__``. The sections'
-own modules are in the ``config`` folder beside this file.
+Other code imports from ``devloop.config`` only: the names in ``__all__``. Each section's
+dataclasses, constants and checks are in the module of its name in this folder, and
+``values`` holds the checks they share; ``parse_config`` here puts them in order.
 """
 
 from __future__ import annotations
-
-#: The folder the sections' modules are in. While they move there one pull request at a
-#: time, this line lets ``devloop.config.<section>`` be imported though this is a module;
-#: it goes when what is left here becomes the folder's ``__init__``.
-__path__ = [__file__.removesuffix(".py")]
 
 import tomllib
 from dataclasses import dataclass, field, fields
