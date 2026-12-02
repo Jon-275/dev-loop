@@ -137,9 +137,10 @@ def installed_commit() -> str | None:
 
     An install from git records it (``direct_url.json``); a local or editable install
     and one from a wheel do not, and then there is no ref to take for granted. Nor is
-    there for an install from anywhere but devloop's own repository (a fork, a pull
-    request's branch, a local clone): GitHub finds a fork's commit through its parent,
-    so a caller pinned to it would run code nobody here reviewed.
+    there for an install from anywhere but devloop's own repository (a fork, a local
+    clone): GitHub finds a fork's commit through its parent, so a caller pinned to it
+    would run code nobody here reviewed. An install of a branch or a pull request's
+    head from devloop's own repository does count: the callers pin that commit as is.
     """
     try:
         record = json.loads(metadata.distribution("dev-loop").read_text("direct_url.json") or "{}")

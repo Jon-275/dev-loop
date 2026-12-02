@@ -66,7 +66,8 @@ workflow's header.
 - **The ref.** Every call and every `devloop` input in the files of one run names the
   same ref. It is the commit the installed devloop was built from, when the install
   records one and came from `https://github.com/Jon-275/dev-loop` (an install from a
-  fork, a pull request's branch or a local clone does not count). Otherwise pass `--ref`
+  fork or a local clone does not count; one of a branch or a pull request's head from
+  that repository does, and pins that commit as is). Otherwise pass `--ref`
   with a commit, or with a release tag of the installed version; init says that a tag
   can be moved. Init does not contact GitHub, so it prints a note for any ref that is
   not the install's own commit: it could not know that the ref holds the workflows its
