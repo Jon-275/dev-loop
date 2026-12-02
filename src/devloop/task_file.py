@@ -109,14 +109,19 @@ def version_problems(data: Mapping[str, Any]) -> list[str]:
 
 
 def _task_problems(number: int, data: object) -> list[str]:
-    """Return the problems of the ``number``-th task alone, each starting with its name."""
+    """Return the problems of the ``number``-th task alone, each starting with its name.
+
+    The name is the task's id, or ``task <number>`` when the id is not valid; a bad id
+    does not stop the other fields being checked.
+    """
     if not isinstance(data, dict):
         return [f"task {number}: must be an object"]
     task_id = data.get("id")
-    if not isinstance(task_id, str) or not ID.fullmatch(task_id):
-        rule = "must be lower-case letters, digits and hyphens, at most 64"
-        return [f"task {number}: id {task_id!r} {rule}"]
-    found = [f"unknown key {key!r}" for key in data if key not in _REQUIRED + _OPTIONAL]
+    valid_id = isinstance(task_id, str) and ID.fullmatch(task_id) is not None
+    found: list[str] = []
+    if "id" in data and not valid_id:
+        found.append(f"id {task_id!r} must be lower-case letters, digits and hyphens, at most 64")
+    found += [f"unknown key {key!r}" for key in data if key not in _REQUIRED + _OPTIONAL]
     found += [f"{key!r} is missing" for key in _REQUIRED if key not in data]
     rules: tuple[tuple[str, str, Callable[[object], bool]], ...] = (
         ("title", "must be text", _is_text),
@@ -133,27 +138,34 @@ def _task_problems(number: int, data: object) -> list[str]:
     found += [
         f"{key!r} {rule}" for key, rule, valid in rules if key in data and not valid(data[key])
     ]
-    return [f"{task_id}: {problem}" for problem in found]
+    name = task_id if valid_id else f"task {number}"
+    return [f"{name}: {problem}" for problem in found]
 
 
 def _cycle(tasks: Mapping[str, Sequence[str]]) -> str:
     """Return the first dependency cycle as ``a -> b -> a``, or ``""`` when there is none."""
+    # Depth first with an explicit stack, so a long chain cannot exhaust Python's recursion.
     done: set[str] = set()
-
-    def walk(task_id: str, path: list[str]) -> str:
-        """Follow ``task_id``'s dependencies depth first; return a cycle through ``path``."""
-        if task_id in path:
-            return " -> ".join([*path[path.index(task_id) :], task_id])
-        if task_id in done:
-            return ""
-        for dependency in tasks[task_id]:
-            found = walk(dependency, [*path, task_id]) if dependency in tasks else ""
-            if found:
-                return found
-        done.add(task_id)
-        return ""
-
-    return next((found for task_id in tasks if (found := walk(task_id, []))), "")
+    for start in tasks:
+        if start in done:
+            continue
+        path = [start]
+        on_path = {start}
+        pending = [iter(tasks[start])]
+        while pending:
+            dependency = next(pending[-1], None)
+            if dependency is None:
+                finished = path.pop()
+                on_path.discard(finished)
+                done.add(finished)
+                pending.pop()
+            elif dependency in on_path:
+                return " -> ".join([*path[path.index(dependency) :], dependency])
+            elif dependency in tasks and dependency not in done:
+                path.append(dependency)
+                on_path.add(dependency)
+                pending.append(iter(tasks[dependency]))
+    return ""
 
 
 def parse_tasks(text: str) -> tuple[Task, ...]:
@@ -207,6 +219,7 @@ def read_tasks(root: Path) -> tuple[Task, ...]:
 
     Raises:
         FileNotFoundError: there is no task file.
+        OSError: it cannot be read (no permission, a directory, ...).
         TaskFileError: it is not valid, or not UTF-8 text.
 
     """
@@ -218,7 +231,7 @@ def read_tasks(root: Path) -> tuple[Task, ...]:
 
 
 def check(root: Path) -> int:
-    """Run ``devloop tasks check``: 0 valid, 1 with every problem named, 2 no file."""
+    """Run ``devloop tasks check``: 0 valid, 1 with every problem named, 2 no file or unreadable."""
     try:
         tasks = read_tasks(root)
     except FileNotFoundError:
@@ -229,6 +242,10 @@ def check(root: Path) -> int:
             print(job_log.error("Task file", problem), file=sys.stderr)
         print(f"devloop tasks: {len(error.problems)} problem(s) in {TASKS_FILE}", file=sys.stderr)
         return 1
+    except OSError as error:
+        reason = error.strerror or str(error)
+        print(f"devloop tasks: cannot read {TASKS_FILE} in {root}: {reason}", file=sys.stderr)
+        return 2
     print(f"devloop tasks: {len(tasks)} task(s) valid.")
     return 0
 
