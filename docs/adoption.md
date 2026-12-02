@@ -65,20 +65,22 @@ workflow's header.
 
 - **The ref.** Every call and every `devloop` input in the files of one run names the
   same ref. It is the commit the installed devloop was built from, when the install
-  records one (an install from git does). Otherwise pass `--ref` with a commit, or with
-  a release tag of the installed version; init says that a tag can be moved. Init does
-  not contact GitHub, so it prints a note when it could not know that the ref holds the
-  workflows its templates were written for. A caller file that was not written and names
-  another ref is named too.
+  records one and came from `https://github.com/Jon-275/dev-loop` (an install from a
+  fork, a pull request's branch or a local clone does not count). Otherwise pass `--ref`
+  with a commit, or with a release tag of the installed version; init says that a tag
+  can be moved. Init does not contact GitHub, so it prints a note for any ref that is
+  not the install's own commit: it could not know that the ref holds the workflows its
+  templates were written for. A caller file that was not written and names another ref
+  is named too.
 - **What init replaces.** The first line of each file is a seal: the caller's name, the
   values it was rendered with and a hash of the rest. Init replaces a file only while
   that seal verifies, so only a file it wrote and nobody changed. Anything else at a
   caller's path (a file you edited, a file of your own, a link) refuses the whole run,
   and so does another workflow that already makes the same call, which would run every
-  check twice. The error names each file and nothing is written. To change a caller,
-  edit it and keep it out of later runs, or move it aside, run init, and make the edit
-  again. Keep these files out of a YAML formatter: a reformatted file no longer
-  verifies.
+  check twice, or a workflow file that is a link, which init does not read. The error
+  names each file and nothing is written. To change a caller, edit it and keep it out
+  of later runs, or move it aside, run init, and make the edit again. Keep these files
+  out of a YAML formatter: a reformatted file no longer verifies.
 - **Stopped part-way.** Each file takes its place in one step. Run the same command
   again and it finishes; a second run changes nothing.
 - **What it does not do.** It creates no secret, label or branch protection, and adds no

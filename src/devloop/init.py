@@ -40,9 +40,12 @@ from devloop.sync import (
 #: Where the shared workflows and devloop itself come from. Never an input.
 SOURCE = "Jon-275/dev-loop"
 WORKFLOWS = ".github/workflows"
+#: The only install whose recorded commit is taken as the ref: one from devloop's own home.
+_HOMES = (f"https://github.com/{SOURCE}", f"https://github.com/{SOURCE}.git")
 #: A ref a caller may be pinned to: a commit, or a release tag. ASCII only, matched whole.
 _COMMIT = r"[0-9a-f]{40}"
-_TAG = r"v[0-9]+\.[0-9]+\.[0-9]+"
+_NUMBER = r"(?:0|[1-9][0-9]*)"
+_TAG = rf"v{_NUMBER}\.{_NUMBER}\.{_NUMBER}"
 _REF = rf"(?:{_COMMIT}|{_TAG})"
 _SEAL = re.compile(
     rf"# devloop:caller (?P<name>[a-z-]+) ref=(?P<ref>{_REF})"
@@ -133,14 +136,19 @@ def installed_commit() -> str | None:
     """Return the commit the installed devloop was built from, when its install says.
 
     An install from git records it (``direct_url.json``); a local or editable install
-    and one from a wheel do not, and then there is no ref to take for granted.
+    and one from a wheel do not, and then there is no ref to take for granted. Nor is
+    there for an install from anywhere but devloop's own repository (a fork, a pull
+    request's branch, a local clone): GitHub finds a fork's commit through its parent,
+    so a caller pinned to it would run code nobody here reviewed.
     """
     try:
-        record = metadata.distribution("dev-loop").read_text("direct_url.json")
-        commit = json.loads(record or "{}").get("vcs_info", {}).get("commit_id")
+        record = json.loads(metadata.distribution("dev-loop").read_text("direct_url.json") or "{}")
+        url, commit = record.get("url"), record.get("vcs_info", {}).get("commit_id")
     except (metadata.PackageNotFoundError, json.JSONDecodeError, AttributeError):
         return None
-    return commit if isinstance(commit, str) and re.fullmatch(_COMMIT, commit) else None
+    if url not in _HOMES or not isinstance(commit, str):
+        return None
+    return commit if re.fullmatch(_COMMIT, commit) else None
 
 
 def render(name: str, ref: str) -> bytes:
@@ -201,6 +209,10 @@ def _plan(root: Path, wanted: dict[str, bytes]) -> list[Change]:
 
     """
     refused = {rel: why for rel, data in wanted.items() if (why := _refusal(root, rel, data))}
+    if not refused:  # a workflow that is a link may lead out of the project: never read it
+        for path in sorted((root / WORKFLOWS).glob("*.y*ml")):
+            if path.is_symlink():
+                refused[path.relative_to(root).as_posix()] = "a link, which init does not read"
     if not refused:  # only now are the workflows read: no link leads out of the project
         for name, shared in CALLERS.items():
             if caller_path(name) in wanted:

@@ -113,7 +113,9 @@ def test_a_rendering_is_dev_loops_own_caller_with_the_call_pinned(name: str) -> 
     assert got == expected and "concurrency" not in got  # the shared workflow queues its runs
 
 
-@pytest.mark.parametrize("ref", ["v١.٢.٣", "v0.13.0\n", "a" * 39, "a" * 41, "A" * 40, "main", ""])
+@pytest.mark.parametrize(
+    "ref", ["v١.٢.٣", "v0.13.0\n", "v01.2.3", "v0.013.0", "a" * 39, "a" * 41, "A" * 40, "main", ""]
+)
 def test_a_value_that_is_not_a_ref_is_refused(ref: str) -> None:
     with pytest.raises(InitError):
         render("council", ref)
@@ -226,6 +228,23 @@ def _resealed_by_hand(root: Path) -> None:
     (root / caller_path("base")).write_text(text, "utf-8")
 
 
+def _latin1(root: Path) -> None:
+    _foreign(root)
+    (root / caller_path("base")).write_bytes("name: café\n".encode("latin-1"))
+
+
+def _seal_with_a_note(root: Path) -> None:
+    _foreign(root)
+    first, _, body = render("base", OLD).partition(b"\n")
+    (root / caller_path("base")).write_bytes(first + b" # our note\n" + body)
+
+
+def _workflow_link(root: Path) -> None:
+    (root / ".github/workflows").mkdir(parents=True)
+    (root.parent / "outside" / "ci.yml").write_text("name: elsewhere\n", "utf-8")
+    (root / ".github/workflows/ci.yml").symlink_to(root.parent / "outside" / "ci.yml")
+
+
 def _file_link(root: Path) -> None:
     (root / ".github/workflows").mkdir(parents=True)
     (root / caller_path("base")).symlink_to(root.parent / "outside" / "file.yml")
@@ -258,6 +277,9 @@ REFUSED: list[tuple[Callable[[Path], None] | None, Request, str]] = [
     (_foreign, Request(("council", "base"), NEW), "devloop-base.yml (not written by devloop)"),
     (_changed, Request(("council", "base"), NEW), "(changed since devloop wrote it)"),
     (_resealed_by_hand, Request(("base",), NEW), "(changed since devloop wrote it)"),
+    (_latin1, Request(("base",), NEW), "devloop-base.yml (not written by devloop)"),
+    (_seal_with_a_note, Request(("base",), NEW), "devloop-base.yml (not written by devloop)"),
+    (_workflow_link, Request(("base",), NEW), "ci.yml (a link, which init does not read)"),
     (_file_link, Request(("council", "base"), NEW), "(a link or not a regular file)"),
     (_folder_at_file, Request(("base",), NEW), "(a link or not a regular file)"),
     (_workflows_link, Request(("base",), NEW), ".github/workflows is a link"),
@@ -314,6 +336,10 @@ def test_a_file_devloop_wrote_is_updated_whatever_its_line_endings(tmp_path: Pat
     assert ours.read_bytes() == render("base", NEW)
 
 
+def _record(url: str) -> str:
+    return f'{{"url": "{url}", "vcs_info": {{"vcs": "git", "commit_id": "{NEW}"}}}}'
+
+
 class _Installed:
     def __init__(self, record: str | None) -> None:
         self.record = record
@@ -325,7 +351,12 @@ class _Installed:
 @pytest.mark.parametrize(
     ("record", "commit"),
     [
-        (f'{{"url": "https://x", "vcs_info": {{"vcs": "git", "commit_id": "{NEW}"}}}}', NEW),
+        (_record("https://github.com/Jon-275/dev-loop"), NEW),
+        (_record("https://github.com/Jon-275/dev-loop.git"), NEW),
+        (_record("https://github.com/someone/dev-loop"), None),  # a fork: GitHub serves it
+        (_record("https://github.com/Jon-275/dev-loop/pull/1"), None),
+        (_record("file:///home/me/dev-loop"), None),
+        (_record("https://x"), None),
         ('{"url": "file:///x", "dir_info": {"editable": true}}', None),
         ('{"vcs_info": {"commit_id": "v0.13.0\\n"}}', None),
         ("[]", None),
@@ -342,6 +373,9 @@ def test_the_default_ref_is_the_commit_the_install_records_and_nothing_else(
         outcome = init_callers(_repo(tmp_path), Request(("council",)))
         assert (tmp_path / caller_path("council")).read_bytes() == render("council", commit)
         assert outcome.notes == []  # the templates are that commit's own: nothing unchecked
+    else:  # a ref must be given, and it is not taken as checked
+        outcome = init_callers(_repo(tmp_path), Request(("council",), NEW))
+        assert any(note.startswith(f"not checked: {NEW}") for note in outcome.notes)
 
 
 def test_the_command_line_writes_reports_and_notes(
