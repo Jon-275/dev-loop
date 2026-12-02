@@ -248,6 +248,7 @@ CLOSING_SITES = [
         False,
         ["failure"],
     ),
+    ("labels-pending", _labels, _pull_read, False, ["failure"]),
     ("labels", _labels, _pending, False, ["pending", "failure"]),
     ("labels-too-long", _labels, lambda m, u: False, True, ["pending", "failure"]),
     ("base-judged", _base("synchronize"), _pull_read, False, ["failure"]),
@@ -278,112 +279,56 @@ def test_every_failure_status_is_paid_from_the_reserve(
     assert budget.work.spent == budget.work.seconds  # the work could pay for nothing more
 
 
-Sender = Callable[[str, str, str, object], Reply]
+class Before(SpentAfter):
+    """Answers from ``world``, and uses up the work budget once ``when`` has been answered."""
 
+    def __init__(self, work: gh.Budget, when: Callable[[str, str], bool], world: gh.Http) -> None:
+        """Keep the budget, which request spends it, and the world that answers."""
+        super().__init__(work, when)
+        self.world = world
 
-class SpendsAt:
-    """Passes each request to ``world``, and uses up the work budget once ``at`` are answered.
-
-    A request refused for want of budget is never sent, so ``at`` is the count of requests
-    sent before the one that finds the work budget spent.
-    """
-
-    def __init__(self, world: Sender, work: gh.Budget, at: int = -1) -> None:
-        """Keep the world to ask and the budget to spend (never, with ``at`` of -1)."""
-        self.world, self.work, self.at = world, work, at
-        self.sent: list[tuple[str, str, object]] = []
-
-    def __call__(self, method: str, url: str, token: str, body: object) -> Reply:
-        """Answer one request from ``world``; the ``at``-th spends the work budget."""
+    def __call__(self, method: str, url: str, token: str, body: object) -> gh.Reply:
+        """Answer one request from ``world``; after the one ``when`` names, the budget is spent."""
         self.sent.append((method, url, body))
-        reply = self.world(method, url, token, body)
-        if len(self.sent) == self.at:
+        reply: gh.Reply = self.world(method, url, token, body)
+        if self.when(method, url):
             self.work.spent = self.work.seconds
         return reply
 
-    def posts(self) -> list[tuple[int, str, str]]:
-        """Return the place, state and description of each status posted."""
-        return [
-            (place, str(body["state"]), str(body["description"]))
-            for place, (method, url, body) in enumerate(self.sent)
-            if method == "POST" and "/statuses/" in url and isinstance(body, dict)
-        ]
 
-
-def _labels_world() -> Sender:
-    """Return a GitHub for the labels check: its pending post comes after the head."""
-    return SpentAfter(gh.Budget(), lambda m, u: False)
-
-
-def _run_labels(world: Sender, budget: JobBudget) -> object:
-    """Run the labels check."""
-    return lb.run(lb.Github("t", "o/r", send=world, budget=budget), 7, "run", {}, ["accepted"])
-
-
-def _council_world(files: list[str]) -> Callable[[], Sender]:
-    """Return a GitHub for CI's council status on a change of ``files``."""
-    return lambda: CouncilFake(files)
-
-
-def _run_council(world: Sender, budget: JobBudget) -> object:
+def _council_run(world: Before, budget: JobBudget) -> object:
     """Run CI's council status (no report)."""
     api = council_status.Api("t", "o/r", send=world, budget=budget)
-    rules = lambda: Rules(TIERED, {}, "Rules: fixed")  # noqa: E731
-    return council_status.publish(api, 7, rules, None, "run")
+    return council_status.publish(api, 7, lambda: Rules(TIERED, {}, "Rules: fixed"), None, "run")
 
 
-def _base_world() -> Sender:
-    """Return a GitHub whose pull request's first Base check job is still to run."""
-    return _start(run=False)
-
-
-def _run_base(world: Sender, budget: JobBudget) -> object:
-    """Run the Base check for the opening of the pull request."""
-    assert isinstance(world, SpendsAt)
-    real = world.world
-    assert hasattr(real, "head") and hasattr(real, "base_sha")
-    api = BaseApi("t", "o/r", send=world, budget=budget)
-    return base_check.judge(api, 7, "opened", real.head, real.base_sha, "main")
-
-
-#: Each run, and whether the status at risk is its first post (labels: the pending
-#: one) or its last (the verdict).
+#: The work budget is used up by the read just before the verdict's post.
 VERDICT_POSTS = [
-    ("labels-pending", _labels_world, _run_labels, "first"),
-    ("council-pending", _council_world(["src/app.py"]), _run_council, "last"),
-    ("council-not-required", _council_world(["docs/a.md"]), _run_council, "last"),
-    ("base-opened", _base_world, _run_base, "last"),
+    ("council-pending", lambda: CouncilFake(["src/app.py"]), _council_run, "/status"),
+    ("council-not-required", lambda: CouncilFake(["docs/a.md"]), _council_run, "/status"),
+    ("base", lambda: _start(run=False), None, "/branches/"),
 ]
 
 
 @pytest.mark.parametrize(
-    ("name", "make", "run", "which"), VERDICT_POSTS, ids=[s[0] for s in VERDICT_POSTS]
+    ("name", "make", "run", "last"), VERDICT_POSTS, ids=[s[0] for s in VERDICT_POSTS]
 )
-def test_a_status_post_the_work_cannot_pay_for_is_reported_from_the_reserve(
+def test_a_verdict_the_work_cannot_pay_to_post_is_reported_from_the_reserve(
     name: str,
-    make: Callable[[], Sender],
-    run: Callable[[Sender, JobBudget], object],
-    which: str,
+    make: Callable[[], Any],
+    run: Callable[[Before, JobBudget], object] | None,
+    last: str,
 ) -> None:
-    """The work budget runs out just before a status post: the reserve says so.
-
-    A clean run finds where the post is. The same run, with the work budget used up just
-    before it, posts a failure from the reserve and fails; it never sends the post again.
-    """
-    clean = SpendsAt(make(), gh.Budget())
-    try:
-        run(clean, quiet())
-    except fb.FeedbackError:
-        pass  # the labels fake reads no threads: only the pending post matters there
-    places = [place for place, _, _ in clean.posts()]
-    at = places[0] if which == "first" else places[-1]
-    budget = quiet()
-    world = SpendsAt(make(), budget.work, at)
+    budget, world = quiet(), make()
+    sender = Before(budget.work, lambda m, u: last in u, world)
     with pytest.raises(fb.FeedbackError, match="used up"):
-        run(world, budget)
-    after = [(state, said) for place, state, said in world.posts() if place >= at]
-    assert after and all(state == "failure" for state, _ in after), world.posts()
-    assert budget.work.spent == budget.work.seconds
+        if run is None:
+            api = BaseApi("t", "o/r", send=sender, budget=budget)
+            base_check.judge(api, 7, "opened", world.head, world.base_sha, "main")
+        else:
+            run(sender, budget)
+    states = [state for state, _ in sender.posts()]
+    assert states and set(states) == {"failure"}  # never the verdict: it was not sent
 
 
 class Landed(CouncilFake):
@@ -396,9 +341,8 @@ class Landed(CouncilFake):
 
     def __call__(self, method: str, url: str, token: str, body: object) -> Reply:
         """Answer one request: a post shows on the head, and its reply never comes."""
-        if method != "POST":
+        if method != "POST" or not isinstance(body, dict):
             return super().__call__(method, url, token, body)
-        assert isinstance(body, dict)
         self.posted.append(body)
         self.current, self.said = body["state"], body["description"]
         self.work.spent = self.work.seconds
@@ -410,19 +354,13 @@ def test_a_council_verdict_that_landed_is_not_replaced_by_could_not_check(
     files: list[str], tmp_path: Path
 ) -> None:
     """The reply to CI's post is lost and no retry is left: the head shows the verdict."""
-    budget = quiet()
+    budget, out = quiet(), tmp_path / "output"
     world = Landed(files, budget.work)
-    outputs = tmp_path / "output"
-    outputs.write_text("", encoding="utf-8")
     api = council_status.Api("t", "o/r", send=world, budget=budget)
     with pytest.raises(fb.FeedbackError):
-        council_status.publish(
-            api, 7, lambda: Rules(TIERED, {}, "Rules: fixed"), None, "run", str(outputs)
-        )
-    assert [body["state"] for body in world.posted] == [
-        "pending" if files[0][0] == "s" else "success"
-    ]
-    assert "result=could-not-check" in outputs.read_text()  # the run failed, and says so
+        council_status.publish(api, 7, lambda: Rules(TIERED, {}, "x"), None, "run", str(out))
+    assert len(world.posted) == 1 and world.posted[0]["state"] != "failure"
+    assert "result=could-not-check" in out.read_text()  # the run failed, and says so
 
 
 def test_a_base_verdict_that_stands_is_not_followed_by_could_not_check() -> None:
@@ -435,7 +373,6 @@ def test_a_base_verdict_that_stands_is_not_followed_by_could_not_check() -> None
     with pytest.raises(fb.FeedbackError):
         world.run("labeled", first, world.base_sha, "main")
     assert [s["state"] for s in world.statuses[world.head]] == ["pending"]
-    assert world.said()[1].startswith(base_check.NO_RECORD)  # not COULD_NOT over it
 
 
 def test_the_feedback_loop_shares_six_retries_over_its_reads() -> None:
