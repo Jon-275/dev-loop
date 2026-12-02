@@ -54,8 +54,8 @@ choices, checked by the council, which can change without a new decision.
   seconds only.
 - The council's CI posts are not sent again blind: after a failure that may have
   passed, the run reads the head's status and sends the post again only when the head
-  shows neither it nor a council's verdict it would keep; a failed read sends nothing
-  more. This is the author's reading of "re-read": a read before the repeat, so CI
+  shows neither it nor a council's verdict it would keep; a failed read sends only
+  "could not check", from the reserve, never the post again. This is the author's reading of "re-read": a read before the repeat, so CI
   never becomes the author of a verdict. It leaves a window: a verdict posted after
   that read and before the repeat lands is still overwritten, and must be posted
   again. Asked whether this reading was acceptable, with that window stated, the owner
