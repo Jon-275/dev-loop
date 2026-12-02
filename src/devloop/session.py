@@ -91,7 +91,7 @@ class Result:
         """Refuse a result that could be read two ways."""
         has = (self.exit_code is not None, self.signal is not None)
         legal = has == (self.state == "exited", self.state == "signalled")
-        if not legal or (self.exit_code or 0) < 0 or (self.signal or 1) <= 0:
+        if not legal or (self.exit_code or 0) < 0 or (self.signal is not None and self.signal <= 0):
             raise ValueError(
                 f"a session that {self.state} cannot have exit code {self.exit_code} "
                 f"and signal {self.signal}"

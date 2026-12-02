@@ -240,6 +240,7 @@ def test_a_session_gets_only_its_environment_and_no_input(tmp_path: Path) -> Non
         ("signalled", None, None),
         ("signalled", 1, 9),
         ("interrupted", 0, None),
+        ("signalled", None, 0),
     ],
 )
 def test_a_result_that_could_be_read_two_ways_cannot_be_built(
