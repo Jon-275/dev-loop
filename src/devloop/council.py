@@ -664,8 +664,8 @@ def _types(entry: str) -> str:
     return "\n".join(items)
 
 
-def _callers(root: Path, workflow: str) -> list[tuple[str, str]]:
-    """Return each workflow under ``root`` that calls shared ``workflow``, with its types.
+def _callers(root: Path, workflow: str) -> list[tuple[str, str, str]]:
+    """Return each workflow under ``root`` that calls shared ``workflow``: name, types, text.
 
     The types are the text of the ``types`` list of its ``pull_request_target`` entry
     (:func:`_target_entry`, :func:`_types`). The workflow's text is read, comments left
@@ -684,7 +684,8 @@ def _callers(root: Path, workflow: str) -> list[tuple[str, str]]:
             continue
         bare = [line.split("#", 1)[0] for line in lines]
         if calls.search("\n".join(bare)):
-            found.append((path.relative_to(root).as_posix(), _types(_target_entry(bare))))
+            text = "\n".join(bare)
+            found.append((path.relative_to(root).as_posix(), _types(_target_entry(bare)), text))
     return found
 
 
@@ -698,7 +699,7 @@ def caller_warnings(root: Path) -> list[str]:
         f"{name} calls council.yml without the `edited` event: no run starts when a pull "
         "request's base changes, so a verdict judged against the old base stands until "
         "the next push. Add `edited` to its pull_request_target types (docs/council.md)"
-        for name, types in _callers(root, "council.yml")
+        for name, types, _ in _callers(root, "council.yml")
         if not re.search(r"\bedited\b", types)
     ]
 
@@ -707,12 +708,16 @@ def base_caller_warnings(root: Path) -> list[str]:
     """Return a warning for each workflow that calls ``base.yml`` without all its events.
 
     The Base check is told, by each event, what a check ran against. A caller that
-    leaves one out starts no run for it, so a check that ran then is never judged.
+    leaves one out starts no run for it, so a check that ran then is never judged. Only
+    a call that passes the ``devloop`` input counts: a project's own ``base.yml`` is
+    not devloop's.
     """
     from devloop.base_check import EVENTS
 
     found = []
-    for name, types in _callers(root, "base.yml"):
+    for name, types, text in _callers(root, "base.yml"):
+        if not re.search(r"\bdevloop\s*:", text):
+            continue
         missing = [event for event in EVENTS if not re.search(rf"\b{event}\b", types)]
         if missing:
             found.append(

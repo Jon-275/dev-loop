@@ -201,7 +201,7 @@ See [when the gate runs](gate.md#when-it-runs).
 - **A call to a shared workflow in another repository must grant its default
   permissions.** If the called workflow's top-level `permissions` ask for more than the
   calling job grants, GitHub does not start the calling workflow at all, and every job
-  in it is lost, not only the one call. Because of the first fact, the pull request that
+  in it is lost, not only the one call. Because `pull_request_target` runs the base branch's workflow, the pull request that
   introduces the call does not show it. Before merging a new call, push a throwaway
   branch with a workflow that makes the same call with `if: false`: a run that is
   skipped has started; a start-up failure has not.

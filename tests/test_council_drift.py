@@ -200,13 +200,18 @@ def test_a_caller_of_the_base_workflow_is_told_each_event_it_leaves_out(
     tmp_path: Path, types: str, missing: str
 ) -> None:
     """Each event says what a check ran against; one that starts no run is a base not judged."""
-    text = CALLER.format(types=types, uses=BASE_CALL)
-    root = _project(tmp_path, {".github/workflows/base-status.yml": text}, council="")
+    text = CALLER.format(types=types, uses=BASE_CALL) + '    with: {devloop: "x"}\n'
+    off = "require_status = []"  # the council's own switch does not turn this warning off
+    root = _project(tmp_path, {".github/workflows/base-status.yml": text}, council=off)
+    theirs = CALLER.format(types=PUSHES, uses="acme/ci/.github/workflows/base.yml@v3")
+    (root / ".github" / "workflows" / "theirs.yml").write_text(theirs, encoding="utf-8")
     assert _warnings(root) == bool(missing) * [
         f".github/workflows/base-status.yml calls base.yml without the event(s) {missing}: "
         "a check that runs on an event the Base check does not see is a base it never "
         "judges. List all seven pull_request_target types (docs/base-check.md)"
     ]
+    (root / "devloop" / "council" / "architect.md").unlink()  # it needs no role card
+    assert len(_warnings(root)) == bool(missing)
 
 
 def test_a_workflow_that_cannot_be_read_is_passed_over(tmp_path: Path) -> None:

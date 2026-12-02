@@ -24,9 +24,9 @@ Requiring the status is a later change to branch protection, and is the owner's.
 
 Checks cannot be run again against a new base without a new head: a run started by the
 edit tests the old merge (seen on dev-loop on three pull requests), a re-run uses the
-first run's commit, and a job skipped on some events reports success. Before this, a
-pull request could be moved to a base where a check was lighter, pass there, and be
-moved back with the pass still standing.
+first run's commit, and a job skipped on some events reports success. Until the status
+is required, a pull request can still be moved to a base where a check is lighter, pass
+there, and be moved back with the pass standing.
 
 ## How to apply
 
@@ -37,7 +37,7 @@ choices, checked by the council, which can change without a new decision.
   ran against is kept as a mark on the commit until it is settled, so a failed read or
   a late job does not forget it.
 - The workflow: `base.yml`, one job, runs for one pull request queued so that none
-  overlaps and none is dropped while fewer than 100 wait.
+  overlaps and up to 100 wait their turn.
 - Not covered, and said in `docs/base-check.md`: a base that grows with no event; a run
   that never started; two pull requests on one head; anyone who can write statuses.
 - Before the status is required, the merge gate must read it for its own pull request
