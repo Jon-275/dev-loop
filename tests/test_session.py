@@ -654,6 +654,19 @@ def test_the_version_is_the_first_line_bounded_or_not_known_with_the_reason(
     assert gone(int(written(pid_file)))
 
 
+def test_the_version_read_stops_at_its_byte_limit_without_waiting(tmp_path: Path) -> None:
+    """4 KiB with no line end is enough: the probe is stopped then, not at its time limit."""
+    binary = tmp_path / "tool.py"
+    binary.write_text(
+        "import sys, time\nsys.stdout.write('v' * 5000)\nsys.stdout.flush()\ntime.sleep(60)\n",
+        encoding="utf-8",
+    )
+    started = time.monotonic()
+    found = session.cli_version([sys.executable, str(binary)], {"PATH": os.environ["PATH"]})
+    assert time.monotonic() - started < session._REAP / 2
+    assert found == ("v" * 100, "")
+
+
 def test_a_version_command_that_cannot_be_run_is_not_known(tmp_path: Path) -> None:
     """The launch goes on: the version is None, with the reason."""
     found = session.cli_version([str(tmp_path / "absent"), "--version"], {})
