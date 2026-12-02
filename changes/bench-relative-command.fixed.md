@@ -1,0 +1,1 @@
+- **`devloop bench --command ./claude` runs the agent it found.** A relative command was found from where `devloop bench` started, but then run from the task's folder and its version from a temporary one, so the task failed with "not found". The binary is now passed on as an absolute path.

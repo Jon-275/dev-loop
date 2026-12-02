@@ -240,11 +240,13 @@ def main(argv: Sequence[str]) -> int:
     if args.timeout < 1:
         print("devloop bench: --timeout must be at least 1 second", file=sys.stderr)
         return 2
-    binary = args.command or args.tool
-    if shutil.which(binary) is None:
+    found = shutil.which(args.command or args.tool)
+    if found is None:
         hint = INSTALL.get(args.tool, "install it")
-        print(f"devloop bench: {binary} not found; {hint}", file=sys.stderr)
+        print(f"devloop bench: {args.command or args.tool} not found; {hint}", file=sys.stderr)
         return 2
+    # The agent and its version command run in other folders, so ./claude must not be relative.
+    binary = str(Path(found).absolute())
     out: Path = (args.out or default_out()).resolve()
     used = [name for name in ("scorecard.json", "scorecard.md", *names) if (out / name).exists()]
     if used:

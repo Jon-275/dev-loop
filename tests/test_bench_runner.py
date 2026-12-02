@@ -120,6 +120,28 @@ def test_bench_writes_the_scorecard_and_exits_by_its_verdict(
     assert saved["tool"] == "claude" and saved["tasks"][0]["task"] == "fix-bug"
 
 
+def test_a_relative_command_is_run_from_where_bench_was_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--command ./agent`` runs, and gives its version, though both run in other folders."""
+    ran = tmp_path / "ran"
+    script = tmp_path / "agent"
+    script.write_text(
+        f"#!{sys.executable}\nimport sys\n"
+        f"print('agent 9.9') if '--version' in sys.argv else open({str(ran)!r}, 'w').close()\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    monkeypatch.setitem(runner.AGENTS, "claude", lambda binary: lambda p: [binary, p])
+    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "out"
+    main(["bench", "--command", "./agent", "--task", "fix-bug", "--out", str(out)])
+    assert ran.exists()
+    record = json.loads((out / "fix-bug" / "session.json").read_text(encoding="utf-8"))
+    assert record["reported"]["cli_version"] == "agent 9.9"
+    assert record["command"][0] == str(script)
+
+
 def test_bench_without_the_agent_installed_says_how_to_install_it(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
