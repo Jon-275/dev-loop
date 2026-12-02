@@ -13,6 +13,8 @@ Invariants:
 2. uv is then given only that file, with no index, no build and no network.
 3. A requirement that a package index would answer is refused before anything runs.
 4. ``.`` and a URL requirement are built under the hashed tools, as in every other workflow.
+   The URL must be the whole input, at its start: a URL elsewhere (in a marker) would
+   still let an index answer for ``dev-loop``.
 5. Every refusal exits non-zero with an error that names the cause.
 """
 
@@ -208,6 +210,15 @@ def test_a_missing_asset_fails_with_its_name_and_installs_nothing(tmp_path: Path
         f"dev-loop==1.2.3 --hash=sha256:{'a' * 64}\n",
         f"x\ndev-loop==1.2.3 --hash=sha256:{'a' * 64}",
         f"dev-loop==1.2.3 --hash=md5:{'a' * 64}",
+        # A URL anywhere but at the start: uv takes dev-loop from an index.
+        'dev-loop==1.4.0 ; platform_release != "x://y"',
+        "dev-loop==1.4.0 ; extra == 'https://x'",
+        "dev-loop @ ./x ; os_name != 'git+https://y'",
+        "evil @ git+https://example.com/evil@0123abc",
+        "ssh://git@github.com/Jon-275/dev-loop",
+        "git+https://github.com/Jon-275/dev-loop@0123abc\ndev-loop==1.4.0",
+        "git+https://github.com/Jon-275/dev-loop@0123abc dev-loop==1.4.0",
+        " git+https://github.com/Jon-275/dev-loop@0123abc",
         "./somewhere",
         "",
     ],
@@ -227,6 +238,11 @@ def test_a_requirement_an_index_would_answer_is_refused_before_anything_runs(
     [
         ".",
         "git+https://github.com/Jon-275/dev-loop@v0.13.0",
+        # The form the adopters use: a full commit (values seen in their workflows).
+        "git+https://github.com/Jon-275/dev-loop@0a1488a507751f26a661f26a92743941992f2b02",
+        "git+https://github.com/Jon-275/dev-loop@de1cef16a094710514962d07b05073f957323afc",
+        "https://github.com/Jon-275/dev-loop/archive/0123abc.tar.gz",
+        "dev-loop @ git+https://github.com/Jon-275/dev-loop@0123abc",
         "dev-loop[anthropic] @ git+https://github.com/Jon-275/dev-loop@0123abc",
     ],
 )

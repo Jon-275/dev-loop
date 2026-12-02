@@ -41,6 +41,7 @@ BUILD_HERE = (
 #: index, so it is refused.
 INSTALL_KEYED = f"""{WRITE}set -euo pipefail
 pin='^dev-loop==([0-9]+\\.[0-9]+\\.[0-9]+) --hash=sha256:([0-9a-f]{{64}})$'
+direct='^(dev-loop(\\[[a-z0-9,-]+\\])? @ )?(git\\+)?https://[^[:space:]]+$'
 if [[ "$DEVLOOP" =~ $pin ]]
 then
   version="${{BASH_REMATCH[1]}}"
@@ -71,7 +72,7 @@ is not the file the devloop input pins \
 elif [ "$DEVLOOP" = "." ]
 then
   uv tool install {FLAGS} "$DEVLOOP"
-elif [[ "$DEVLOOP" == *://* ]]
+elif [[ "$DEVLOOP" =~ $direct ]]
 then
   uv tool install {FLAGS} "$DEVLOOP"
 else

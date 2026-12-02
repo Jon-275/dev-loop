@@ -142,14 +142,15 @@ version and the SHA-256 of its bytes, written as one line, the **pin**:
 dev-loop==X.Y.Z --hash=sha256:<64 hex digits>
 ```
 
-**Which workflows take it.** Two of the 16 steps in the shared workflows that install
+**Which workflows take it.** Two of the 17 steps in the shared workflows that install
 devloop take the pin: the ones in `review.yml` and `settings-check.yml`, the two that
-take a secret. The other 14 hold only the job's own `github.token` and install with
+take a secret. The other 15 hold only the job's own `github.token`: 14 install with
 `uv tool install`, which refuses the pin as a requirement it cannot parse ("Trailing
-`--hash=...` is not allowed", uv 0.13.6), before any network call. Give those the URL
-form. The pin is opt-in, and taken at those two steps only, by the owner's
-[decision 0013](decisions/0013-release-wheel-pin.md): it becomes the default everywhere only after one adopter has installed by pin and
-the install step is one shared piece.
+`--hash=...` is not allowed", uv 0.13.6) before any network call, and one, in
+`drift-check.yml`, runs devloop with `uvx --from`. Give those the URL form. The pin is
+opt-in, and taken at those two steps only, by the owner's
+[decision 0013](decisions/0013-release-wheel-pin.md); when it becomes the default is not
+decided.
 
 **What the step does.** It downloads
 `releases/download/vX.Y.Z/dev_loop-X.Y.Z-py3-none-any.whl` from `Jon-275/dev-loop`
@@ -180,8 +181,11 @@ The release page is only where you copy the pin from, once per upgrade, so:
   commit too: a moved tag changes the steps around the install.
 
 **What the two workflows refuse.** By the owner's [decision 0013](decisions/0013-release-wheel-pin.md), they take only three shapes of
-`devloop` input: the pin, a URL requirement (anything with `://`, such as
-`git+https://...`) or `.`. Anything else is refused before anything runs: a bare name
+`devloop` input: the pin, a URL requirement that is the whole input and starts with
+`git+https://`, `https://` or `dev-loop @ ` (such as
+`git+https://github.com/Jon-275/dev-loop@<full commit>`), or `.`. A URL anywhere else
+in the input is refused: in `dev-loop==X.Y.Z ; platform_release != "x://y"` it sits
+in a marker, and uv takes `dev-loop` from an index. Anything else is refused before anything runs: a bare name
 (`dev-loop`), a version with no hash (`dev-loop==X.Y.Z`), another spelling of the name
 (`dev_loop==X.Y.Z`), a version range, an extra (`dev-loop[anthropic]==X.Y.Z`), and a
 relative path such as `./`. Each of these, but the path, is a request a package index

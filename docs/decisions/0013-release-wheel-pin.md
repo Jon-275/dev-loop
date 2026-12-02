@@ -13,8 +13,7 @@ three questions from the design of that work:
 2. The pin always downloads from `Jon-275/dev-loop`'s releases, so a fork cannot use it
    and keeps the URL form: "Accept".
 3. Which workflows take the pin: "2 sites for now". Only the two workflows that hold a
-   secret take it. It becomes the default everywhere only after one adopter has
-   installed by pin and the install step is one shared piece.
+   secret take it.
 
 ## Why
 
@@ -31,9 +30,12 @@ The decision is the section above. What follows is how the code keeps it, and ca
 change without a new decision.
 
 - The install step in `review.yml` and `settings-check.yml` takes three shapes of input:
-  the pin, a string with `://`, or `.`. Anything else fails the step before anything
-  runs. The other 14 install steps in the shared workflows build from the input as
-  before, and uv refuses a pin there before any network call.
+  the pin, a URL requirement that is the whole input and starts with `git+https://`,
+  `https://` or `dev-loop @ ` (with extras if any), or `.`. Anything else fails the step
+  before anything runs, including a URL elsewhere in the input, such as in a marker,
+  where uv would still take `dev-loop` from an index. The other 15 steps in the shared
+  workflows that install devloop (14 `uv tool install`, 1 `uvx` in `drift-check.yml`)
+  build from the input as before and do not take the pin.
 - The pin's download URL is a function of the version only, under
   `https://github.com/Jon-275/dev-loop/releases/download/`.
 - `devloop release-wheel` writes the pin into the notes; `release.yml` publishes the
@@ -43,7 +45,9 @@ change without a new decision.
 ## Scope
 
 dev-loop's release, and every project that calls `review.yml` or `settings-check.yml`.
-Not decided, and open: turning on immutable releases for dev-loop; attestations or
+Not decided, and open: when the pin becomes the default (recommended: after one adopter
+has installed by pin and the install step is one shared piece); turning on immutable
+releases for dev-loop; attestations or
 signing of the wheel; registering `dev-loop` on PyPI as a placeholder; refusing a wheel
 URL with a `#sha256=` fragment, which uv does not check; and whether `release-due` should
 fail, not say "not due", when the tag exists and the release or its wheel does not (a
