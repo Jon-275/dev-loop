@@ -16,7 +16,7 @@ import traceback
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from devloop import changelog, changes, job_log, main_health, pr_open
+from devloop import __version__, changelog, changes, job_log, main_health, pr_open
 from devloop.config import CONFIG_FILE, Config, ConfigError, load_config
 from devloop.doctor import diagnose
 from devloop.init import init
@@ -35,6 +35,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="devloop", description="A standard review and delivery loop across coding agents."
     )
+    parser.add_argument("--version", action="version", version=f"devloop {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
     for name, text in (
         ("init", "write devloop.toml if absent and render the layout for every tool"),

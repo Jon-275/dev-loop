@@ -3,9 +3,11 @@
 Upgrade in its own pull request:
 
 1. Install the new version: `uv tool install --force git+https://github.com/Jon-275/dev-loop@v<version>`.
+   `devloop --version` prints the one that is installed.
 2. Set `framework.version` in `devloop.toml` to its minor version: the first two
    numbers, so `"1.4"` for version 1.4.2.
-   `devloop doctor` fails while the two differ.
+   `devloop doctor` reports a problem while the two differ, and when the value is
+   written any other way, such as `"1.4.2"`.
 3. Point every shared workflow call at the new tag, and its `devloop` input with it.
 4. Run `devloop sync`. It rewrites the managed blocks of `AGENTS.md`, every rendered skill
    and the adapters, and leaves the project's own text and skills untouched.

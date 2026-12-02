@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from devloop import __version__
@@ -11,11 +12,29 @@ from devloop.council import problems as council_problems
 from devloop.sync import CLAUDE_FILE, CLAUDE_IMPORT, GEMINI_SETTINGS, SyncError, plan
 from devloop.tools import TOOLS
 
+#: ``framework.version`` as it is written: a minor version, two numbers such as ``0.13``.
+_MINOR_VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+#: The most characters of a malformed ``framework.version`` that a problem shows.
+_SHOWN = 40
+
 
 def _version_problem(config: Config) -> str | None:
-    """Report a config pinned to a framework version other than the installed one."""
+    """Report a pin that is not a minor version, or is not the installed one.
+
+    The form is judged first, on the whole value, and a malformed value is never compared.
+    It is shown escaped and cut, since it is text from the project's file.
+    """
     installed = ".".join(__version__.split(".")[:2])
-    if config.framework.version != installed:
+    version = config.framework.version
+    if not _MINOR_VERSION.fullmatch(version):
+        shown = repr(version[:_SHOWN])
+        if len(version) > _SHOWN:
+            shown += f" (the first {_SHOWN} of {len(version)} characters)"
+        return (
+            f"{CONFIG_FILE}: framework.version is {shown}; write the first two numbers of "
+            f'the devloop version, "{installed}" for the one installed'
+        )
+    if version != installed:
         return (
             f"{CONFIG_FILE}: framework.version is {config.framework.version} but devloop "
             f"{installed} is installed; install that version or upgrade the project"
