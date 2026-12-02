@@ -33,6 +33,12 @@ def test_devloop_s_own_texts_fit_beside_the_record() -> None:
         assert read(write(text, mark)) == (text, mark), text
 
 
+#: The events on which GitHub runs some check that depends on the base: CI and the size
+#: count on a push, a reopen or a label; the model review on those and on ready_for_review.
+#: Written out here, not taken from the code under test.
+RUNS_A_CHECK = ("opened", "synchronize", "reopened", "ready_for_review", "labeled", "unlabeled")
+
+
 @dataclass
 class World:
     """A fake GitHub with pull request #7 (and #8 on the same head), commits and branches.
@@ -132,7 +138,7 @@ class World:
     def event(self, action: str, number: int = 7) -> str:
         """Send ``action`` for the pull request as it is now: its checks run, then the job."""
         self.events.append((action, self.head, self.base_sha))
-        if action in bc.JUDGED:
+        if action in RUNS_A_CHECK:
             self.stamps.setdefault(self.head, set()).add(self.base_sha)
         return self.run(action, self.head, self.base_sha, number)
 
@@ -488,7 +494,7 @@ def test_after_any_history_a_pass_means_every_check_ran_at_a_base_now_contained(
                 world.fail = ""
             elif act == 7:  # the checks run, the job waits in the queue
                 action = rng.choice(bc.EVENTS)
-                if action in bc.JUDGED:
+                if action in RUNS_A_CHECK:
                     world.stamps.setdefault(world.head, set()).add(world.base_sha)
                 world.events.append((action, world.head, world.base_sha))
                 late.append(world.events[-1])
