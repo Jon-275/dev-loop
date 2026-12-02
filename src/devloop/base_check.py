@@ -160,6 +160,7 @@ def judge(
     tip of ``ref`` (the checks that run on the merge), read now: it is at or after the
     tip they used unless the branch was moved back in between. The base the pull
     request has now is the tip of its base branch, read in the same run.
+    A failed read or post, the verdict's included, leaves the reserve's failure.
     """
     if event not in EVENTS:
         raise fb.FeedbackError(f"{event!r} is not an event the base check knows")
@@ -252,17 +253,18 @@ def judge(
             why = MIXED if tip == NONE else _forward(api, current, tip, live)
             state = "failure" if why else "success"
             said = write(why or CONTAINED, Record(number, tip if why else live))
+        ours = top is not None and top.creator == BOT_LOGIN
+        same = ours and top is not None and (top.state, top.description) == (state, said)
+        done = "kept" if same else "posted"
+        if done == "posted":  # the last call that can fail before the verdict stands
+            api.post(current, state, said, run_url)
     except fb.FeedbackError:
         if own:
             remember(current, marks, last=True)
         else:
             api.closing().post(current, "failure", COULD_NOT, run_url)
         raise
-    ours = top is not None and top.creator == BOT_LOGIN
-    done = "kept" if ours and top and (top.state, top.description) == (state, said) else "posted"
-    if done == "posted":
-        api.post(current, state, said, run_url)
-    if unread is not None:
+    if unread is not None:  # after the verdict: it stands, and the workflow marks the event
         raise unread
     return done, state, said
 
