@@ -96,10 +96,13 @@ before the caller existed is pending until it is pushed to.
   status is not judged again until the next event. Then the record moves forward to
   the branch's tip, which is a pass when the pull request's own diff is unchanged. This
   is what a project accepts today when it does not require branches to be up to date.
-- **A base branch moved back between an event and its job.** The job reads the branch's
-  tip when it runs. If the branch was force-pushed in between to a commit that still
-  contains the recorded base commit but not the tip the tests merged into, the status
-  cannot know. It needs push rights on the base branch; protect it.
+- **A base branch moved back before its tip was read.** A run reads the branch's tip
+  when it runs: the event's own job, or a later run when that job failed or was
+  cancelled. If the branch is force-pushed before then to a commit that still contains
+  the recorded base commit but not the tip the tests merged into, the status cannot
+  know. A pull request's author can do this when the base is a branch of their own, and
+  chooses the moment. Until the status can rule it out, forbid force-pushes, with a
+  ruleset, on every branch a pull request may have as its base.
 - **The tests against what else the new base holds.** A pass says the pull request's
   own diff is the one the checks read, not that the tests ran on the new merge.
 - **GitHub moving a pull request to another base itself**, after its base branch is

@@ -73,7 +73,7 @@ jobs:
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
       # The base branch's name is the author's choice among the branches here. It is
-      # passed as one quoted argument, hashed below, and never written anywhere.
+      # passed as one quoted argument, hashed below, and never written in a status.
       BASE_REF: ${{ github.event.pull_request.base.ref }}
       HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

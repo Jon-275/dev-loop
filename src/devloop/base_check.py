@@ -38,9 +38,10 @@ was judged against. :func:`judge` is told the event that started it:
   the pull request changes was changed between the two merge bases. Then the record
   moves forward to that tip.
 
-Not covered: a base branch moved back, between an event and its job, to a commit that
-still contains ``base.sha`` but not the tip the tests merged into. It needs push rights
-on the base branch.
+Not covered: a base branch moved back, between an event and the first run that reads
+that branch's tip (the event's own job, or a later one when that job failed), to a
+commit that still contains ``base.sha`` but not the tip the tests merged into. It needs
+a force-push to the base branch, which an author has when the base is their own branch.
 
 Not judged is never a pass (decision 0003). With no record the status is pending. A
 read that fails posts a failure where a commit is known to write on, and no post erases

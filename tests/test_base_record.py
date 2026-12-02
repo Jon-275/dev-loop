@@ -248,6 +248,8 @@ def test_a_branch_that_is_not_there_has_no_tip_and_any_other_refusal_is_not_that
     assert _asked({"message": "Branch not found"}, 404)[0].tip("gone") is None
     with pytest.raises(fb.FeedbackError, match="403") as refused:
         _asked({"message": "no"}, 403)[0].tip("main")
+    with pytest.raises(fb.FeedbackError, match="403"):
+        _asked({"message": "Branch not found"}, 403)[0].tip("main")
     assert (refused.value.status, refused.value.said) == (403, "no")
 
 

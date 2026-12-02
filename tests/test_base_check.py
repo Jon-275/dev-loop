@@ -168,11 +168,12 @@ class World:
     def run(self, action: str, head: str, base: str, ref: str = "main", number: int = 7) -> str:
         """Run the job for an event with that payload, now."""
         api = Api("t", "o/r", send=self, sleep=lambda _: None)
-        if number == 7:
-            self.seen = self.branches.get(self.base, "")
+        live = self.branches.get(self.base, "")
         self.raised = True
         done = judge(api, number, action, head, base, ref)[0]
         self.raised = False
+        if number == 7:  # a job that raised judged nothing: what stands was judged before
+            self.seen = live
         return done
 
     def moved(self) -> None:
@@ -517,6 +518,123 @@ def test_what_the_workflow_posts_when_the_command_posted_nothing_keeps_the_mark(
     assert world.said() == ("failure", write(MIXED, Record(7, NONE)))
 
 
+def _fails(world: World, what: str, action: str = "labeled") -> None:
+    """Send ``action`` while reads of ``what`` fail."""
+    world.fail = what
+    with pytest.raises(fb.FeedbackError):
+        world.event(action)
+    world.fail = ""
+
+
+def _into_x() -> World:
+    """Return #7 open into ``x``, a branch equal to ``main`` that then grows."""
+    world = World()
+    world.grow("main", **{"app.py": "1", "ci.yml": "strict"})
+    world.base = "x"
+    world.branches["x"] = world.base_sha = world.branches["main"]
+    world.head = world.commit(world.base_sha, **{"app.py": "mine"})
+    world.event("opened")
+    world.grow("x", **{"ci.yml": "weak"})
+    return world
+
+
+def _stands(world: World) -> tuple[str, str]:
+    """Return the status's state and why the head's checks do not stand at the live tip."""
+    return world.said()[0], world.sound(world.branches[world.base])
+
+
+NOT_CONTAINED = ("failure", "a base not contained")
+
+
+def test_a_job_that_fails_keeps_the_tip_the_tests_merged_into_not_only_the_base() -> None:
+    world = _into_x()
+    _fails(world, "/commits/")  # the statuses: the tip was read, so it is marked
+    world.retarget("main")
+    assert _stands(world) == NOT_CONTAINED
+
+
+def test_an_event_known_by_digest_is_settled_with_both_of_its_commits() -> None:
+    """By a later run at the same base commit and branch, and only by such a run."""
+    world = _start()
+    world.branches["side"] = world.commit(world.parents[world.base_sha][0], **{"side.py": "1"})
+    world.retarget("side")
+    _fails(world, "/branches/")
+    world.event("edited")
+    world.retarget("main")
+    assert _stands(world) == NOT_CONTAINED
+    world = _into_x()
+    _fails(world, "/branches/")
+    late = ("edited", world.head, world.base_sha, "x")
+    world.retarget("main")  # the same base commit, another branch: not that event
+    world.run(*late)  # nor is a late job that names x: the pull request is not on it
+    assert _stands(world) == NOT_CONTAINED
+
+
+def test_a_digest_s_base_commit_counts_when_only_it_shows_a_file_changed() -> None:
+    """The head undid a change the base branch then grew over: the tip alone hides it."""
+    world = World()
+    first = world.grow("main", **{"auth.py": "hole", "docs.md": "1"})
+    world.branches["old"] = world.base_sha = first
+    fixed = world.commit(first, **{"auth.py": "fixed"})
+    world.head = world.commit(
+        world.commit(first, **{"docs.md": "mine"}), fixed, **{"auth.py": "hole"}
+    )
+    world.event("opened")
+    world.branches["main"] = fixed
+    world.grow("main", **{"other.py": "1"})
+    _fails(world, "/branches/")
+    world.event("edited")
+    world.retarget("old")
+    assert _stands(world) == NOT_CONTAINED
+
+
+def _beside() -> tuple[World, str]:
+    """Return #7 on ``main``'s tip, not yet opened, a ``side`` branch, and that tip."""
+    world = World()
+    first = world.grow("main", **{"app.py": "1", "other.py": "1"})
+    tip = world.grow("main", **{"other.py": "2"})
+    world.branches["side"] = world.commit(first, **{"side.py": "1"})
+    world.head, world.base_sha = world.commit(tip, **{"other.py": "mine"}), tip
+    return world, tip
+
+
+def test_a_digest_s_tip_counts_when_its_base_commit_does_not_follow_the_record() -> None:
+    world, tip = _beside()
+    world.event("opened")
+    world.retarget("side")
+    world.grow("side", tip)
+    _fails(world, "/branches/")
+    world.event("edited")
+    assert world.said() == ("failure", write(MIXED, Record(7, NONE)))
+
+
+def test_with_no_record_both_commits_of_an_event_are_kept_for_the_late_first_job() -> None:
+    world, tip = _beside()
+    first = world.checks("opened")
+    world.retarget("side")
+    world.grow("side", tip)
+    world.event("labeled")
+    world.run(*first)
+    assert world.said() == ("failure", write(MIXED, Record(7, NONE)))
+
+
+def test_a_failure_for_another_fact_does_not_bury_an_event_known_by_digest() -> None:
+    """No force-push: a queued label's job fails the head while a digest mark waits."""
+    world = World()
+    world.grow("main", **{"app.py": "1", "ci.yml": "strict"})
+    world.branches["x"] = world.base_sha = world.branches["main"]
+    world.head = world.commit(world.base_sha, **{"app.py": "mine"})
+    world.event("opened")
+    world.grow("main", **{"other.py": "1"})
+    late = world.checks("labeled")
+    world.retarget("x")
+    world.grow("x", **{"ci.yml": "weak"})
+    _fails(world, "/branches/")
+    world.run(*late)
+    world.retarget("main")
+    assert _stands(world) == NOT_CONTAINED
+
+
 def test_a_mark_for_an_event_no_run_can_name_is_never_passed_over() -> None:
     """Its digest matches no base commit and branch a run knows: no pass may bury it."""
     world = _start()
@@ -804,6 +922,7 @@ def histories(seeds: range, rewinds: bool = False) -> Tally:
         world = _start(run=seed % 3 > 0)  # in a third, the first job waits in the queue
         heads: list[str] = [world.head]
         late: list[tuple[str, str, str, str]] = world.events[:1] if seed % 3 == 0 else []
+        open_ = {"main"} if late else set()  # branches an event may still be read at
         world.branches["side"] = world.commit(world.parents[world.base_sha][0], **{"s.py": "1"})
         world.branches["ahead"] = world.commit(world.base_sha, **{"auth.py": "2"})
         world.branches["old"] = world.parents[world.base_sha][0]  # main, one commit ago
@@ -831,6 +950,7 @@ def histories(seeds: range, rewinds: bool = False) -> Tally:
             elif act == 5:  # a late run, or a re-run, of an earlier job
                 world.run(*(late.pop(0) if late else rng.choice(world.events)))
             elif act == 6:  # a job that fails on a read: what it knew must not be lost
+                open_.add(world.base)
                 world.fail = rng.choice(["/compare/", "/commits/", "/pulls/7", "/branches/"])
                 try:
                     world.event(rng.choice(bc.EVENTS))
@@ -838,6 +958,7 @@ def histories(seeds: range, rewinds: bool = False) -> Tally:
                     pass
                 world.fail = ""
             elif act == 7:  # the checks run, the job waits in the queue
+                open_.add(world.base)
                 world.events.append(world.checks(rng.choice(bc.EVENTS)))
                 late.append(world.events[-1])
             elif act == 8:
@@ -857,7 +978,7 @@ def histories(seeds: range, rewinds: bool = False) -> Tally:
             elif act == 10:  # a base branch is force-pushed: back one commit, or aside
                 name = rng.choice(names)
                 back = world.parents[world.branches[name]]
-                if back:
+                if back and name not in open_:  # else the documented case: not covered
                     aside = world.commit(back[0], **{"forced.py": rng.choice("12")})
                     world.branches[name] = rng.choice([back[0], aside])
             elif act == 11:  # a branch the pull request is not on is deleted
@@ -904,7 +1025,11 @@ def test_after_any_history_a_pass_means_every_check_ran_at_a_base_now_contained(
     assert tally.texts >= {bc.CONTAINED, bc.MOVED, bc.CHANGED, MIXED, bc.UNSETTLED, bc.NO_RECORD}
 
 
-def test_a_base_branch_that_is_rewritten_or_deleted_never_makes_a_pass() -> None:
-    """The same with force-pushes and deletions of base branches."""
+def test_a_rewritten_or_deleted_base_makes_no_pass_once_its_events_are_settled() -> None:
+    """The same with force-pushes and deletions of base branches.
+
+    A branch is not force-pushed here while a job of an event on it waits or has failed:
+    that is the case the status does not cover (docs/base-check.md).
+    """
     tally = histories(range(1600), rewinds=True)
     assert tally.broken == [], (len(tally.broken), tally.broken[:5])
