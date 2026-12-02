@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from budgets import quiet
 from conftest import git
 from test_council_rules import LOWERED
 from test_council_status import BASE, CARD, Fake, _fork, _report
@@ -109,7 +110,7 @@ def _post(
     if ci:
         monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setattr(
-        council_status, "Api", lambda token, repo: Api(token, repo, send=fake, sleep=lambda _: None)
+        council_status, "Api", lambda token, repo: Api(token, repo, send=fake, budget=quiet())
     )
     argv = ["report", "--root", str(root), "--post", "--pr", "7", "--repo", "o/r"]
     if report:
@@ -353,7 +354,7 @@ def test_a_nested_project_s_own_rule_change_stops_ci_using_its_checkout(tmp_path
     (nested / "devloop.toml").write_text(STRONG, encoding="utf-8")
     here = _commit(world.old_same, "a nested project")
     fake = _fake(world, tip={"sha": "d" * 40}, compare=_ahead(here, ["devloop.toml"]))
-    api = Api("t", "o/r", send=fake, sleep=lambda _: None)
+    api = Api("t", "o/r", send=fake, budget=quiet())
     assert default_rules(api, nested, fallback=True).below == "pkg/"
     fake.compare = _ahead(here, ["pkg/devloop.toml"])
     with pytest.raises(CouncilError, match="rules changed during this run"):
@@ -422,7 +423,7 @@ def test_a_nested_project_s_files_are_matched_from_its_folder_when_posting() -> 
 
     def posted(files: list[str]) -> str:
         fake = Fake(files)
-        api = Api("t", "o/r", send=fake, sleep=lambda _: None)
+        api = Api("t", "o/r", send=fake, budget=quiet())
         rules = Rules(TIERED, CARDS, "Rules: fixed", " pkg/")
         publish(api, 7, lambda: rules, None, "run")
         return str(fake.posted[-1]["description"])

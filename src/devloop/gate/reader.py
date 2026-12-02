@@ -25,9 +25,8 @@ from __future__ import annotations
 
 import re
 import sys
-import time
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
@@ -36,7 +35,7 @@ from devloop.config import CONFIG_FILE, ConfigError, Gate, load_config
 from devloop.gate import rules
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
-from devloop.review.github import GITHUB_API, Http, http
+from devloop.review.github import GITHUB_API, Budget, Http, http, job_reads
 from devloop.review.labels import write_outputs
 
 #: A list from the API is read to at most this many pages of 100.
@@ -59,26 +58,29 @@ class GitHub(Protocol):
 
 @dataclass(frozen=True)
 class Api:
-    """GitHub's REST API with the token of the job, each call retried by ``fb.request``."""
+    """GitHub's REST API with the token of the job, within the run's one budget.
+
+    Every read and status post of a run shares ``budget`` (``fb.request``).
+    """
 
     token: str
     repo: str
     context: str
     run_url: str = ""
     send: Http = http
-    sleep: Callable[[float], None] = time.sleep
+    budget: Budget = field(default_factory=job_reads)
 
     def get(self, path: str) -> object:
         """Return the decoded JSON of ``GET <api>/<path>``."""
         url = f"{GITHUB_API}/{path}"
-        return fb.request("GET", url, self.token, send=self.send, sleep=self.sleep).data
+        return fb.request("GET", url, self.token, send=self.send, budget=self.budget).data
 
     def post(self, sha: str, state: str, description: str) -> None:
         """Post the gate's status on ``sha``, linked to the run when its URL is known."""
         body = {"state": state, "context": self.context, "description": description[:140]}
         if self.run_url:
             body["target_url"] = self.run_url
-        fb.post_status(self.repo, sha, body, self.token, send=self.send, sleep=self.sleep)
+        fb.post_status(self.repo, sha, body, self.token, send=self.send, budget=self.budget)
 
 
 def _field(record: object, *keys: str) -> object:

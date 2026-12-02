@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from budgets import quiet
 
 from devloop.cli import main as cli
 from devloop.config import ConfigError, Gate, parse_config
@@ -563,7 +564,9 @@ def test_the_client_posts_the_gates_own_status_and_refuses_an_error_answer() -> 
         return answers.pop(0)
 
     waits: list[float] = []
-    api = reader.Api("t0ken", "o/r", "May merge", "https://run/1", send=send, sleep=waits.append)
+    api = reader.Api(
+        "t0ken", "o/r", "May merge", "https://run/1", send=send, budget=quiet(waits.append)
+    )
     assert api.get("repos/o/r/pulls/7") == {"ok": True}
     api.post(HEAD, "success", "x" * 200)
     assert sent[0] == ("GET", "https://api.github.com/repos/o/r/pulls/7", "t0ken", None)
@@ -575,7 +578,7 @@ def test_the_client_posts_the_gates_own_status_and_refuses_an_error_answer() -> 
         "target_url": "https://run/1",
     }
     answers += [Reply(201, {})]
-    reader.Api("t0ken", "o/r", "May merge", send=send, sleep=waits.append).post(
+    reader.Api("t0ken", "o/r", "May merge", send=send, budget=quiet(waits.append)).post(
         HEAD, "pending", "x"
     )
     assert sent[2][3] == {"state": "pending", "context": "May merge", "description": "x"}

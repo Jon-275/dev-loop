@@ -8,15 +8,14 @@ judged" and never taken for a value.
 
 from __future__ import annotations
 
-import time
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
 from devloop.gate.rules import matches
 from devloop.review import feedback as fb
-from devloop.review.github import GITHUB_API, Http, Reply, http
+from devloop.review.github import GITHUB_API, Budget, Http, Reply, http, job_reads
 
 #: What a refusal usually means, by status.
 _HINTS = {
@@ -48,11 +47,15 @@ class Seen:
 
 @dataclass(frozen=True)
 class Reader:
-    """GitHub's REST API, read only: the one call it can make is a GET."""
+    """GitHub's REST API, read only: the one call it can make is a GET.
+
+    Every read of a run shares ``budget``. Once its time is used up the reads left are
+    not sent, and each is "not judged" with that reason.
+    """
 
     token: str
     send: Http = http
-    sleep: Callable[[float], None] = time.sleep
+    budget: Budget = field(default_factory=job_reads)
 
     def get(self, path: str) -> Read:
         """Return the answer to ``GET <api>/<path>``; a refusal is a ``Read`` with its reason."""
@@ -66,7 +69,7 @@ class Reader:
 
         url = f"{GITHUB_API}/{path}"
         try:
-            return Read(fb.request("GET", url, self.token, send=send, sleep=self.sleep).data)
+            return Read(fb.request("GET", url, self.token, send=send, budget=self.budget).data)
         except fb.FeedbackError as error:
             if not last or last[0].status < 400:
                 return Read(reason=str(error), status=0)

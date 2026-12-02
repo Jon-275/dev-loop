@@ -1,0 +1,164 @@
+"""One budget per run: what any sequence of GitHub failures can cost, and what is sent.
+
+Invariants (decision 0012), each attempt taken to return within the 30 s timeout:
+
+- B1. A budget never spends more than its seconds or its retries.
+- B4. A write that is not a commit status is sent exactly once.
+- B5. A call returns a reply GitHub sent, or raises: a spent budget makes up no answer.
+"""
+
+from __future__ import annotations
+
+import random
+
+import pytest
+
+from devloop.review import feedback as fb
+from devloop.review import github as gh
+from devloop.review.model import ReviewError
+
+API = "https://api.github.com/repos/o/r"
+SHA = "a" * 40
+
+
+class World:
+    """A clock, and a GitHub that fails as a seeded script says, each attempt taking time."""
+
+    def __init__(self, seed: int, *, down: float) -> None:
+        """Start at time zero; ``down`` is the share of attempts that fail in passing."""
+        self.rng = random.Random(seed)
+        self.down = down
+        self.now = 0.0
+        self.slept = 0.0
+        #: Time of attempts that failed in passing, by whether a budget pays for the call.
+        self.failed = {"budgeted": 0.0, "write": 0.0}
+        self.sent: dict[str, int] = {}
+        self.replies: list[gh.Reply] = []
+
+    def clock(self) -> float:
+        """Return the time."""
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        """Pass ``seconds`` at once, and count them."""
+        self.now += seconds
+        self.slept += seconds
+
+    def send(self, method: str, url: str, token: str, body: object) -> gh.Reply:
+        """Take up to the timeout, then answer, fail in passing or lose the reply."""
+        key = str(body["id"]) if isinstance(body, dict) and "id" in body else url
+        self.sent[key] = self.sent.get(key, 0) + 1
+        took = self.rng.uniform(0.0, gh.TIMEOUT_SECONDS)
+        self.now += took
+        kind = "write" if key.startswith("write") else "budgeted"
+        roll = self.rng.random()
+        if roll < self.down / 2:
+            self.failed[kind] += took
+            raise gh.Unavailable("lost")
+        if roll < self.down:
+            self.failed[kind] += took
+            return gh.Reply(self.rng.choice(sorted(gh.TRANSIENT_STATUS)), None)
+        reply = gh.Reply(404 if roll > 0.97 else 200, {"n": len(self.replies)})
+        self.replies.append(reply)
+        return reply
+
+
+def _run(seed: int) -> None:
+    """Play one random short job to its end and check where it ends."""
+    rng = random.Random(seed)
+    world = World(seed, down=rng.choice([0.0, 0.2, 0.6, 0.9, 1.0]))
+    budget = gh.job_reads(world.clock, world.sleep)
+    writes = 0
+    for step in range(rng.randint(1, 25)):
+        kind = rng.choice(["read", "read", "status", "write"])
+        try:
+            if kind == "read":
+                url = f"{API}/pulls/{step}"
+                reply = fb.request("GET", url, "t", send=world.send, budget=budget)
+            elif kind == "status":
+                body = {"id": f"status-{step}"}
+                fb.post_status("o/r", SHA, body, "t", send=world.send, budget=budget)
+                continue
+            else:
+                writes += 1
+                body = {"id": f"write-{step}"}
+                url = f"{API}/issues/1/comments"
+                reply = fb.request("POST", url, "t", body, send=world.send, budget=budget)
+            assert any(reply is real for real in world.replies) and reply.status < 400  # B5
+        except fb.FeedbackError:
+            if rng.random() < 0.7:  # most commands stop at the first failed call
+                break
+    before = world.failed["budgeted"] + world.slept
+    assert budget.spent <= gh.JOB_SECONDS and budget.used <= gh.JOB_RETRIES  # B1
+    assert before <= gh.JOB_SECONDS + 1e-6  # the same, measured by the world
+    sent_writes = [n for key, n in world.sent.items() if key.startswith("write")]
+    assert sent_writes == [1] * writes  # B4: each sent, and sent once
+    assert all(n <= len(gh.RETRY_WAITS) + 1 for n in world.sent.values())
+
+
+@pytest.mark.parametrize("block", range(8))
+def test_no_sequence_of_failures_takes_a_run_past_its_budget(block: int) -> None:
+    for seed in range(block * 250, (block + 1) * 250):
+        _run(seed)
+
+
+def test_the_numbers_are_the_owners() -> None:
+    budget = gh.job_reads()
+    assert (budget.retries, budget.seconds) == (4, 120.0)
+    assert (gh.Budget().retries, gh.Budget().seconds) == (6, 180.0)  # feedback, metrics, review
+
+
+def _down(world: World) -> gh.Http:
+    """Return a sender that always answers 502 after ten seconds."""
+
+    def send(method: str, url: str, token: str, body: object) -> gh.Reply:
+        world.sent[url] = world.sent.get(url, 0) + 1
+        world.now += 10.0
+        return gh.Reply(502, None)
+
+    return send
+
+
+def test_a_run_with_github_down_stops_asking_and_says_so_on_standard_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Twelve reads used to wait 45 s each; one budget stops them inside 120 s."""
+    world = World(0, down=1.0)
+    budget = gh.job_reads(world.clock, world.sleep)
+    errors: list[str] = []
+    for number in range(12):
+        with pytest.raises(fb.FeedbackError) as caught:
+            url = f"{API}/pulls/{number}"
+            fb.request("GET", url, "t", send=_down(world), budget=budget)
+        errors.append(str(caught.value))
+    assert world.now <= gh.JOB_SECONDS and budget.spent <= gh.JOB_SECONDS
+    # 75 s on the first read; one attempt each for the next two; then nothing is sent.
+    assert [world.sent.get(f"{API}/pulls/{n}", 0) for n in range(12)] == [3, 1, 1] + [0] * 9
+    assert errors[3] == (
+        "GitHub could not be read: GitHub was not asked: this run's time for its "
+        "failures is used up (2 of 4 retries, 95 s of 120 s)"
+    )
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert printed.err.splitlines() == [
+        "GitHub is unavailable (502, attempt 1 of 3); retrying in 15 s (retry 1 of 4 in this run)",
+        "GitHub is unavailable (502, attempt 2 of 3); retrying in 30 s (retry 2 of 4 in this run)",
+        "GitHub is unavailable (502); this run's retries are used up "
+        "(2 of 4 retries, 85 s of 120 s)",
+        "GitHub is unavailable (502); this run's retries are used up "
+        "(2 of 4 retries, 95 s of 120 s)",
+    ]
+    assert "http" not in printed.err and "::" not in printed.err
+
+
+def test_a_spent_budget_is_not_a_failure_that_may_pass() -> None:
+    """Nothing was sent: a caller that looks before sending again must not think it was."""
+    assert not issubclass(gh.Spent, gh.Unavailable) and issubclass(gh.Spent, ReviewError)
+
+
+def test_a_write_is_sent_once_even_when_the_budget_is_spent() -> None:
+    world = World(0, down=0.0)
+    budget = gh.job_reads(world.clock, world.sleep)
+    budget.spent = budget.seconds
+    reply = fb.request("POST", f"{API}/issues/1/comments", "t", {}, send=world.send, budget=budget)
+    assert reply.status == 200 and sum(world.sent.values()) == 1

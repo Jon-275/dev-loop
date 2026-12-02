@@ -171,7 +171,7 @@ class Api(PullReader):
         body = {"state": verdict.state, "context": CONTEXT, "description": verdict.description}
         if url:
             body["target_url"] = url
-        fb.post_status(self.repo, sha, body, self.token, send=self.send, sleep=self.sleep)
+        fb.post_status(self.repo, sha, body, self.token, send=self.send, budget=self.budget)
 
 
 def _verdict_for(standing: Verdict | None, number: int) -> Binding | None:

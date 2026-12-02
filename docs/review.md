@@ -72,13 +72,20 @@ A call that still fails after the third try fails its step as before.
 - The token is sent only to `https://api.github.com/`, and no redirect is followed.
   The gate, the labels check and the council status send through the same code, so
   this holds for them too. They retry by the same rule (a read up to three times; of
-  their writes only the commit status, which is safe to send twice), but each call
-  on its own: there is no limit per run for them yet. Each retry is a line in the log.
+  their writes only the commit status, which is safe to send twice), within one limit
+  per run ([decision 0012](decisions/0012-github-budget.md)). The gate, the labels
+  check, the council status, the base check and the settings check each make at most
+  4 retries and spend at most 120 seconds on GitHub's failures (the waits, and the
+  attempts that failed). Once an attempt that fails would not fit, the run stops
+  asking: each read left is an error, never an empty answer. `devloop feedback` and
+  `devloop metrics` have the review's limit, below. Each retry is a line in the log,
+  and so is a retry not made.
 - A read (a listing, or a GraphQL query) that fails in passing is tried up to three
   times: again after 15 seconds, then 30, on HTTP 429, 500, 502, 503 or 504, or a lost
   connection. One run makes at most 6 such retries, and starts one only while its wait
   and a 30-second attempt still fit in 180 seconds; the model's time budget leaves
-  that much free. Each retry is a line in the job log, and so is a retry not made
+  that much free. A read is not sent at all once a 30-second attempt would not fit.
+  Each retry is a line in the job log, and so is a retry not made
   because the run's retries are used up.
 - Any other answer (a refusal such as 403, 404 or 422, a redirect, a URL outside the
   API) is final at once, and a read that still fails after its retries fails the

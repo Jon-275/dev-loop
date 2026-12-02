@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from budgets import work
 from repo_helpers import (
     NOT_PROTECTED,
     PROTECTION,
@@ -46,13 +47,13 @@ EVERYTHING = (
 def _admins(answers: dict[str, Any], config: str = "") -> tuple[Seen, str]:
     """Return the answer for ``answers``, with ``config`` as the lines of ``[github]``."""
     github = parse_config(f'[framework]\nversion = "0.11"\n[github]\n{config}').github
-    facts = read(Reader("t0ken", Fake(answers), lambda _: None), "acme/widgets")
+    facts = read(Reader("t0ken", Fake(answers), work()), "acme/widgets")
     return admins(github, facts)
 
 
 def _line(answers: dict[str, Any]) -> rs.Line:
     """Return the report's ``enforce_admins`` line for ``answers``."""
-    facts = read(Reader("t0ken", Fake(answers), lambda _: None), "acme/widgets")
+    facts = read(Reader("t0ken", Fake(answers), work()), "acme/widgets")
     return next(line for line in rs.check(GitHub(), facts) if line.setting == "enforce_admins")
 
 

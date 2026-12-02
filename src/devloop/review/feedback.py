@@ -24,9 +24,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import time
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -35,7 +34,6 @@ from devloop.review import markers
 from devloop.review.github import (
     GITHUB_API,
     GITHUB_GRAPHQL,
-    RETRY_WAITS,
     Budget,
     Http,
     Reply,
@@ -113,8 +111,6 @@ query($id: ID!, $after: String) {{
 }}
 """
 
-Sleep = Callable[[float], None]
-
 
 class FeedbackError(RuntimeError):
     """GitHub refused or failed a read; nothing is written from a partial read."""
@@ -136,7 +132,7 @@ def request(
     body: object = None,
     *,
     send: Http = http,
-    sleep: Sleep,
+    budget: Budget,
     repeat: bool = False,
 ) -> Reply:
     """Return a GitHub reply, or raise: a reply of 400 or more is an error here.
@@ -146,12 +142,15 @@ def request(
     write is sent once, unless ``repeat`` says it is safe to send again, which only a
     commit status is (:func:`post_status`). Each retry is a line on standard error.
 
+    ``budget`` is the run's: the command makes one and passes it to every call, so all
+    of a run's retries share one count and one time. Once its time is used up a call
+    is an error without being sent.
+
     Raises:
-        FeedbackError: GitHub refused the call, could not be reached, or still failed
-            after the retries.
+        FeedbackError: GitHub refused the call, could not be reached, still failed
+            after the retries, or was not asked because the run's budget is used up.
 
     """
-    budget = Budget(retries=len(RETRY_WAITS), seconds=float("inf"), sleep=sleep)
     try:
         reply = retrying(send, budget, repeat=repeat)(method, url, token, body)
     except ReviewError as error:  # unreachable, a refused URL, a redirect, not JSON
@@ -166,7 +165,13 @@ def request(
 
 
 def post_status(
-    repo: str, sha: str, body: Mapping[str, object], token: str, *, send: Http = http, sleep: Sleep
+    repo: str,
+    sha: str,
+    body: Mapping[str, object],
+    token: str,
+    *,
+    send: Http = http,
+    budget: Budget,
 ) -> None:
     """Post a commit status on ``sha``: the one write sent again without checking first.
 
@@ -183,11 +188,11 @@ def post_status(
     if not _REPO.fullmatch(repo) or not _COMMIT.fullmatch(sha):
         raise FeedbackError("a status needs a repository (owner/name) and a full commit")
     url = f"{GITHUB_API}/repos/{repo}/statuses/{sha}"
-    request("POST", url, token, dict(body), send=send, sleep=sleep, repeat=True)
+    request("POST", url, token, dict(body), send=send, budget=budget, repeat=True)
 
 
 def graphql(
-    token: str, query: str, variables: Mapping[str, Any], *, send: Http = http, sleep: Sleep
+    token: str, query: str, variables: Mapping[str, Any], *, send: Http = http, budget: Budget
 ) -> dict[str, Any]:
     """Return the ``data`` of a GraphQL query.
 
@@ -196,7 +201,7 @@ def graphql(
 
     """
     body = {"query": query, "variables": dict(variables)}
-    reply = request("POST", GITHUB_GRAPHQL, token, body, send=send, sleep=sleep)
+    reply = request("POST", GITHUB_GRAPHQL, token, body, send=send, budget=budget)
     data = reply.data if isinstance(reply.data, dict) else {}
     if data.get("errors") or not isinstance(data.get("data"), dict):
         raise FeedbackError(f"GraphQL errors: {data.get('errors')}")
@@ -205,7 +210,7 @@ def graphql(
 
 
 def recent_merged_prs(
-    token: str, repo: str, days: int = DAYS_BACK, *, send: Http = http, sleep: Sleep
+    token: str, repo: str, days: int = DAYS_BACK, *, send: Http = http, budget: Budget
 ) -> list[int]:
     """Return the numbers of pull requests merged and updated in the last ``days`` days.
 
@@ -225,7 +230,7 @@ def recent_merged_prs(
     for _ in range(MAX_PAGES):
         if not url or len(numbers) >= MAX_PRS:
             return numbers
-        reply = request("GET", url, token, send=send, sleep=sleep)
+        reply = request("GET", url, token, send=send, budget=budget)
         page = reply.data if isinstance(reply.data, list) else []
         if not page:
             return numbers  # the listing ended: not the same as running out of pages
@@ -243,7 +248,7 @@ def recent_merged_prs(
 
 
 def pr_threads(
-    token: str, owner: str, name: str, number: int, *, send: Http = http, sleep: Sleep
+    token: str, owner: str, name: str, number: int, *, send: Http = http, budget: Budget
 ) -> list[dict[str, Any]]:
     """Return every review thread of a pull request, each with all its comments.
 
@@ -267,7 +272,7 @@ def pr_threads(
                 "requests to list"
             )
         asked += 1
-        return graphql(token, query, variables, send=send, sleep=sleep)
+        return graphql(token, query, variables, send=send, budget=budget)
 
     for _ in range(MAX_PAGES):
         variables = {"owner": owner, "repo": name, "pr": number, "after": after}
@@ -438,12 +443,13 @@ def collect(
     prefixes: Sequence[str],
     *,
     send: Http = http,
-    sleep: Sleep = time.sleep,
+    budget: Budget | None = None,
 ) -> dict[str, Any]:
     """Return the store ``existing`` updated with feedback from recently merged pull requests.
 
     A thread read again replaces its saved record, so a changed label is believed; records
-    of pull requests outside the window are kept.
+    of pull requests outside the window are kept. Every read of the run shares ``budget``
+    (6 retries and 180 s when none is given).
 
     Raises:
         FeedbackError: a read failed; the caller writes nothing.
@@ -454,7 +460,7 @@ def collect(
         for r in existing.get("records") or []
         if isinstance(r, dict) and "reviewer" in r
     }
-    for record in _records(token, repo, reviewers, prefixes, send, sleep):
+    for record in _records(token, repo, reviewers, prefixes, send, budget or Budget()):
         if record.get("thread"):  # a record saved before thread ids is keyed by fingerprint
             merged.pop(record_key({**record, "thread": ""}), None)
         merged[record_key(record)] = record
@@ -472,12 +478,12 @@ def _records(
     reviewers: Mapping[str, str],
     prefixes: Sequence[str],
     send: Http,
-    sleep: Sleep,
+    budget: Budget,
 ) -> Iterator[dict[str, Any]]:
     """Yield feedback records from recently merged pull requests, one per labelled thread."""
     owner, name = repo.split("/", 1)
-    for number in recent_merged_prs(token, repo, send=send, sleep=sleep):
-        for thread in pr_threads(token, owner, name, number, send=send, sleep=sleep):
+    for number in recent_merged_prs(token, repo, send=send, budget=budget):
+        for thread in pr_threads(token, owner, name, number, send=send, budget=budget):
             record = classify_thread(thread, reviewers, prefixes)
             if record is not None:
                 yield {**record, "pr": number}

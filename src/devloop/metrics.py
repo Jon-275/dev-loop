@@ -12,7 +12,6 @@ from __future__ import annotations
 import math
 import re
 import statistics
-import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -23,6 +22,7 @@ from typing import Any
 from devloop.agent import agent_of
 from devloop.review import feedback as fb
 from devloop.review import markers
+from devloop.review.github import Budget
 
 #: Another reviewer's thread this close on the same file is the same finding.
 NEAR_LINES = 3
@@ -495,9 +495,11 @@ def main(root: Path, days: int, json_path: Path | None, env: Mapping[str, str]) 
     until = datetime.now(UTC)
     since = until - timedelta(days=days)
 
+    budget = Budget()  # one for the run: 6 retries and 180 s over every query
+
     def query(text: str, variables: Mapping[str, Any]) -> dict[str, Any]:
-        """Send one GraphQL query with the feedback loop's retries."""
-        return fb.graphql(token, text, variables, sleep=time.sleep)
+        """Send one GraphQL query within the run's budget."""
+        return fb.graphql(token, text, variables, budget=budget)
 
     try:
         prs = merged_pull_requests(query, repo, since, until, names)

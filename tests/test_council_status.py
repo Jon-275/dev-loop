@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from budgets import quiet
 from review_helpers import pull
 
 from devloop.config import Config
@@ -141,7 +142,7 @@ class Fake:
 
 def _publish(fake: Fake, text: str | None, config: Config = TIERED) -> str:
     """Publish for #7 against ``fake`` and return the state it decided ("" when not due)."""
-    api = Api("t", "o/r", send=fake, sleep=lambda _: None)
+    api = Api("t", "o/r", send=fake, budget=quiet())
     report = parse_report(text) if text is not None else None
     verdict = publish(api, 7, lambda: Rules(config, CARDS, "Rules: fixed"), report, "run")
     return verdict.state if verdict is not None else ""
@@ -197,7 +198,7 @@ def _outputs(tmp_path: Path) -> tuple[str, Any]:
 
 def _run(fake: Fake, text: str | None, outputs: str = "", config: Config = TIERED) -> str:
     """Publish for #7 with ``$GITHUB_OUTPUT`` at ``outputs``; return the state decided."""
-    api = Api("t", "o/r", send=fake, sleep=lambda _: None)
+    api = Api("t", "o/r", send=fake, budget=quiet())
     report = parse_report(text) if text is not None else None
     verdict = publish(api, 7, lambda: Rules(config, CARDS, "Rules: fixed"), report, "run", outputs)
     return verdict.state if verdict is not None else ""
@@ -459,9 +460,7 @@ def test_a_status_that_is_not_due_is_a_run_that_succeeded(
     (root / "devloop" / "council" / "architect.md").write_text(CARD, encoding="utf-8")
     fake = _fork(shared=2)
     monkeypatch.setenv("GITHUB_TOKEN", "t")
-    monkeypatch.setattr(
-        council_status, "Api", lambda token, repo: Api(token, repo, fake, lambda _: None)
-    )
+    monkeypatch.setattr(council_status, "Api", lambda token, repo: Api(token, repo, fake, quiet()))
     assert main(["report", "--root", str(root), "--post", "--pr", "7", "--repo", "o/r"]) == 0
     assert fake.posted == []
 

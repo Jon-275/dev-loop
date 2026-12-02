@@ -19,16 +19,15 @@ this check makes the label part of finishing a thread. Ported from gtm_toolkit's
 from __future__ import annotations
 
 import sys
-import time
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
-from devloop.review.github import GITHUB_API, Http, http
+from devloop.review.github import GITHUB_API, Budget, Http, http, job_reads
 
 #: The commit status this check posts.
 CONTEXT = "Review labels"
@@ -138,12 +137,12 @@ def write_outputs(path: str, **values: str) -> None:
 
 @dataclass(frozen=True)
 class Github:
-    """The GitHub calls the check makes, each retried like the feedback loop's."""
+    """The GitHub calls the check makes: every one shares the run's one budget."""
 
     token: str
     repo: str
     send: Http = http
-    sleep: Callable[[float], None] = time.sleep
+    budget: Budget = field(default_factory=job_reads)
 
     def get(self, url: str) -> dict[str, Any]:
         """Return the JSON object of a GET.
@@ -152,7 +151,7 @@ class Github:
             FeedbackError: GitHub refused it, or answered with something else.
 
         """
-        data = fb.request("GET", url, self.token, send=self.send, sleep=self.sleep).data
+        data = fb.request("GET", url, self.token, send=self.send, budget=self.budget).data
         if not isinstance(data, dict):
             raise fb.FeedbackError(f"GitHub's reply to GET {url.split('?')[0]} is not an object")
         return data
@@ -164,7 +163,7 @@ class Github:
             FeedbackError: GitHub could not be read, so the status could not be checked.
 
         """
-        return guard.read_head(self.repo, number, self.token, send=self.send, sleep=self.sleep)
+        return guard.read_head(self.repo, number, self.token, send=self.send, budget=self.budget)
 
     def reviews(
         self, sha: str, wait_for_checks: Sequence[str]
@@ -181,13 +180,13 @@ class Github:
     def threads(self, number: int) -> list[dict[str, Any]]:
         """Return the pull request's review threads with all their comments."""
         owner, name = self.repo.split("/", 1)
-        return fb.pr_threads(self.token, owner, name, number, send=self.send, sleep=self.sleep)
+        return fb.pr_threads(self.token, owner, name, number, send=self.send, budget=self.budget)
 
     def post(self, sha: str, state: str, description: str, url: str) -> None:
         """Post the ``Review labels`` status on ``sha``."""
         body = {"state": state, "context": CONTEXT, "description": description[:140]}
         status = {**body, "target_url": url}
-        fb.post_status(self.repo, sha, status, self.token, send=self.send, sleep=self.sleep)
+        fb.post_status(self.repo, sha, status, self.token, send=self.send, budget=self.budget)
 
 
 def run(

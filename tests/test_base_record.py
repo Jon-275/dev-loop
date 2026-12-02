@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import unquote
 
 import pytest
+from budgets import quiet
 
 from devloop.base_record import (
     CONTEXT,
@@ -92,7 +93,7 @@ def _api(*pages: object) -> Api:
         """Answer the next page; every page but the last names a next one."""
         return Reply(200, left.pop(0), next_url=f"{url}&again" if left else None)
 
-    return Api("t", "o/r", send=send, sleep=lambda _: None)
+    return Api("t", "o/r", send=send, budget=quiet())
 
 
 OURS = write("fine", Record(7, TIP))
@@ -201,7 +202,7 @@ def test_a_post_names_the_status_and_links_the_run_when_there_is_one() -> None:
         sent.append((url.rsplit("/", 2)[1] + "/" + url.rsplit("/", 1)[1], body))
         return Reply(201, {})
 
-    api = Api("t", "o/r", send=send, sleep=lambda _: None)
+    api = Api("t", "o/r", send=send, budget=quiet())
     api.post(HEAD, "success", OURS, "run")
     api.post(HEAD, "failure", "no", "")
     first = {"state": "success", "context": CONTEXT, "description": OURS, "target_url": "run"}
@@ -231,7 +232,7 @@ def _asked(reply: object, status: int = 200) -> tuple[Api, list[str]]:
         urls.append(url)
         return Reply(status, reply)
 
-    return Api("t", "o/r", send=send, sleep=lambda _: None), urls
+    return Api("t", "o/r", send=send, budget=quiet()), urls
 
 
 @pytest.mark.parametrize("name", GOOD)
@@ -267,7 +268,7 @@ def test_a_read_that_failed_without_a_refusal_is_not_a_missing_branch() -> None:
         raise ReviewError("GitHub answered with a redirect")
 
     with pytest.raises(fb.FeedbackError, match="could not be read") as failed:
-        Api("t", "o/r", send=send, sleep=lambda _: None).tip("main")
+        Api("t", "o/r", send=send, budget=quiet()).tip("main")
     assert failed.value.status == 0
 
 

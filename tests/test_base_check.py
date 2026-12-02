@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import pytest
+from budgets import quiet
 from review_helpers import pull
 
 from devloop import base_check as bc
@@ -165,7 +166,7 @@ class World:
 
     def run(self, action: str, head: str, base: str, ref: str = "main", number: int = 7) -> str:
         """Run the job for an event with that payload, now."""
-        api = Api("t", "o/r", send=self, sleep=lambda _: None)
+        api = Api("t", "o/r", send=self, budget=quiet())
         live = self.branches.get(self.base, "")
         done = judge(api, number, action, head, base, ref)[0]
         if number == 7:  # a job that raised judged nothing: what stands was judged before
@@ -448,7 +449,7 @@ def test_a_pull_request_that_cannot_be_read_still_keeps_what_a_check_ran_against
     world.branches["side"] = world.commit(world.parents[world.base_sha][0], **{"side.py": "1"})
     world.fail, before, out = "/pulls/7", world.posts(), tmp_path / "out"
     out.write_text("", encoding="utf-8")
-    api = Api("t", "o/r", send=world, sleep=lambda _: None)
+    api = Api("t", "o/r", send=world, budget=quiet())
     with pytest.raises(fb.FeedbackError):
         judge(api, 7, "edited", world.head, world.base_sha, "main", outputs=str(out))
     assert world.posts() == before and out.read_text(encoding="utf-8") == ""  # no check ran
@@ -642,7 +643,7 @@ def test_a_mark_for_an_event_no_run_can_name_is_never_passed_over() -> None:
     for action in ("labeled", "edited", "reopened"):
         world.event(action)
         assert world.said()[0] == "failure", action
-        assert left in Api("t", "o/r", send=world, sleep=lambda _: None).standing(world.head, 7)[2]
+        assert left in Api("t", "o/r", send=world, budget=quiet()).standing(world.head, 7)[2]
 
 
 def test_a_first_job_that_runs_late_meets_what_ran_in_the_meantime() -> None:
@@ -863,7 +864,7 @@ def test_a_name_git_does_not_allow_is_never_asked_for(name: str) -> None:
     world = _start()
     world.reads = 0
     with pytest.raises(fb.FeedbackError, match="not one git allows"):
-        Api("t", "o/r", send=world, sleep=lambda _: None).tip(name)
+        Api("t", "o/r", send=world, budget=quiet()).tip(name)
     assert world.reads == 0
 
 
@@ -875,7 +876,7 @@ def test_a_branch_name_is_one_encoded_path_segment() -> None:
         seen.append(url)
         return world(method, url, token, body)
 
-    api = Api("t", "o/r", send=send, sleep=lambda _: None)
+    api = Api("t", "o/r", send=send, budget=quiet())
     for name in ("release/1.x", "50%off", "a%2Fb", "protection", "x/branches-where-head"):
         world.branches[name] = world.branches["main"]
         assert api.tip(name) == world.branches["main"]
@@ -888,7 +889,7 @@ def test_a_branch_name_is_one_encoded_path_segment() -> None:
         return Reply(200, {"name": "main", "commit": {"sha": world.branches["main"]}})
 
     with pytest.raises(fb.FeedbackError, match="not for the base branch"):
-        Api("t", "o/r", send=other, sleep=lambda _: None).tip("renamed")
+        Api("t", "o/r", send=other, budget=quiet()).tip("renamed")
 
 
 @dataclass
