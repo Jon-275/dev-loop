@@ -25,12 +25,10 @@ from devloop.review.model import BOT_LOGIN
 
 
 def test_devloop_s_own_texts_fit_beside_the_record() -> None:
-    for text in (bc.CONTAINED, bc.MOVED, bc.CHANGED, bc.TOO_MANY, bc.MIXED):
-        rec = Record(9_999_999, "d" * 40)
+    texts = (bc.CONTAINED, bc.MOVED, bc.CHANGED, bc.TOO_MANY, bc.MIXED, bc.UNSETTLED, bc.NO_RECORD)
+    for text in texts:
+        rec = Record(9_999_999, "d" * 40, "ran" if text in texts[5:] else "tip")
         assert read(write(text, rec)) == (text, rec), text
-    for text in (bc.UNSETTLED, bc.NO_RECORD):
-        mark = Record(9_999_999, "d" * 40, "ran")
-        assert read(write(text, mark)) == (text, mark), text
 
 
 #: The events on which some check that depends on the base runs: not taken from the code.
@@ -298,7 +296,10 @@ def test_a_late_job_keeps_what_ran_on_its_own_head_should_that_head_come_back() 
     world.stamps[first].add(side)  # a review ran there on the first head; its job waits
     world.push(**{"app.py": "new head"})
     assert world.run("labeled", first, side) == "kept" and world.said()[0] == "success"
-    world.head = first  # a push back to the first head, against main
+    assert world.statuses[first][0]["state"] == "failure"  # the mark, on the head it is about
+    world.shared, before = 1, world.posts()
+    assert world.run("labeled", first, side) == "kept" and world.posts() == before  # a branch's
+    world.head, world.shared = first, 0  # a push back to the first head, against main
     world.event("synchronize")
     assert world.said() == ("failure", write(MIXED, Record(7, NONE)))
 

@@ -58,6 +58,7 @@ from devloop import job_log
 from devloop.base_record import COMMIT, CONTEXT, NONE, Api, Record, write
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
+from devloop.review.github import GITHUB_API
 from devloop.review.labels import write_outputs
 from devloop.review.model import BOT_LOGIN
 
@@ -155,7 +156,14 @@ def judge(
         print(guard.notice(CONTEXT, number, current))
         return "not-due", "", ""
     if head != current:  # another head's event: it says nothing about this one
-        if mark is not None:  # but what ran there is kept there, should that head come back
+        # What ran there is kept there, should that head come back: unless a branch here
+        # heads that commit (or that cannot be read), whose own status it would cover.
+        url = f"{GITHUB_API}/repos/{api.repo}/commits/{head}/branches-where-head"
+        try:
+            free = mark is not None and api._get(url).data == []
+        except fb.FeedbackError:
+            free = False
+        if free:
             api.post(head, "failure", fallback(number, event, base), run_url)
         ran = mark = None
     try:
