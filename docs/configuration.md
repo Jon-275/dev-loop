@@ -14,7 +14,7 @@ to `[pr]`, `[docs]` or `[changelog]` therefore takes effect from the next pull r
 
 | Key | Default | Meaning |
 |---|---|---|
-| `version` | (required) | The devloop minor version the project is pinned to, such as `"0.7"`. `devloop doctor` fails when the installed devloop differs. |
+| `version` | (required) | The devloop minor version the project is pinned to: the first two numbers of the devloop version, as a string, such as `"0.7"` for 0.7.2. `devloop doctor` reports a problem when it is written any other way (`"0.7.2"`, `"v0.7"`), and when the installed devloop (`devloop --version`) is another minor version. No other command judges it. |
 
 ## [pr]
 
