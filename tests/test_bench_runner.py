@@ -6,6 +6,7 @@ is tested end to end (fixture, agent run, checks, scorecard) without a real agen
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import sys
@@ -15,7 +16,8 @@ from pathlib import Path
 import pytest
 from process_helpers import gone
 
-from devloop.bench import runner
+from devloop import session
+from devloop.bench import checks, runner
 from devloop.bench.tasks import TASKS, Task
 from devloop.cli import main
 
@@ -394,3 +396,71 @@ def test_an_agent_binary_that_is_not_there_raises(tmp_path: Path) -> None:
         runner.run_task(
             TASKS["fix-bug"], "claude", lambda p: [str(tmp_path / "none"), p], tmp_path / "o"
         )
+
+
+def test_a_task_whose_session_was_interrupted_is_not_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stopped benchmark never scores what a half-run agent left."""
+
+    def interrupted(request: session.Request) -> session.Result:
+        return session.Result("interrupted", None, None, 1.0, request.log, None, True)
+
+    monkeypatch.setattr(session, "launch", interrupted)
+    monkeypatch.setattr(checks, "run", lambda *a: pytest.fail("the task was judged"))
+    with pytest.raises(InterruptedError, match="fix-bug: the benchmark was stopped"):
+        runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, ""), tmp_path / "out")
+
+
+@pytest.mark.parametrize("seconds", ["0", "-5"])
+def test_bench_refuses_a_time_limit_under_a_second(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], seconds: str
+) -> None:
+    """Exit 2 with the reason, before any folder is made."""
+    out = tmp_path / "out"
+    code = main(["bench", "--command", sys.executable, "--timeout", seconds, "--out", str(out)])
+    assert code == 2 and not out.exists()
+    assert "--timeout must be at least 1 second" in capsys.readouterr().err
+
+
+def _unconfirmed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every session end as one whose killed agent was still there after the wait."""
+    launch = session.launch
+
+    def still_there(request: session.Request) -> session.Result:
+        return dataclasses.replace(launch(request), kill_confirmed=False)
+
+    monkeypatch.setattr(session, "launch", still_there)
+
+
+def test_a_task_whose_agent_was_not_confirmed_stopped_is_not_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Files an agent may still be changing are never judged; the reason is shown and saved."""
+    _unconfirmed(monkeypatch)
+    monkeypatch.setattr(checks, "run", lambda *a: pytest.fail("the task was judged"))
+    run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, ""), tmp_path / "out")
+    assert run.results == [] and run.not_judged == runner.STILL_RUNNING
+    report = runner.scorecard([run], "claude")
+    assert "| fix-bug | not judged |" in report
+    assert f"Not judged (1):\n\n- fix-bug: {runner.STILL_RUNNING}" in report
+    assert "0 of 0 checks passed; 1 of 1 tasks not judged." in report
+
+
+def test_bench_exits_3_and_saves_the_reason_when_a_task_is_not_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No check failed, but a task was not judged: that is not a pass."""
+    _unconfirmed(monkeypatch)
+    script = tmp_path / "agent.py"
+    script.write_text("", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setitem(
+        runner.AGENTS, "claude", lambda binary: lambda p: [sys.executable, binary, p]
+    )
+    out = tmp_path / "out"
+    assert main(["bench", "--command", str(script), "--task", "fix-bug", "--out", str(out)]) == 3
+    assert runner.STILL_RUNNING in capsys.readouterr().out
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert saved["tasks"][0]["not_judged"] == runner.STILL_RUNNING
+    assert saved["tasks"][0]["checks"] == []
