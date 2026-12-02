@@ -100,6 +100,7 @@ def _parser() -> argparse.ArgumentParser:
             sub.add_argument("--event", required=True, choices=EVENTS, help="the event's action")
             sub.add_argument("--head", required=True, help="the event's head commit")
             sub.add_argument("--base", required=True, help="the event's base commit")
+            sub.add_argument("--base-ref", required=True, help="the event's base branch")
             sub.add_argument("--repo", default="", help="owner/name (default: GITHUB_REPOSITORY)")
             sub.add_argument("--run-url", default="", help="the run's URL, linked from the status")
         if name == "main-health":
