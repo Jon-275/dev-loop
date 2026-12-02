@@ -10,7 +10,8 @@ check ran against on this head and that has not been settled into the record yet
 comparison failed, or there was no record). A later run settles it.
 
 A record or a mark counts only when the workflow account posted it for this pull
-request, whatever the status's state (so no other text of this status may end that way), and both are looked for through every ``Base check`` status on the commit,
+request, whatever the status's state (so no other text of this status may end that
+way), and both are looked for through every ``Base check`` status on the commit,
 newest first: a status posted on top (another pull request on the same commit, another
 account, a failure that carries neither) does not erase them.
 """
