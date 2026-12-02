@@ -191,6 +191,15 @@ def test_every_new_file_counts_once_whatever_git_is_set_to_show(project: Path) -
     assert notes.append(project)[1].uncommitted == 4
 
 
+def test_a_staged_rename_counts_as_the_two_paths_it_changes(project: Path) -> None:
+    """With ``--no-renames`` a rename is a deletion and an addition, as it is for a reader."""
+    (project / "old.txt").write_text("x\n", encoding="utf-8")
+    git(project, "add", "old.txt")
+    git(project, "commit", "-q", "-m", "old")
+    git(project, "mv", "old.txt", "renamed.txt")
+    assert notes.append(project)[1].uncommitted == 2
+
+
 def test_a_branch_name_is_one_file_name_inside_the_folder() -> None:
     names = {b: notes.file_name(b) for b in ("a/b", "a%2Fb", "a/../b", "a%/b", "ab", "a/b/c")}
     assert names["a/b"] == "a%2Fb.md" and names["a%2Fb"] == "a%252Fb.md"
