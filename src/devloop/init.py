@@ -218,6 +218,11 @@ def _reviewer(provider: str, secret: str) -> bool:
     )
 
 
+def _fill(text: str, values: dict[str, str]) -> str:
+    """Return ``text`` with each ``__NAME__`` marker that ``values`` names filled, in one pass."""
+    return re.sub(r"__([A-Z]+)__", lambda found: values.get(found[1], found[0]), text)
+
+
 def render(
     name: str, ref: str, branch: str | None = None, keys: tuple[tuple[str, str], ...] = ()
 ) -> bytes:
@@ -238,6 +243,7 @@ def render(
     raw = resources.files("devloop").joinpath("templates", "callers", f"{name}.yml")
     body = raw.read_text("utf-8")
     seal = f"# devloop:caller {name} ref={ref}"
+    values = {"REF": ref}
     if "__BRANCH__" in body:
         if branch is None or not re.fullmatch(_BRANCH, branch):
             raise InitError(
@@ -245,7 +251,7 @@ def render(
                 "--default-branch (up to 100 letters, digits, '.', '_', '/' and '-')"
             )
         seal += f" branch={branch}"
-        body = body.replace("__BRANCH__", branch)
+        values["BRANCH"] = branch
     each = _EACH.search(body)
     if each is not None:
         if not keys or not re.fullmatch(_COMMIT, ref):
@@ -256,12 +262,17 @@ def render(
         if len(dict(keys)) != len(keys) or not all(_reviewer(p, s) for p, s in keys):
             raise InitError("the reviewers are not ones --reviewers would accept")
         seal += " reviewers=" + ",".join(f"{p}:{s}" for p, s in keys)
-        jobs = "".join(each[1].replace("__PROVIDER__", p).replace("__SECRET__", s) for p, s in keys)
-        body = body[: each.start()] + jobs + body[each.end() :]
-        body = body.replace("__REVIEWERS__", ", ".join(p for p, _ in keys))
-    body = body.replace("__REF__", ref)
-    if re.search(r"__[A-Z_]+__", body):
+        values["REVIEWERS"] = ", ".join(p for p, _ in keys)
+    known = set(values) | (
+        {"PROVIDER", "SECRET", "EACH_REVIEWER", "END_REVIEWER"} if each else set()
+    )
+    if set(re.findall(r"__([A-Z_]+?)__", body)) - known:
         raise InitError(f"the template of caller {name!r} has a value nothing filled in")
+    if each is not None:  # each value is put in once, never read again: a name may hold __X__
+        jobs = "".join(_fill(each[1], {**values, "PROVIDER": p, "SECRET": s}) for p, s in keys)
+        body = _fill(body[: each.start()], values) + jobs + _fill(body[each.end() :], values)
+    else:
+        body = _fill(body, values)
     return f"{seal}{_digest(seal, body)}\n{body}".encode()
 
 

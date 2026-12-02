@@ -429,6 +429,13 @@ def test_render_takes_each_reviewer_once() -> None:
         render("reviews", NEW, None, (("gemini", "A_KEY"), ("gemini", "B_KEY")))
 
 
+def test_a_name_that_holds_a_template_marker_is_put_in_as_it_is() -> None:
+    """A secret or branch name may hold ``__REF__``: it is never read as a marker."""
+    text = render("reviews", NEW, None, (("gemini", "TEAM__KEY__"), ("other", "TEAM__REF__")))
+    assert "secrets.TEAM__KEY__" in text.decode() and "secrets.TEAM__REF__" in text.decode()
+    assert "a__REF__" in render("drift", NEW, "a__REF__").decode()
+
+
 def test_a_template_value_left_unfilled_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
