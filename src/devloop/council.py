@@ -664,8 +664,27 @@ def _types(entry: str) -> str:
     return "\n".join(items)
 
 
+def _job(lines: Sequence[str], at: int) -> str:
+    """Return the text of the job that line ``at`` belongs to: its key and what is under it."""
+    depth = len(lines[at]) - len(lines[at].lstrip())
+    start = at
+    for before in range(at - 1, -1, -1):
+        if lines[before].strip() and len(lines[before]) - len(lines[before].lstrip()) < depth:
+            start = before
+            break
+    edge = len(lines[start]) - len(lines[start].lstrip())
+    block = [lines[start]]
+    for line in lines[start + 1 :]:
+        if line.strip() and len(line) - len(line.lstrip()) <= edge:
+            break
+        block.append(line)
+    return "\n".join(block)
+
+
 def _callers(root: Path, workflow: str) -> list[tuple[str, str, str]]:
-    """Return each workflow under ``root`` that calls shared ``workflow``: name, types, text.
+    """Return each workflow under ``root`` that calls shared ``workflow``: name, types, job.
+
+    The job is the text of the first job that makes the call.
 
     The types are the text of the ``types`` list of its ``pull_request_target`` entry
     (:func:`_target_entry`, :func:`_types`). The workflow's text is read, comments left
@@ -683,9 +702,10 @@ def _callers(root: Path, workflow: str) -> list[tuple[str, str, str]]:
         except (OSError, UnicodeDecodeError):
             continue
         bare = [line.split("#", 1)[0] for line in lines]
-        if calls.search("\n".join(bare)):
-            text = "\n".join(bare)
-            found.append((path.relative_to(root).as_posix(), _types(_target_entry(bare)), text))
+        at = next((n for n, line in enumerate(bare) if calls.search(line)), None)
+        if at is not None:
+            name = path.relative_to(root).as_posix()
+            found.append((name, _types(_target_entry(bare)), _job(bare, at)))
     return found
 
 
@@ -709,14 +729,14 @@ def base_caller_warnings(root: Path) -> list[str]:
 
     The Base check is told, by each event, what a check ran against. A caller that
     leaves one out starts no run for it, so a check that ran then is never judged. Only
-    a call that passes the ``devloop`` input counts: a project's own ``base.yml`` is
-    not devloop's.
+    a job that passes the ``devloop`` input counts: a project's own ``base.yml`` is not
+    devloop's, whatever else the same file calls.
     """
     from devloop.base_check import EVENTS
 
     found = []
-    for name, types, text in _callers(root, "base.yml"):
-        if not re.search(r"\bdevloop\s*:", text):
+    for name, types, job in _callers(root, "base.yml"):
+        if not re.search(r"""\bdevloop["']?\s*:""", job):
             continue
         missing = [event for event in EVENTS if not re.search(rf"\b{event}\b", types)]
         if missing:

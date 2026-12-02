@@ -203,8 +203,13 @@ def test_a_caller_of_the_base_workflow_is_told_each_event_it_leaves_out(
     text = CALLER.format(types=types, uses=BASE_CALL) + '    with: {devloop: "x"}\n'
     off = "require_status = []"  # the council's own switch does not turn this warning off
     root = _project(tmp_path, {".github/workflows/base-status.yml": text}, council=off)
+    # A project's own base.yml is not devloop's, even beside a call that is devloop's.
     theirs = CALLER.format(types=PUSHES, uses="acme/ci/.github/workflows/base.yml@v3")
+    theirs += f'  devloop:\n    name: "devloop: council"\n    uses: {SHARED}\n'
+    theirs += '    with: {devloop: "x"}\n'
     (root / ".github" / "workflows" / "theirs.yml").write_text(theirs, encoding="utf-8")
+    quoted = text.replace("{devloop:", '{"devloop":').replace("  council:", "  base:")
+    (root / ".github" / "workflows" / "base-status.yml").write_text(quoted, encoding="utf-8")
     assert _warnings(root) == bool(missing) * [
         f".github/workflows/base-status.yml calls base.yml without the event(s) {missing}: "
         "a check that runs on an event the Base check does not see is a base it never "
