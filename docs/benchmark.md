@@ -47,9 +47,17 @@ shell is readable by the agent: run the benchmark from a shell without them. Sto
 the agent kills its process group; a process that put itself in a new session is not in
 the group and is not stopped.
 
-The log is readable only by you. If you stop the benchmark (Ctrl-C, or SIGTERM or SIGHUP
-to it), the agent's group is killed first and that task is not judged. If the benchmark
-itself is killed with SIGKILL, the agent keeps running until its own limits.
+Next to each task's log is `session.json`, the session's record: how it ended (`exited`
+with the exit code, `signalled`, `timed_out`, `interrupted`), the seconds, the command
+line without the prompt's text, and the names, never the values, of the variables the
+agent started with. It says `"sandbox": "none"`, because devloop enforces nothing: the
+allow rules are arguments to the agent CLI. The log and the record are readable only by
+you, but the agent runs as you and can write both, so they are a report, not evidence.
+If you stop the benchmark (Ctrl-C, or SIGTERM or SIGHUP to it), the agent's group is
+killed first, the record says `interrupted`, and that task is not judged. If the
+benchmark itself is killed with SIGKILL, the agent keeps running until its own limits;
+its record then stays `running`, which `devloop.session.read_record` reports as
+`abandoned`.
 
 ## The fixture
 

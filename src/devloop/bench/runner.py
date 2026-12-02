@@ -95,9 +95,11 @@ def run_task(
     request = session.Request(
         tool=tool,
         argv=tuple(command(task.prompt)),
+        prompt=task.prompt,
         cwd=work,
         timeout=timeout,
         log=log,
+        record=out / task.name / "session.json",
         environment=session.inherited_env(),
     )
     ended = session.launch(request)
