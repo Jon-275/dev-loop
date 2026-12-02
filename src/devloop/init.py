@@ -8,7 +8,8 @@ name, the values it was rendered with and a hash of the rest of the file. That l
 the record of what init wrote, kept in the file itself, so no record can fall behind a
 file. Init replaces only a file that is absent or whose seal verifies. Any other file at
 a caller's path (changed since, not devloop's, a link) refuses the whole run before
-anything is written, and so does another workflow that already makes the same call.
+anything is written, and so does another workflow that already calls the same shared
+workflow of devloop's. Every file in the way is named.
 
 Each file takes its place in one step (sync's temporary file and rename, under sync's
 lock), so a run that is stopped is finished by running the same command again.
@@ -25,7 +26,6 @@ from pathlib import Path
 
 from devloop import __version__
 from devloop.config import CONFIG_FILE, DEFAULT_SKILLS, Agents, load_config
-from devloop.council import _callers
 from devloop.sync import (
     TEMPORARY_DIR,
     Change,
@@ -122,8 +122,10 @@ def init(root: Path) -> list[Change]:
     created: list[Change] = []
     if not path.exists():
         _own_folder(root, TEMPORARY_DIR)
-        _write(root, CONFIG_FILE, starter_config().encode())
-        created.append(Change(CONFIG_FILE, "create"))
+        with _locked(root):  # two inits that found it absent would share a temporary file
+            if not path.exists():
+                _write(root, CONFIG_FILE, starter_config().encode())
+                created.append(Change(CONFIG_FILE, "create"))
     return created + apply(root, load_config(path))
 
 
@@ -175,15 +177,22 @@ def _digest(seal: str, body: str) -> str:
     return " sha256:" + hashlib.sha256(f"{seal}\n{body}".encode()).hexdigest()
 
 
+def _folders(root: Path) -> str | None:
+    """Return why the workflows' folders are not the project's own, or ``None`` when they are."""
+    for folder in (".github", WORKFLOWS):
+        place = root / folder
+        if place.is_symlink() or (place.exists() and not place.is_dir()):
+            return f"{folder} is a link or not a folder"
+    return None
+
+
 def _refusal(root: Path, rel: str, wanted: bytes) -> str | None:
     """Return why init may not write ``rel``, or ``None`` when the file is init's to write.
 
     Read straight from disk each time: it is asked again under the lock, before a write.
     """
-    for folder in (".github", WORKFLOWS):
-        place = root / folder
-        if place.is_symlink() or (place.exists() and not place.is_dir()):
-            return f"{folder} is a link or not a folder"
+    if folders := _folders(root):
+        return folders
     path = root / rel
     if path.is_symlink() or (path.exists() and not path.is_file()):
         return "a link or not a regular file"
@@ -201,6 +210,27 @@ def _refusal(root: Path, rel: str, wanted: bytes) -> str | None:
     return None
 
 
+def _same_call(root: Path, rel: str, wanted: dict[str, bytes]) -> str | None:
+    """Return the call of devloop's shared workflows ``rel`` makes that a chosen caller would.
+
+    Only devloop's own workflow counts, not one of the same name elsewhere (a project's
+    own ``./.github/workflows/base.yml``); GitHub reads an owner's and a repository's name
+    whatever their case. Comments are left out, as :func:`devloop.council._callers` does.
+    """
+    try:
+        lines = (root / rel).read_text("utf-8").splitlines()
+    except UnicodeDecodeError:
+        return "not UTF-8 text, so init cannot tell which workflows it calls"
+    text = "\n".join(line.split("#", 1)[0] for line in lines)
+    for name, shared in CALLERS.items():
+        if caller_path(name) in wanted and rel != caller_path(name):
+            for workflow in shared:
+                own = rf"(?i:{re.escape(SOURCE)})/{re.escape(WORKFLOWS)}/{re.escape(workflow)}@"
+                if re.search(rf"\buses:\s*[\"']?{own}", text):
+                    return f"already calls {workflow}, as {caller_path(name)} would"
+    return None
+
+
 def _plan(root: Path, wanted: dict[str, bytes]) -> list[Change]:
     """Return the caller files to create or update, or refuse them all.
 
@@ -210,19 +240,15 @@ def _plan(root: Path, wanted: dict[str, bytes]) -> list[Change]:
 
     """
     refused = {rel: why for rel, data in wanted.items() if (why := _refusal(root, rel, data))}
-    if not refused:  # a workflow that is a link may lead out of the project: never read it
-        for path in sorted((root / WORKFLOWS).glob("*.y*ml")):
-            if path.is_symlink():
-                refused[path.relative_to(root).as_posix()] = "a link, which init does not read"
-    if not refused:  # only now are the workflows read: no link leads out of the project
-        for name, shared in CALLERS.items():
-            if caller_path(name) in wanted:
-                for workflow in shared:
-                    for other, _, _ in _callers(root, workflow):
-                        if other != caller_path(name):
-                            refused[other] = (
-                                f"already calls {workflow}, as {caller_path(name)} would"
-                            )
+    # Every workflow is judged whatever was found before it, so each file in the way is
+    # named. A link may lead out of the project, so none is read: a folder that is a link
+    # is not even listed, and a workflow that is a link is named and left unread.
+    for path in [] if _folders(root) else sorted((root / WORKFLOWS).glob("*.y*ml")):
+        rel = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            refused.setdefault(rel, "a link, which init does not read")
+        elif path.is_file() and (why := _same_call(root, rel, wanted)):
+            refused.setdefault(rel, why)
     if refused:
         named = ", ".join(f"{rel} ({why})" for rel, why in sorted(refused.items()))
         raise InitError(
