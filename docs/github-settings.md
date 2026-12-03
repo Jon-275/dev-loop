@@ -67,8 +67,10 @@ repository policies that cover it (a rule `restrict_action_events` whose
 `allowed_events` name the event, on a `workflow_path` that includes the file, or
 includes nothing, and does not exclude it), when there is none, or when the repository
 is not public; `differs` naming each one no policy allows; and `not judged` when the
-policies, the visibility or a workflow cannot be read (its events written with a YAML
-alias, anchor or merge key count as unread), when a policy covering one has a
+policies, the visibility or a workflow cannot be read (a file that cannot be opened, and
+an `on:` in a form the check does not read, such as a YAML alias, anchor, merge key or
+flow mapping, count as unread; only the event names of `on:` count, never a path
+filter or an `if:` that mentions the event), when a policy covering one has a
 rule of another kind (such as `restrict_actions_actors`), or when two policies covering
 one disagree on the event, since GitHub does not say how they combine. Only the
 repository's own policies are read: an organisation's or an enterprise's can still block

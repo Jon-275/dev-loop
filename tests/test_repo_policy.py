@@ -294,3 +294,49 @@ def test_an_alias_or_anchor_on_the_events_is_not_judged(tmp_path: Path, on: str)
     (folder / "a.yml").write_text(f"x: &events [push]\n{on}\njobs: {{}}\n")
     found = workflows(tmp_path)
     assert isinstance(found, str) and "a.yml" in found
+
+
+def _workflow_text(tmp_path: Path, text: str) -> list[str] | str:
+    folder = tmp_path / ".github" / "workflows"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "a.yml").write_text(text)
+    return workflows(tmp_path)
+
+
+def test_an_unindented_list_of_events_is_read(tmp_path: Path) -> None:
+    found = _workflow_text(tmp_path, "on:\n- push\n- pull_request_target\njobs: {}\n")
+    assert found == [".github/workflows/a.yml"]
+
+
+def test_a_path_filter_that_names_the_event_is_no_event(tmp_path: Path) -> None:
+    text = "on:\n  push:\n    paths:\n      - .github/workflows/pull_request_target.yml\njobs: {}\n"
+    assert _workflow_text(tmp_path, text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "on: {pull_request_target: {}}\n",
+        "on:\njobs: {}\n",
+        "name: x\njobs:\n  a:\n    if: github.event_name == 'pull_request_target'\n",
+    ],
+)
+def test_events_written_in_a_form_not_read_are_not_judged(tmp_path: Path, text: str) -> None:
+    found = _workflow_text(tmp_path, text)
+    assert isinstance(found, str) and "a.yml" in found
+
+
+def test_a_workflow_that_cannot_be_opened_is_not_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _workflow_text(tmp_path, "on: push\n")
+    real = Path.read_bytes
+
+    def refused(self: Path) -> bytes:
+        if self.name == "a.yml":
+            raise PermissionError(13, "Permission denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", refused)
+    found = workflows(tmp_path)
+    assert isinstance(found, str) and "a.yml" in found

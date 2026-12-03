@@ -56,13 +56,31 @@ class Verdict:
     reason: str = ""
 
 
-def _triggers(text: str) -> str | None:
-    """Return the top-level ``on:`` of a workflow, without comments; all of it if none.
+def _names(value: str) -> list[str] | None:
+    """Return the event names a flow value gives (``x``, ``[x, y]``), or ``None``."""
+    value = value.strip()
+    if not value:
+        return []
+    if value.startswith("["):
+        if not value.endswith("]"):
+            return None
+        items = [item.strip() for item in value[1:-1].split(",") if item.strip()]
+    elif value[0] in "{|>!":
+        return None
+    else:
+        items = [value]
+    names = [item.strip("'\"") for item in items]
+    return names if all(re.fullmatch(r"[a-z_]+", name) for name in names) else None
 
-    The event named elsewhere (an ``if:`` expression) starts nothing. A workflow whose
-    ``on:`` this cannot find is read whole, so it can only be counted, never missed.
-    ``None`` when the events may come from elsewhere in the file (a merge key at the top,
-    or an alias or anchor in ``on:``), which this check does not follow.
+
+def _events(text: str) -> set[str] | None:
+    """Return the event names of a workflow's top-level ``on:``, or ``None`` if not read.
+
+    Read: ``on: name``, ``on: [a, b]``, and a block of keys or list items one level
+    below it (a list may start at the margin). Only those names count, never a path
+    filter or an ``if:`` that mentions the event. ``None`` for any other form: a flow
+    mapping, an empty ``on:``, an alias, anchor or merge key, a line out of place, or no
+    ``on:`` in a workflow that mentions the event. Unread is then "not judged".
     """
     lines = [_COMMENT.sub("", line).rstrip() for line in text.splitlines()]
     if any(line.startswith("<<") for line in lines):
@@ -71,22 +89,44 @@ def _triggers(text: str) -> str | None:
         head = _ON.fullmatch(line)
         if head is None:
             continue
-        block = [head[1]]
+        if _ALIAS.search(head[1]):
+            return None
+        inline = _names(head[1])
+        if inline:
+            return set(inline)
+        block = []
         for rest in lines[number + 1 :]:
-            if rest and not rest[0].isspace():
+            if rest and not rest[0].isspace() and not rest.startswith("-"):
                 break
-            block.append(rest)
-        events = "\n".join(block)
-        return None if _ALIAS.search(events) else events
-    return "\n".join(lines)
+            if rest:
+                block.append(rest)
+        if inline is None or not block or any(_ALIAS.search(rest) for rest in block):
+            return None
+        indent = len(block[0]) - len(block[0].lstrip())
+        names: set[str] = set()
+        for rest in block:
+            width, item = len(rest) - len(rest.lstrip()), rest.strip()
+            key = re.fullmatch(r"""['"]?([a-z_]+)['"]?[ \t]*:.*""", item)
+            listed = _names(item[2:]) if item.startswith("- ") else None
+            if width > indent:
+                continue
+            if width == indent and key:
+                names.add(key[1])
+            elif width == indent and listed is not None and len(listed) == 1:
+                names.add(listed[0])
+            else:
+                return None
+        return names
+    return None if _NAMED.search("\n".join(lines)) else set()
 
 
 def workflows(root: Path) -> list[str] | str:
     """Return the checkout's workflows that run on the event, or why they cannot be known.
 
-    A workflow names the event in its ``on:``, outside a comment. A link is never read, nor is text
-    that is not UTF-8: each is a reason, so a workflow that may run on the event is never
-    left out.
+    A workflow runs on the event when its ``on:`` names it (:func:`_events`). A link is
+    never read, nor is a file that cannot be read or is not UTF-8, nor events in a form
+    this check does not read: each is a reason, so a workflow that may run on the event
+    is never left out.
     """
     folder = root / WORKFLOWS
     if folder.is_symlink():
@@ -94,22 +134,24 @@ def workflows(root: Path) -> list[str] | str:
     found, unread = [], []
     for path in sorted(folder.glob("*.y*ml")) if folder.is_dir() else []:
         rel = path.relative_to(root).as_posix()
-        try:
-            if path.is_symlink() or not path.is_file():
-                raise UnicodeError
-            text = path.read_text("utf-8")
-        except UnicodeError:
-            unread.append(rel)
+        if path.is_symlink() or not path.is_file():
+            unread.append(f"{rel} (a link or not a file)")
             continue
-        events = _triggers(text)
+        try:
+            text = path.read_bytes().decode("utf-8")
+        except OSError as error:
+            unread.append(f"{rel} (cannot be read: {type(error).__name__})")
+            continue
+        except UnicodeDecodeError:
+            unread.append(f"{rel} (not UTF-8 text)")
+            continue
+        events = _events(text)
         if events is None:
-            unread.append(f"{rel} (an alias, anchor or merge key in its events)")
-        elif _NAMED.search(events):
+            unread.append(f"{rel} (its on: is in a form this check does not read)")
+        elif EVENT in events:
             found.append(rel)
     if unread:
-        return (
-            f"workflows not read (a link, not UTF-8 text, or events not read): {', '.join(unread)}"
-        )
+        return f"workflows not read: {', '.join(unread)}"
     return found
 
 
