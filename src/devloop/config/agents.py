@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from devloop.config.permissions import Permissions
 from devloop.config.values import ConfigError, _rel_path, _strs
 from devloop.tools import TOOLS
 
@@ -17,6 +18,8 @@ class Agents:
     tools: tuple[str, ...] = ("claude", "codex", "gemini", "antigravity", "cursor", "copilot")
     skills_targets: tuple[str, ...] = (".claude/skills", ".agents/skills", ".github/skills")
     commit_attribution: bool = False
+    #: ``[agents.permissions]``; ``None`` when the section is absent (nothing enforced).
+    permissions: Permissions | None = None
 
 
 def _tools(table: Mapping[str, Any], default: tuple[str, ...]) -> tuple[str, ...]:

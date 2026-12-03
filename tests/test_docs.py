@@ -4,7 +4,7 @@ import dataclasses
 import re
 from pathlib import Path
 
-from devloop.config import Config, Reviewer
+from devloop.config import Config, Permissions, Reviewer
 from devloop.skills import framework_skills
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
@@ -33,6 +33,7 @@ def _schema() -> dict[str, set[str]]:
             value = getattr(Config.default("0"), section.name)
             schema[section.name] = {f.name for f in dataclasses.fields(value)}
     schema["review.reviewers.NAME"] = {f.name for f in dataclasses.fields(Reviewer)}
+    schema["agents.permissions"] = {f.name for f in dataclasses.fields(Permissions)}
     return schema
 
 
