@@ -164,6 +164,30 @@ def _value(raw: str, flow: bool) -> str | None:
     return value
 
 
+def _in_flow(text: str) -> bool:
+    """Return whether the end of ``text`` is inside a flow mapping, over any lines.
+
+    Braces count outside quoted strings only; a double-quoted string's escapes are
+    skipped, and ``''`` in a single-quoted one is a quote. Comments are already gone.
+    """
+    depth, quote, index = 0, "", 0
+    while index < len(text):
+        char = text[index]
+        if quote == '"' and char == "\\":
+            index += 1
+        elif quote and char == quote:
+            if quote == "'" and text[index + 1 : index + 2] == "'":
+                index += 1
+            else:
+                quote = ""
+        elif not quote and char in "\"'":
+            quote = char
+        elif not quote and char in "{}":
+            depth = max(depth + (1 if char == "{" else -1), 0)
+        index += 1
+    return depth > 0
+
+
 def jobs(text: str) -> list[Job] | str:
     """Return the jobs of a workflow that call dev-loop's shared workflows, or why not.
 
@@ -208,10 +232,7 @@ def jobs(text: str) -> list[Job] | str:
             continue
         if len(called) > 1:
             return f"job {name!r} calls {len(called)} shared workflows"
-        inputs = [
-            _value(m[1], "{" in text_of[text_of.rfind("\n", 0, m.start()) + 1 : m.start()])
-            for m in _INPUT.finditer(text_of)
-        ]
+        inputs = [_value(m[1], _in_flow(text_of[: m.start()])) for m in _INPUT.finditer(text_of)]
         if len(inputs) > 1 or None in inputs:
             return f"job {name!r} has a `devloop` input this check does not read"
         found.append(Job(name, called[0][0], called[0][1], inputs[0] if inputs else None))

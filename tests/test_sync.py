@@ -596,7 +596,7 @@ def test_a_second_sync_is_refused_while_one_is_running(tmp_path: Path) -> None:
     holder = os.open(tmp_path / LOCK, os.O_RDWR)
     fcntl.flock(holder, fcntl.LOCK_EX)
     try:
-        with pytest.raises(SyncError, match="another devloop sync is running"):
+        with pytest.raises(SyncError, match="another devloop sync or upgrade is running"):
             apply(tmp_path, replace(CFG, pr=PR(max_lines=400)))
         assert _tree(tmp_path) == before
     finally:

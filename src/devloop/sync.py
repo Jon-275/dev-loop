@@ -43,7 +43,7 @@ TEMPORARY_DIR = ".devloop/tmp"
 #: Held while a sync changes the project, so two syncs never run over each other.
 LOCK = ".devloop/sync.lock"
 #: ``IGNORE``'s lines: the hand-off notes, and devloop's own working files, the record
-#: a stopped ``devloop upgrade`` leaves (``devloop.upgrade.RECORD``) included.
+#: a stopped ``devloop upgrade`` leaves (``devloop.upgrade_record.RECORD``) included.
 IGNORED = b"notes/\ntmp/\nsync.lock\nupgrade.json\n"
 CLAUDE_FILE = "CLAUDE.md"
 CLAUDE_IMPORT = "@AGENTS.md"
@@ -525,7 +525,7 @@ def _locked(root: Path) -> Iterator[None]:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SyncError(
-                "another devloop sync is running in this project; run it again when "
+                "another devloop sync or upgrade is running in this project; run it again when "
                 "that one has finished"
             ) from None
         except OSError:

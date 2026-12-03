@@ -91,10 +91,10 @@ copy the pin from the release's notes.
   `framework.version` is not written `"X.Y"` (such as `"0.14.0"`, `"v0.14"` or
   `"latest"`) no longer loads. Before, only `devloop doctor` reported it. Now every
   command that reads the settings refuses it with exit 2: `sync`, `size`, `changelog`,
-  `lessons`, `council`, and in CI the review, `Review labels`, merge gate, council and
-  base jobs, whose statuses then never arrive. `devloop doctor` reports it as a problem
+  `lessons`, `council`, and in CI the review, `Review labels`, merge gate and council
+  jobs, whose statuses then never arrive. `devloop doctor` reports it as a problem
   (exit 1 with `--check`); the commit-msg hook adds no trailer and says why; `pr-open`
-  does not read it. The jobs that read the base branch's `devloop.toml` read the old
+  and `devloop base` (the `Base check` job) do not read it. The jobs that read the base branch's `devloop.toml` read the old
   value, so fix it on the default branch first, while the old release is still
   installed, in a pull request of its own, and only then move the pins. If the pins
   moved first, the pull request that fixes the value gets none of those statuses: an
