@@ -300,3 +300,33 @@ def test_the_input_after_the_expected_value_is_never_hidden(tmp_path: Path) -> N
     (tmp_path / ".github/workflows/a.yml").write_text(long)
     (found,) = problems(tmp_path, MINOR)
     assert "of 581 characters" in found
+
+
+@pytest.mark.parametrize("comment", [" # release pin", "  #x", "\t# a pin"])
+def test_a_comment_after_the_closing_quote_is_allowed(tmp_path: Path, comment: str) -> None:
+    text = (
+        "on: push\njobs:\n  x:\n"
+        f"    uses: Jon-275/dev-loop/.github/workflows/pr-size.yml@{A}\n"
+        f'    with:\n      devloop: "{_git(A)}"{comment}\n'
+    )
+    _project(tmp_path, {"a.yml": text})
+    assert problems(tmp_path, MINOR) == []
+
+
+@pytest.mark.parametrize("value", [f"{_git(A)},junk", f"{_git(A)}}}x", f'"{_git(A)}",x'])
+def test_a_comma_or_brace_ends_a_value_only_in_a_flow_mapping(tmp_path: Path, value: str) -> None:
+    """In a block mapping the whole value is what uv installs, so it is compared whole."""
+    text = (
+        "on: push\njobs:\n  x:\n"
+        f"    uses: Jon-275/dev-loop/.github/workflows/pr-size.yml@{A}\n"
+        f"    with:\n      devloop: {value}\n"
+    )
+    _project(tmp_path, {"a.yml": text})
+    assert any("job 'x'" in p for p in problems(tmp_path, MINOR))
+    flow = (
+        "on: push\njobs:\n  x:\n"
+        f"    uses: Jon-275/dev-loop/.github/workflows/pr-size.yml@{A}\n"
+        f"    with: {{ devloop: {_git(A)}, other: 1 }}\n"
+    )
+    (tmp_path / ".github/workflows/a.yml").write_text(flow)
+    assert problems(tmp_path, MINOR) == []
