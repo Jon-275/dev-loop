@@ -40,6 +40,11 @@ IMPORTERS = frozenset({"import_module", "__import__"})
 #: Programs that send a request when a command line starts them: ``gh`` with its own
 #: token and host, ``curl`` and ``wget`` with whatever they are given.
 SENDING_PROGRAMS = frozenset({"gh", "curl", "wget"})
+#: ``env``'s short options that take a value (GNU and BSD): unset, chdir, split, path,
+#: argv0. Every other option is one word.
+ENV_VALUES = frozenset("uCSPa")
+#: ``env``'s long options that take a value.
+ENV_LONG_VALUES = frozenset({"--unset", "--chdir", "--split-string", "--argv0"})
 EXEMPT = {
     # The one sender to GitHub.
     "github_client.py": "the GitHub client",
@@ -98,9 +103,15 @@ def _imported(call: ast.Call, importers: set[str] | frozenset[str]) -> list[str]
     """Return the network module a call to ``import_module`` (or an alias of it) names."""
     func = call.func
     name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-    if name not in importers or not call.args:
+    if name not in importers:
         return []
-    first = call.args[0]
+    named = [k.value for k in call.keywords if k.arg == "name"]  # name='socket'
+    if call.args or named:
+        first = call.args[0] if call.args else named[0]
+    elif any(k.arg is None for k in call.keywords):  # **names: named at run time
+        return [f"{name}(...)"]
+    else:
+        return []
     if not isinstance(first, ast.Constant) or not isinstance(first.value, str):
         return [f"{name}(...)"]  # a module named at run time could be any of them
     return [first.value] if _network(first.value) else []
@@ -120,15 +131,50 @@ def _program(words: list[str]) -> list[str]:
     """Return the sending program a command line starts: ``gh``, ``/usr/bin/curl``.
 
     The program is the first word's last part; after ``env``, its options and
-    ``NAME=value`` settings are passed over to the program it starts.
+    ``NAME=value`` settings are passed over to the program it starts (:func:`_after_env`).
     """
     if words and posixpath.basename(words[0]) == "env":
-        rest = words[1:]
-        while rest and (rest[0].startswith("-") or "=" in rest[0]):
-            rest = rest[1:]
-        return _program(rest)
+        return _program(_after_env(words[1:]))
     program = posixpath.basename(words[0]) if words else ""
     return [f"runs {program}"] if program in SENDING_PROGRAMS else []
+
+
+def _after_env(words: list[str]) -> list[str]:
+    """Return the command line ``env`` starts, after its options and settings.
+
+    An option that takes a value (:data:`ENV_VALUES`, :data:`ENV_LONG_VALUES`) takes the
+    rest of its word, or else the next word: ``-u NAME``, ``-uNAME``, ``-iu NAME``,
+    ``--unset NAME``, ``--unset=NAME``. ``-S`` (``--split-string``) splits its value
+    into words, which come first. ``--`` ends the options.
+    """
+    rest = list(words)
+    while rest:
+        word, rest = rest[0], rest[1:]
+        value: str | None = None
+        if word == "--":
+            return rest
+        if word.startswith("--"):
+            option, equals, given = word.partition("=")
+            if option in ENV_LONG_VALUES:
+                value = given if equals else None
+                if not equals:
+                    value, rest = (rest[0], rest[1:]) if rest else ("", [])
+            split = option == "--split-string"
+        elif word.startswith("-"):
+            letters = word[1:]
+            at = next((i for i, c in enumerate(letters) if c in ENV_VALUES), None)
+            split = at is not None and letters[at] == "S"
+            if at is not None:
+                value = letters[at + 1 :]
+                if not value:
+                    value, rest = (rest[0], rest[1:]) if rest else ("", [])
+        elif "=" in word:
+            continue  # NAME=value
+        else:
+            return [word, *rest]
+        if split and value:
+            rest = value.split() + rest
+    return []
 
 
 def _modules() -> dict[str, Path]:
@@ -183,6 +229,21 @@ def test_the_scan_sees_each_way_to_connect(tmp_path: Path) -> None:
         "subprocess.run(['env', 'curl', u])",
         "subprocess.run(['env', '-i', 'A=1', '/bin/wget', u])",
         "subprocess.run('env A=1 curl -s ' + u, shell=True)",
+        "importlib.import_module(name='socket')",
+        "__import__(name='ssl')",
+        "importlib.import_module(**names)",
+        "subprocess.run(['env', '-u', 'HTTP_PROXY', 'curl', u])",
+        "subprocess.run(['env', '--unset', 'HTTP_PROXY', 'wget', u])",
+        "subprocess.run(['env', '--unset=HTTP_PROXY', 'curl', u])",
+        "subprocess.run(['env', '-uHTTP_PROXY', 'curl', u])",
+        "subprocess.run(['env', '-iu', 'HTTP_PROXY', 'curl', u])",
+        "subprocess.run(['env', '-C', '/tmp', 'gh', 'api', u])",
+        "subprocess.run(['env', '--chdir', '/tmp', 'curl', u])",
+        "subprocess.run(['env', '-S', 'curl -s', u])",
+        "subprocess.run(['env', '--split-string', 'A=1 wget -q', u])",
+        "subprocess.run(['env', '-S', '-u X curl', u])",
+        "subprocess.run(['env', '--', 'curl', u])",
+        "subprocess.run('env -u HTTP_PROXY curl -s ' + u, shell=True)",
     ]
     for line in lines:
         (tmp_path / "m.py").write_text(line + "\n", encoding="utf-8")
@@ -191,6 +252,8 @@ def test_the_scan_sees_each_way_to_connect(tmp_path: Path) -> None:
     assert _opens(tmp_path / "m.py") == []
     (tmp_path / "m.py").write_text(
         "importlib.import_module('json')\nrun(['git', 'log'])\nrun(['env', '/usr/bin/git'])\n"
+        "run(['env', '-u', 'curl', 'git', 'log'])\nrun(['env', '-C', 'gh', 'git'])\n"
+        "run(['env', '-S', 'git log', 'curl'])\nimportlib.import_module(name='json')\n"
     )
     assert _opens(tmp_path / "m.py") == []
 
