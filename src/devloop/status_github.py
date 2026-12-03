@@ -39,7 +39,7 @@ _REMOTE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
 _FAILING = frozenset(
     {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale", "error"}
 )
-NO_TOKEN = "no GITHUB_TOKEN; set it (GITHUB_TOKEN=$(gh auth token) devloop status) or use --offline"
+NO_TOKEN = "no GITHUB_TOKEN: set it, for example to the output of `gh auth token`, or use --offline"
 THREADS_QUERY = """query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -148,6 +148,8 @@ def _pull_request(src: Sources, token: str, repo: str, branch: str, head: object
         sha = item.get("head", {}).get("sha") if isinstance(item.get("head"), dict) else None
         if not isinstance(item.get("number"), int) or not FULL_ID.fullmatch(str(sha)):
             raise Unexpected("a pull request in GitHub's answer has no number or head")
+        if item["head"].get("ref") != branch:
+            raise Unexpected("GitHub listed a pull request whose head is another branch")
     opened = [item for item in found if item.get("state") == "open"]
     pick = max(opened or found, key=lambda item: int(item["number"]))
     state = (
@@ -201,8 +203,14 @@ def _threads(src: Sources, token: str, repo: str, pull: Part) -> Part:
 
 def _thread(node: Mapping[str, Any]) -> dict[str, object]:
     """Return what is shown of one unresolved thread: never its text."""
+    if not isinstance(node, dict):
+        raise TypeError("a thread is not a record")
     first = (node["comments"]["nodes"] or [{}])[0]
+    if not isinstance(first, dict):
+        raise TypeError("a thread's first comment is not a record")
     author = first.get("author") or {}
+    if not isinstance(author, dict):
+        raise TypeError("a comment's author is not a record")
     return {
         "path": safe(node.get("path") or ""),
         "line": node.get("line") if isinstance(node.get("line"), int) else None,

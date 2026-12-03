@@ -23,12 +23,14 @@ __all__ = ["project"]  # the fixture, used by name
 HEAD = "b" * 40
 
 
-def pull(number: int = 7, state: str = "open", head: str = HEAD, **extra: object) -> dict[str, Any]:
+def pull(
+    number: int = 7, state: str = "open", head: str = HEAD, ref: str = "feat/x", **extra: object
+) -> dict[str, Any]:
     """Return one pull request as GitHub lists it."""
     return {
         "number": number,
         "state": state,
-        "head": {"sha": head},
+        "head": {"sha": head, "ref": ref},
         "html_url": f"https://github.com/own/repo/pull/{number}",
         "draft": False,
         "merged_at": None,
@@ -347,3 +349,30 @@ def test_status_writes_nothing_when_it_reads_github(project: Path) -> None:
     run(project)
     assert snapshot() == before
     assert not (ts.common_dir(project) / ts.RECORDS).exists()
+
+
+def test_a_thread_comment_that_is_not_a_record_is_not_read(project: Path) -> None:
+    for bad in ("not a record", {"author": "not a record", "url": "u"}):
+        node = thread(False)
+        node["comments"]["nodes"] = [bad]
+        found = run(project, FakeGitHub(healthy(graphql=threads_page([node], 1))))
+        assert found.parts["threads"].state == "not_read" and found.exit_code() == 3
+
+
+def test_a_listed_pull_request_of_another_branch_is_not_read(project: Path) -> None:
+    send = FakeGitHub(healthy(**{"repos/own/repo/pulls?": [pull(9, ref="someone-else")]}))
+    found = run(project, send)
+    assert found.parts["pull_request"].state == "not_read"
+    assert "whose head is another branch" in str(found.parts["pull_request"].reason)
+    assert not any("check-runs" in url for _, url in send.calls)
+
+
+def test_a_hundred_pull_requests_with_this_head_are_not_read(project: Path) -> None:
+    many = [pull(n, "closed") for n in range(1, 101)]
+    found = run(project, FakeGitHub(healthy(**{"repos/own/repo/pulls?": many})))
+    assert found.parts["pull_request"].state == "not_read"
+    assert "more than one page" in str(found.parts["pull_request"].reason)
+
+
+def test_the_no_token_hint_names_the_command_in_prose_not_as_a_script() -> None:
+    assert "$(" not in status_github.NO_TOKEN and "`gh auth token`" in status_github.NO_TOKEN
