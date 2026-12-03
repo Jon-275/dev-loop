@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Literal, Self
 
 from devloop.errors import ReviewError as ReviewError
+from devloop.github_client import RETRY_SECONDS
 from devloop.review import markers
 
 MAX_FILES = 15
@@ -52,9 +53,9 @@ BACKOFF_SECONDS = 15.0
 REQUEST_TIMEOUT_SECONDS = 300
 #: What a review job needs besides the model: checkouts, the install, git and GitHub calls.
 JOB_OVERHEAD_SECONDS = 120
-#: The most time one run's retries of GitHub calls may take (``github.Budget``). The
-#: model's time budget leaves it free; requests that succeed are in the job's overhead.
-GITHUB_RETRY_SECONDS = 180
+#: The most time one run's retries of GitHub calls may take (``github_client.Budget``).
+#: The model's time budget leaves it free; requests that succeed are in the job's overhead.
+GITHUB_RETRY_SECONDS = int(RETRY_SECONDS)
 
 Effort = Literal["high", "low"]
 

@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from devloop import github_client as hc
 from devloop.config import BUILT_IN_REVIEWERS, Config, ConfigError, load_config
 from devloop.review import github
 from devloop.review.gitread import run_git
@@ -117,8 +118,8 @@ def review(
     )
     ask = asker(reviewer, provider, settings.api_key, usage)
     names = marker_names(config)
-    budget = github.Budget()  # one retry budget for the whole run, reads and post
-    send = github.client(budget)
+    budget = hc.Budget()  # one retry budget for the whole run, reads and post
+    send = hc.client(budget)
     history = github.History(settings, provider, send)
     run_policy = policy(
         config,

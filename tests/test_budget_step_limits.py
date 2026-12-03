@@ -14,7 +14,6 @@ import pytest
 import yaml
 
 from devloop import github_client as hc
-from devloop.review import github as gh
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 
@@ -56,7 +55,7 @@ def test_a_short_jobs_budget_fits_its_step(name: str, command: str, closes: bool
     # one that reports a run that could not check): a job limit at or under it would
     # cancel the job, and those steps, first.
     assert limit + _after(job, step) < job["timeout-minutes"]
-    budget = gh.job_budget()
+    budget = hc.job_budget()
     most = budget.work.seconds + (budget.closing.seconds if closes else 0)
     # Each further call on the reserve may add one attempt: the council's read of the
     # standing verdict, the base check's second mark.
@@ -67,4 +66,4 @@ def test_a_short_jobs_budget_fits_its_step(name: str, command: str, closes: bool
 
 def test_the_metrics_run_fits_its_job() -> None:
     job, _ = _step("metrics.yml", "devloop metrics")
-    assert gh.Budget().seconds <= job["timeout-minutes"] * 60
+    assert hc.Budget().seconds <= job["timeout-minutes"] * 60

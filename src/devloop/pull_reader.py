@@ -12,10 +12,9 @@ from dataclasses import dataclass, field, replace
 from typing import Self
 
 from devloop.git import FULL_ID
-from devloop.github_client import GITHUB_API, Http, Reply, http
+from devloop.github_client import GITHUB_API, Http, JobBudget, Reply, http, job_budget
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
-from devloop.review.github import JobBudget, job_budget
 
 #: A comparison lists at most 300 files, all on its first page; that many may be cut short.
 COMPARE_FILES = 300

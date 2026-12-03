@@ -25,10 +25,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from devloop.github_client import GITHUB_API, Http, http
+from devloop.github_client import GITHUB_API, Http, JobBudget, http, job_budget
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
-from devloop.review.github import JobBudget, job_budget
 
 #: The commit status this check posts.
 CONTEXT = "Review labels"

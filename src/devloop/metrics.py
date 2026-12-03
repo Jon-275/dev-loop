@@ -20,9 +20,9 @@ from pathlib import Path
 from typing import Any
 
 from devloop.agent import agent_of
+from devloop.github_client import Budget
 from devloop.review import feedback as fb
 from devloop.review import markers
-from devloop.review.github import Budget
 
 #: Another reviewer's thread this close on the same file is the same finding.
 NEAR_LINES = 3

@@ -63,8 +63,8 @@ def _client(replies: list[Any], took: float = 0.0) -> tuple[hc.Http, Clock, list
         assert isinstance(reply, hc.Reply)
         return reply
 
-    budget = gh.Budget(clock=clock, sleep=clock.sleep)
-    return gh.retrying(send, budget, said.append), clock, sent, said
+    budget = hc.Budget(clock=clock, sleep=clock.sleep)
+    return hc.retrying(send, budget, said.append), clock, sent, said
 
 
 @pytest.mark.parametrize(
@@ -166,7 +166,7 @@ def test_the_real_client_retries_a_read(
     """``client()`` itself, over a fake network: a failure that may pass, then the listing."""
     wire = _wired(monkeypatch, fault, (200, b'[{"id": 1}]', ""))
     clock = Clock()
-    send = gh.client(gh.Budget(clock=clock, sleep=clock.sleep))
+    send = hc.client(hc.Budget(clock=clock, sleep=clock.sleep))
     assert send("GET", URL, "t", None) == OK
     assert len(wire.asked) == 2 and clock.slept == [15.0]
 
@@ -190,9 +190,9 @@ def test_what_cannot_pass_is_not_tried_again(
 ) -> None:
     """Final at once: no wait, no retry used, and no "unavailable" line in the log."""
     wire, clock, said = _wired(monkeypatch, reply), Clock(), []  # type: _Wire, Clock, list[str]
-    budget = gh.Budget(clock=clock, sleep=clock.sleep)
+    budget = hc.Budget(clock=clock, sleep=clock.sleep)
     with pytest.raises(ReviewError, match=error) as caught:
-        gh.retrying(hc.http, budget, said.append)("GET", url, "t", None)
+        hc.retrying(hc.http, budget, said.append)("GET", url, "t", None)
     assert not isinstance(caught.value, hc.Unavailable)
     assert len(wire.asked) == asked and clock.slept == [] and said == [] and budget.used == 0
 
@@ -274,7 +274,7 @@ def test_one_budget_bounds_the_retries_of_a_whole_run() -> None:
     send, clock, sent, said = _client([hc.Reply(502, None)])
     for _ in range(3):
         send("GET", URL, "t", None)
-    assert len(sent) == 9 and len(clock.slept) == gh.MAX_RETRIES == 6
+    assert len(sent) == 9 and len(clock.slept) == hc.MAX_RETRIES == 6
     assert said[-1].startswith("GitHub is unavailable (") and len(said) == 6
     assert send("GET", URL, "t", None).status == 502
     assert len(sent) == 10 and len(clock.slept) == 6
@@ -289,20 +289,20 @@ def test_the_budget_is_also_a_time() -> None:
     send, clock, sent, _ = _client([hc.Reply(502, None)], took=30.0)
     send("GET", URL, "t", None)
     send("GET", URL, "t", None)
-    assert clock.now <= gh.RETRY_SECONDS
-    assert all(wait in gh.RETRY_WAITS for wait in clock.slept) and len(sent) >= 3
+    assert clock.now <= hc.RETRY_SECONDS
+    assert all(wait in hc.RETRY_WAITS for wait in clock.slept) and len(sent) >= 3
     before = len(sent)
     with pytest.raises(hc.Spent, match="165 s of 180 s"):  # an attempt that fails would not fit
         send("GET", URL, "t", None)
-    assert len(sent) == before and clock.now <= gh.RETRY_SECONDS  # so nothing is sent
+    assert len(sent) == before and clock.now <= hc.RETRY_SECONDS  # so nothing is sent
 
 
 def test_the_model_s_time_leaves_room_for_the_retries() -> None:
     """The job fits the model's worst case and every GitHub retry the budget allows."""
     job = parts.JOB_TIMEOUT_MINUTES * 60
-    assert parts.MODEL_BUDGET_SECONDS + gh.RETRY_SECONDS + JOB_OVERHEAD_SECONDS == job
-    worst = gh.MAX_RETRIES * (max(gh.RETRY_WAITS) + hc.TIMEOUT_SECONDS)
-    assert worst >= gh.RETRY_SECONDS  # the time bound, not the count, is what holds
+    assert parts.MODEL_BUDGET_SECONDS + hc.RETRY_SECONDS + JOB_OVERHEAD_SECONDS == job
+    worst = hc.MAX_RETRIES * (max(hc.RETRY_WAITS) + hc.TIMEOUT_SECONDS)
+    assert worst >= hc.RETRY_SECONDS  # the time bound, not the count, is what holds
 
 
 @pytest.mark.parametrize(
@@ -347,10 +347,10 @@ def test_every_github_call_of_a_review_goes_through_the_one_client(
     """The reads before the model, the reads after it and the post share one budget."""
     made: list[hc.Http] = []
     used: list[str] = []
-    budgets: list[gh.Budget] = []
+    budgets: list[hc.Budget] = []
     posted_with: list[object] = []
 
-    def client(budget: gh.Budget) -> hc.Http:
+    def client(budget: hc.Budget) -> hc.Http:
         budgets.append(budget)
 
         def send(method: str, url: str, token: str, body: object) -> hc.Reply:
@@ -385,12 +385,12 @@ def test_every_github_call_of_a_review_goes_through_the_one_client(
         body: str,
         comments: Sequence[Mapping[str, Any]],
         send: hc.Http,
-        budget: gh.Budget,
+        budget: hc.Budget,
     ) -> None:
         posted_with.append(budget)
         real_post(settings, provider, body, comments, send, budget)
 
-    monkeypatch.setattr(gh, "client", client)
+    monkeypatch.setattr(hc, "client", client)
     monkeypatch.setattr(gh, "post_review", post_review)
     monkeypatch.setattr(command, "run_review", run_review)
     env = {

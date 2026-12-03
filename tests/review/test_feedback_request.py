@@ -17,7 +17,6 @@ from budgets import quiet, work
 from devloop import github_client as hc
 from devloop.council_status import Api
 from devloop.review import feedback as fb
-from devloop.review import github as gh
 
 URL = "https://api.github.com/repos/o/r/pulls/7/comments?per_page=100"
 
@@ -108,9 +107,9 @@ def test_a_graphql_query_is_tried_again_and_a_mutation_is_not() -> None:
 def test_there_is_one_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     """``request`` goes through ``github.retrying``: it has no loop of its own to drift."""
     used: list[bool] = []
-    real = gh.retrying
+    real = hc.retrying
 
-    def spy(send: hc.Http, budget: gh.Budget, *, repeat: bool = False) -> hc.Http:
+    def spy(send: hc.Http, budget: hc.Budget, *, repeat: bool = False) -> hc.Http:
         used.append(repeat)
         return real(send, budget, repeat=repeat)
 

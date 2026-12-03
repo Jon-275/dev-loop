@@ -186,7 +186,7 @@ def test_a_listing_that_fails_after_a_lost_reply_is_unconfirmed() -> None:
             raise hc.Unavailable("GitHub could not be reached (TimeoutError)")
         return hc.Reply(403, {})
 
-    budget = gh.Budget(clock=lambda: 0.0, sleep=lambda seconds: None)
+    budget = hc.Budget(clock=lambda: 0.0, sleep=lambda seconds: None)
     with pytest.raises(Unconfirmed, match="refused to list reviews"):
         gh.post_review(settings, PROVIDER, "S", [], send, budget, lambda line: None)
 
@@ -307,7 +307,7 @@ def test_retries_that_run_out_are_unconfirmed() -> None:
     def send(method: str, url: str, token: str, body: object) -> hc.Reply:
         return hc.Reply(502, None) if method == "POST" else hc.Reply(200, [])
 
-    budget = gh.Budget(clock=lambda: 0.0, sleep=lambda seconds: None)
+    budget = hc.Budget(clock=lambda: 0.0, sleep=lambda seconds: None)
     with pytest.raises(Unconfirmed, match=r"failed to post the review \(502\)"):
         gh.post_review(settings, PROVIDER, "S", [], send, budget, lambda line: None)
 
