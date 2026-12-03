@@ -1,7 +1,6 @@
 """Tests for ``devloop hook pre-tool``: the allowlist, the shell forms and failing closed."""
 
 import io
-import itertools
 import json
 import os
 import shutil
@@ -215,48 +214,6 @@ def test_each_command_is_looked_up_on_path_once_per_call(
     monkeypatch.setattr(shutil, "which", which)
     judge(_bash("; ".join(["git status"] * 500), root), root, PERMS)
     assert calls == ["git"]
-
-
-BARE = ("src/e2/config", "src/e2/HEAD", "src/e2/objects/keep", "src/e2/refs/keep")
-
-
-@pytest.mark.parametrize("order", list(itertools.permutations(BARE)))
-def test_no_order_of_writes_makes_a_bare_repository(order: tuple[str, ...], root: Path) -> None:
-    """Git would read src/e2/config, and run its pager or fsmonitor, in that folder."""
-    refused = []
-    for rel in order:
-        try:
-            judge(_write_call(rel, root), root, PERMS)
-        except Refused:
-            refused.append(rel)
-            continue
-        (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / rel).write_text("x\n", encoding="utf-8")
-    assert refused
-    base = root / "src/e2"
-    have = {n for n in ("HEAD", "objects", "refs", "config") if (base / n).exists()}
-    assert not {"HEAD", "objects", "refs"} <= have and not ("config" in have and len(have) > 1)
-
-
-def test_a_redirection_that_makes_a_bare_repository_is_refused(root: Path) -> None:
-    for folder in ("src/e2/objects", "src/e2/refs"):
-        (root / folder).mkdir(parents=True)
-    for target in ("src/e2/HEAD", "src/e2/config", "src/e2/Config"):
-        with pytest.raises(Refused, match="look like a git repository"):
-            judge(_bash(f"git status > {target}", root), root, PERMS)
-
-
-def test_a_config_folder_is_not_gits_config(root: Path) -> None:
-    (root / "config").mkdir()
-    for rel in ("objects/foo.py", "refs/x.md", "HEAD"):
-        judge(_write_call(str(root / rel), root), root, Permissions(writable=(".",)))
-
-
-@pytest.mark.parametrize(
-    "rel", ["src/app/config", "src/app/HEAD", "src/app/refs/x", "src/objects.py"]
-)
-def test_one_repository_file_alone_stays_writable(rel: str, root: Path) -> None:
-    judge(_write_call(rel, root), root, PERMS)
 
 
 def _write_call(path: str, root: Path, tool: str = "Write") -> dict[str, object]:

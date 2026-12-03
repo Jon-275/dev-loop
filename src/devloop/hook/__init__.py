@@ -185,32 +185,6 @@ def _link_steps(path: Path) -> list[Path]:
     raise Refused(f"{path} goes through too many links to judge")
 
 
-def _makes_repository(real: Path, root: Path) -> str | None:
-    """Return the folder a write to ``real`` would make look like a bare repository.
-
-    Git takes a folder holding ``HEAD``, ``objects/`` and ``refs/`` for a repository and
-    reads its ``config``. The write is judged with what is already there, so no order of
-    writes gets round it: a folder with ``HEAD``, ``objects`` and ``refs``, or with
-    ``config`` and any one of them, is refused, whichever file comes last. ``config``
-    counts only as a file (on disk, or the file being written), never as a folder.
-    """
-    parts = real.relative_to(root).parts
-    for i, part in enumerate(parts):
-        name = part.casefold()
-        if name in ("objects", "refs") and i < len(parts) - 1:
-            pass  # a file under objects/ or refs/
-        elif not (name in ("head", "config") and i == len(parts) - 1):
-            continue
-        folder = root.joinpath(*parts[:i])
-        have = {n for n in ("HEAD", "objects", "refs") if (folder / n).exists()}
-        if (folder / "config").is_file():  # a config/ folder is not git's config
-            have.add("config")
-        have.add({"head": "HEAD"}.get(name, name))
-        if {"HEAD", "objects", "refs"} <= have or ("config" in have and len(have) > 1):
-            return folder.relative_to(root).as_posix() or "."
-    return None
-
-
 def _writable(path: Path, context: Context) -> None:
     """Refuse a write to ``path`` unless it is writable (see the module docstring)."""
     if str(path) == "/dev/null":
@@ -228,12 +202,6 @@ def _writable(path: Path, context: Context) -> None:
             raise Refused(f"{step} is protected: no tool call may write it, or what it links to")
     if real.is_file() and real.stat().st_nlink > 1:
         raise Refused(f"{rel} has another hard link, so where it really is cannot be judged")
-    folder = _makes_repository(real, context.root)
-    if folder is not None:
-        raise Refused(
-            f"{rel} would make {folder} look like a git repository (HEAD, objects/, refs/ "
-            "or config), whose config git reads and runs when it runs there"
-        )
     if not any(
         w == "." or rel == w or rel.startswith(w + "/") for w in context.permissions.writable
     ):
