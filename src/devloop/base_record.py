@@ -71,14 +71,20 @@ def ref_ok(ref: object) -> bool:
     return 0 < size <= 255 and not _BAD_REF.search(ref)
 
 
-def digest(base: str, ref: str) -> str:
+def digest(base: str, ref: str, *, gone: bool = False) -> str:
     """Return what an ``at`` mark names: an event's base commit and base branch, as 40 hex.
 
     The branch name itself is never written in a status: its author chose it. The
     digest tells two pairs apart only when ``base`` is a commit id and ``ref`` passes
     :func:`ref_ok` (neither then holds a line break): the caller checks both.
+
+    ``gone``: a run read that branch as gone and its log proved nothing yet. That mark
+    has a digest of its own, which no pull request's base and branch give, so only a
+    run of that event settles it, and from the log, never from a branch of that name
+    made again.
     """
-    return hashlib.sha256(f"{base}\n{ref}".encode()).hexdigest()[:40]
+    tail = "\ngone" if gone else ""
+    return hashlib.sha256(f"{base}\n{ref}{tail}".encode()).hexdigest()[:40]
 
 
 @dataclass(frozen=True)

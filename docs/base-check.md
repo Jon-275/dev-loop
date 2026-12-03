@@ -92,6 +92,11 @@ does, since after the move to main no run has that base branch. A log that never
 them (a branch renamed rather than deleted, if GitHub logs no deletion then) fails every
 re-run the same way: then only a push clears it.
 
+Once a run has read the branch as gone, its event is answered only from the log, by the
+mark that run leaves (a digest of its own, which no pull request's base and branch
+give). A branch of that name made again later is another branch: its tip never stands
+for that event, and the log then shows two lives, which proves nothing.
+
 The job reads the log with the token's `contents: read`, which the caller already
 grants: GitHub lists the activity endpoint under the Contents permission, read.
 

@@ -11,6 +11,7 @@ record, or a read that failed, is never a success.
 
 from __future__ import annotations
 
+import contextlib
 import random
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1047,7 +1048,7 @@ def test_a_log_that_lags_or_cannot_be_read_keeps_the_event_until_its_job_runs_ag
         world.fail = "/activity"
     with pytest.raises(fb.FeedbackError):
         world.run(*opened)
-    mark = Record(7, digest(opened[2], "parent"), "at")
+    mark = Record(7, digest(opened[2], "parent", gone=True), "at")
     assert world.said() == ("failure", write(bc.UNSETTLED, mark))
     world.run(*world.events[1])  # the edited job cannot name that event: no record yet
     assert world.said() == ("pending", bc.NO_RECORD)
@@ -1071,6 +1072,54 @@ def test_a_log_that_cannot_be_read_is_asked_for_once_in_a_run() -> None:
         judge(api, 7, *world.events[0])
     assert sum("/activity?" in url for url in asked) == 1
     assert world.said()[0] == "failure"  # the mark is still written, from the one read
+
+
+def _remade(lag: str, own: bool, at: str = "base") -> World:
+    """Have a label's tests run on parent's newer tip T, then parent deleted and made again.
+
+    The label's job runs once parent is gone, while the log lags by ``lag`` (the push to
+    T or the deletion). ``own``: parent is still #7's base (GitHub closes #7, which is
+    reopened once parent is made again); else #7 was moved to main first, and the
+    label's job is run again later. Parent is made again at #7's base commit B (``at``),
+    which main then takes, or at T itself.
+    """
+    world = _stack()
+    world.run(*world.events[0])  # settled at B
+    base = world.base_sha
+    world.grow("parent", **{"app.py": "theirs"})
+    pushed = len(world.log) - 1
+    label = world.checks("labeled")  # the tests merge into T; GitHub's base stays B
+    if not own:
+        world.base, world.base_sha = "main", world.branches["main"]
+        world.event("edited")
+    tip = world.branches["parent"]
+    del world.branches["parent"]
+    world.unlisted = {pushed if lag == "push" else len(world.log) - 1}
+    with pytest.raises(fb.FeedbackError):
+        world.run(*label)
+    world.unlisted = set()
+    world.branches["parent"] = base if at == "base" else tip
+    if own:
+        world.event("reopened")
+    else:
+        world.grow("main", world.branches["parent"])
+        world.run(*label)  # the label's job run again
+        world.event("edited")
+    return world
+
+
+@pytest.mark.parametrize("own", [True, False])
+@pytest.mark.parametrize("lag", ["push", "deletion"])
+def test_a_branch_read_as_gone_and_made_again_is_never_read_for_that_event(
+    lag: str, own: bool
+) -> None:
+    """A run read it as gone: only the log answers for that event, which shows two lives."""
+    world = _remade(lag, own)
+    now = world.branches[world.base]
+    assert world.sound(now) == "a base not contained"
+    assert world.said()[0] == "failure"
+    again = _remade(lag, own, at="tip")  # made again at the tip the tests merged into
+    assert again.said()[0] == "failure"  # two lives: proven nothing, as before the fix
 
 
 def _lived(pushes: int = 2) -> tuple[World, list[str]]:
@@ -1314,6 +1363,7 @@ class Stacks(Tally):
 
     gone: int = 0  # histories in which a job read the parent as gone
     oracle: int = 0  # histories held to an exact end: merged with a merge commit, nothing after
+    remade: int = 0  # histories in which parent was deleted, made again, and #7 reopened
 
 
 def _unsound(world: World, seed: int) -> str:
@@ -1335,7 +1385,9 @@ def stacked(seeds: range) -> Stacks:
     Pushes to #7 and to parent, labels, "Update branch", jobs late and failing (the
     activity log too); then parent is merged into main with a merge commit or a squash,
     maybe force-pushed first (the log saying so, or calling it a push) with a label's
-    job waiting on the tip it dropped, maybe pushed to afterwards (with a label's job
+    job waiting on the tip it dropped; earlier, parent may be deleted while a label's job
+    waits and the log lags, then made again (at #7's base commit or at its old tip) and
+    #7 reopened; maybe pushed to afterwards (with a label's job
     waiting on it), deleted while jobs wait, and #7 moved to main. At the end every job
     runs, failed ones again.
     """
@@ -1346,7 +1398,7 @@ def stacked(seeds: range) -> Stacks:
         late, failed = [world.events[0]], []
         steps = rng.randrange(2, 14)
         merge_at, squash, after, forced = rng.randrange(steps), rng.random() < 0.3, False, False
-        how, kept = "", ""
+        how, kept, remade = "", "", False
         for step in range(steps):
             if step == merge_at:
                 if rng.random() < 0.3:  # a label's tests merge into a tip, then a force-push
@@ -1375,7 +1427,7 @@ def stacked(seeds: range) -> Stacks:
                 world.events.append(world.checks("edited"))
                 late.append(world.events[-1])
                 continue
-            act = rng.randrange(7)
+            act = rng.randrange(8)
             if act == 0:
                 world.push(**{rng.choice(["app.py", "parent.py", "x.py"]): rng.choice("123")})
             elif act == 1:
@@ -1396,6 +1448,18 @@ def stacked(seeds: range) -> Stacks:
                 world.fail = ""
             elif act == 6:
                 world.update()
+            elif act == 7 and world.base == "parent" and not late and not failed:
+                remade = True  # parent deleted (#7 closed) while a label's job waits, the log
+                world.grow("parent", **{"app.py": rng.choice("45")})  # lagging; made again,
+                world.events.append(world.checks("labeled"))  # #7 reopened
+                again = rng.choice([world.base_sha, world.branches["parent"]])
+                del world.branches["parent"]
+                world.unlisted = set(rng.sample([len(world.log) - 2, len(world.log) - 1, -1], 1))
+                with contextlib.suppress(fb.FeedbackError):
+                    world.run(*world.events[-1])
+                world.unlisted = set()
+                world.branches["parent"] = again
+                world.event("reopened")
             if not late and _unsound(world, seed):
                 tally.broken.append(_unsound(world, seed))
         for queued in late + failed:
@@ -1407,7 +1471,8 @@ def stacked(seeds: range) -> Stacks:
         tally.passes += world.said()[0] == "success"
         if forced and how == "forward" and world.head == kept and world.said()[0] == "success":
             tally.broken.append(f"{seed}: a log with a force-push proved a tip")  # the rule
-        if not squash and not after and not forced:
+        tally.remade += remade
+        if not squash and not after and not forced and not remade:
             tally.oracle += 1
             end = ("success", write(bc.CONTAINED, Record(7, world.branches["main"])))
             if world.said() != end:
@@ -1423,4 +1488,5 @@ def test_a_stacked_parent_merged_and_deleted_while_jobs_wait_never_makes_a_false
     """
     tally = stacked(range(800))
     assert tally.broken == [], (len(tally.broken), tally.broken[:5])
-    assert tally.gone > 600 and tally.oracle > 250 and tally.passes > tally.oracle
+    assert tally.gone > 600 and tally.oracle > 200 and tally.passes > tally.oracle
+    assert tally.remade > 30
