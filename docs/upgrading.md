@@ -6,8 +6,8 @@ Upgrade in its own pull request:
    `devloop --version` prints the one that is installed.
 2. Set `framework.version` in `devloop.toml` to its minor version: the first two
    numbers, so `"1.4"` for version 1.4.2.
-   `devloop doctor` reports a problem while the two differ, and when the value is
-   written any other way, such as `"1.4.2"`.
+   `devloop doctor` reports a problem while the two differ. A value written any other
+   way, such as `"1.4.2"`, does not load: every command refuses it.
 3. Point every shared workflow call at the new tag, and its `devloop` input with it.
    In the jobs that install by hash, the input is the new release's pin instead
    ([the release's wheel](security.md#the-releases-wheel)).
@@ -30,6 +30,15 @@ Upgrade in its own pull request:
   `framework.version` ([one pin](adoption.md#let-devloop-init-write-the-callers)). Each
   problem names the file and the job. Before you upgrade, run the new doctor and move
   every caller to one ref; in the drift job, this check runs on every pull request.
+
+- **`framework.version` must be two numbers.** A `devloop.toml` whose
+  `framework.version` is not written `"X.Y"` (such as `"0.14.0"`, `"v0.14"` or
+  `"latest"`) no longer loads. Before, only `devloop doctor` reported it; now every
+  command refuses it, with exit 2: `sync`, `size`, `changelog`, and in CI the review,
+  `Review labels`, merge gate, council and base jobs, whose statuses then never arrive.
+  The jobs that read the base branch's `devloop.toml` read the old value, so fix it on
+  the default branch first, while the old release is still installed, in a pull request
+  of its own, and only then move the pins. `devloop doctor` names the value it found.
 
 ## From 0.13 to 0.14
 

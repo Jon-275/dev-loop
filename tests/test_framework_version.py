@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 
 import pytest
 
 from devloop import __version__
 from devloop.cli import entry, main
-from devloop.config import load_config
+from devloop.config import Config, ConfigError, load_config
 from devloop.doctor import diagnose
 from devloop.init import init
 
@@ -92,14 +93,17 @@ def test_another_minor_version_keeps_its_message(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("version", MALFORMED)
-def test_a_malformed_version_is_its_own_problem(tmp_path: Path, version: str) -> None:
-    """It still loads, so no other command changes; doctor names the form to write."""
+def test_a_malformed_version_does_not_load(tmp_path: Path, version: str) -> None:
+    """Every command refuses it at load, and doctor reports the refusal as its problem."""
     path = _project(tmp_path, version)
-    read = load_config(path).framework.version
-    assert diagnose(tmp_path) == [
-        f"devloop.toml: framework.version is {read!r}; write the first two numbers of the "
-        f'devloop version, "{MINOR}" for the one installed'
-    ]
+    read = tomllib.loads(path.read_text("utf-8"))["framework"]["version"]
+    with pytest.raises(ConfigError) as refused:
+        load_config(path)
+    assert str(refused.value) == (
+        f"framework.version is {read!r}; write the first two numbers of a devloop version, "
+        f'such as "{MINOR}"'
+    )
+    assert diagnose(tmp_path) == [str(refused.value)]
 
 
 def test_a_malformed_version_fails_the_check_and_is_never_healthy(
@@ -108,8 +112,21 @@ def test_a_malformed_version_fails_the_check_and_is_never_healthy(
     _project(tmp_path, f"{MINOR}.0")
     assert main(["doctor", "--root", str(tmp_path), "--check"]) == 1
     out = capsys.readouterr().out
-    assert "problem: devloop.toml: framework.version is" in out and "healthy" not in out
+    assert "problem: framework.version is" in out and "healthy" not in out
     assert out.endswith("1 problem(s) found\n")
+
+
+def test_another_command_cannot_run_on_a_malformed_version(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _project(tmp_path, f"{MINOR}.0")
+    assert main(["sync", "--root", str(tmp_path)]) == 2
+    assert "framework.version is" in capsys.readouterr().err
+
+
+def test_a_malformed_version_is_refused_where_the_config_is_made_too() -> None:
+    with pytest.raises(ConfigError):
+        Config.default(version=f"{MINOR}.0")
 
 
 def test_a_malformed_version_cannot_write_to_the_terminal(tmp_path: Path) -> None:
@@ -122,8 +139,8 @@ def test_a_malformed_version_cannot_write_to_the_terminal(tmp_path: Path) -> Non
 def test_a_long_malformed_version_is_cut_and_the_cut_is_counted(tmp_path: Path) -> None:
     _project(tmp_path, "9" * 500)
     assert diagnose(tmp_path) == [
-        f"devloop.toml: framework.version is {'9' * 40!r} (the first 40 of 500 characters); "
-        f'write the first two numbers of the devloop version, "{MINOR}" for the one installed'
+        f"framework.version is {'9' * 40!r} (the first 40 of 500 characters); "
+        f'write the first two numbers of a devloop version, such as "{MINOR}"'
     ]
 
 

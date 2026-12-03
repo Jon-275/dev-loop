@@ -14,7 +14,7 @@ to `[pr]`, `[docs]` or `[changelog]` therefore takes effect from the next pull r
 
 | Key | Default | Meaning |
 |---|---|---|
-| `version` | (required) | The devloop minor version the project is pinned to: the first two numbers of the devloop version, as a string, such as `"0.7"` for 0.7.2. `devloop doctor` reports a problem when it is written any other way (`"0.7.2"`, `"v0.7"`), and when the installed devloop (`devloop --version`) is another minor version. No other command judges it. |
+| `version` | (required) | The devloop minor version the project is pinned to: the first two numbers of the devloop version, as a string, such as `"0.7"` for 0.7.2. Written any other way (`"0.7.2"`, `"v0.7"`), the file does not load and every command refuses it. `devloop doctor` reports a problem when the installed devloop (`devloop --version`) is another minor version, and when the workflows call a release tag or wheel pin of another ([one pin](adoption.md#let-devloop-init-write-the-callers)). |
 
 ## [pr]
 

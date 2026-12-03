@@ -30,7 +30,7 @@ def _schema() -> dict[str, set[str]]:
     schema: dict[str, set[str]] = {"tiers": {"1", "3"}}
     for section in dataclasses.fields(Config):
         if section.name != "tiers":
-            value = getattr(Config.default("0"), section.name)
+            value = getattr(Config.default("0.1"), section.name)
             schema[section.name] = {f.name for f in dataclasses.fields(value)}
     schema["review.reviewers.NAME"] = {f.name for f in dataclasses.fields(Reviewer)}
     return schema
