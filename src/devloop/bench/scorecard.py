@@ -17,8 +17,9 @@ from . import checks
 
 #: One planned trial: the task's name and the trial's number, from 1.
 Slot = tuple[str, int]
-#: Version 2 added trials, the hidden tests, and what each session reported.
-SCHEMA = 2
+#: Version 2 added trials, the hidden tests, and what each session reported; version 3
+#: totals each kind of token over the trials that reported that kind.
+SCHEMA = 3
 KINDS = ("input", "output", "cache_read", "cache_write")
 TRUST = "Model, CLI version and tokens are as the agent CLI reported them, not verified."
 STOPPED = "the benchmark was stopped during this trial; it is not judged"
@@ -133,22 +134,30 @@ def _slot(task: str, trial: int) -> dict[str, object]:
     return {"task": task, "trial": trial}
 
 
-def _tokens(scored: Card) -> tuple[dict[str, int], list[tuple[Slot, str]], int]:
-    """Return the tokens by kind over the trials that reported them, the rest, and the trials.
+#: One kind's total: the sum over the trials that reported it, and the trials left out.
+Total = tuple[int, list[tuple[Slot, str]]]
 
-    A trial that was stopped or ended in an error ran a session too: it is left out, named.
+
+def _tokens(scored: Card) -> tuple[dict[str, Total], int]:
+    """Return each kind's total over the trials that reported it, and the trials that ended.
+
+    A kind a trial did not report is left out of that kind's total and named with its
+    reason. A trial that was stopped or ended in an error ran a session too: left out.
     """
-    totals = dict.fromkeys(KINDS, 0)
-    left_out = [(slot, UNREAD) for slot in [*scored.interrupted, *scored.errors]]
-    for run in scored.runs:
-        tokens = run.reported.tokens
-        if tokens is None:
-            reason = run.reported.not_known.get("tokens", "the session reported no tokens")
-            left_out.append(((run.task, run.trial), reason))
-            continue
-        for kind in KINDS:
-            totals[kind] += getattr(tokens, kind)
-    return totals, left_out, len(scored.runs) + len(scored.interrupted) + len(scored.errors)
+    unfinished = [(slot, UNREAD) for slot in [*scored.interrupted, *scored.errors]]
+    found: dict[str, Total] = {}
+    for kind in KINDS:
+        total, left = 0, list(unfinished)
+        for run in scored.runs:
+            value = getattr(run.reported.tokens, kind, None)
+            if value is None:
+                said = run.reported.not_known
+                why = said.get(f"tokens.{kind}") or said.get("tokens", "no tokens reported")
+                left.append(((run.task, run.trial), why))
+            else:
+                total += value
+        found[kind] = (total, left)
+    return found, len(scored.runs) + len(unfinished)
 
 
 def _versions(runs: Sequence[Run]) -> dict[str | None, list[Slot]]:
@@ -161,7 +170,7 @@ def _versions(runs: Sequence[Run]) -> dict[str | None, list[Slot]]:
 
 def as_json(scored: Card) -> dict[str, object]:
     """Return the scorecard as JSON data (schema 2)."""
-    totals, left_out, ended = _tokens(scored)
+    totals, ended = _tokens(scored)
     return {
         "schema": SCHEMA,
         "tool": scored.tool,
@@ -194,9 +203,12 @@ def as_json(scored: Card) -> dict[str, object]:
             for version, slots in _versions(scored.runs).items()
         ],
         "tokens_total": {
-            **totals,
-            "trials_counted": ended - len(left_out),
-            "left_out": [{**_slot(*slot), "reason": reason} for slot, reason in left_out],
+            kind: {
+                "total": total,
+                "trials_counted": ended - len(left),
+                "left_out": [{**_slot(*slot), "reason": why} for slot, why in left],
+            }
+            for kind, (total, left) in totals.items()
         },
     }
 
@@ -230,8 +242,10 @@ def _known(value: str | None) -> str:
 
 def _token_cell(run: Run) -> str:
     """Return the trial's tokens by kind, or "not known"."""
-    tokens = run.reported.tokens
-    return " / ".join(str(getattr(tokens, k)) for k in KINDS) if tokens else "not known"
+    if run.reported.tokens is None:
+        return "not known"
+    values = [getattr(run.reported.tokens, kind) for kind in KINDS]
+    return " / ".join("not known" if v is None else str(v) for v in values)
 
 
 def _header(scored: Card) -> list[str]:
@@ -296,16 +310,19 @@ def markdown(scored: Card) -> str:
     )
     for word, slots in ends:
         lines += [f"| {task} | {trial} | {word} | {word} | | | |" for task, trial in slots]
-    totals, left_out, ended = _tokens(scored)
-    lines += [
-        "",
-        f"Tokens over the {ended - len(left_out)} of {ended} trials that reported them: "
-        + ", ".join(f"{kind.replace('_', ' ')} {totals[kind]}" for kind in KINDS)
-        + ".",
-    ]
-    if left_out:
-        lines += ["", f"Tokens not known ({len(left_out)}):", ""]
-        lines += [f"- {_name(slot)}: {reason}" for slot, reason in left_out]
+    totals, ended = _tokens(scored)
+    lines += ["", "Tokens, each kind summed over the trials that reported it:", ""]
+    for kind, (total, gaps) in totals.items():
+        counted = ended - len(gaps)
+        figure = str(total) if counted else "not known"
+        lines.append(f"- {kind.replace('_', ' ')}: {figure} ({counted} of {ended} trials)")
+    unknown: dict[tuple[Slot, str], list[str]] = {}
+    for kind, (_, gaps) in totals.items():
+        for slot, why in gaps:
+            unknown.setdefault((slot, why), []).append(kind.replace("_", " "))
+    if unknown:
+        lines += ["", f"Tokens not known ({len(unknown)}):", ""]
+        lines += [f"- {_name(s)} ({', '.join(k)}): {why}" for (s, why), k in unknown.items()]
     if unjudged:
         lines += ["", f"Not judged ({len(unjudged)}):", ""]
         lines += [f"- {_name((run.task, run.trial))}: {run.not_judged}" for run in unjudged]

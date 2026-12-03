@@ -88,15 +88,15 @@ def test_the_scorecard_names_the_model_versions_and_tokens_and_what_was_not_repo
     assert "`2.0 (Claude Code)` (1 trial(s): fix-bug trial 1)" in report
     assert "`2.1 (Claude Code)` (1 trial(s): fix-bug trial 2)" in report
     assert "| model-a | 1 / 2 / 3 / 4 |" in report and "| model-b | not known |" in report
-    assert "Tokens over the 1 of 2 trials that reported them: input 1, output 2" in report
-    assert "- fix-bug trial 2: no result line" in report
+    assert "- input: 1 (1 of 2 trials)" in report and "- cache write: 4 (1 of 2 trials)" in report
+    assert "- fix-bug trial 2 (input, output, cache read, cache write): no result line" in report
     assert "not verified" in report and "fix-bug `abababababab`" in report
     data = scorecard.as_json(scored)
-    assert data["devloop_version"] == __version__ and data["schema"] == 2
+    assert data["devloop_version"] == __version__ and data["schema"] == 3
     total = data["tokens_total"]
     assert isinstance(total, dict)
-    assert (total["input"], total["trials_counted"]) == (1, 1)
-    assert total["left_out"] == [{"task": "fix-bug", "trial": 2, "reason": "no result line"}]
+    left = [{"task": "fix-bug", "trial": 2, "reason": "no result line"}]
+    assert total["input"] == {"total": 1, "trials_counted": 1, "left_out": left}
 
 
 def test_bench_runs_each_task_for_each_trial_with_its_own_folder_and_record(
@@ -122,7 +122,7 @@ def test_bench_runs_each_task_for_each_trial_with_its_own_folder_and_record(
         (1, "fake-model-1"),
         (2, "fake-model-1"),
     ]
-    assert saved["tokens_total"]["input"] == 10
+    assert saved["tokens_total"]["input"]["total"] == 10
     assert saved["hidden_tests"]["fix-bug"] == hidden.load(TASKS["fix-bug"]).sha256
 
 
@@ -286,11 +286,14 @@ def test_a_stopped_trial_s_tokens_are_named_as_not_read() -> None:
         [("fix-bug", 2)],
     )
     report = scorecard.markdown(scored)
-    assert "Tokens over the 1 of 2 trials that reported them: input 10" in report
-    assert f"- fix-bug trial 2: {scorecard.UNREAD}" in report
+    assert "- input: 10 (1 of 2 trials)" in report
+    assert (
+        f"- fix-bug trial 2 (input, output, cache read, cache write): {scorecard.UNREAD}" in report
+    )
     total = scorecard.as_json(scored)["tokens_total"]
-    assert isinstance(total, dict) and total["trials_counted"] == 1
-    assert total["left_out"] == [{"task": "fix-bug", "trial": 2, "reason": scorecard.UNREAD}]
+    assert isinstance(total, dict) and total["output"]["trials_counted"] == 1
+    left = [{"task": "fix-bug", "trial": 2, "reason": scorecard.UNREAD}]
+    assert total["output"]["left_out"] == left
 
 
 def test_bench_refuses_more_trials_than_the_cap(
@@ -302,3 +305,52 @@ def test_bench_refuses_more_trials_than_the_cap(
     assert main(["bench", "--command", sys.executable, "--trials", over, "--out", str(out)]) == 2
     assert f"--trials can be at most {runner.MAX_TRIALS}" in capsys.readouterr().err
     assert not out.exists() and runner.MAX_TRIALS == 10
+
+
+def test_tokens_with_no_kind_known_are_refused() -> None:
+    """Nothing known is ``tokens=None``: there is one way to say it."""
+    with pytest.raises(ValueError, match="no kind known"):
+        session.Tokens(None, None, None, None)
+
+
+KNOWN = list(itertools.product([True, False], repeat=4))
+
+
+@pytest.mark.parametrize("patterns", list(itertools.product(KNOWN, repeat=2)))
+def test_each_kind_is_summed_over_the_trials_that_reported_it_and_never_shows_0(
+    patterns: tuple[tuple[bool, ...], ...],
+) -> None:
+    """Any mix of known and unknown kinds over two trials and a stopped one.
+
+    Per kind: the total is the sum of the known values; every trial that ended is counted
+    or named once; an unknown kind is never 0; the JSON and the Markdown agree.
+    """
+    runs = []
+    for trial, known in enumerate(patterns, start=1):
+        values = [10 * trial + i if k else None for i, k in enumerate(known)]
+        missing = {
+            f"tokens.{kind}": "not reported"
+            for kind, k in zip(scorecard.KINDS, known, strict=True)
+            if not k
+        }
+        tokens = session.Tokens(*values) if any(known) else None
+        why = missing if tokens else {"tokens": "no result line"}
+        runs.append(
+            _run("fix-bug", trial, PASS, reported=session.Reported(tokens=tokens, not_known=why))
+        )
+    scored = scorecard.card(runs, "claude", scorecard.plan(["fix-bug"], 3), [("fix-bug", 3)])
+    total = scorecard.as_json(scored)["tokens_total"]
+    assert isinstance(total, dict)
+    report = scorecard.markdown(scored)
+    for i, kind in enumerate(scorecard.KINDS):
+        reported = [10 * (n + 1) + i for n, known in enumerate(patterns) if known[i]]
+        named = [left["trial"] for left in total[kind]["left_out"]]
+        assert total[kind]["total"] == sum(reported)
+        assert total[kind]["trials_counted"] == len(reported)
+        assert sorted(named + [n + 1 for n, k in enumerate(patterns) if k[i]]) == [1, 2, 3]
+        figure = str(sum(reported)) if reported else "not known"
+        word = kind.replace("_", " ")
+        assert f"- {word}: {figure} ({len(reported)} of 3 trials)" in report
+    for trial, known in enumerate(patterns, start=1):
+        cells = [str(10 * trial + i) if k else "not known" for i, k in enumerate(known)]
+        assert f"| {' / '.join(cells) if any(known) else 'not known'} |" in report

@@ -108,12 +108,21 @@ class Settings:
 
 @dataclass(frozen=True)
 class Tokens:
-    """The tokens a session reported, by kind."""
+    """The tokens a session reported, by kind.
 
-    input: int
-    output: int
-    cache_read: int
-    cache_write: int
+    A kind the tool does not report is None, with its reason in ``Reported.not_known``
+    under ``tokens.<kind>``; never 0. A session that reported no kind has no ``Tokens``.
+    """
+
+    input: int | None
+    output: int | None
+    cache_read: int | None
+    cache_write: int | None
+
+    def __post_init__(self) -> None:
+        """Refuse tokens with no kind known: that is ``tokens=None``, said one way only."""
+        if all(value is None for value in asdict(self).values()):
+            raise ValueError("tokens with no kind known are not tokens: use None")
 
 
 @dataclass(frozen=True)

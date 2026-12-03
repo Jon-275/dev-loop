@@ -43,9 +43,11 @@ agent CLI's version with the trials that reported it, the devloop version, the a
 environment, the trials per task and the sha256 of each task's hidden tests); per task,
 its trials passed out of those asked, never its best trial, with the trials that failed,
 were not judged, were stopped, ended in an error or were not run counted apart; a row
-per trial with its checks, hidden tests, model, tokens and ending; the tokens summed by
-kind over the trials that reported them, and each trial whose tokens are not known, with
-the reason (never 0; a stopped trial's session spent tokens that were not read); and
+per trial with its checks, hidden tests, model, tokens and ending; each kind of token
+(input, output, cache read, cache write) summed over the trials that reported that kind,
+and each trial with a kind not known, with the kinds and the reason (never 0: an agent
+CLI may not report every kind, and a stopped trial's session spent tokens that were not
+read); and
 every trial not judged, stopped, ended in an error or not run, and every failed check.
 Only Ctrl-C, SIGTERM or SIGHUP to the benchmark counts as stopped: any other error in a trial (a full
 disk, a bug) is saved with its message and then ends the run. Both files are written in
@@ -55,8 +57,9 @@ once more, so the saved scorecard is always the one of the trials that finished.
 Counts, not rates: a few trials on one machine say little about how often an agent
 passes. Trials are not isolated: an agent can read an earlier trial's folder under the
 same `--out`. The model, the CLI version and the tokens are what the agent CLI reported,
-and nothing verifies them. `scorecard.json` is schema 2: `plan`, `runs` (one row per
-trial), `interrupted`, `errors`, `not_run`, `per_task`, `cli_versions` and `tokens_total`.
+and nothing verifies them. `scorecard.json` is schema 3: `plan`, `runs` (one row per
+trial), `interrupted`, `errors`, `not_run`, `per_task`, `cli_versions` and `tokens_total`,
+which holds for each kind its `total`, `trials_counted` and `left_out`.
 
 The agent runs in print mode (`claude -p`) with file edits accepted and pre-approved to
 run only `git`, Python and `devloop`; any other command is denied, since print mode
