@@ -4,6 +4,7 @@ import io
 import itertools
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -421,3 +422,17 @@ def test_any_failure_of_the_hook_exits_2(
 @pytest.mark.parametrize("argv", [[], ["post-tool"], ["pre-tool", "--root", "/"]])
 def test_other_arguments_exit_2(argv: list[str]) -> None:
     assert hook.main(argv, {}) == 2
+
+
+def test_each_command_is_looked_up_on_path_once_per_call(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    def which(name: str) -> str | None:
+        calls.append(name)
+        return None
+
+    monkeypatch.setattr(shutil, "which", which)
+    judge(_bash("; ".join(["git status"] * 500), root), root, PERMS)
+    assert calls == ["git"]
