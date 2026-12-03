@@ -65,6 +65,7 @@ PROTECTED = (
     # Files that run code later, outside any sandbox: git's config and hooks, commit
     # hooks, direnv, and editor tasks that run when a folder is opened.
     ".git",
+    ".gitattributes",  # its filters and diff drivers name commands git runs
     ".pre-commit-config.yaml",
     ".husky",
     ".envrc",

@@ -239,6 +239,8 @@ def test_file_tools_may_write_inside_a_writable_path(tool: str, root: Path) -> N
         (".mcp.json", "protected"),
         (".github/workflows/ci.yml", "protected"),
         (".pre-commit-config.yaml", "protected"),
+        (".gitattributes", "protected"),
+        ("src/../.GITATTRIBUTES", "protected"),
         (".envrc", "protected"),
         (".vscode/tasks.json", "protected"),
         (".husky/pre-commit", "protected"),
