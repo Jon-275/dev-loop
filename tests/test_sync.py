@@ -51,7 +51,8 @@ def test_agents_hand_off_notes_are_never_committed(tmp_path: Path) -> None:
     """AGENTS.md says notes go in .devloop/notes/ and are never committed; git agrees."""
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     apply(tmp_path, CFG)
-    assert (tmp_path / IGNORE).read_text(encoding="utf-8") == "notes/\ntmp/\nsync.lock\n"
+    lines = (tmp_path / IGNORE).read_text(encoding="utf-8")
+    assert lines == "notes/\ntmp/\nsync.lock\nupgrade.json\n"
     note = tmp_path / ".devloop" / "notes" / "fix-x.md"
     note.parent.mkdir()
     note.write_text("hand-off\n", encoding="utf-8")
