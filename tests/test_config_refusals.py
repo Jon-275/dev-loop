@@ -29,6 +29,7 @@ SECTIONS = (
     "docs",
     "gate",
     "github",
+    "run",
 )
 
 
@@ -306,6 +307,26 @@ REFUSED = [
     ('[github]\nmerge_methods = ["fast"]', METHODS),
     ('[github]\nmerge_methods = ["merge", "merge"]', METHODS),
     ('[github]\nmerge_methods = "merge"', METHODS),
+    ("[run]\nsessions = 0", "run.sessions" + POSITIVE),
+    ("[run]\ntokens = -1", "run.tokens" + POSITIVE),
+    ("[run]\nno_progress = true", "run.no_progress" + POSITIVE),
+    ("[run]\nidle_minutes = 60", "run.idle_minutes must be less than run.session_minutes"),
+    (
+        "[run]\npoll_seconds = 7200",
+        "run.poll_seconds must not be longer than run.review_wait_minutes",
+    ),
+    (
+        "[run]\nmerge_tiers = [1, 2]",
+        "run.merge_tiers cannot name tier 1: a tier-1 change waits for the owner (decision 0017)",
+    ),
+    ("[run]\nmerge_tiers = [2, 2]", "run.merge_tiers may name 2 and 3, each once"),
+    ("[run]\nmerge_tiers = [4]", "run.merge_tiers may name 2 and 3, each once"),
+    ("[run]\nmerge_tiers = [true]", "run.merge_tiers must be a list of tiers"),
+    ('[run]\ngates = [""]', "run.gates" + STRINGS),
+    ("[run]\nallowed_tools = []", "run.allowed_tools must name at least one tool"),
+    ('[run]\nbase = "-x"', "run.base '-x' is not a branch name devloop accepts"),
+    ('[run]\ntool = "codex"', "run.tool 'codex' is not one of claude"),
+    ('[run]\nbase = "a..b"', "run.base 'a..b' is not a branch name devloop accepts"),
 ]
 
 
