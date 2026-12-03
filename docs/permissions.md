@@ -9,7 +9,7 @@ every call (it has no rules to judge by).
 
 ```toml
 [agents.permissions]
-commands = ["git status", "git diff", "git add", "git commit", "uv run pytest", ".venv/bin/ruff"]
+commands = ["git status", "git diff", "git log", "uv run pytest", ".venv/bin/ruff"]
 network = false
 writable = ["src", "tests", "docs", "changes", ".devloop/notes"]
 tools = ["mcp__docs__search"]
@@ -86,31 +86,74 @@ A call the hook cannot judge is refused, with the reason
 - an error of the hook's own. Claude Code lets a call go on when a hook exits with
   anything but 0 or 2, so the hook always exits 0 or 2.
 
-## Register it in Claude Code
+## What `devloop sync` writes
 
-Add the hook to the project's `.claude/settings.json`. The shell line refuses every
-call when `devloop` is not on the agent's `PATH`, and `onFailure` (Claude Code 2.1.295
-and later) does the same when the hook cannot start or runs out of time:
+When `claude` is in `agents.tools`, `devloop sync` merges the section into the project's
+`.claude/settings.json`:
+
+- `permissions.allow`: `Bash(<command>)` and `Bash(<command> *)` for each allowed command,
+  so they run without a prompt;
+- `permissions.deny`: `WebFetch` and `WebSearch` when `network = false`;
+- `hooks.PreToolUse`: one group, matcher `*`, running the hook with
+  `"onFailure": "block"` (Claude Code 2.1.295 and later), so a hook that cannot start or
+  runs out of time blocks the call. The line first checks that `devloop` is on the
+  agent's `PATH` and refuses every call when it is not (the entry is below);
+- `sandbox`: `enabled`, `failIfUnavailable` and not `allowUnsandboxedCommands`, so Bash
+  runs in the operating system's sandbox or not at all; `autoAllowBashIfSandboxed`
+  false unless the project set it; and the protected paths in `filesystem.denyWrite`,
+  so no allowed command rewrites the rules. The sandbox asks before any network host
+  that is not in `sandbox.network.allowedDomains`, and refuses in `dontAsk` mode.
+
+`.git` is in `denyWrite` whole. Git reads config and commands from many files in it
+(`config`, `hooks`, `commondir`, `modules/*/config`, `worktrees`, `info`,
+`objects/info/alternates`), and a sandboxed command that could write any of them, such
+as a test runner running the agent's `conftest.py`, could make your next `git status`
+run its code outside the sandbox. So inside the sandbox git can read (`git status`,
+`git diff`, `git log`) but not `git add` or `git commit`. Commit yourself, or list the
+git commands in `sandbox.excludedCommands` (they then run outside the sandbox, and
+`devloop sync` warns that they do).
+
+The hook entry it writes, which you can also add by hand:
 
 ```json
 {
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "command -v devloop >/dev/null 2>&1 || { echo 'devloop is not on PATH: every tool call is refused' >&2; exit 2; }; exec devloop hook pre-tool",
-            "timeout": 30,
-            "onFailure": "block"
-          }
-        ]
-      }
-    ]
-  }
+  "matcher": "*",
+  "hooks": [
+    {
+      "type": "command",
+      "command": "command -v devloop >/dev/null 2>&1 || { echo 'devloop is not on PATH: every tool call is refused' >&2; exit 2; }; exec devloop hook pre-tool",
+      "timeout": 30,
+      "onFailure": "block"
+    }
+  ]
 }
 ```
+
+It never weakens a setting the project already has:
+
+- Every key it does not manage, every hook entry whose command is not exactly devloop's
+  line (even one in the same group, or one that mentions the hook), and every `deny`
+  and `ask` entry stay. Claude Code applies deny, then ask, then allow, in every settings
+  file, so a project's own deny or ask rule wins over an entry devloop allows.
+- It removes an `allow` entry only when it added it: `.devloop/permissions.json` lists
+  them. A project's own entry that was there first is never listed, even one that
+  matches; one you add by hand after devloop added the same entry cannot be told
+  apart, and goes with it.
+- A sandbox switch that is not `true` or `false` (`1`, `"true"`) stops the sync too,
+  `autoAllowBashIfSandboxed` included.
+- A sandbox switch the project set to the weaker value (`enabled: false`, say) stops
+  the sync with an error naming it, and nothing is written. Set the stricter value or
+  remove `[agents.permissions]`.
+- Removing the section, or `claude` from `agents.tools`, takes out its `allow` entries
+  and its hook. What stays, because
+  devloop never loosens a setting, even its own: the `deny` entries (`WebFetch`,
+  `WebSearch`), the sandbox switches (`enabled`, `failIfUnavailable`,
+  `allowUnsandboxedCommands`, `autoAllowBashIfSandboxed`) and the `denyWrite` paths.
+  Remove them by hand if you mean to.
+
+It writes `.claude/settings.json`, never `.claude/settings.local.json` or your user
+settings, and refuses a `.claude/settings.json` that is a link, since the file it leads
+to may be one the agent can write. A rewritten file keeps its indent and non-ASCII text.
 
 `devloop sync` warns when a settings file turns the hook off (`disableAllHooks`, also in
 `~/.claude/settings.json`), runs `sandbox.excludedCommands` outside the sandbox, or
@@ -138,6 +181,10 @@ it never sets it.
 ## What it does not do
 
 The hook limits what the agent types, not what runs. Know its limits:
+
+- **A protected name you link to a writable file is only as safe as that file.** If you
+  make `.envrc` a link to `src/env.sh`, a write to `.envrc` is refused but a write to
+  `src/env.sh` is not. Keep protected files as files, or their targets out of `writable`.
 
 - **An allowed program can make a repository whose config git runs later.** `mkdir`,
   `cp`, `mv`, `git init` or `git clone`, or a runner such as `pytest` running the
