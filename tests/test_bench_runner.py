@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -182,11 +183,16 @@ def test_the_scorecard_is_saved_after_each_task_so_a_stopped_run_keeps_its_resul
     real = runner.run_task
 
     def stop_on_the_second(
-        task: Task, tool: str, command: runner.AgentCommand, out: Path, timeout: int
+        task: Task,
+        tool: str,
+        command: runner.AgentCommand,
+        out: Path,
+        timeout: int,
+        version: Sequence[str],
     ) -> runner.Run:
         if task.name != "fix-bug":
             raise KeyboardInterrupt
-        return real(task, tool, command, out, timeout)
+        return real(task, tool, command, out, timeout, version)
 
     script = tmp_path / "agent.py"
     script.write_text("", encoding="utf-8")
@@ -300,6 +306,9 @@ def test_the_claude_command_line_is_exactly_this() -> None:
         "--max-turns",
         "50",
         "--no-session-persistence",
+        "--output-format",
+        "stream-json",
+        "--verbose",
         "--allowedTools",
         "Read",
         "Edit",
@@ -445,6 +454,54 @@ def test_bench_refuses_a_time_limit_under_a_second(
     code = main(["bench", "--command", sys.executable, "--timeout", seconds, "--out", str(out)])
     assert code == 2 and not out.exists()
     assert "--timeout must be at least 1 second" in capsys.readouterr().err
+
+
+FAKE_CLAUDE = """#!{python}
+import json, sys
+if sys.argv[1:] == ["--version"]:
+    print("9.9.9 (Fake Code)")
+    sys.exit(0)
+json.dump(sys.argv[1:], open({argv!r}, "w"))
+print(json.dumps({{"type": "system", "subtype": "init", "model": "fake-model-1"}}))
+usage = {{"inputTokens": 5, "outputTokens": 7, "cacheReadInputTokens": 11,
+         "cacheCreationInputTokens": 13}}
+print(json.dumps({{"type": "result", "modelUsage": {{"fake-model-1": usage}}}}))
+"""
+
+
+def test_bench_records_the_cli_version_the_model_and_the_tokens_of_each_task(
+    tmp_path: Path,
+) -> None:
+    """A stand-in for the agent CLI gets the real command line; its report is in the record."""
+    fake, argv = tmp_path / "claude", tmp_path / "argv.json"
+    fake.write_text(FAKE_CLAUDE.format(python=sys.executable, argv=str(argv)), encoding="utf-8")
+    fake.chmod(0o755)
+    out = tmp_path / "out"
+    assert main(["bench", "--command", str(fake), "--task", "fix-bug", "--out", str(out)]) == 1
+    prompt = TASKS["fix-bug"].prompt
+    assert json.loads(argv.read_text(encoding="utf-8")) == runner.claude_command("x")(prompt)[1:]
+    record = session.read_record(out / "fix-bug" / "session.json")
+    reported = record["reported"]
+    assert isinstance(reported, dict)
+    assert (reported["cli_version"], reported["model"]) == ("9.9.9 (Fake Code)", "fake-model-1")
+    assert reported["tokens"] == {"input": 5, "output": 7, "cache_read": 11, "cache_write": 13}
+    assert reported["not_known"] == {} and "not verified" in reported["trust"]
+
+
+def test_an_agent_that_reports_nothing_is_recorded_as_not_known_never_as_zero(
+    tmp_path: Path,
+) -> None:
+    """No version command, no init line, no result line: each is None with its reason."""
+    out = tmp_path / "out"
+    runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, "print('plain text')"), out)
+    reported = session.read_record(out / "fix-bug" / "session.json")["reported"]
+    assert isinstance(reported, dict)
+    assert (reported["cli_version"], reported["model"], reported["tokens"]) == (None, None, None)
+    assert reported["not_known"] == {
+        "cli_version": "the request names no version command",
+        "model": "the log has no init line that names a model",
+        "tokens": "the log has no result line, so the tool reported no tokens",
+    }
 
 
 def _unconfirmed(monkeypatch: pytest.MonkeyPatch) -> None:
