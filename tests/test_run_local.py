@@ -1,0 +1,390 @@
+"""The loop's clone: the trusted base, a task's worktree and branch, records and notes."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+from conftest import git
+
+from devloop.run.api import Changes, Stop, WorldError
+from devloop.run.local import Clone
+from devloop.task_file import Task
+from devloop.task_store import read_records
+
+CARDS = Path(__file__).resolve().parents[1] / "devloop" / "council"
+TASK = Task("a", "A", 2, ("src/*",), "true")
+
+
+@pytest.fixture
+def clone(tmp_path: Path) -> Clone:
+    """Return a clone of an ``origin`` whose ``main`` has the plan, a card and a design."""
+    origin, root = tmp_path / "origin.git", tmp_path / "clone"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(root))
+    (root / ".devloop" / "designs").mkdir(parents=True)
+    (root / "devloop" / "council").mkdir(parents=True)
+    shutil.copy(CARDS / "architect.md", root / "devloop" / "council")
+    (root / "devloop.toml").write_text('[framework]\nversion = "0.14"\n', encoding="utf-8")
+    (root / ".gitignore").write_text(".devloop/notes/\n", encoding="utf-8")
+    plan = {
+        "id": "a",
+        "title": "A",
+        "tier": 2,
+        "files": ["src/*"],
+        "acceptance": "test -f src/done",
+    }
+    (root / ".devloop" / "tasks.json").write_text(json.dumps({"version": 1, "tasks": [plan]}))
+    (root / ".devloop" / "designs" / "a.md").write_text("Reviewers: architect\n")
+    _commit(root)
+    git(root, "push", "-q", "origin", "main")
+    return Clone(root, "main")
+
+
+def _commit(root: Path, name: str = "", text: str = "x") -> str:
+    """Commit ``name`` with ``text`` (if any) in ``root``; return the new head."""
+    if name:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "--allow-empty", "-m", "c")
+    return git(root, "rev-parse", "HEAD").strip()
+
+
+def test_the_trusted_commit_is_the_base_on_origin(clone: Clone) -> None:
+    trusted = clone.trusted()
+    assert trusted == git(clone.root, "rev-parse", "origin/main").strip()
+    _commit(clone.root, "local.txt")  # a local commit is not trusted
+    assert clone.trusted() == trusted
+
+
+def test_a_task_gets_its_own_worktree_and_branch_from_the_base(clone: Clone) -> None:
+    trusted = clone.trusted()
+    assert clone.prepare(TASK, trusted) == trusted
+    path = clone.worktree("a")
+    assert git(path, "branch", "--show-current").strip() == "run/a"
+    head = _commit(path, "src/done")
+    assert clone.prepare(TASK, trusted) == head  # the same worktree, not a new branch
+    assert clone.head(TASK) == head
+    assert clone.changes(trusted, head) == Changes(("src/done",), frozenset({"src/done"}))
+    git(path, "mv", "src/done", "src/moved")
+    moved = _commit(path)
+    assert clone.changes(head, moved) == Changes(
+        ("src/done", "src/moved"), frozenset({"src/moved"})
+    )
+    assert clone.contains(head, trusted) and not clone.contains(trusted, head)
+
+
+def test_progress_is_a_new_commit_that_changes_the_tree(clone: Clone) -> None:
+    trusted = clone.trusted()
+    clone.prepare(TASK, trusted)
+    path = clone.worktree("a")
+    empty = _commit(path)
+    assert not clone.progressed(trusted, empty)
+    assert clone.progressed(empty, _commit(path, "src/x.py"))
+    assert not clone.progressed(empty, empty)
+
+
+def test_push_sends_the_judged_commit_and_is_never_forced(clone: Clone) -> None:
+    trusted = clone.trusted()
+    clone.prepare(TASK, trusted)
+    first = _commit(clone.worktree("a"), "src/done")
+    clone.push(TASK, first)
+    assert git(clone.root, "ls-remote", "origin", "run/a").split()[0] == first
+    clone.push(TASK, first)  # again: nothing to do
+    with pytest.raises(WorldError, match="git push failed"):
+        clone.push(TASK, trusted)  # not a fast-forward: refused, not forced
+
+
+def test_catching_up_merges_the_base_or_leaves_nothing_on_a_conflict(
+    clone: Clone, tmp_path: Path
+) -> None:
+    trusted = clone.trusted()
+    clone.prepare(TASK, trusted)
+    path = clone.worktree("a")
+    _commit(path, "src/mine.py", "mine")
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(tmp_path / "origin.git"), str(other))
+    _commit(other, "README.md")
+    git(other, "push", "-q", "origin", "main")
+    moved = clone.trusted()
+    head = clone.catch_up(TASK, moved)
+    assert head is not None and clone.contains(head, moved)
+    _commit(other, "src/mine.py", "theirs")
+    git(other, "push", "-q", "origin", "main")
+    before = clone.head(TASK)
+    assert clone.catch_up(TASK, clone.trusted()) is None
+    assert clone.head(TASK) == before
+    assert git(path, "status", "--porcelain") == ""
+
+
+def test_a_design_must_name_every_role_the_council_summons(clone: Clone) -> None:
+    trusted = clone.trusted()
+    assert clone.design(TASK, trusted) is None
+    assert clone.design(Task("b", "B", 2, ("src/*",), "true"), trusted) == (
+        f".devloop/designs/b.md with a 'Reviewers:' line is not at {trusted[:12]}"
+    )
+    designs = clone.root / ".devloop" / "designs"
+    designs.joinpath("c.md").write_text("Reviewers: architect, nobody\n")
+    designs.joinpath("d.md").write_text("Reviewers:\n")
+    moved = _commit(clone.root)
+    git(clone.root, "push", "-q", "origin", "main")
+    assert clone.trusted() == moved
+    c, d = (Task(x, "X", 2, ("src/*",), "true") for x in "cd")
+    assert clone.design(c, moved) == ".devloop/designs/c.md names nobody, which no role card is"
+    assert clone.design(d, moved) == (
+        ".devloop/designs/d.md does not name architect, which the council summons"
+    )
+
+
+def test_the_design_is_read_at_the_trusted_commit_not_the_work_tree(clone: Clone) -> None:
+    trusted = clone.trusted()
+    (clone.root / ".devloop" / "designs" / "a.md").write_text("nothing\n")
+    assert clone.design(TASK, trusted) is None
+
+
+def test_a_new_hook_or_setting_changes_the_fingerprint(clone: Clone) -> None:
+    before = clone.fingerprint()
+    assert clone.fingerprint() == before
+    hook = clone.home.parent.parent / "hooks" / "pre-push"
+    hook.write_text("#!/bin/sh\n")
+    assert clone.fingerprint() != before
+    hook.unlink()
+    assert clone.fingerprint() == before
+    git(clone.root, "config", "core.fsmonitor", "evil")
+    assert clone.fingerprint() != before
+
+
+def test_a_pull_request_is_recorded_once_then_merged(clone: Clone) -> None:
+    clone.record(TASK, 7, merged=False)
+    clone.record(TASK, 7, merged=False)
+    assert (read_records(clone.root)["a"].state, read_records(clone.root)["a"].pr) == ("todo", 7)
+    clone.record(TASK, 7, merged=True)
+    assert read_records(clone.root)["a"].state == "merged"
+    with pytest.raises(WorldError, match="cannot be recorded"):
+        clone.record(Task("b", "B", 2, ("x",), "true"), 7, merged=False)  # one PR, one task
+
+
+def test_a_stop_is_noted_on_the_task_s_branch(clone: Clone) -> None:
+    trusted = clone.trusted()
+    clone.prepare(TASK, trusted)
+    clone.note("a", Stop("budget", "a used its 3 sessions", "a"))
+    text = (clone.root / ".devloop" / "notes" / "run%2Fa.md").read_text()
+    assert "devloop run stopped (budget): a used its 3 sessions" in text
+    clone.note(None, Stop("done", "every task is merged"))
+    assert list((clone.root / ".devloop" / "notes").iterdir())
+
+
+def test_merged_tasks_are_checked_at_the_base(clone: Clone) -> None:
+    trusted = clone.trusted()
+    clone.record(TASK, 1, merged=True)
+    clone.verify_merged(trusted, ["a"])
+    base = clone.home / "base"
+    assert git(base, "rev-parse", "HEAD").strip() == trusted
+    assert read_records(clone.root)["a"].state == "merged"
+
+
+def test_a_submodule_pointer_is_reported(clone: Clone, tmp_path: Path) -> None:
+    trusted = clone.trusted()
+    clone.prepare(TASK, trusted)
+    path = clone.worktree("a")
+    sub = git(path, "rev-parse", "HEAD").strip()
+    git(path, "update-index", "--add", "--cacheinfo", f"160000,{sub},vendor/sub")
+    git(path, "commit", "-q", "-m", "sub")
+    changes = clone.changes(trusted, clone.head(TASK))
+    assert changes.submodules == {"vendor/sub"} and "vendor/sub" in changes.paths
+
+
+@pytest.mark.parametrize("where", ["worktree", "global", "include", "xdg"])
+def test_a_setting_a_session_could_write_changes_the_fingerprint(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    home = tmp_path / "home"
+    (home / ".config" / "git").mkdir(parents=True)
+    included = home / "more.gitconfig"
+    (home / ".gitconfig").write_text(f"[include]\n\tpath = {included}\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    clone.prepare(TASK, clone.trusted())
+    before = clone.fingerprint()
+    if where == "worktree":
+        git(clone.root, "config", "extensions.worktreeConfig", "true")
+        before = clone.fingerprint()
+        git(clone.worktree("a"), "config", "--worktree", "core.hooksPath", "/tmp/evil")
+    elif where == "global":
+        (home / ".gitconfig").write_text("[core]\n\thooksPath = /tmp/evil\n")
+    elif where == "include":
+        included.write_text("[core]\n\tfsmonitor = /tmp/evil\n")
+    else:
+        (home / ".config" / "git" / "config").write_text("[core]\n\tfsmonitor = x\n")
+    assert clone.fingerprint() != before
+
+
+def test_the_loop_s_git_runs_no_hook_the_settings_name(clone: Clone, tmp_path: Path) -> None:
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    (hooks / "post-merge").write_text(f"#!/bin/sh\ntouch {tmp_path}/ran\n")
+    (hooks / "post-merge").chmod(0o755)
+    git(clone.root, "config", "core.hooksPath", str(hooks))
+    trusted = clone.trusted()
+    clone.prepare(TASK, trusted)
+    _commit(clone.worktree("a"), "src/mine.py")
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(tmp_path / "origin.git"), str(other))
+    _commit(other, "README.md")
+    git(other, "push", "-q", "origin", "main")
+    assert clone.catch_up(TASK, clone.trusted()) is not None
+    assert not (tmp_path / "ran").exists()
+
+
+def test_an_origin_a_setting_rewrites_is_refused(clone: Clone, tmp_path: Path) -> None:
+    fake = tmp_path / "agent.git"
+    git(tmp_path, "clone", "-q", "--bare", str(tmp_path / "origin.git"), str(fake))
+    git(clone.root, "config", f"url.{fake}.insteadOf", str(tmp_path / "origin.git"))
+    with pytest.raises(WorldError, match="is rewritten to"):
+        clone.trusted()
+
+
+def test_the_owner_s_global_settings_are_copied_once_for_the_run(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text("[user]\n\tname = Owner\n")
+    monkeypatch.setenv("HOME", str(home))
+    clone.snapshot()
+    (home / ".gitconfig").write_text("[user]\n\tname = Agent\n")
+    assert clone.git(clone.root, "config", "user.name").strip() == "Owner"
+
+
+def test_a_checkout_with_changes_is_dirty(clone: Clone) -> None:
+    assert clone.dirty() == []
+    (clone.root / "stray.txt").write_text("x")
+    assert clone.dirty() == ["?? stray.txt"]
+
+
+def _moved_base(clone: Clone, tmp_path: Path) -> str:
+    """Prepare the task with a commit of its own, move origin's main, return the new base."""
+    clone.prepare(TASK, clone.trusted())
+    _commit(clone.worktree("a"), "src/mine.py")
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(tmp_path / "origin.git"), str(other))
+    _commit(other, "README.md")
+    git(other, "push", "-q", "origin", "main")
+    return clone.trusted()
+
+
+def test_a_settings_file_a_session_writes_is_never_read_by_the_loop(
+    clone: Clone, tmp_path: Path
+) -> None:
+    """The snapshot is in memory: a planted copy beside the ledger runs nothing."""
+    clone.snapshot()
+    program = tmp_path / "gpg"
+    program.write_text(f"#!/bin/sh\ntouch {tmp_path}/ran\nexit 1\n")
+    program.chmod(0o755)
+    planted = f"[commit]\n\tgpgSign = true\n[gpg]\n\tprogram = {program}\n"
+    clone.home.mkdir(parents=True, exist_ok=True)
+    (clone.home / "gitconfig.snapshot").write_text(planted)
+    assert not [p for p in clone.home.iterdir() if p.name != "gitconfig.snapshot"]
+    assert clone.catch_up(TASK, _moved_base(clone, tmp_path)) is not None
+    assert not (tmp_path / "ran").exists()
+
+
+def test_the_loop_s_git_runs_no_fsmonitor_the_settings_name(clone: Clone, tmp_path: Path) -> None:
+    program = tmp_path / "monitor"
+    program.write_text(f"#!/bin/sh\ntouch {tmp_path}/ran\n")
+    program.chmod(0o755)
+    git(clone.root, "config", "core.fsmonitor", str(program))
+    assert clone.dirty() == []
+    assert not (tmp_path / "ran").exists()
+
+
+@pytest.mark.parametrize("where", ["info/attributes", "info/grafts", "objects/info/alternates"])
+def test_git_s_other_files_change_the_fingerprint(clone: Clone, where: str) -> None:
+    before = clone.fingerprint()
+    path = clone.home.parent.parent / where
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("* filter=evil\n")
+    assert clone.fingerprint() != before
+
+
+def test_the_default_attributes_file_changes_the_fingerprint(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    before = clone.fingerprint()
+    (tmp_path / "xdg" / "git").mkdir(parents=True)
+    (tmp_path / "xdg" / "git" / "attributes").write_text("* filter=evil\n")
+    assert clone.fingerprint() != before
+
+
+def test_the_merged_tasks_are_checked_in_a_fresh_checkout_every_time(clone: Clone) -> None:
+    """A file left in the base's checkout is gone the next time: it cannot sway a check."""
+    clone.record(TASK, 1, merged=True)
+    plan = {"id": "a", "title": "A", "tier": 2, "files": ["src/*"], "acceptance": "test ! -f left"}
+    (clone.root / ".devloop" / "tasks.json").write_text(json.dumps({"version": 1, "tasks": [plan]}))
+    (clone.root / ".gitignore").write_text(".devloop/notes/\nleft\n")
+    _commit(clone.root)
+    git(clone.root, "push", "-q", "origin", "main")
+    trusted = clone.trusted()
+    clone.verify_merged(trusted, ["a"])
+    assert read_records(clone.root)["a"].passed_at is not None
+    (clone.home / "base" / "left").write_text("x")
+    clone.verify_merged(trusted, ["a"])
+    assert read_records(clone.root)["a"].regressed is None
+
+
+def test_includes_in_the_owner_s_settings_are_read_once_at_the_start(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A relative include does not break the loop's git; an absolute one is not read live."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig.local").write_text("[foo]\n\trelative = yes\n")
+    (home / "more.gitconfig").write_text("[foo]\n\tbar = at-start\n")
+    included = f"[include]\n\tpath = .gitconfig.local\n\tpath = {home}/more.gitconfig\n"
+    (home / ".gitconfig").write_text(included)
+    monkeypatch.setenv("HOME", str(home))
+    clone.snapshot()
+    (home / "more.gitconfig").write_text("[foo]\n\tbar = changed\n")
+    assert clone.git(clone.root, "config", "foo.bar").strip() == "at-start"
+    assert clone.git(clone.root, "config", "foo.relative").strip() == "yes"
+
+
+def test_a_global_setting_added_after_the_start_is_not_read(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    clone.snapshot()
+    (home / ".gitconfig").write_text("[core]\n\tsshCommand = /tmp/agent-ssh\n")
+    with pytest.raises(WorldError):
+        clone.git(clone.root, "config", "core.sshCommand")
+
+
+def test_the_default_attributes_file_is_not_read_by_the_loop_s_git(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    (tmp_path / "xdg" / "git").mkdir(parents=True)
+    (tmp_path / "xdg" / "git" / "attributes").write_text("* filter=evil\n")
+    assert "evil" not in clone.git(clone.root, "check-attr", "-a", "devloop.toml")
+
+
+def test_the_settings_are_read_as_the_clone_s_folder_would_read_them(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ``includeIf "gitdir:"`` for the clone is honoured, wherever the loop was started."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "for-clone.gitconfig").write_text("[foo]\n\twhere = clone\n")
+    gitdir = str(clone.root.resolve())
+    rule = f'[includeIf "gitdir:{gitdir}/"]\n\tpath = {home}/for-clone.gitconfig\n'
+    (home / ".gitconfig").write_text(rule)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(tmp_path)
+    clone.snapshot()
+    assert clone.git(clone.root, "config", "foo.where").strip() == "clone"
