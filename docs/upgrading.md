@@ -97,6 +97,13 @@ sends nothing and uses the event payload's labels, as when the read fails, so a 
 added after the push counts only on a new push. If a repository is on GitHub Enterprise
 Server, take devloop's shared workflows out of it.
 
+Not a change in devloop, but one you may meet while upgrading: since 2 December 2026,
+GitHub does not start `pull_request_target` workflows in a public repository unless an
+Actions policy allows them. The callers of `review.yml`, `council.yml` and `base.yml` use
+that event, so without a policy their statuses never arrive and the pull request waits.
+Allow `pull_request_target` for those caller files only, in the repository's Actions
+policy.
+
 And one change that needs nothing from you: `.devloop/.gitignore` gains `tmp/` and
 `sync.lock` on the first sync.
 
