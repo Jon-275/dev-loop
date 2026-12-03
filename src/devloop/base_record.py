@@ -53,6 +53,11 @@ _BAD_REF = re.compile(
 #: What GitHub says, with a 404, when a repository it can read has no such branch. A 404
 #: with other words is a repository or a token it could not read: a failed read.
 _NO_BRANCH = "Branch not found"
+#: The moves in GitHub's activity log of a branch that keep one life going forward.
+#: ``push`` is not a force-push: GitHub logs that as ``force_push``.
+_FORWARD = ("branch_creation", "push", "pr_merge", "merge_queue_merge", "branch_deletion")
+#: The most tips a deleted branch's life may have for its last tip to be checked.
+_MOST_TIPS = 30
 
 
 def ref_ok(ref: object) -> bool:
@@ -66,14 +71,20 @@ def ref_ok(ref: object) -> bool:
     return 0 < size <= 255 and not _BAD_REF.search(ref)
 
 
-def digest(base: str, ref: str) -> str:
+def digest(base: str, ref: str, *, gone: bool = False) -> str:
     """Return what an ``at`` mark names: an event's base commit and base branch, as 40 hex.
 
     The branch name itself is never written in a status: its author chose it. The
     digest tells two pairs apart only when ``base`` is a commit id and ``ref`` passes
     :func:`ref_ok` (neither then holds a line break): the caller checks both.
+
+    ``gone``: a run read that branch as gone and its log proved nothing yet. That mark
+    has a digest of its own, which no pull request's base and branch give, so only a
+    run of that event settles it, and from the log, never from a branch of that name
+    made again.
     """
-    return hashlib.sha256(f"{base}\n{ref}".encode()).hexdigest()[:40]
+    tail = "\ngone" if gone else ""
+    return hashlib.sha256(f"{base}\n{ref}{tail}".encode()).hexdigest()[:40]
 
 
 @dataclass(frozen=True)
@@ -219,6 +230,104 @@ class Api(PullReader):
         if not isinstance(sha, str) or not COMMIT.fullmatch(sha):
             raise fb.FeedbackError("GitHub's reply for the base branch names no commit")
         return sha
+
+    def last_tip(self, ref: str, base: str) -> str | None:
+        """Return the tip branch ``ref`` had when it was deleted, when GitHub's log proves it.
+
+        Read from the repository's activity log for exactly ``refs/heads/<ref>``. The
+        tip is the deletion's ``before``, and only when the log shows one life of the
+        branch: one creation, one deletion, no force-push, every other move linking the
+        previous one's ``after`` to its ``before``, ``base`` one of its tips, and the
+        last tip containing every tip. Any tests that merged into the branch while it
+        lived merged into a commit that tip contains. None when the log does not show
+        that (two lives, a force-push, a creation older than the log, a log too long):
+        the branch is then a base nothing contains.
+
+        Trusted: that GitHub's log lists every move of the branch.
+
+        Raises:
+            FeedbackError: the log cannot be read, is not of the shape GitHub
+                documents, is for another branch, or does not show the deletion or a
+                move before it (it may lag behind the branch read): a re-run of the
+                job reads it again.
+
+        """
+        if not ref_ok(ref):
+            raise fb.FeedbackError("the base branch's name is not one git allows")
+        full = f"refs/heads/{ref}"
+        url: str | None = (
+            f"{GITHUB_API}/repos/{self.repo}/activity?ref={quote(full, safe='')}&per_page=100"
+        )
+        moves: list[tuple[str, str, str]] = []
+        wrong = fb.FeedbackError("GitHub's activity log for the base branch cannot be read")
+        for _ in range(STATUS_PAGES):
+            if url is None:
+                break
+            reply = self._get(url)
+            if not isinstance(reply.data, list):
+                raise wrong
+            for item in reply.data:
+                if not isinstance(item, dict) or item.get("ref") != full:
+                    raise wrong
+                kind, was, now = item.get("activity_type"), item.get("before"), item.get("after")
+                if (
+                    not isinstance(kind, str)
+                    or not isinstance(was, str)
+                    or not isinstance(now, str)
+                ):
+                    raise wrong
+                if not COMMIT.fullmatch(was) or not COMMIT.fullmatch(now):
+                    raise wrong
+                moves.append((kind, was, now))
+            url = reply.next_url
+        if url is not None:
+            return None  # longer than devloop reads: not proven
+        kinds = [kind for kind, _, _ in moves]
+        if "branch_deletion" not in kinds:
+            raise fb.FeedbackError(
+                "GitHub's activity log does not show the base branch deleted yet"
+            )
+        if kinds.count("branch_deletion") != 1 or kinds.count("branch_creation") != 1:
+            return None
+        if any(kind not in _FORWARD for kind in kinds):
+            return None  # a force-push, or a move devloop does not know
+        tips = self._chain(moves)
+        if tips is None or base not in tips or len(set(tips)) > _MOST_TIPS:
+            return None
+        last = tips[-1]
+        for tip in dict.fromkeys(tips):
+            if tip != last and self.compare(last, tip).ahead != 0:
+                return None  # a "push" that did not move forward
+        return last
+
+    @staticmethod
+    def _chain(moves: list[tuple[str, str, str]]) -> list[str] | None:
+        """Return a branch's tips in order, from its creation to its deletion, or None.
+
+        The moves are linked by commit, not by the log's order: each move's ``before``
+        is the tip the one before it left. None when they do not make one chain that
+        uses every move.
+
+        Raises:
+            FeedbackError: no listed move starts where the chain has got to: a move the
+                log does not show yet.
+
+        """
+        left = [move for move in moves if move[0] != "branch_creation"]
+        tips = [move[2] for move in moves if move[0] == "branch_creation"][:1]
+        while left and tips:
+            found = [move for move in left if move[1] == tips[-1]]
+            if not found:  # a move not listed yet: the log may lag behind the branch
+                raise fb.FeedbackError("GitHub's activity log does not show every move yet")
+            if len(found) != 1:
+                return None
+            left.remove(found[0])
+            if found[0][0] == "branch_deletion":
+                return tips if not left and found[0][2] == NONE else None
+            if found[0][2] == NONE:
+                return None
+            tips.append(found[0][2])
+        return None
 
     def compare(self, old: str, new: str) -> Compared:
         """Return GitHub's comparison of two commits.
