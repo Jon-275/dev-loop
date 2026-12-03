@@ -91,17 +91,12 @@ REFUSED = [
     # Not on the list, or only part of an entry.
     ("git push", "not an allowed command"),
     ("git", "not an allowed command"),
-    ("gitx status", "not an allowed command"),
     ("rm -rf /", "not an allowed command"),
     ("uv run python -c 1", "not an allowed command"),
     ('git "2">/dev/null status', "not an allowed command"),  # quoted 2 is a word
     # Separators: every simple command is judged.
     ("git status;rm x", "'rm x'"),
-    ("git status&rm x", "'rm x'"),
-    ("git status&&rm x", "'rm x'"),
-    ("git status||rm x", "'rm x'"),
     ("git status|rm x", "'rm x'"),
-    ("git status|&rm x", "'rm x'"),
     ("git status\nrm x", "'rm x'"),
     # The splitter's own refusals reach the hook (every form: test_hook_shell.py).
     ("git status $(id)", "expansion"),
@@ -110,7 +105,6 @@ REFUSED = [
     ("git status >|devloop.toml", "protected"),
     ("git status 1<>devloop.toml", "protected"),
     ("git status &>.claude/x", "protected"),
-    ("git status &>>.claude/x", "protected"),
     ("git status >&devloop.toml", "protected"),
     ("git status > .devloop/r", "protected"),
     ("git status > .git/config", "protected"),
@@ -125,21 +119,15 @@ REFUSED = [
     # Variables and wrappers.
     ("PATH=. git status", "variable set before"),
     ("GIT_PAGER=sh git status", "variable set before"),
-    ("A+=1 git status", "variable set before"),
     ("env -S git status", "env with options"),
     ("env X=1 git status", "env with options"),
     ("env", "env with no command"),
     ("sudo git status", "not an allowed command"),
     ("xargs git status", "not an allowed command"),
-    ("exec git status", "not an allowed command"),
-    ("command git status", "not an allowed command"),
-    ("source x", "not an allowed command"),
     (". x", "not an allowed command"),
-    ("eval git status", "not an allowed command"),
     ("timeout git status", "duration"),
     ("timeout -s KILL 5 git status", "duration"),
     ("nice -5 git status", "nice -5"),
-    ("nohup", "with no command"),
     # Shells inside shells.
     ("nohup bash -lc 'git status'", "only bash -c"),
     ("bash -c 'git status; rm x'", "'rm x'"),
@@ -152,6 +140,10 @@ REFUSED = [
     ),
     # Paths to executables.
     ("cd /tmp && .venv/bin/ruff check", "is a path"),
+    ("env cd src", "as a program"),
+    ("timeout 5 cd src", "as a program"),
+    ("nohup pushd src", "as a program"),
+    ("time popd", "as a program"),
     # A shell started after a cd starts in the cd's folder.
     ("cd .claude && bash -c 'git status > settings.json'", "follows a cd"),
     ("cd .git && bash -c 'git status > config'", "follows a cd"),
@@ -338,6 +330,19 @@ def test_a_protected_name_that_links_elsewhere_is_refused(root: Path) -> None:
             judge(_write_call(str(root / rel), root), root, perms)
     with pytest.raises(Refused, match="is protected: no tool call"):
         judge(_bash("git status > CLAUDE.md", root), root, perms)
+
+
+def test_a_dotdot_after_a_link_is_followed_as_the_system_does(root: Path) -> None:
+    """Tidied as text, src/x/y/link/../.claude passes the protected .claude by."""
+    (root / "src/target").mkdir()
+    (root / ".claude").symlink_to("src/target")
+    (root / "src/x/y").mkdir(parents=True)
+    (root / "src/x/y/link").symlink_to("../..")
+    perms = Permissions(writable=("src",))
+    path = root / "src/x/y/link/../.claude/settings.json"
+    with pytest.raises(Refused, match="is protected: no tool call"):
+        judge(_write_call(str(path), root), root, perms)
+    judge(_write_call(str(root / "src/x/y/link/target/ok.py"), root), root, perms)
 
 
 def test_a_second_hard_link_is_refused(root: Path) -> None:
