@@ -525,7 +525,7 @@ def _locked(root: Path) -> Iterator[None]:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SyncError(
-                "another devloop sync is running in this project; run it again when "
+                "another devloop sync or upgrade is running in this project; run it again when "
                 "that one has finished"
             ) from None
         except OSError:
