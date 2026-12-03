@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from functools import partial
 from importlib import metadata
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,13 +17,23 @@ import yaml
 import devloop.init as init_module
 from devloop import council, sync
 from devloop.cli import main
-from devloop.init import CALLERS, InitError, Request, caller_path, init, init_callers, render
+from devloop.init import (
+    CALLERS,
+    InitError,
+    Request,
+    caller_path,
+    init,
+    init_callers,
+    render,
+    reviewers,
+)
 from devloop.sync import SyncError
 
 REPO = Path(__file__).resolve().parents[1]
 SHARED = REPO / ".github" / "workflows"
 OLD, NEW = "a" * 40, "b" * 40
-EVERY = Request(tuple(CALLERS), NEW, "main")
+GEMINI = (("gemini", "GEMINI_API_KEY"),)
+EVERY = Request(tuple(CALLERS), NEW, "main", GEMINI)
 #: dev-loop's own caller of each shared workflow, which its own tests pin and CI runs.
 OWN = {
     "size": "repository-pr-size.yml",
@@ -31,6 +42,8 @@ OWN = {
     "base": "base-trusted.yml",
     "metrics": "metrics-weekly.yml",
     "settings": "settings-weekly.yml",
+    "reviews": "review-trusted.yml",
+    "review-replies": "labels-replies.yml",
 }
 
 
@@ -82,24 +95,28 @@ def test_no_rendering_is_a_caller_doctor_warns_about(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("name", CALLERS)
 def test_a_rendering_grants_and_passes_exactly_what_the_shared_workflow_asks(name: str) -> None:
-    text = render(name, NEW, "main").decode()
+    text = render(name, NEW, "main", GEMINI).decode()
     assert set(init_module._PINS.findall(text)) == {NEW} and "__" not in text  # one ref
-    assert text.count(NEW) == 1 + 2 * len(CALLERS[name])  # the seal, then each call's two pins
     flow = _loaded(text)
     assert flow["permissions"] == {"contents": "read"}
-    assert [job["uses"].split("/")[-1] for job in flow["jobs"].values()] == [
-        f"{shared}@{NEW}" for shared in CALLERS[name]
-    ]
+    called = [job["uses"].split("/")[-1] for job in flow["jobs"].values()]
+    assert called == [f"{shared}@{NEW}" for shared in CALLERS[name]]
     for job in flow["jobs"].values():
-        assert set(job) == {"uses", "permissions", "with"}  # no steps, no secrets, no condition
+        assert set(job) <= {"uses", "permissions", "with", "secrets", "needs", "if"}  # no steps
         shared = _loaded((SHARED / job["uses"].split("/")[-1].split("@")[0]).read_text("utf-8"))
         assert job["uses"].startswith("Jon-275/dev-loop/.github/workflows/")
-        assert job["with"] == {"devloop": f"git+https://github.com/Jon-275/dev-loop@{NEW}"}
-        inputs = shared["on"]["workflow_call"]["inputs"]
-        assert {key for key, value in inputs.items() if value["required"]} == set(job["with"])
-        asked = dict(shared["permissions"])  # what GitHub needs granted to start the call
-        for called in shared["jobs"].values():
-            asked |= called.get("permissions", {})
+        inputs = shared["on"]["workflow_call"].get("inputs", {})
+        passed = job.get("with", {})
+        assert {key for key, value in inputs.items() if value["required"]} == set(passed)
+        if "devloop" in inputs:
+            assert passed["devloop"] == f"git+https://github.com/Jon-275/dev-loop@{NEW}"
+        # A key goes only to the review, by name: never the whole set, never the token.
+        keyed = {"api_key": "${{ secrets.GEMINI_API_KEY }}"} if "provider" in passed else {}
+        assert job.get("secrets", {}) == keyed
+        asked = {"contents": "read"}  # GitHub starts no call into another repository without it
+        asked |= shared["permissions"]
+        for one in shared["jobs"].values():
+            asked |= one.get("permissions", {})
         assert job["permissions"] == asked
 
 
@@ -114,7 +131,7 @@ def test_a_rendering_is_dev_loops_own_caller_with_the_call_pinned(name: str) -> 
         f"devloop: git+https://github.com/Jon-275/dev-loop@{NEW}\n",
         own,
     )
-    expected, got = _loaded(own), _loaded(render(name, NEW, "main"))
+    expected, got = _loaded(own), _loaded(render(name, NEW, "main", GEMINI))
     if "concurrency" in expected:  # a group of its own name, so it meets no group of the project's
         group = expected["concurrency"]["group"].replace("repository-pr-", "devloop-")
         expected["concurrency"]["group"] = group.replace("repository-", "devloop-")
@@ -194,9 +211,11 @@ def test_after_any_runs_and_edits_each_file_is_devloops_rendering_or_the_project
             case "init":
                 names = tuple(rng.sample(list(CALLERS), rng.randint(1, len(CALLERS))))
                 needs = {"validation", "drift"} & set(names)
-                request = Request(names, rng.choice([OLD, NEW]), "main" if needs else None)
+                keys = GEMINI if "reviews" in names else ()
+                request = Request(names, rng.choice([OLD, NEW]), "main" if needs else None, keys)
                 chosen = {
-                    caller_path(name): render(name, request.ref or "", "main") for name in names
+                    caller_path(name): render(name, request.ref or "", "main", keys)
+                    for name in names
                 }
                 before = _tree(root)
                 if any(not model[rel][0] for rel in chosen if rel in model):
@@ -343,7 +362,96 @@ def _not_a_repository(root: Path) -> None:
     (root / ".git").rmdir()
 
 
+def _a_gate_caller(root: Path) -> None:
+    (root / ".github/workflows").mkdir(parents=True)
+    text = "jobs:\n  gate:\n    uses: Jon-275/dev-loop/.github/workflows/gate.yml@v0.13.0\n"
+    (root / ".github/workflows/on-checks.yml").write_text(text, "utf-8")
+
+
+def _our_reviews(root: Path) -> None:
+    _a_gate_caller(root)
+    text = "jobs:\n  gemini:\n    uses: Jon-275/dev-loop/.github/workflows/review.yml@v0.13.0\n"
+    (root / ".github/workflows/model-reviews.yml").write_text(text, "utf-8")
+
+
+def test_the_reviews_caller_has_a_job_for_each_reviewer_and_waits_for_them_all(
+    tmp_path: Path,
+) -> None:
+    keys = reviewers("gemini,my-model,reflection=REFLECTION_KEY")
+    assert keys == (
+        ("gemini", "GEMINI_API_KEY"),
+        ("my-model", "MY_MODEL_API_KEY"),
+        ("reflection", "REFLECTION_KEY"),
+    )
+    text = render("reviews", NEW, None, keys).decode()
+    seal = init_module._SEAL.fullmatch(text.split("\n", 1)[0])  # the seal records them
+    assert seal is not None and seal["ref"] == NEW
+    assert seal["reviewers"] == (
+        "gemini:GEMINI_API_KEY,my-model:MY_MODEL_API_KEY,reflection:REFLECTION_KEY"
+    )
+    jobs = _loaded(text)["jobs"]
+    assert list(jobs) == ["unapprove", "gemini", "my-model", "reflection", "labels", "merge-gate"]
+    assert text.count("\n  gemini:\n") == 1  # a job written twice is one job to a YAML reader
+    assert jobs["labels"]["needs"] == ["gemini", "my-model", "reflection"]
+    assert jobs["labels"]["if"] == jobs["merge-gate"]["if"] == "always()"
+    for provider, secret in keys:
+        assert jobs[provider]["with"]["provider"] == provider
+        assert jobs[provider]["secrets"] == {"api_key": f"${{{{ secrets.{secret} }}}}"}
+    # Another workflow may call the labels check and the gate as well; that is by design.
+    _a_gate_caller(_repo(tmp_path))
+    init_callers(tmp_path, Request(("reviews", "review-replies"), NEW, None, keys))
+    assert (tmp_path / caller_path("reviews")).read_bytes() == text.encode()
+
+
+@pytest.mark.parametrize(
+    "spec",
+    ["labels", "unapprove", "merge-gate", "true", "on", "gemini,gemini", "Gemini", "", "a,",
+     "x=GITHUB_TOKEN", "x=lower", "x=A=B", "x=A B", "x y", "x=A\n", "-x", "a" * 91,
+     "x=" + "A" * 101],
+)  # fmt: skip
+def test_a_reviewer_that_cannot_be_a_job_or_a_key_is_refused(spec: str) -> None:
+    with pytest.raises(InitError):
+        reviewers(spec)
+    provider, _, secret = spec.partition("=")
+    with pytest.raises(InitError):  # and render takes no reviewer that --reviewers would not
+        render("reviews", NEW, None, ((provider, secret or "A_KEY"), ("gemini", "A_KEY")))
+
+
+def test_the_longest_names_are_taken_with_their_default_secret() -> None:
+    assert reviewers("a" * 90 + ",b=" + "B" * 100) == (
+        ("a" * 90, "A" * 90 + "_API_KEY"),
+        ("b", "B" * 100),
+    )
+
+
+def test_render_takes_each_reviewer_once() -> None:
+    with pytest.raises(InitError, match="--reviewers would accept"):
+        render("reviews", NEW, None, (("gemini", "A_KEY"), ("gemini", "B_KEY")))
+
+
+def test_a_name_that_holds_a_template_marker_is_put_in_as_it_is() -> None:
+    """A secret or branch name may hold ``__REF__``: it is never read as a marker."""
+    text = render("reviews", NEW, None, (("gemini", "TEAM__KEY__"), ("other", "TEAM__REF__")))
+    assert "secrets.TEAM__KEY__" in text.decode() and "secrets.TEAM__REF__" in text.decode()
+    assert "a__REF__" in render("drift", NEW, "a__REF__").decode()
+
+
+def test_a_template_value_left_unfilled_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "templates" / "callers").mkdir(parents=True)
+    text = "jobs:\n  size:\n    uses: x/size.yml@__REF__\n    with:\n      a: __TYPO__\n"
+    (tmp_path / "templates" / "callers" / "size.yml").write_text(text, "utf-8")
+    monkeypatch.setattr(init_module, "resources", SimpleNamespace(files=lambda _: tmp_path))
+    with pytest.raises(InitError, match="nothing filled in"):
+        render("size", NEW)
+
+
 REFUSED: list[tuple[Callable[[Path], None] | None, Request, str]] = [
+    (_our_reviews, Request(("reviews",), NEW, None, GEMINI), "model-reviews.yml (already calls"),
+    (None, Request(("reviews",), NEW), "name them with --reviewers"),
+    (None, Request(("reviews",), "v0.13.0", None, GEMINI), "pin it to a commit"),
+    (None, Request(("size",), NEW, None, GEMINI), "used only by the reviews caller"),
     (_foreign, Request(("council", "size"), NEW), "devloop-size.yml (not written by devloop)"),
     (_changed, Request(("council", "size"), NEW), "(changed since devloop wrote it)"),
     (_resealed_by_hand, Request(("size",), NEW), "(changed since devloop wrote it)"),
@@ -522,7 +630,13 @@ def test_the_command_line_writes_reports_and_notes(
     assert main(["init", "--root", root]) == 0
     assert not (tmp_path / ".github/workflows").exists()  # no caller unless asked for
     assert main(["init", "--root", root, "--ref", NEW]) == 2
-    assert "need --callers" in capsys.readouterr().err
+    assert main(["init", "--root", root, "--reviewers", "gemini"]) == 2
+    assert capsys.readouterr().err.count("need --callers") == 2
+    asked = ["--callers", "reviews", "--reviewers", "gemini=A_KEY", "--ref", OLD]
+    assert main(["init", "--root", root, *asked]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == f"create {caller_path('reviews')}"
+    assert b"secrets.A_KEY }}" in (tmp_path / caller_path("reviews")).read_bytes()
+    (tmp_path / caller_path("reviews")).unlink()
     assert main(["init", "--root", root, "--callers", "council,base", "--ref", "v0.13.0"]) == 0
     out = capsys.readouterr().out.splitlines()
     assert out[:2] == [f"create {caller_path('base')}", f"create {caller_path('council')}"]
