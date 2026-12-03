@@ -182,9 +182,16 @@ jobs:
           # shellcheck disable=SC2086  # the numbers are split into one argument each
           set -- $numbers
           if [ "$CODE" = 0 ]; then
+            # A clean run may still hold informational lines its token could not judge.
+            aside="$(grep -c '\[informational: not counted' "$RUNNER_TEMP/settings-report.txt" || true)"
+            closing="The settings match devloop.toml again: ${RUN_URL}"
+            if [ "$aside" != 0 ]; then
+              closing="${closing} (${aside} informational line(s) still not judged here;"
+              closing="${closing} an administrator judges them with a local doctor --repo)"
+            fi
             for number in "$@"; do
               gh_api "${issues}/${number}/comments" \
-                -f body="The settings match devloop.toml again: ${RUN_URL}" > /dev/null
+                -f body="$closing" > /dev/null
               gh_api -X PATCH "${issues}/${number}" -f state=closed > /dev/null
             done
             exit 0

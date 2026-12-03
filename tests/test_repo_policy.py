@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from budgets import work
-from repo_helpers import Fake, R, baseline, refused
+from repo_helpers import FORK, Fake, R, baseline, refused
 
 from devloop import repo_settings as rs
 from devloop.cli import main as cli
@@ -275,3 +275,22 @@ def test_the_command_line_takes_the_informational_line(
     assert seen == [frozenset({SETTING}), frozenset()]
     with pytest.raises(SystemExit):
         cli(args + ["--informational", "allow_force_pushes"])
+
+
+def test_informational_leaves_every_other_line_counted(tmp_path: Path) -> None:
+    """With the flag, another setting not judged still gives exit 3."""
+    answers, env = _unreadable_policies(tmp_path)
+    answers[FORK] = refused(403, "Forbidden")
+    code = rs.main(
+        tmp_path, "acme/widgets", False, env, Fake(answers), work(), informational={SETTING}
+    )
+    assert code == 3
+
+
+@pytest.mark.parametrize("on", ["on: *events", "on: &events [pull_request_target]", "<<: *x"])
+def test_an_alias_or_anchor_on_the_events_is_not_judged(tmp_path: Path, on: str) -> None:
+    folder = tmp_path / ".github" / "workflows"
+    folder.mkdir(parents=True)
+    (folder / "a.yml").write_text(f"x: &events [push]\n{on}\njobs: {{}}\n")
+    found = workflows(tmp_path)
+    assert isinstance(found, str) and "a.yml" in found

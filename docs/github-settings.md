@@ -67,7 +67,8 @@ repository policies that cover it (a rule `restrict_action_events` whose
 `allowed_events` name the event, on a `workflow_path` that includes the file, or
 includes nothing, and does not exclude it), when there is none, or when the repository
 is not public; `differs` naming each one no policy allows; and `not judged` when the
-policies, the visibility or a workflow cannot be read, when a policy covering one has a
+policies, the visibility or a workflow cannot be read (its events written with a YAML
+alias, anchor or merge key count as unread), when a policy covering one has a
 rule of another kind (such as `restrict_actions_actors`), or when two policies covering
 one disagree on the event, since GitHub does not say how they combine. Only the
 repository's own policies are read: an organisation's or an enterprise's can still block
@@ -78,7 +79,8 @@ fine-grained token or a GitHub App); the workflow's own token cannot be given it
 the weekly workflow the line is `not judged`, and the workflow passes
 `--informational pull_request_target_allowed`: the line is still reported, marked
 informational, but that "not judged" does not count in the exit code, so alone it
-neither fails the run nor keeps the issue open. A `differs` on it still counts. Run
+neither fails the run nor keeps the issue open; the comment that closes the issue says
+how many informational lines are still not judged. A `differs` on it still counts. Run
 `devloop doctor --repo OWNER/NAME` locally, as an administrator, to judge it; there
 "not judged" exits 3 as for any other line.
 

@@ -35,6 +35,8 @@ WORKFLOWS = ".github/workflows"
 _NAMED = re.compile(rf"(?<![\w-]){EVENT}(?![\w-])")
 _COMMENT = re.compile(r"(?:^|\s)#.*")
 #: The top-level key of a workflow's events, as YAML may write it.
+#: A YAML alias or anchor: the events may be written elsewhere in the file.
+_ALIAS = re.compile(r"(?:^|[\s\[{,:])[*&][A-Za-z0-9_-]")
 _ON = re.compile(r"""(?:on|'on'|"on"|true)[ \t]*:(.*)""")
 #: Path patterns this check reads exactly as GitHub does: ``*`` within a folder, ``**``.
 _PATTERN = re.compile(r"[A-Za-z0-9._/*-]+")
@@ -54,13 +56,17 @@ class Verdict:
     reason: str = ""
 
 
-def _triggers(text: str) -> str:
+def _triggers(text: str) -> str | None:
     """Return the top-level ``on:`` of a workflow, without comments; all of it if none.
 
     The event named elsewhere (an ``if:`` expression) starts nothing. A workflow whose
     ``on:`` this cannot find is read whole, so it can only be counted, never missed.
+    ``None`` when the events may come from elsewhere in the file (a merge key at the top,
+    or an alias or anchor in ``on:``), which this check does not follow.
     """
     lines = [_COMMENT.sub("", line).rstrip() for line in text.splitlines()]
+    if any(line.startswith("<<") for line in lines):
+        return None
     for number, line in enumerate(lines):
         head = _ON.fullmatch(line)
         if head is None:
@@ -70,7 +76,8 @@ def _triggers(text: str) -> str:
             if rest and not rest[0].isspace():
                 break
             block.append(rest)
-        return "\n".join(block)
+        events = "\n".join(block)
+        return None if _ALIAS.search(events) else events
     return "\n".join(lines)
 
 
@@ -94,10 +101,15 @@ def workflows(root: Path) -> list[str] | str:
         except UnicodeError:
             unread.append(rel)
             continue
-        if _NAMED.search(_triggers(text)):
+        events = _triggers(text)
+        if events is None:
+            unread.append(f"{rel} (an alias, anchor or merge key in its events)")
+        elif _NAMED.search(events):
             found.append(rel)
     if unread:
-        return f"workflows not read (a link, or not UTF-8 text): {', '.join(unread)}"
+        return (
+            f"workflows not read (a link, not UTF-8 text, or events not read): {', '.join(unread)}"
+        )
     return found
 
 

@@ -60,9 +60,16 @@ numbers="$(open_issues)"
 # shellcheck disable=SC2086  # the numbers are split into one argument each
 set -- $numbers
 if [ "$CODE" = 0 ]; then
+  # A clean run may still hold informational lines its token could not judge.
+  aside="$(grep -c '\[informational: not counted' "$RUNNER_TEMP/settings-report.txt" || true)"
+  closing="The settings match devloop.toml again: ${RUN_URL}"
+  if [ "$aside" != 0 ]; then
+    closing="${closing} (${aside} informational line(s) still not judged here;"
+    closing="${closing} an administrator judges them with a local doctor --repo)"
+  fi
   for number in "$@"; do
     gh_api "${issues}/${number}/comments" \
-      -f body="The settings match devloop.toml again: ${RUN_URL}" > /dev/null
+      -f body="$closing" > /dev/null
     gh_api -X PATCH "${issues}/${number}" -f state=closed > /dev/null
   done
   exit 0
@@ -548,3 +555,21 @@ def test_the_issue_step_runs_after_a_comparison_that_failed_or_timed_out() -> No
     issue = steps[steps.index(doctor) + 1]
     assert issue["name"] == "Open, update or close the issue"
     assert issue["if"] == "${{ !cancelled() && steps.doctor.outcome != 'skipped' }}"
+
+
+def test_a_clean_run_with_an_informational_line_says_it_is_still_not_judged(
+    tmp_path: Path,
+) -> None:
+    repo = Repo(tmp_path, _issue(1))
+    report = (
+        "not judged pull_request_target_allowed: HTTP 403 "
+        "[informational: not counted in the exit code]"
+    )
+    assert repo.run(0, report) == 0
+    (closed,) = repo.read("issues")
+    assert closed["state"] == "closed"
+    assert closed["comments"] == [
+        "The settings match devloop.toml again: https://example.invalid/run (1 informational "
+        "line(s) still not judged here; an administrator judges them with a local doctor "
+        "--repo)"
+    ]
