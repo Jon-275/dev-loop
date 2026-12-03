@@ -55,7 +55,12 @@ protected paths are:
 - files that run code later, outside any sandbox: `.git/` (its config and hooks),
   `.gitattributes` (its filters name commands git runs), `.pre-commit-config.yaml`,
   `.husky/`, `.envrc` (direnv), `.vscode/` and `.idea/` (tasks that run when the
-  folder is opened).
+  folder is opened);
+- at any depth: a `.git` part (a nested repository, or a `.git` gitdir file, whose
+  config runs code when git runs in that folder) and the instruction files `AGENTS.md`,
+  `CLAUDE.md`, `GEMINI.md` and `.github/copilot-instructions.md`, which tools read in
+  subfolders too. The sandbox cannot cover these, since `denyWrite` cannot list every
+  folder: for a command the agent runs, only the root ones are closed.
 
 A bare command (`git`, not `.venv/bin/ruff`) found on `PATH` inside the project is
 refused, since the agent could have written it. The hook looks it up on its own `PATH`,

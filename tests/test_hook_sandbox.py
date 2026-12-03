@@ -37,6 +37,7 @@ def _repo(tmp_path: Path) -> Path:
     (root / ".git/modules/lib/config").write_text("[core]\n", encoding="utf-8")
     (root / ".git/worktrees/w").mkdir(parents=True)
     (root / ".git/worktrees/w/commondir").write_text("../..\n", encoding="utf-8")
+    (root / ".claude").mkdir()  # so a refused write is the sandbox's doing, not a missing folder
     return root
 
 
