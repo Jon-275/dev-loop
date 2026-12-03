@@ -49,4 +49,5 @@ nav:
       - The loop and its merge authority: decisions/0017-the-loop.md
       - Agent permissions: decisions/0018-agent-permissions.md
       - Test lines count half: decisions/0019-tests-count-half.md
+      - Quick checks on every push, full checks once before merge: decisions/0020-quick-and-full-checks.md
       - The replay names no project: decisions/0022-replay-names-no-project.md
