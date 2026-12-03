@@ -17,6 +17,7 @@ DEFAULT_SKILLS: tuple[str, ...] = (
     "python-package",
     "release",
     "review-locally",
+    "session-start",
     "split-stack",
     "stateful-change",
     "testing-and-ci",

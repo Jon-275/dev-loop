@@ -20,6 +20,13 @@ Upgrade in its own pull request:
 6. Run `devloop doctor --check` and the project's own gates, then commit everything
    together.
 
+## From 0.14 to the next version
+
+- **The `session-start` skill.** It makes `devloop status` the first step of every
+  session ([session status](status.md)). A project whose `devloop.toml` lists its skills
+  in `[skills] include` (every project `devloop init` made does) gets it only once the
+  list names it: add `"session-start"` to `[skills] include`, then run `devloop sync`.
+
 ## From 0.13 to 0.14
 
 `devloop sync` and `devloop doctor` now refuse some linked layouts they used to follow.

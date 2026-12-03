@@ -147,6 +147,7 @@ DEFAULTS = Config(
             "python-package",
             "release",
             "review-locally",
+            "session-start",
             "split-stack",
             "stateful-change",
             "testing-and-ci",

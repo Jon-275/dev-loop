@@ -25,6 +25,7 @@ nav:
   - Writing a status check: status-checks.md
   - Tool matrix: tool-matrix.md
   - Task file: tasks.md
+  - Session status: status.md
   - Conformance benchmark: benchmark.md
   - Decisions:
       - Enforce in git and CI: decisions/0001-enforce-in-git-and-ci.md

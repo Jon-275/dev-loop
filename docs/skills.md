@@ -8,6 +8,7 @@ frontmatter, names no agent-specific tool, runs its commands through `devloop`, 
 | Skill | Use it to |
 |---|---|
 | `devloop-setup` | set up or repair the project's devloop layout |
+| `session-start` | run `devloop status` first, and treat every part it could not read as unknown |
 | `lessons-intake` | read the top review lessons, binding decisions and the branch's hand-off notes before changing code |
 | `pr-workflow` | take one change from a fresh branch to a merged pull request |
 | `split-stack` | plan a change over the size limit as a stack of small PRs |

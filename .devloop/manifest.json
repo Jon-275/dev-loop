@@ -12,6 +12,7 @@
     ".agents/skills/release/SKILL.md",
     ".agents/skills/release/references/artifact-bundles.md",
     ".agents/skills/review-locally/SKILL.md",
+    ".agents/skills/session-start/SKILL.md",
     ".agents/skills/split-stack/SKILL.md",
     ".agents/skills/stateful-change/SKILL.md",
     ".agents/skills/testing-and-ci/SKILL.md",
@@ -27,6 +28,7 @@
     ".claude/skills/release/SKILL.md",
     ".claude/skills/release/references/artifact-bundles.md",
     ".claude/skills/review-locally/SKILL.md",
+    ".claude/skills/session-start/SKILL.md",
     ".claude/skills/split-stack/SKILL.md",
     ".claude/skills/stateful-change/SKILL.md",
     ".claude/skills/testing-and-ci/SKILL.md",
@@ -42,6 +44,7 @@
     ".github/skills/release/SKILL.md",
     ".github/skills/release/references/artifact-bundles.md",
     ".github/skills/review-locally/SKILL.md",
+    ".github/skills/session-start/SKILL.md",
     ".github/skills/split-stack/SKILL.md",
     ".github/skills/stateful-change/SKILL.md",
     ".github/skills/testing-and-ci/SKILL.md"
