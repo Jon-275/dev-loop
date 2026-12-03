@@ -86,14 +86,33 @@ def uncommented(text: str) -> str:
     return "\n".join(_uncommented(line) for line in text.splitlines())
 
 
+#: The escapes of a double-quoted YAML string that could spell a ref's text, and a line
+#: ended by a backslash, which joins the next one without its indent (as ``init`` reads).
+_ESCAPES = re.compile(r"\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|(/)|\n[ \t]*)")
+
+
+def _unescaped(escape: re.Match[str]) -> str:
+    """Return the text an escape in :data:`_ESCAPES` stands for."""
+    code = escape[1] or escape[2] or escape[3]
+    if code:
+        return chr(int(code, 16)) if int(code, 16) <= 0x10FFFF else ""
+    return escape[4] or ""
+
+
+def _decoded(text: str) -> str:
+    """Return ``text`` with YAML's double-quoted escapes decoded, as GitHub reads it."""
+    return _ESCAPES.sub(_unescaped, text)
+
+
 def refs(text: str) -> set[str]:
     """Return every ref of dev-loop a workflow's text names, outside comments.
 
-    A shared workflow's ref, a git install's (over https or ssh) and a source archive's
-    count, a branch or an empty ref too. A release's wheel download URL is not read: the
-    ``devloop`` input's wheel pin is compared instead.
+    Escapes of a double-quoted value are decoded first. A shared workflow's ref, a git
+    install's (over https or ssh) and a source archive's count, a branch or an empty ref
+    too. A release's wheel download URL is not read: the ``devloop`` input's wheel pin is
+    compared instead.
     """
-    plain = uncommented(text)
+    plain = _decoded(uncommented(text))
     found = {m[2] for m in _CALL.finditer(plain)}
     for pattern in (_GIT, _SSH, _ARCHIVE):
         found |= {m[1] for m in pattern.finditer(plain)}
@@ -129,8 +148,11 @@ def jobs(text: str) -> list[Job] | str:
     workflow must sit in such a job, once, and every ``devloop`` input of the job must be
     one value this module reads; otherwise the reason is returned.
     """
-    lines = uncommented(text).splitlines()
-    calls = len(_CALL.findall("\n".join(lines)))
+    plain = uncommented(text)
+    calls = len(_CALL.findall(_decoded(plain)))
+    # Line by line, an escape that joins two lines is left as it is: a call it splits
+    # is then counted above and found in no job, which is a reason, never a skip.
+    lines = [_decoded(line) for line in plain.splitlines()]
     if not calls:
         return []
     try:
