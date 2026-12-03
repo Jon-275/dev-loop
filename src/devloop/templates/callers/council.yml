@@ -2,6 +2,8 @@
 # runs the default branch's copy of this file; the job holds no secret and never checks
 # out the pull request. `edited` is among the events because a change of base changes
 # the files judged. No concurrency here: council.yml queues its own runs.
+# In a public repository, GitHub starts it only if an Actions policy allows
+# pull_request_target for this file (docs/adoption.md); `devloop doctor --repo` checks.
 name: devloop council
 
 'on':

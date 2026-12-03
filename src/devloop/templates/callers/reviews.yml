@@ -10,6 +10,9 @@
 # of an outside pull request; unapprove takes that label off on every push. No
 # concurrency here: review.yml and gate.yml hold their own groups, and a group on this
 # file could cancel the labels check or the gate part-way.
+#
+# In a public repository, GitHub starts it only if an Actions policy allows
+# pull_request_target for this file (docs/adoption.md); `devloop doctor --repo` checks.
 name: devloop reviews
 
 'on':

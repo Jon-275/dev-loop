@@ -75,6 +75,8 @@ devloop doctor --check    # check nothing has drifted; run this in CI
 - `devloop tasks check|verify`: validate a plan's task file, `.devloop/tasks.json`, and
   name every problem; or run each task's acceptance command on a clean commit and record
   the result, on your own machine only ([task file](docs/tasks.md)).
+- `devloop status`: one read-only screen to start a session: the task to work on, the
+  branch's pull request, its checks and threads, and the last note ([status](docs/status.md)).
 
 Full documentation: [concepts](docs/concepts.md), [adoption](docs/adoption.md),
 [configuration](docs/configuration.md) and [skills](docs/skills.md). Build it with
