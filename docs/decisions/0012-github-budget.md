@@ -64,7 +64,11 @@ choices, checked by the council, which can change without a new decision.
 - `devloop status`, added after the questions were asked, has its own numbers
   (`STATUS_RETRIES`, `STATUS_SECONDS`). Asked whether status, run at a session's start,
   should have a shorter budget than the short jobs' 4 retries and 120 seconds, the owner
-  answered "1 retry, 45 s" (3 December 2026).
+  answered "1 retry, 45 s" (3 December 2026). To make both numbers hold together, the
+  author gave status reads a 15-second timeout per socket operation (`STATUS_TIMEOUT`,
+  sent by `status_http`): a budget keeps room for one failed attempt after each wait, so
+  with the client's 30 seconds the retry would fit only after an attempt that took no
+  time at all. That timeout is the implementation, not the owner's answer.
 - The base check, added after the questions were asked, is built with the short jobs'
   numbers, and so is the one label read `devloop size` makes. Neither was the owner's
   answer: both are open to them.

@@ -54,6 +54,9 @@ CLOSING_SECONDS = 75.0
 #: no network is told "not read" soon (the owner's answer, decision 0012).
 STATUS_RETRIES = 1
 STATUS_SECONDS = 45.0
+#: Status's limit on each socket operation of an attempt: so an attempt, the 15 s wait
+#: and the one retry fit in ``STATUS_SECONDS`` together (decision 0012, How to apply).
+STATUS_TIMEOUT = 15.0
 _NEXT = re.compile(r'<([^>]+)>;\s*rel="next"')
 
 
@@ -117,7 +120,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
-def http(method: str, url: str, token: str, body: object = None) -> Reply:
+def http(
+    method: str, url: str, token: str, body: object = None, timeout: float = TIMEOUT_SECONDS
+) -> Reply:
     """Send one request to the GitHub API and return its reply; a 4xx or 5xx is a reply too.
 
     The URL must be GitHub's API: a next-page link is a URL a reply chose, and the token
@@ -147,7 +152,7 @@ def http(method: str, url: str, token: str, body: object = None) -> Reply:
     )
     request.add_unredirected_header("Authorization", f"Bearer {token}")
     try:
-        with _OPENER.open(request, timeout=TIMEOUT_SECONDS) as response:
+        with _OPENER.open(request, timeout=timeout) as response:
             status, raw, link = response.status, response.read(), response.headers.get("Link")
     except urllib.error.HTTPError as error:
         if 300 <= error.code < 400:
@@ -188,10 +193,11 @@ class Budget:
 
     One is made where a command starts and passed to every call of that run. Charged
     to it: every wait, and the time of every attempt that failed in passing. Two rules
-    keep ``spent`` within ``seconds``, each attempt taken to last ``TIMEOUT_SECONDS``
-    at most: a retry starts only when its wait and one more failed attempt still fit
-    (:meth:`allows`), and a call's first attempt is sent only when one failed attempt
-    still fits (:meth:`admits`).
+    keep ``spent`` within ``seconds``, each attempt taken to last ``timeout`` at most
+    (the sender's: ``TIMEOUT_SECONDS``, unless it sends with a shorter one): a retry
+    starts only when its wait and one more failed attempt still fit (:meth:`allows`),
+    and a call's first attempt is sent only when one failed attempt still fits
+    (:meth:`admits`).
     """
 
     retries: int = MAX_RETRIES
@@ -201,25 +207,27 @@ class Budget:
     #: A reserve sends every call's first attempt, whatever is spent: the status that
     #: says a run could not check is always tried.
     reserve: bool = False
+    #: The sender's limit on each socket operation: what one failed attempt may cost.
+    timeout: float = TIMEOUT_SECONDS
     used: int = field(default=0, init=False)
     spent: float = field(default=0.0, init=False)
 
     def allows(self, wait: float) -> bool:
         """Return whether one more retry fits: its wait, and a request that times out."""
-        return self.used < self.retries and self.spent + wait + TIMEOUT_SECONDS <= self.seconds
+        return self.used < self.retries and self.spent + wait + self.timeout <= self.seconds
 
     def charge(self, started: float) -> None:
         """Charge an attempt that failed in passing, started at ``started``.
 
         The work pays what it took (the timeout is per socket operation, so a slow
-        GitHub leaves fewer retries); the reserve pays ``TIMEOUT_SECONDS`` at most.
+        GitHub leaves fewer retries); the reserve pays ``timeout`` at most.
         """
         took = self.clock() - started
-        self.spent += min(took, TIMEOUT_SECONDS) if self.reserve else took
+        self.spent += min(took, self.timeout) if self.reserve else took
 
     def admits(self) -> bool:
         """Return whether a call's first attempt may be sent: a failed one still fits."""
-        return self.reserve or self.spent + TIMEOUT_SECONDS <= self.seconds
+        return self.reserve or self.spent + self.timeout <= self.seconds
 
     def state(self) -> str:
         """Return what is used, for a notice: counts and seconds only."""
@@ -253,8 +261,13 @@ def job_reads(
 def status_reads(
     clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep
 ) -> Budget:
-    """Return ``devloop status``'s budget (``STATUS_RETRIES``, ``STATUS_SECONDS``)."""
-    return Budget(STATUS_RETRIES, STATUS_SECONDS, clock, sleep)
+    """Return ``devloop status``'s budget, for a sender with ``STATUS_TIMEOUT``."""
+    return Budget(STATUS_RETRIES, STATUS_SECONDS, clock, sleep, timeout=STATUS_TIMEOUT)
+
+
+def status_http(method: str, url: str, token: str, body: object = None) -> Reply:
+    """Send one request as :func:`http` does, with ``STATUS_TIMEOUT`` per socket operation."""
+    return http(method, url, token, body, timeout=STATUS_TIMEOUT)
 
 
 def job_budget(

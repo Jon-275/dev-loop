@@ -37,7 +37,7 @@ from devloop import notes as nt
 from devloop import task_file as tf
 from devloop import task_records as tr
 from devloop import task_store as ts
-from devloop.github_client import Budget, Http, http, status_reads, to_stderr
+from devloop.github_client import Budget, Http, status_http, status_reads, to_stderr
 
 SCHEMA = 1
 READ, ABSENT, NOT_READ = "read", "absent", "not_read"
@@ -107,7 +107,7 @@ class Sources:
 
     root: Path
     env: Mapping[str, str]
-    send: Http = http
+    send: Http = status_http
     budget: Budget = field(default_factory=status_reads)
     offline: bool = False
     repo: str | None = None
@@ -450,7 +450,9 @@ def _note_lines(part: Part, head: object) -> list[str]:
     return lines
 
 
-def main(argv: Sequence[str], environ: Mapping[str, str] | None = None, send: Http = http) -> int:
+def main(
+    argv: Sequence[str], environ: Mapping[str, str] | None = None, send: Http = status_http
+) -> int:
     """Run ``devloop status``: 0 when every part was read, 3 when one was not."""
     parser = argparse.ArgumentParser(prog="devloop status", description=__doc__.split("\n")[0])
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="project root")
