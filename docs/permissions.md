@@ -118,7 +118,7 @@ The hook limits what the agent types, not what runs. Know its limits:
   `git checkout` writes wherever the operating system lets it.
 - **Option values are not paths to the hook.** `git diff --output=FILE` writes `FILE`.
 - **Only Claude Code.** Other tools get no enforcement from devloop yet; see the
-  [tool matrix](tool-matrix.md).
+  [tool matrix](tool-matrix.md#permissions-and-hooks).
 - **Settings outside the project win.** `.claude/settings.local.json` or your user
   settings can turn hooks off (`disableAllHooks`); devloop does not read them.
 - **A link made between the check and the write.** `ln -s` (if allowed) then a
