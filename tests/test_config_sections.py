@@ -34,6 +34,8 @@ from devloop.config import (
     Review,
     Reviewer,
     Skills,
+    Verify,
+    VerifyCommand,
     load_config,
     parse_config,
 )
@@ -75,6 +77,8 @@ PUBLIC_NAMES = {
     "Review",
     "Reviewer",
     "Skills",
+    "Verify",
+    "VerifyCommand",
     "gate_light",
     "load_config",
     "parse_config",
@@ -94,6 +98,7 @@ SECTIONS = (
     "docs",
     "gate",
     "github",
+    "verify",
 )
 
 #: The configuration of a project that sets only the version, every value written out.
@@ -225,6 +230,7 @@ DEFAULTS = Config(
         delete_branch_on_merge=True,
         merge_methods=("merge",),
     ),
+    verify=Verify(commands=()),
 )
 
 #: A file that sets every key of every section to something other than its default.
@@ -334,6 +340,9 @@ push_protection = false
 private_vulnerability_reporting = false
 delete_branch_on_merge = false
 merge_methods = ["squash", "rebase"]
+
+[verify]
+commands = [{ name = "tests", run = ["pytest", "-q"], slow = true, timeout = 60 }]
 """
 
 EVERY_KEY_READ = Config(
@@ -423,6 +432,7 @@ EVERY_KEY_READ = Config(
         delete_branch_on_merge=False,
         merge_methods=("squash", "rebase"),
     ),
+    verify=Verify(commands=(VerifyCommand("tests", ("pytest", "-q"), slow=True, timeout=60),)),
 )
 
 
@@ -462,7 +472,7 @@ def test_a_project_that_sets_only_the_version_gets_these_defaults(section: str) 
     assert getattr(Config.default("0.1"), section) == getattr(DEFAULTS, section)
 
 
-def test_the_sections_are_the_thirteen() -> None:
+def test_the_sections_are_the_fourteen() -> None:
     """``Config`` has one field per section, in the order the file documents them."""
     assert tuple(f.name for f in fields(Config)) == SECTIONS
 

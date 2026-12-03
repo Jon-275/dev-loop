@@ -1,0 +1,173 @@
+"""Tests for ``devloop verify``: every local gate, its real exit code, one line each."""
+
+import signal
+import sys
+from pathlib import Path
+
+import pytest
+
+from devloop.config import ConfigError, VerifyCommand, parse_config
+from devloop.verify import (
+    FAIL,
+    NOT_JUDGED,
+    PASS,
+    Gate,
+    Result,
+    builtin_gates,
+    main,
+    run_all,
+    run_gate,
+)
+
+PY = sys.executable
+BASE = '[framework]\nversion = "0.1"\n'
+
+
+def _exits(code: int) -> list[str]:
+    return [PY, "-c", f"raise SystemExit({code})"]
+
+
+def _toml(*commands: str) -> str:
+    return BASE + "\n[verify]\ncommands = [\n" + "".join(f"  {c},\n" for c in commands) + "]\n"
+
+
+def _project(tmp_path: Path, text: str) -> Path:
+    (tmp_path / "devloop.toml").write_text(text, encoding="utf-8")
+    return tmp_path
+
+
+def _own_only(gate: Gate, root: Path) -> Result:
+    """Run the project's gates for real; devloop's own pass without running."""
+    if gate.builtin:
+        return Result(gate.command.name, PASS, 0)
+    return run_gate(gate, root)
+
+
+def _gate(name: str, run: list[str], *, slow: bool = False, timeout: int = 60) -> str:
+    args = ", ".join(f'"{a}"' for a in run)
+    return f'{{ name = "{name}", run = [{args}], slow = {str(slow).lower()}, timeout = {timeout} }}'
+
+
+def test_every_gate_passing_exits_zero_with_one_line_each(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _project(tmp_path, _toml(_gate("lint", _exits(0)), _gate("types", _exits(0))))
+    assert main(["--root", str(root)], _own_only) == 0
+    out = capsys.readouterr().out
+    assert "  PASS  lint (exit 0, " in out
+    assert "  PASS  devloop size (exit 0, 0.0s)" in out
+    assert "5 gate(s): 5 passed, 0 failed, 0 not judged, 0 skipped, 0 not run." in out
+
+
+def test_a_failing_gate_gives_its_real_exit_code_and_the_rest_still_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _project(tmp_path, _toml(_gate("types", _exits(4)), _gate("tests", _exits(0))))
+    assert main(["--root", str(root)], _own_only) == 1
+    out = capsys.readouterr().out
+    assert "  FAIL  types (exit 4, " in out
+    assert "  PASS  tests (exit 0, " in out
+    assert "1 failed" in out
+
+
+def test_quick_skips_a_slow_gate_names_it_and_is_not_a_pass(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _project(
+        tmp_path, _toml(_gate("lint", _exits(0)), _gate("pytest", _exits(1), slow=True))
+    )
+    assert main(["--root", str(root), "--quick"], _own_only) == 3
+    out = capsys.readouterr().out
+    assert "  SKIP  pytest (--quick)" in out
+    assert "Not a full check: --quick skipped pytest." in out
+
+
+def test_without_commands_the_project_was_not_judged(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _project(tmp_path, BASE)
+    assert main(["--root", str(root)], _own_only) == 3
+    assert "[verify] commands in devloop.toml is empty" in capsys.readouterr().out
+
+
+def test_a_program_that_cannot_start_is_not_judged(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _project(tmp_path, _toml(_gate("lint", [str(tmp_path / "no-such-program")])))
+    assert main(["--root", str(root)], _own_only) == 3
+    assert "  NOT JUDGED  lint (could not start: " in capsys.readouterr().out
+
+
+def test_a_gate_past_its_timeout_is_stopped_and_not_judged(tmp_path: Path) -> None:
+    gate = Gate(VerifyCommand("slow", (PY, "-c", "import time; time.sleep(30)"), timeout=1))
+    result = run_gate(gate, tmp_path)
+    assert (result.verdict, result.cause) == (NOT_JUDGED, "timed out after 1s")
+
+
+def test_a_gate_killed_by_a_signal_is_not_judged(tmp_path: Path) -> None:
+    kill = f"import os; os.kill(os.getpid(), {int(signal.SIGKILL)})"
+    result = run_gate(Gate(VerifyCommand("killed", (PY, "-c", kill))), tmp_path)
+    assert (result.verdict, result.cause) == (NOT_JUDGED, "killed by signal 9")
+
+
+def test_a_builtin_gate_that_could_not_run_is_not_judged(tmp_path: Path) -> None:
+    """`devloop size` exits 2 with no devloop.toml: it could not run, it did not fail."""
+    size = builtin_gates("origin/main")[2]
+    result = run_gate(size, tmp_path)
+    assert (result.verdict, result.exit) == (NOT_JUDGED, 2)
+
+
+def test_the_builtin_gates_are_doctor_changelog_and_size_from_the_base() -> None:
+    runs = [g.command.run[3:] for g in builtin_gates("main")]
+    assert runs == [("doctor", "--check"), ("changelog", "check"), ("size", "--base", "main")]
+    assert all(g.builtin for g in builtin_gates("main"))
+
+
+def test_an_interruption_marks_the_rest_not_run_and_never_passes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _project(tmp_path, _toml(_gate("lint", _exits(0)), _gate("tests", _exits(0))))
+
+    def interrupted(gate: Gate, where: Path) -> Result:
+        if gate.command.name == "tests":
+            raise KeyboardInterrupt
+        return _own_only(gate, where)
+
+    assert main(["--root", str(root)], interrupted) == 130
+    out = capsys.readouterr().out
+    assert "  NOT RUN  tests (interrupted)" in out
+    assert "  NOT RUN  devloop size (interrupted)" in out
+    assert "1 passed, 0 failed, 0 not judged, 0 skipped, 4 not run." in out
+
+
+def test_run_all_returns_each_result_in_order(tmp_path: Path) -> None:
+    gates = [Gate(VerifyCommand("a", tuple(_exits(0)))), Gate(VerifyCommand("b", tuple(_exits(2))))]
+    results, stopped = run_all(gates, tmp_path, quick=False)
+    assert [(r.name, r.verdict, r.exit) for r in results] == [("a", PASS, 0), ("b", FAIL, 2)]
+    assert not stopped
+
+
+@pytest.mark.parametrize(
+    ("commands", "message"),
+    [
+        ('"ruff"', "verify.commands must be a list of { name, run } tables"),
+        ('[{ name = "a" }]', "verify.commands[0] must have name and run"),
+        ('[{ name = "a", run = [] }]', "verify.commands[0].run must be a non-empty list"),
+        ('[{ name = "a", run = "ruff check" }]', "verify.commands[0].run must be a non-empty"),
+        ('[{ name = "a", run = ["x"], shell = true }]', "verify.commands[0] must have name"),
+        ('[{ name = "a", run = ["x"], timeout = 0 }]', "verify.commands[0].timeout must be a"),
+        (
+            '[{ name = "a", run = ["x"] }, { name = "a", run = ["y"] }]',
+            "verify.commands: the name 'a' is used more than once",
+        ),
+    ],
+)
+def test_bad_commands_are_refused(commands: str, message: str) -> None:
+    with pytest.raises(ConfigError, match=message.replace("[", r"\[").replace("{", r"\{")):
+        parse_config(BASE + f"\n[verify]\ncommands = {commands}\n")
+
+
+def test_a_bad_config_exits_two(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = _project(tmp_path, BASE + "\n[verify]\ncommands = 1\n")
+    assert main(["--root", str(root)], _own_only) == 2
+    assert "devloop verify: verify.commands must be a list" in capsys.readouterr().err

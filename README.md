@@ -39,6 +39,13 @@ devloop doctor --check    # check nothing has drifted; run this in CI
   count half ([decision 0019](docs/decisions/0019-tests-count-half.md)); both parts and
   the raw total are printed. `devloop size --base origin/main` measures the committed
   branch locally, the same way.
+- `devloop verify [--quick] [--base REF]`: run every local gate the way CI runs it:
+  the project's commands in `[verify]` (lint, types, tests, the docs build), then
+  `devloop doctor --check`, `devloop changelog check` and `devloop size --base`. Each
+  gate prints its own output and one line with its real exit code; the exit is 1 if any
+  failed, 3 if none failed but one was not judged or skipped (`--quick` skips the gates
+  marked `slow`), 2 if `devloop.toml` cannot be read, 130 if interrupted, and 0 only
+  when every gate ran and passed. In a stack, pass `--base` the branch below.
 - `devloop changelog check|build`: check the changelog fragments in `changes/`, or add
   them to `CHANGELOG.md` (see [changes/README.md](changes/README.md)).
 - `devloop release-notes [--version X.Y.Z]`: print a version's section of `CHANGELOG.md`,

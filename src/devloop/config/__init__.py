@@ -61,6 +61,7 @@ from devloop.config.values import (
     _strs_value,
     _table,
 )
+from devloop.config.verify import Verify, VerifyCommand, _verify
 
 __all__ = [
     "ACCEPTED_SEVERITIES",
@@ -96,6 +97,8 @@ __all__ = [
     "Review",
     "Reviewer",
     "Skills",
+    "Verify",
+    "VerifyCommand",
     "gate_light",
     "load_config",
     "parse_config",
@@ -119,6 +122,7 @@ class Config:
     docs: Docs = field(default_factory=Docs)
     gate: Gate = field(default_factory=Gate)
     github: GitHub = field(default_factory=GitHub)
+    verify: Verify = field(default_factory=Verify)
 
     @classmethod
     def default(cls, version: str) -> Config:
@@ -155,6 +159,7 @@ def parse_config(text: str) -> Config:
         "docs",
         "gate",
         "github",
+        "verify",
     }
     for name in data:
         if name not in sections:
@@ -268,4 +273,5 @@ def parse_config(text: str) -> Config:
         ),
         gate=_gate(_table(data, "gate", _GATE_KEYS), changelog.dir, wait_for, reviewers),
         github=_github(_table(data, "github", {f.name for f in fields(GitHub)})),
+        verify=_verify(_table(data, "verify", {"commands"})),
     )
