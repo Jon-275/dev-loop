@@ -130,6 +130,7 @@ def render_template(config: Config) -> tuple[dict[str, str], str]:
     doc = Template(raw).substitute(
         max_lines=config.pr.max_lines,
         large_label=config.pr.large_label,
+        test_rule=", test lines counting half" if config.pr.test_paths else "",
         labels=labels,
         commit_attribution=(
             _ATTRIBUTION_RULE if config.agents.commit_attribution else _REPOSITORY_IDENTITY_RULE

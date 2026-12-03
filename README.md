@@ -35,8 +35,10 @@ devloop doctor --check    # check nothing has drifted; run this in CI
   ([GitHub settings](docs/github-settings.md)).
 - `devloop size`: in CI, count a pull request's changed lines and fail one over
   `pr.max_lines`, unless it has the `pr.large_label` label. Skill copies and the paths
-  in `pr.exclude` are not counted. `devloop size --base origin/main` measures the
-  committed branch locally, the same way.
+  in `pr.exclude` are not counted, and lines in `pr.test_paths` (default `tests/*`)
+  count half ([decision 0019](docs/decisions/0019-tests-count-half.md)); both parts and
+  the raw total are printed. `devloop size --base origin/main` measures the committed
+  branch locally, the same way.
 - `devloop changelog check|build`: check the changelog fragments in `changes/`, or add
   them to `CHANGELOG.md` (see [changes/README.md](changes/README.md)).
 - `devloop release-notes [--version X.Y.Z]`: print a version's section of `CHANGELOG.md`,

@@ -82,6 +82,14 @@ copy the pin from the release's notes.
   `framework.version` ([one pin](adoption.md#let-devloop-init-write-the-callers)). Each
   problem names the file and the job. Before you upgrade, run the new doctor and move
   every caller to one ref; in the drift job, this check runs on every pull request.
+
+- **Test lines count half toward the size limit** ([decision 0019](decisions/0019-tests-count-half.md)).
+  Lines in `pr.test_paths`, `["tests/*"]` unless set, count half in `devloop size`, so a
+  branch with tests fits more under `pr.max_lines` than before. Name your test folders
+  if they are elsewhere (`test_paths = ["packages/*/tests/*"]`), or set
+  `test_paths = []` to count every line in full as before. Upgrade the devloop your CI
+  runs before adding the key: an older devloop refuses a key it does not know.
+
 - **The `session-start` skill.** It makes `devloop status` the first step of every
   session ([session status](status.md)). A project whose `devloop.toml` lists its skills
   in `[skills] include` (every project `devloop init` made does) gets it only once the

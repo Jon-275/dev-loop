@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from devloop.config.values import ConfigError, _rel_path, _str
+from devloop.config.values import ConfigError, _rel_path, _str, _strs_value
+
+#: Where test files live unless ``pr.test_paths`` says otherwise; their lines count half.
+TEST_PATHS = ("tests/*",)
 
 
 @dataclass(frozen=True)
@@ -18,12 +21,32 @@ class ExcludeBlock:
 
 @dataclass(frozen=True)
 class PR:
-    """``[pr]``: size limit, what is left out of the count, and the label that waives it."""
+    """``[pr]``: size limit, what is left out, what counts half, and the label that waives it."""
 
     max_lines: int = 800
     exclude: tuple[str, ...] = ()
     exclude_blocks: tuple[ExcludeBlock, ...] = ()
     large_label: str = "large-pr-approved"
+    test_paths: tuple[str, ...] = TEST_PATHS
+
+
+def _test_paths(value: object) -> tuple[str, ...]:
+    """Validate ``pr.test_paths``: globs of relative paths, each under a named folder.
+
+    The first part of each path must be a folder's own name, with no ``*``, ``?`` or
+    ``[``: a pattern such as ``*`` or ``*.py`` would halve every file, or every source
+    file, and so double the limit.
+    """
+    where = "pr.test_paths"
+    paths = _strs_value(value, where)
+    for path in paths:
+        _rel_path(path, where)
+        first = path.split("/", 1)[0]
+        if "/" not in path or not first or any(c in first for c in "*?["):
+            raise ConfigError(
+                f"{where}: {path!r} must start with a folder's own name, such as 'tests/*'"
+            )
+    return paths
 
 
 def _blocks(value: object) -> tuple[ExcludeBlock, ...]:

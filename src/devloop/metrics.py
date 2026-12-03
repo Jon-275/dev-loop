@@ -397,7 +397,8 @@ def render(data: Mapping[str, Any], since: datetime, until: datetime) -> str:
         f"- Open to merge: median {num(data['median_hours'])} h, p75 {num(data['p75_hours'])} h",
         f"- Finding threads: {data['threads']} (median {num(data['median_threads'])}, "
         f"mean {num(data['mean_threads'])} per PR); labelled share {num(data['labelled_share'])}",
-        f"- Over {data['max_lines']} changed lines: {len(data['over_max_lines'])} "
+        f"- Over {data['max_lines']} changed lines (GitHub's added plus deleted lines, test "
+        f"lines in full; `devloop size` counts them at half): {len(data['over_max_lines'])} "
         + (
             f"({', '.join(f'#{n}' for n in data['over_max_lines'])})"
             if data["over_max_lines"]

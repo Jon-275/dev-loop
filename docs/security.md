@@ -29,7 +29,7 @@ pull request's own copy. The checks that judge a pull request do not use that co
 - **Rules come from the base.** `devloop changes`, `devloop size` and
   `devloop changelog check` run with `--config-from HEAD^1` and read `devloop.toml` from
   the base commit. A pull request cannot widen `docs.files`, raise `pr.max_lines`, add
-  to `pr.exclude` or move `changelog.dir` for its own run. A change to these settings
+  to `pr.exclude` or `pr.test_paths`, or move `changelog.dir` for its own run. A change to these settings
   takes effect from the next pull request.
 - **A change to `devloop.toml` is code.** Like a change under `.github/` or a skills
   folder, it never skips the caller's code checks.
