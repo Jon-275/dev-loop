@@ -406,6 +406,26 @@ def render(status: Status) -> list[str]:
     return lines
 
 
+_GATE_LINES = ("    gates run by devloop: ", "    gate results reported: ")
+
+
+def _gates(line: str, data: Mapping[str, object]) -> str:
+    """Return a note's gate line cut by item, never by character: every gate not passed named."""
+    ran = line.startswith(_GATE_LINES[0])
+    items = data["gates" if ran else "reported"]
+    assert isinstance(items, list)
+    said = (
+        [(g["name"], f"exit {g['exit']}", g["exit"] == 0) for g in items]
+        if ran
+        else [(r["name"], r["result"], r["result"] == "passed") for r in items]
+    )
+    shown = [f"{name}: {what}" for name, what, ok in said if not ok]
+    passed = [f"{name}: {what}" for name, what, ok in said if ok]
+    more = f", and {len(passed) - SHOWN} more that passed" if len(passed) > SHOWN else ""
+    listed = ", ".join(safe(text) for text in shown + passed[:SHOWN]) + more
+    return f"{line[: line.index(':') + 2]}{listed}" if said else line
+
+
 def _note_lines(part: Part, head: object) -> list[str]:
     """Return the note as ``devloop notes show`` prints it, and whether its commit is HEAD's."""
     rendered = part.data.get("lines")
@@ -417,6 +437,8 @@ def _note_lines(part: Part, head: object) -> list[str]:
         if run == NOTE_LINES + 1:
             rest = len(list(takewhile(lambda x: x.startswith("    | "), rendered[number:])))
             lines.append(f"      | ({rest} more lines not shown; devloop notes show prints them)")
+        elif line.startswith(_GATE_LINES) and part.state == READ:
+            lines.append(f"  {_gates(line, part.data)}")
         elif run <= NOTE_LINES:
             lines.append(f"  {cut(line)}" if line else "")
     commit = part.data.get("commit")

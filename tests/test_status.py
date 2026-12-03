@@ -301,21 +301,24 @@ def test_text_from_the_task_file_is_escaped_and_cut(project: Path) -> None:
     assert "(111 more characters not shown)" in shown
 
 
-def test_status_writes_nothing(project: Path) -> None:
+def every_file(root: Path) -> dict[Path, bytes]:
+    """Return every file under ``root`` with its bytes, the git folder and notes included."""
+    return {path: path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
+
+
+def runs_writing_nothing(project: Path, send: Http | None = None, offline: bool = True) -> None:
+    """Run status in ``project`` and fail if any file changed, ``.git/index`` included."""
     notes.append(project, tried="x")
-
-    def snapshot() -> dict[str, bytes]:
-        """Return every file of the clone, the git folder and the notes included."""
-        return {
-            str(path): path.read_bytes() for path in sorted(project.rglob("*")) if path.is_file()
-        }
-
     tracked = project / ".devloop" / "tasks.json"  # a stale stat makes git status refresh
     os.utime(tracked, (tracked.stat().st_atime, tracked.stat().st_mtime + 10))
-    before = snapshot()
-    run(project, offline=True)
-    assert snapshot() == before
+    before = every_file(project)
+    run(project, send, offline=offline)
+    assert every_file(project) == before
     assert not (ts.common_dir(project) / ts.RECORDS).exists()
+
+
+def test_status_writes_nothing(project: Path) -> None:
+    runs_writing_nothing(project)
 
 
 PROOF_KEY = "\x1b[2J\x1b[31mFAKE-ok‮\nInjected line"
@@ -391,3 +394,20 @@ def test_a_notes_file_whose_read_tail_has_no_note_is_not_read(project: Path) -> 
     found = run(project, offline=True)
     assert found.parts["note"].state == "not_read" and found.exit_code() == 3
     assert "were not read: an older note may be there" in str(found.parts["note"].reason)
+
+
+def test_every_gate_that_did_not_pass_is_named_however_many_passed(project: Path) -> None:
+    gates = [notes.Gate(f"gate-{n}-with-a-long-name-for-width", 0) for n in range(9)]
+    said = [notes.Report(f"check-{n}-with-a-long-name-too", "passed") for n in range(9)]
+    notes.append(
+        project,
+        gates=[*gates, notes.Gate("security-review", 1)],
+        reported=[*said, notes.Report("lint", "failed")],
+    )
+    lines = status.render(run(project, offline=True))
+    ran = next(line for line in lines if line.startswith("      gates run by devloop: "))
+    told = next(line for line in lines if line.startswith("      gate results reported: "))
+    assert ran.startswith("      gates run by devloop: security-review: exit 1, gate-0")
+    assert ran.endswith(", and 4 more that passed") and "characters not shown" not in ran
+    assert told.startswith("      gate results reported: lint: failed, check-0")
+    assert told.endswith(", and 4 more that passed")

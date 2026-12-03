@@ -12,11 +12,10 @@ from typing import Any
 
 import pytest
 from conftest import git
-from test_status import HOSTILE, TOKEN, FakeGitHub, project, record
+from test_status import HOSTILE, TOKEN, FakeGitHub, project, record, runs_writing_nothing
 from test_status import run as run_local
 
 from devloop import notes, status, status_github
-from devloop import task_store as ts
 from devloop.github_client import Budget, Reply, Unavailable
 
 __all__ = ["project"]  # the fixture, used by name
@@ -125,6 +124,7 @@ def test_no_token_is_not_read_never_none(project: Path) -> None:
     assert f"Pull request: not read: {status_github.NO_TOKEN}" in text
     assert "Pull request: none" not in text and "Checks on" not in text
     assert found.exit_code() == 3
+    assert "$(" not in status_github.NO_TOKEN and "`gh auth token`" in status_github.NO_TOKEN
 
 
 def test_github_down_is_not_read_after_the_budget_and_nothing_else_is_asked(project: Path) -> None:
@@ -335,20 +335,7 @@ def test_text_from_github_is_escaped_and_cut(project: Path) -> None:
 
 
 def test_status_writes_nothing_when_it_reads_github(project: Path) -> None:
-    notes.append(project, tried="x")
-
-    def snapshot() -> dict[str, bytes]:
-        """Return every file of the clone, the git folder and the notes included."""
-        return {
-            str(path): path.read_bytes()
-            for path in sorted(project.rglob("*"))
-            if path.is_file() and "index" not in path.name
-        }
-
-    before = snapshot()
-    run(project)
-    assert snapshot() == before
-    assert not (ts.common_dir(project) / ts.RECORDS).exists()
+    runs_writing_nothing(project, FakeGitHub(healthy()), offline=False)
 
 
 def test_a_thread_comment_that_is_not_a_record_is_not_read(project: Path) -> None:
@@ -372,7 +359,3 @@ def test_a_hundred_pull_requests_with_this_head_are_not_read(project: Path) -> N
     found = run(project, FakeGitHub(healthy(**{"repos/own/repo/pulls?": many})))
     assert found.parts["pull_request"].state == "not_read"
     assert "more than one page" in str(found.parts["pull_request"].reason)
-
-
-def test_the_no_token_hint_names_the_command_in_prose_not_as_a_script() -> None:
-    assert "$(" not in status_github.NO_TOKEN and "`gh auth token`" in status_github.NO_TOKEN
