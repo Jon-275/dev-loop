@@ -285,3 +285,18 @@ def test_a_run_stopped_before_it_printed_the_steps_prints_them_next_time(
     assert load_config(root / "devloop.toml").framework.version == OLDER
     assert main(["upgrade", "--root", str(root), "--ref", NEW]) == 3
     assert f"## From {OLDER} to {MINOR}" in capsys.readouterr().out
+
+
+def test_a_tag_newer_than_a_tag_target_is_a_downgrade_even_below_the_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Installed x.y.5, target vx.y.0, a workflow at vx.y.3: moving it back is refused."""
+    monkeypatch.setattr(upgrade_module, "__version__", f"{MINOR}.5")
+    root = _old(tmp_path)
+    for name in CALLERS:
+        (root / caller_path(name)).unlink()
+    (root / ".github/workflows/mine.yml").write_text(_mine(f"v{MINOR}.3"), "utf-8")
+    before = _tree(root)
+    with pytest.raises(Refused, match="downgrade"):
+        upgrade(root, f"v{MINOR}.0", dry_run=False)
+    assert _tree(root) == before
