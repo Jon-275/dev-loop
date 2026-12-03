@@ -6,21 +6,53 @@ follows no redirect. So no other module under ``src/devloop`` may import a netwo
 module or name a way to open a connection. The exemptions are named, with why, and
 each must still need its exemption, so a stale one is noticed.
 
+A sending program is seen however a command line starts it: directly, through ``env``,
+a wrapper (``timeout``, ``sudo``) or a shell's script (``bash -c``, ``shell=True``,
+``os.system``), as ``os.spawn*`` or ``os.exec*`` arguments, or after a spread
+(``[*prefix, "curl"]``). Code in a string (``exec``, ``eval``, ``compile``,
+``python -c``) is scanned as code, and code the scan cannot read is reported. A
+wrapper's options are not parsed: every word after it may start the program, so
+``sudo -u gh ls`` is reported too (fail closed).
+
 Out of scope: a program or a module name held in a variable and started or imported
-later (``tool = "curl"; run([tool, url])``); only a name written where it is used is seen,
-and ``import_module`` with a name it cannot read is reported as it is.
+later (``tool = "curl"; run([tool, url])``), or built at run time (``"cu" + "rl"``, an
+escape); only a name written where it is used is seen, and ``import_module`` with a
+name it cannot read is reported as it is. Also out of scope: ``getattr(os, "system")``;
+a choice between programs (``"curl" if a else "git"``); ``git``, ``ssh`` and other
+programs that connect but are not ``gh``, ``curl`` or ``wget``; files that are not
+Python (templates, scripts); and modules outside ``src/devloop``.
 """
 
 from __future__ import annotations
 
 import ast
+import functools
 import posixpath
+import re
+import shlex
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "devloop"
 #: Modules whose only use is to open a connection.
 NETWORK_MODULES = frozenset(
-    {"urllib.request", "socket", "ssl", "requests", "httpx", "aiohttp", "urllib3"}
+    {
+        "urllib.request",
+        "socket",
+        "ssl",
+        "requests",
+        "httpx",
+        "aiohttp",
+        "urllib3",
+        "ftplib",
+        "smtplib",
+        "imaplib",
+        "poplib",
+        "xmlrpc.client",
+        "webbrowser",
+        "multiprocessing.connection",
+        "pycurl",
+        "websockets",
+    }
 )
 #: Names that open a connection (``http.client`` is allowed for its exception classes).
 OPENERS = frozenset(
@@ -45,6 +77,31 @@ SENDING_PROGRAMS = frozenset({"gh", "curl", "wget"})
 ENV_VALUES = frozenset("uCSPa")
 #: ``env``'s long options that take a value.
 ENV_LONG_VALUES = frozenset({"--unset", "--chdir", "--split-string", "--argv0"})
+#: Programs that start another program named in their own arguments.
+WRAPPERS = frozenset(
+    "timeout sudo doas nice nohup stdbuf setsid xargs command exec time ionice taskset chrt "
+    "flock chroot caffeinate busybox eval watch parallel find uv uvx pipx npx".split()
+)
+#: Programs that run a script: each word after them may be one (``bash -c "..."``).
+SHELLS = frozenset("sh bash zsh dash ksh mksh fish csh tcsh su script".split())
+#: Programs that run code given on their command line, which this scan cannot read.
+OTHER_CODE = frozenset("node perl ruby pwsh powershell php deno bun osascript".split())
+#: Their options that take code: ``node -e``, ``pwsh -Command``.
+CODE_FLAGS = frozenset("-e -E -c -r -p --eval --print -Command -command".split())
+#: Words that come before a command in a shell script, or are not one.
+SHELL_KEYWORDS = frozenset("if then else elif fi do done while until ! case esac function".split())
+#: Functions that run a string as a shell script.
+SHELL_SINKS = frozenset({"system", "popen", "getoutput", "getstatusoutput"})
+SHELL_SINKS |= {"create_subprocess_shell"}
+#: ``subprocess`` functions that take a command line: a string there is a program.
+RUNNERS = frozenset({"run", "Popen", "call", "check_call", "check_output"})
+#: Functions whose string arguments, in order, are a command line (``os.execlp``).
+EXECUTORS = re.compile(r"(?:exec|spawn)[lv]p?e?|posix_spawnp?|spawn|(?:create_)?subprocess_exec")
+#: Built-in functions that run code given as a string.
+CODE_RUNNERS = frozenset({"exec", "eval", "compile"})
+#: A word in a command line that came from a spread of something unknown: every word
+#: after it may be the program.
+SPREAD = "\0*"
 EXEMPT = {
     # The one sender to GitHub.
     "github_client.py": "the GitHub client",
@@ -63,34 +120,52 @@ RUNS_GH = {
 
 def _opens(path: Path) -> list[str]:
     """Return what in ``path`` imports a network module or names a way to connect."""
+    return _scan(path.read_text(encoding="utf-8"))
+
+
+def _scan(source: str) -> list[str]:
+    """Return what Python ``source`` imports or runs that connects; unreadable code too."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return ["code that does not parse"]
     found: list[str] = []
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+    imports = [n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)]
     importers = IMPORTERS | {
+        a.asname for n in imports for a in n.names if a.name in IMPORTERS and a.asname
+    }
+    executors: set[str] = {
         alias.asname
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom)
+        for node in imports
+        if node.module == "os"
         for alias in node.names
-        if alias.name in IMPORTERS and alias.asname
+        if EXECUTORS.fullmatch(alias.name) and alias.asname
+    }
+    docstrings = {
+        id(node.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
     }
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             found += [a.name for a in node.names if _network(a.name)]
         elif isinstance(node, ast.ImportFrom) and node.module is not None:
+            found += [a.name for a in node.names if a.name in OPENERS]
             if _network(node.module):
                 found.append(node.module)
-            found += [a.name for a in node.names if a.name in OPENERS]
-            if node.module == "urllib" and any(a.name == "request" for a in node.names):
-                found.append("urllib.request")
+            else:  # from urllib import request
+                found += [m for a in node.names if _network(m := f"{node.module}.{a.name}")]
         elif isinstance(node, ast.Attribute) and node.attr in OPENERS:
             found.append(node.attr)
         elif isinstance(node, ast.Name) and node.id in OPENERS:
             found.append(node.id)
         elif isinstance(node, ast.Call):
-            found += _imported(node, importers)
+            found += _imported(node, importers) + _called(node, executors)
         elif isinstance(node, (ast.List, ast.Tuple)) and node.elts:
-            found += _program(_words(node.elts))
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and " " in node.value:
-            found += _program(node.value.split())  # a command line in one string, for a shell
+            found += _starts(_words(node.elts))
+        elif (text := _text(node)) is not None and id(node) not in docstrings:
+            if re.search(r"[\s;&|`]|\$\(", text):
+                found += _script(text)  # a command line in one string, for a shell
     return found
 
 
@@ -99,10 +174,23 @@ def _network(module: str) -> bool:
     return any(module == m or module.startswith(f"{m}.") for m in NETWORK_MODULES)
 
 
+def _text(node: ast.AST) -> str | None:
+    """Return the text of a string or bytes literal, or ``None`` for anything else."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+        value = node.value
+        return value.decode("utf-8", "replace") if isinstance(value, bytes) else value
+    return None
+
+
+def _name(call: ast.Call) -> str:
+    """Return the name a call is made by: ``run`` for ``subprocess.run(...)``."""
+    func = call.func
+    return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+
+
 def _imported(call: ast.Call, importers: set[str] | frozenset[str]) -> list[str]:
     """Return the network module a call to ``import_module`` (or an alias of it) names."""
-    func = call.func
-    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+    name = _name(call)
     if name not in importers:
         return []
     named = [k.value for k in call.keywords if k.arg == "name"]  # name='socket'
@@ -117,26 +205,120 @@ def _imported(call: ast.Call, importers: set[str] | frozenset[str]) -> list[str]
     return [first.value] if _network(first.value) else []
 
 
-def _words(elements: list[ast.expr]) -> list[str]:
-    """Return the leading words of a command line written as a list: its literal strings."""
-    words: list[str] = []
+def _called(call: ast.Call, executors: set[str]) -> list[str]:
+    """Return what a call runs: code in a string, a shell script, or a command line.
+
+    ``exec``, ``eval`` and ``compile`` count only as built-ins (a bare name or
+    ``builtins.``), never ``re.compile``.
+    """
+    name, func = _name(call), call.func
+    builtin = isinstance(func, ast.Name) or (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "builtins"
+    )
+    if name in CODE_RUNNERS and builtin:
+        code = _text(call.args[0]) if call.args else None
+        return [f"{name}(...)"] if code is None else _scan(code)
+    found = [
+        one
+        for k in call.keywords
+        if k.arg == "executable" and (program := _text(k.value)) is not None
+        for one in _starts((program,))
+    ]
+    if EXECUTORS.fullmatch(name) or name in executors:
+        found += _starts(tuple(t for a in call.args if (t := _text(a)) is not None))
+    shell = any(
+        k.arg == "shell" and not (isinstance(k.value, ast.Constant) and not k.value.value)
+        for k in call.keywords
+    )
+    first = call.args[0] if call.args else None
+    if first is not None and (
+        name in SHELL_SINKS
+        or shell
+        or (name in RUNNERS and not isinstance(first, (ast.List, ast.Tuple)))
+    ):
+        found += [one for n in ast.walk(first) if (t := _text(n)) is not None for one in _script(t)]
+    return found
+
+
+def _words(elements: list[ast.expr]) -> tuple[str | None, ...]:
+    """Return a command line written as a list: each literal word, else ``None``.
+
+    A spread of a literal list is read in place; a spread of anything else is
+    :data:`SPREAD`, after which any word may be the program.
+    """
+    words: list[str | None] = []
     for element in elements:
-        if not isinstance(element, ast.Constant) or not isinstance(element.value, str):
-            break
-        words.append(element.value)
-    return words
+        if isinstance(element, ast.Starred):
+            inner = element.value
+            if isinstance(inner, (ast.List, ast.Tuple)):
+                words += _words(inner.elts)
+            else:
+                words.append(SPREAD)
+        else:
+            words.append(_text(element))
+    return tuple(words)
 
 
-def _program(words: list[str]) -> list[str]:
+@functools.cache
+def _starts(words: tuple[str | None, ...]) -> list[str]:
     """Return the sending program a command line starts: ``gh``, ``/usr/bin/curl``.
 
-    The program is the first word's last part; after ``env``, its options and
-    ``NAME=value`` settings are passed over to the program it starts (:func:`_after_env`).
+    The program is the first word's last part, in any case. After ``env``, its options
+    and ``NAME=value`` settings are passed over to the program it starts
+    (:func:`_after_env`). After a wrapper, a shell or a spread, every later word may
+    start the program, and a shell's words may be scripts. ``python -c`` code is scanned;
+    other code on a command line is reported, as it cannot be read. A first word that is
+    not written out (a variable) is out of reach.
     """
-    if words and posixpath.basename(words[0]) == "env":
-        return _program(_after_env(words[1:]))
-    program = posixpath.basename(words[0]) if words else ""
-    return [f"runs {program}"] if program in SENDING_PROGRAMS else []
+    if not words or words[0] is None:
+        return []
+    if words[0] == SPREAD:
+        return _anywhere(words[1:])
+    program = posixpath.basename(words[0]).lower()
+    rest = words[1:]
+    if program == "env":
+        known = next((at for at, w in enumerate(rest) if w is None or w == SPREAD), len(rest))
+        written = [w for w in rest[:known] if w is not None]
+        return _starts(tuple(_after_env(written))) + _anywhere(rest[known + 1 :])
+    if program in SENDING_PROGRAMS:
+        return [f"runs {program}"]
+    if program in WRAPPERS:
+        return _anywhere(rest)
+    if program in SHELLS:
+        return _anywhere(rest) + [one for w in rest if w for one in _script(w)]
+    if re.fullmatch(r"python[0-9.]*", program) and "-c" in rest:
+        code = rest[rest.index("-c") + 1] if rest.index("-c") + 1 < len(rest) else None
+        return _scan(code) if code and code != SPREAD else [f"runs {program} -c (code not read)"]
+    if program in OTHER_CODE and any(w in CODE_FLAGS for w in rest):
+        return [f"runs {program} (code on its command line is not read)"]
+    return []
+
+
+def _anywhere(words: tuple[str | None, ...]) -> list[str]:
+    """Return what a command line starts if any of its words may be the program."""
+    return [one for at in range(len(words)) for one in _starts(words[at:])]
+
+
+def _script(text: str) -> list[str]:
+    """Return what a shell script starts: each of its commands, judged as a command line.
+
+    A command begins after ``;``, ``&``, ``|``, a bracket, a backtick, ``$(`` or a new
+    line, and after the ``NAME=value`` settings and keywords (``if``, ``then``) in front.
+    """
+    found: list[str] = []
+    for piece in re.split(r"\$\(|[;&|(){}`\n]", text):
+        try:
+            words = shlex.split(piece)
+        except ValueError:  # an open quote: the script is cut there
+            words = piece.replace('"', " ").replace("'", " ").split()
+        while words and (
+            words[0] in SHELL_KEYWORDS or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0])
+        ):
+            words = words[1:]
+        found += _starts(tuple(words))
+    return found
 
 
 def _after_env(words: list[str]) -> list[str]:
@@ -248,6 +430,96 @@ def test_the_scan_sees_each_way_to_connect(tmp_path: Path) -> None:
     for line in lines:
         (tmp_path / "m.py").write_text(line + "\n", encoding="utf-8")
         assert _opens(tmp_path / "m.py"), line
+
+
+#: Ways to start a sending program that the first scan missed (review of #183-#188).
+WRAPPED = [
+    # A wrapper starts the program after its own options, which are not parsed.
+    "subprocess.run(['timeout', '30', 'curl', u])",
+    "subprocess.run(['timeout', '-s', 'KILL', '5', 'wget', u])",
+    "subprocess.run(['sudo', 'curl', u])",
+    "subprocess.run(['sudo', '-u', user, 'curl', u])",
+    "subprocess.run(['timeout', t, 'curl', u])",
+    "subprocess.run(['timeout', '5', 'env', '-S', 'curl -s', u])",
+    "subprocess.run(['nohup', 'nice', '/usr/bin/gh', 'api', u])",
+    "subprocess.run(['uv', 'run', 'gh', 'api', u])",
+    "subprocess.run('timeout 5 curl ' + u, shell=True)",
+    "subprocess.run(['Curl', u])",
+    "subprocess.run([b'curl', u])",
+    "subprocess.run(['x', u], executable='curl')",
+    # A shell runs a script: each of its commands is judged.
+    "subprocess.run(['bash', '-c', 'cd /tmp && curl x'])",
+    "subprocess.run(['bash', '-c', 'sudo curl x'])",
+    "subprocess.run(['sh', '-lc', 'if true; then curl x; fi'])",
+    "subprocess.run('bash -c \"curl x\"', shell=True)",
+    "subprocess.run('cd x; curl ' + u, shell=True)",
+    "subprocess.run(f'{d} && curl {u}', shell=True)",
+    "cmd = 'cd x; curl ' + u",
+    "subprocess.run('echo $(gh api user)', shell=True)",
+    "os.system('A=1 wget ' + u)",
+    "os.popen('true | curl ' + u)",
+    "subprocess.getoutput('gh')",
+    "subprocess.run('gh')",
+    "asyncio.create_subprocess_shell('curl ' + u)",
+    # os.spawn* and os.exec* take the command line as separate arguments.
+    "os.spawnlp(os.P_WAIT, 'curl', 'curl', u)",
+    "os.execl('/usr/bin/curl', 'curl', u)",
+    "os.execlp('timeout', 'timeout', '5', 'curl', u)",
+    "os.posix_spawnp('gh', ['x'], env)",
+    "asyncio.create_subprocess_exec('wget', u)",
+    "from os import execvp as e\ne('curl', ['curl', u])",
+    # Code in a string is code.
+    "exec('import socket')",
+    "exec(\"subprocess.run(['curl', u])\")",
+    "eval(compile('urlopen(u)', 'x', 'eval'))",
+    "builtins.exec('import ssl')",
+    "exec(code)",
+    "exec(f'import {name}')",
+    "exec('not python (')",
+    "subprocess.run(['python3', '-c', 'import socket'])",
+    "subprocess.run(['node', '-e', code])",
+    # A spread is read in place, or else every word after it may start the program.
+    "subprocess.run([*['curl'], u])",
+    "subprocess.run([*('wget',), u])",
+    "subprocess.run([*prefix, 'curl', u])",
+    # Modules that open a connection of their own kind.
+    "import smtplib",
+    "from xmlrpc.client import ServerProxy",
+    "import webbrowser",
+]
+#: Look like the above, and start nothing that sends.
+NOT_WRAPPED = [
+    "subprocess.run(['sudo', 'git', 'log'])",
+    "subprocess.run(['timeout', '5', 'git', 'fetch'])",
+    "subprocess.run(['bash', '-c', 'git log'])",
+    "subprocess.run('git log | head', shell=True)",
+    "os.execlp('git', 'git', 'log')",
+    "exec('x = 1')",
+    "re.compile(r'curl')",
+    "pattern.compile('not python (')",
+    "subprocess.run([*parts, 'log'])",
+    "subprocess.run([*['git', 'log'], 'gh'])",
+    "x = ['command that prints nothing, add ; echo exit=$?']",
+    '"""Run ``gh pr list`` and return its output; `curl` is never used."""',
+    "def f() -> None:\n    '''Time the ``gh`` call; then `curl` nothing.'''",
+    "m = 'the reviews caller (gemini, or gemini=SECRET_NAME) and pin it'",
+]
+
+
+def test_the_scan_sees_wrapped_and_hidden_programs(tmp_path: Path) -> None:
+    found = {}
+    for line in WRAPPED:
+        (tmp_path / "m.py").write_text(line + "\n", encoding="utf-8")
+        found[line] = bool(_opens(tmp_path / "m.py"))
+    assert [line for line, seen in found.items() if not seen] == []
+
+
+def test_the_scan_finds_nothing_in_lookalikes(tmp_path: Path) -> None:
+    found = {}
+    for line in NOT_WRAPPED:
+        (tmp_path / "m.py").write_text(line + "\n", encoding="utf-8")
+        found[line] = _opens(tmp_path / "m.py")
+    assert {line: seen for line, seen in found.items() if seen} == {}
     (tmp_path / "m.py").write_text("import http.client\nE = http.client.HTTPException\n")
     assert _opens(tmp_path / "m.py") == []
     (tmp_path / "m.py").write_text(
