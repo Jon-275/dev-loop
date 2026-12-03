@@ -92,7 +92,14 @@ def deny_paths() -> list[str]:
     read git but not ``git add`` or ``git commit`` (docs/permissions.md says how).
     """
     paths = [p for p in PROTECTED if p != ".devloop"]
-    paths += [".devloop/manifest.json", ".devloop/permissions.json", ".devloop/.gitignore"]
+    # What sync and the task harness keep there; the task records are under .git.
+    paths += [
+        ".devloop/manifest.json",
+        ".devloop/permissions.json",
+        ".devloop/.gitignore",
+        ".devloop/tasks.json",
+        ".devloop/tmp",
+    ]
     return [f"./{p}" for p in paths]
 
 
