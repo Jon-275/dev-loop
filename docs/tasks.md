@@ -60,3 +60,46 @@ or it cannot be read):
 - an acceptance command holding a NUL character, which no shell can be given.
 
 The check runs no command, so it is safe in CI.
+
+## What devloop records about a task
+
+A task's state is not in the task file. devloop keeps a record for each task in
+`<git common dir>/devloop/task-records.json`: outside the work tree, so recording never
+dirties it, never committed, and shared by every worktree of the clone. A fresh clone has
+no records, and every task there reads as `todo` until it is verified. The records file is
+not tamper-proof: anyone who can write the clone can write it. Keeping records out of
+the task file is the owner's decision
+([0014](decisions/0014-task-records-outside-the-task-file.md)). The records file has its
+own `version`, apart from the task file's. A record has one of five states:
+
+| State | Meaning |
+|---|---|
+| `todo` | Not started. A task with no record is `todo`. |
+| `in_progress` | Being worked on, or passed once and failing now. |
+| `passed` | Its acceptance command exited 0 on a recorded commit. |
+| `merged` | Its pull request merged. |
+| `blocked` | Set aside; it is never chosen and never run. |
+
+A pass is recorded with the commit it ran on and a hash of the task's text. If the task
+is edited afterwards, the pass is for another text: the task reads as `stale`, which is
+"not judged", never "passed". The same holds when the commit is not in the history of
+the worktree reading it (another worktree recorded the pass on its own branch): what
+passed there says nothing here. Every git command devloop runs for this ignores
+`git replace` and grafts (`.git/info/grafts`), which could otherwise swap the text or the
+history it reads.
+
+## Which task is next
+
+The rule a session or a loop follows, in this order:
+
+1. a task that passed and now fails (a regression), before anything new;
+2. a `stale` task, to verify again;
+3. a task already in progress;
+4. the first `todo` task in the file.
+
+Whatever the kind, a task is offered only when every task it depends on is `merged`: a
+regression or a stale pass of a task whose dependency has not landed waits too, since it
+would be judged on a base without that dependency. When nothing can be worked on, the
+answer says which tasks are waiting and for what, so "stuck" never looks like "done".
+The rule is the chooser's only: `devloop tasks verify` runs any task asked of it,
+whatever its dependencies.

@@ -40,4 +40,5 @@ nav:
       - Checks stand only for a base they ran against: decisions/0011-base-check.md
       - One budget for GitHub's failures: decisions/0012-github-budget.md
       - Installing devloop by a release's pin: decisions/0013-release-wheel-pin.md
+      - Task records outside the task file: decisions/0014-task-records-outside-the-task-file.md
       - What init --callers refuses: decisions/0016-init-callers-refusals.md

@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "records": {
+    "parse-header": {
+      "state": "merged",
+      "pr": 12,
+      "passed_at": {
+        "commit": "1111111111111111111111111111111111111111",
+        "definition": "v1:0e2f"
+      },
+      "regressed": {
+        "commit": "2222222222222222222222222222222222222222",
+        "exit": 1
+      }
+    },
+    "render-page": {
+      "state": "in_progress",
+      "pr": null,
+      "passed_at": null,
+      "regressed": null
+    }
+  }
+}
