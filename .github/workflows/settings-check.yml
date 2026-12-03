@@ -25,6 +25,13 @@
 # report says what the workflow's token could read and "not judged" for the rest, so
 # the issue stays open.
 #
+# One line is informational here: `pull_request_target_allowed`. GitHub answers the
+# Actions policies only to a token with Administration: write, which the workflow's own
+# token cannot be given and a read token does not have, so in this job that line is
+# reported "not judged" and does not count: alone, it neither fails the run nor keeps
+# the issue open. Judge it with `devloop doctor --repo OWNER/NAME` run locally by an
+# administrator, where "not judged" still exits 3.
+#
 # Only one run per repository works on the issue at a time. Its calls to GitHub use the
 # shared retry function, so one 502 does not fail the run; any call that still fails
 # fails the step. When the comparison breaks or runs out of time, the issue step still
@@ -127,7 +134,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.token || github.token }}
         run: |
           set +e
-          devloop doctor --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/settings-report.txt"
+          # The Actions policies need Administration: write, which this token cannot have.
+          devloop doctor --repo "$GITHUB_REPOSITORY" --informational pull_request_target_allowed \
+            > "$RUNNER_TEMP/settings-report.txt"
           code=$?
           set -e
           cat "$RUNNER_TEMP/settings-report.txt"
@@ -173,9 +182,16 @@ jobs:
           # shellcheck disable=SC2086  # the numbers are split into one argument each
           set -- $numbers
           if [ "$CODE" = 0 ]; then
+            # A clean run may still hold informational lines its token could not judge.
+            aside="$(grep -c '\[informational: not counted' "$RUNNER_TEMP/settings-report.txt" || true)"
+            closing="The settings match devloop.toml again: ${RUN_URL}"
+            if [ "$aside" != 0 ]; then
+              closing="${closing} (${aside} informational line(s) still not judged here;"
+              closing="${closing} an administrator judges them with a local doctor --repo)"
+            fi
             for number in "$@"; do
               gh_api "${issues}/${number}/comments" \
-                -f body="The settings match devloop.toml again: ${RUN_URL}" > /dev/null
+                -f body="$closing" > /dev/null
               gh_api -X PATCH "${issues}/${number}" -f state=closed > /dev/null
             done
             exit 0
