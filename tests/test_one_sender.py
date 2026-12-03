@@ -98,6 +98,8 @@ OTHER_CODE = frozenset("node perl ruby pwsh powershell php deno bun osascript".s
 CODE_FLAGS = frozenset("-e -E -c -r -p --eval --print -Command -command".split())
 #: Words that come before a command in a shell script, or are not one.
 SHELL_KEYWORDS = frozenset("if then else elif fi do done while until ! case esac function".split())
+#: What ends a command in a shell script, outside quotes.
+SHELL_OPERATORS = ";&|()`\n"
 #: Functions that run a string as a shell script.
 SHELL_SINKS = frozenset({"system", "popen", "getoutput", "getstatusoutput"})
 SHELL_SINKS |= {"create_subprocess_shell"}
@@ -372,16 +374,33 @@ def _script(text: str) -> list[str]:
     """Return what a shell script starts: each of its commands, judged as a command line.
 
     A command begins after ``;``, ``&``, ``|``, a bracket, a backtick, ``$(`` or a new
-    line, and after the ``NAME=value`` settings and keywords (``if``, ``then``) in front.
+    line outside quotes, and after the ``NAME=value`` settings and keywords (``if``,
+    ``then``, ``{``) in front. A quoted argument stays one word (``echo "a; curl"`` runs
+    only ``echo``), but a ``$(...)`` or backtick inside one is read as a script too, as a
+    shell runs it in double quotes (fail closed in single quotes). A script with an open
+    quote is cut at every operator, quotes or not.
     """
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=SHELL_OPERATORS)
+    lexer.whitespace, lexer.whitespace_split = " \t\r", True
+    try:
+        tokens = list(lexer)
+    except ValueError:  # an open quote
+        tokens = re.sub(rf"[{re.escape(SHELL_OPERATORS)}{{}}]|\$\(", " ; ", text).split()
+        tokens = [token.strip("\"'") for token in tokens]
+    commands: list[list[str]] = [[]]
     found: list[str] = []
-    for piece in re.split(r"\$\(|[;&|(){}`\n]", text):
-        try:
-            words = shlex.split(piece)
-        except ValueError:  # an open quote: the script is cut there
-            words = piece.replace('"', " ").replace("'", " ").split()
+    for token in tokens:
+        if set(token) <= set(SHELL_OPERATORS):
+            commands.append([])
+            continue
+        commands[-1].append(token)
+        if "$(" in token or "`" in token:
+            found += [one for inner in re.split(r"\$\(|`", token)[1:] for one in _script(inner)]
+    for words in commands:
         while words and (
-            words[0] in SHELL_KEYWORDS or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0])
+            words[0] in SHELL_KEYWORDS
+            or words[0] in {"{", "}", "$"}
+            or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0])
         ):
             words = words[1:]
         found += _starts(tuple(words))
@@ -546,6 +565,11 @@ WRAPPED = [
     "subprocess.run(f'{d} && curl {u}', shell=True)",
     "subprocess.run('echo $(gh api user)', shell=True)",
     "os.system('A=1 wget ' + u)",
+    # A quoted argument is one word: its ``;`` ends nothing (review of #195).
+    "subprocess.run('python -c \"pass; import socket\"', shell=True)",
+    "subprocess.run('echo \"$(curl x)\"', shell=True)",
+    "subprocess.run('echo \"ok\"; curl x', shell=True)",
+    "subprocess.run('echo \"ok; curl x', shell=True)",
     "os.popen('true | curl ' + u)",
     "subprocess.getoutput('gh')",
     "subprocess.run('gh')",
@@ -590,6 +614,8 @@ NOT_WRAPPED = [
     "subprocess.run(['timeout', '5', 'git', 'fetch'])",
     "subprocess.run(['bash', '-c', 'git log'])",
     "subprocess.run('git log | head', shell=True)",
+    "subprocess.run('echo \"ok; curl x\"', shell=True)",
+    "subprocess.run(\"printf '%s\\\\n' 'a | gh b'\", shell=True)",
     "os.execlp('git', 'git', 'log')",
     "exec('x = 1')",
     "re.compile(r'curl')",
