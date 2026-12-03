@@ -1,10 +1,10 @@
 """The parts of ``devloop status`` that GitHub answers: the pull request, threads and checks.
 
-Read only: GETs, and one GraphQL query, through devloop's one GitHub client within one
-short job's budget (decision 0012), with ``GITHUB_TOKEN``. A listing is read to its end
-or not at all: one past :data:`PAGES` pages, or whose items do not add up to GitHub's own
-count, is not read. The repository and the branch never reach a URL unchecked or
-unquoted.
+Read only: GETs, and one GraphQL query, through devloop's one GitHub client within
+status's own budget (``status_reads``, decision 0012), with ``GITHUB_TOKEN``. A listing
+is read to its end or not at all: one past :data:`PAGES` pages, or whose items do not
+add up to GitHub's own count, is not read. The repository and the branch never reach a
+URL unchecked or unquoted.
 """
 
 from __future__ import annotations

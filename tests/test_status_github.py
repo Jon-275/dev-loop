@@ -16,7 +16,7 @@ from test_status import HOSTILE, TOKEN, FakeGitHub, project, record, runs_writin
 from test_status import run as run_local
 
 from devloop import notes, status, status_github
-from devloop.github_client import Budget, Reply, Unavailable
+from devloop.github_client import STATUS_TIMEOUT, Budget, Reply, Unavailable
 
 __all__ = ["project"]  # the fixture, used by name
 HEAD = "b" * 40
@@ -359,3 +359,57 @@ def test_a_hundred_pull_requests_with_this_head_are_not_read(project: Path) -> N
     found = run(project, FakeGitHub(healthy(**{"repos/own/repo/pulls?": many})))
     assert found.parts["pull_request"].state == "not_read"
     assert "more than one page" in str(found.parts["pull_request"].reason)
+
+
+def test_status_uses_its_own_budget_and_sender_not_the_jobs() -> None:
+    from devloop import github_client as hc
+
+    src = status.Sources(Path("."), {})
+    budget = src.budget
+    assert (budget.retries, budget.seconds) == (hc.STATUS_RETRIES, hc.STATUS_SECONDS) == (1, 45.0)
+    assert budget.timeout == hc.STATUS_TIMEOUT == 14.0 and src.send is hc.status_http
+
+
+def test_status_http_sends_with_status_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    from devloop import github_client as hc
+
+    seen: list[float] = []
+
+    def opener(request: object, timeout: float) -> None:
+        seen.append(timeout)
+        raise OSError("no network")
+
+    monkeypatch.setattr(hc._OPENER, "open", opener)
+    with pytest.raises(hc.Unavailable):
+        hc.status_http("GET", f"{hc.GITHUB_API}/x", "t0ken")
+    assert seen == [hc.STATUS_TIMEOUT]
+
+
+@pytest.mark.parametrize(
+    "took",
+    [0.05, 0.5, STATUS_TIMEOUT, STATUS_TIMEOUT + 0.05],  # a real timeout ends a little late
+    ids=["fast", "slow", "timeout", "past-timeout"],
+)
+def test_with_github_down_status_retries_once_and_gives_up_within_45_s(
+    project: Path, took: float
+) -> None:
+    from devloop import github_client as hc
+
+    now = [0.0]
+    waits: list[float] = []
+
+    def down(method: str, url: str, token: str, body: object) -> Reply:
+        """Fail as a real attempt does: after ``took`` seconds."""
+        now[0] += took
+        raise Unavailable("no network")
+
+    def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        now[0] += seconds
+
+    budget = hc.status_reads(clock=lambda: now[0], sleep=sleep)
+    src = status.Sources(project, TOKEN, down, budget, say=lambda line: None)
+    found = status.collect(src)
+    assert waits == [15.0] and budget.used == 1  # the owner's one retry really happens
+    assert now[0] == pytest.approx(2 * took + 15.0) and now[0] <= hc.STATUS_SECONDS
+    assert found.parts["pull_request"].state == "not_read" and found.exit_code() == 3
