@@ -198,3 +198,37 @@ def test_a_framework_table_only_inside_a_string_is_refused(tmp_path: Path) -> No
     )
     with pytest.raises(Refused):
         config_with_version(root, MINOR)
+
+
+def test_a_fake_version_line_at_the_target_never_hides_the_real_one(tmp_path: Path) -> None:
+    """The real framework.version is older: the line already at the target is not it."""
+    root = _old(tmp_path)
+    (root / "devloop.toml").write_text(
+        f'framework = {{ version = "{OLDER}" }}\nnote = """\n[framework]\n'
+        f'version = "{MINOR}"\n"""\n',
+        "utf-8",
+    )
+    with pytest.raises(Refused):
+        config_with_version(root, MINOR)
+
+
+def test_the_real_version_at_the_target_needs_no_edit(tmp_path: Path) -> None:
+    root = _old(tmp_path)
+    (root / "devloop.toml").write_text(f'framework = {{ version = "{MINOR}" }}\n', "utf-8")
+    assert config_with_version(root, MINOR) is None
+
+
+def test_a_ref_written_with_an_escape_that_cannot_be_moved_is_refused(tmp_path: Path) -> None:
+    """A ref written with an escape is read but not moved: refused, never a false move."""
+    root = _old(tmp_path)
+    mine = root / ".github/workflows/mine.yml"
+    mine.write_text(
+        "on: push\njobs:\n  weekly:\n"
+        f'    uses: "Jon-275/dev-loop/.github/workflows/metrics.yml\\x40{OLD}"\n'
+        f'    with: {{ devloop: "git+https://github.com/Jon-275/dev-loop\\x40{OLD}" }}\n',
+        "utf-8",
+    )
+    before = _tree(root)
+    with pytest.raises(Refused, match="mine.yml"):
+        upgrade(root, NEW, dry_run=True)
+    assert _tree(root) == before

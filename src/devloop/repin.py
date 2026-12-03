@@ -106,7 +106,14 @@ def callers(texts: dict[str, str], ref: str, version: str, notes: list[str]) -> 
             elif named == {ref}:  # judged with the whole tree, in :func:`plan`
                 notes.append(f"{rel} is not a caller devloop init wrote; it names {ref} already")
             else:
-                files[rel] = repinned(text, ref).encode("utf-8")
+                moved = repinned(text, ref)
+                if refs(moved) != {ref}:  # a ref spelled with an escape is not moved
+                    refused[rel] = (
+                        f"{sealed}, and moved it would still name "
+                        f"{', '.join(sorted(refs(moved) - {ref}))}: a ref written with an escape"
+                    )
+                    continue
+                files[rel] = moved.encode("utf-8")
                 notes.append(f"{rel} is not a caller devloop init wrote: only its refs moved")
             continue
         name, branch, keys = sealed
@@ -130,6 +137,21 @@ def callers(texts: dict[str, str], ref: str, version: str, notes: list[str]) -> 
     return files
 
 
+def _framework_version(read: dict[str, object], new: str) -> None:
+    """Refuse a parsed ``devloop.toml`` whose ``framework`` is not a table with a version.
+
+    Raises:
+        Refused: there is no such table, or its version is not a string.
+
+    """
+    framework = read.get("framework")
+    if not isinstance(framework, dict) or not isinstance(framework.get("version"), str):
+        raise Refused(
+            f"{CONFIG_FILE}: framework.version is not a string in a [framework] table; set "
+            f'it to "{new}" by hand. Nothing was written'
+        )
+
+
 def config_with_version(root: Path, new: str) -> bytes | None:
     """Return ``devloop.toml`` with ``framework.version`` set to ``new``; ``None`` if it is.
 
@@ -144,6 +166,10 @@ def config_with_version(root: Path, new: str) -> bytes | None:
     if path.is_symlink():
         raise Refused(f"{CONFIG_FILE} is a link; make it a file. Nothing was written")
     text = path.read_bytes().decode("utf-8")
+    before = tomllib.loads(text)
+    _framework_version(before, new)
+    if before["framework"]["version"] == new:  # the real value, never a line that looks like it
+        return None
     lines = text.splitlines(keepends=True)
     table, found = "", []
     for number, line in enumerate(lines):
@@ -158,20 +184,12 @@ def config_with_version(root: Path, new: str) -> bytes | None:
             f'{CONFIG_FILE}: framework.version is not one line `version = "X.Y"` under '
             f'[framework]; set it to "{new}" by hand. Nothing was written'
         )
-    if match[3] == new:
-        return None
     line = lines[found[0]]
     ending = line[len(line.rstrip("\r\n")) :]
     lines[found[0]] = f"{match[1]}{match[2]}{new}{match[2]}{match[4]}{ending}"
     result = "".join(lines)
-    before, after = tomllib.loads(text), tomllib.loads(result)
-    for read in (before, after):
-        framework = read.get("framework")
-        if not isinstance(framework, dict) or not isinstance(framework.get("version"), str):
-            raise Refused(
-                f"{CONFIG_FILE}: the line changed is not framework.version in a [framework] "
-                f'table; set it to "{new}" by hand. Nothing was written'
-            )
+    after = tomllib.loads(result)
+    _framework_version(after, new)
     before["framework"]["version"] = new
     if before != after:
         raise Refused(f"{CONFIG_FILE}: the version could not be changed alone; nothing was written")
