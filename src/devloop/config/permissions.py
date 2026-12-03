@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Any
 
 from devloop.config.values import ConfigError, _bool, _rel_path, _strs
@@ -105,7 +106,8 @@ def _command(entry: str) -> tuple[str, ...]:
             f"agents.permissions.commands: {entry!r} must be words of letters, digits and "
             "_ . / : = @ % + , - separated by single spaces, with no other shell character"
         )
-    if words[0] in NOT_A_COMMAND or words[0].startswith("-"):
+    # By its last part too: /usr/bin/env and ./env are env.
+    if PurePosixPath(words[0]).name in NOT_A_COMMAND or words[0].startswith("-"):
         raise ConfigError(
             f"agents.permissions.commands: {entry!r} starts with {words[0]!r}, which runs "
             "other text; list the command it would run instead"
