@@ -18,7 +18,8 @@ Out of scope: a program or a module name held in a variable and started or impor
 later (``tool = "curl"; run([tool, url])``), or built at run time (``"cu" + "rl"``, an
 escape); only a name written where it is used is seen, and ``import_module`` with a
 name it cannot read is reported as it is. Also out of scope: ``getattr(os, "system")``;
-a choice between programs (``"curl" if a else "git"``); ``git``, ``ssh`` and other
+a choice between programs (``"curl" if a else "git"``); a program found or built by a
+call (``shutil.which("curl")``, ``Path("/usr/bin/curl")``); ``git``, ``ssh`` and other
 programs that connect but are not ``gh``, ``curl`` or ``wget``; files that are not
 Python (templates, scripts); and modules outside ``src/devloop``.
 """
