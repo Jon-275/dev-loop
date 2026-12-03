@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 from review_helpers import PROVIDER
 
+from devloop import github_client as hc
 from devloop.review import github as gh
 from devloop.review.model import BOT_LOGIN, MAX_COMMENTS_PER_REVIEW, ReviewError, Settings
 
@@ -52,31 +53,31 @@ class Hub:
         self.takes: Callable[[float], None] = lambda seconds: None
         self.failure_seconds = 0.0
 
-    def __call__(self, method: str, url: str, token: str, body: object) -> gh.Reply:
+    def __call__(self, method: str, url: str, token: str, body: object) -> hc.Reply:
         """Answer one request as the script says."""
         self.calls.append(method)
         if method == "GET":
             fault = self.lists.pop(0) if self.lists else "ok"
             if fault == "ok":
-                return gh.Reply(200, list(self.stored))
+                return hc.Reply(200, list(self.stored))
             self.takes(self.failure_seconds)
             if fault == "lost":
-                raise gh.Unavailable("GitHub could not be reached (TimeoutError)")
-            return gh.Reply(502, None)
+                raise hc.Unavailable("GitHub could not be reached (TimeoutError)")
+            return hc.Reply(502, None)
         assert isinstance(body, dict)
         fault = self.posts.pop(0) if self.posts else "ok"
         if fault != "ok":
             self.takes(self.failure_seconds)
         if fault == "422":
-            return gh.Reply(422, {})
+            return hc.Reply(422, {})
         if fault in ("ok", "lost", "502-stored"):
             made = {"id": len(self.stored) + 1, "user": {"login": self.login}}
             self.stored.append({**made, **body, "commit_id": self.commit})
         if fault in ("lost", "dropped"):
-            raise gh.Unavailable("GitHub could not be reached (TimeoutError)")
+            raise hc.Unavailable("GitHub could not be reached (TimeoutError)")
         if fault == "ok":
-            return gh.Reply(200, {"id": len(self.stored)})
-        return gh.Reply(429 if fault == "429" else 502, None)
+            return hc.Reply(200, {"id": len(self.stored)})
+        return hc.Reply(429 if fault == "429" else 502, None)
 
     def parts(self) -> list[tuple[str, int]]:
         """Return the (nonce, part) of every stored review, in the order stored."""
@@ -122,7 +123,7 @@ def test_after_any_faults_nothing_is_stored_twice(seed: int) -> None:
     budget, _ = _budget(rng.randrange(gh.MAX_RETRIES + 1))
     budget.spent = rng.choice([0.0, 0.0, 45.0, 120.0])
     start = budget.spent
-    hub.takes, hub.failure_seconds = budget.sleep, rng.choice([0.0, 1.0, float(gh.TIMEOUT_SECONDS)])
+    hub.takes, hub.failure_seconds = budget.sleep, rng.choice([0.0, 1.0, float(hc.TIMEOUT_SECONDS)])
     send = gh.retrying(hub, budget, lambda line: None)
     try:
         gh.post_review(
@@ -133,7 +134,7 @@ def test_after_any_faults_nothing_is_stored_twice(seed: int) -> None:
         posted = False
     assert budget.used <= budget.retries
     # At most one failed request after the last retry the budget allowed.
-    assert budget.spent <= max(start, gh.RETRY_SECONDS) + gh.TIMEOUT_SECONDS
+    assert budget.spent <= max(start, gh.RETRY_SECONDS) + hc.TIMEOUT_SECONDS
     parts = hub.parts()
     assert len(parts) == len(hub.stored) == len(set(parts))
     assert len({nonce for nonce, _ in parts}) <= 1
@@ -210,9 +211,9 @@ def test_the_run_s_budget_bounds_the_post_too() -> None:
 def test_a_refused_post_is_final_at_once(status: int) -> None:
     calls: list[str] = []
 
-    def send(method: str, url: str, token: str, body: object) -> gh.Reply:
+    def send(method: str, url: str, token: str, body: object) -> hc.Reply:
         calls.append(method)
-        return gh.Reply(status, {})
+        return hc.Reply(status, {})
 
     budget, slept = _budget()
     with pytest.raises(ReviewError, match=f"refused the review \\({status}\\)"):
@@ -272,7 +273,7 @@ def test_the_post_s_retries_fit_the_run_s_seconds() -> None:
     hub = Hub(["dropped"] * 9)
     budget, slept = _budget()
     budget.spent = 45.0  # what the run's reads used
-    hub.takes, hub.failure_seconds = budget.sleep, float(gh.TIMEOUT_SECONDS)
+    hub.takes, hub.failure_seconds = budget.sleep, float(hc.TIMEOUT_SECONDS)
     with pytest.raises(ReviewError):
         gh.post_review(SETTINGS, PROVIDER, SUMMARY, [], gh.retrying(hub, budget), budget, print)
     assert hub.calls == ["POST", "GET", "POST"]

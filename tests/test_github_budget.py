@@ -20,6 +20,7 @@ from collections.abc import Callable
 
 import pytest
 
+from devloop import github_client as hc
 from devloop.review import feedback as fb
 from devloop.review import github as gh
 from devloop.review.model import ReviewError
@@ -40,7 +41,7 @@ class World:
         #: Time of attempts that failed in passing, by whether a budget pays for the call.
         self.failed = {"budgeted": 0.0, "write": 0.0}
         self.sent: dict[str, int] = {}
-        self.replies: list[gh.Reply] = []
+        self.replies: list[hc.Reply] = []
 
     def clock(self) -> float:
         """Return the time."""
@@ -51,21 +52,21 @@ class World:
         self.now += seconds
         self.slept += seconds
 
-    def send(self, method: str, url: str, token: str, body: object) -> gh.Reply:
+    def send(self, method: str, url: str, token: str, body: object) -> hc.Reply:
         """Take up to the timeout, then answer, fail in passing or lose the reply."""
         key = str(body["id"]) if isinstance(body, dict) and "id" in body else url
         self.sent[key] = self.sent.get(key, 0) + 1
-        took = self.rng.uniform(0.0, gh.TIMEOUT_SECONDS)
+        took = self.rng.uniform(0.0, hc.TIMEOUT_SECONDS)
         self.now += took
         kind = "write" if key.startswith("write") else "budgeted"
         roll = self.rng.random()
         if roll < self.down / 2:
             self.failed[kind] += took
-            raise gh.Unavailable("lost")
+            raise hc.Unavailable("lost")
         if roll < self.down:
             self.failed[kind] += took
-            return gh.Reply(self.rng.choice(sorted(gh.TRANSIENT_STATUS)), None)
-        reply = gh.Reply(404 if roll > 0.97 else 200, {"n": len(self.replies)})
+            return hc.Reply(self.rng.choice(sorted(hc.TRANSIENT_STATUS)), None)
+        reply = hc.Reply(404 if roll > 0.97 else 200, {"n": len(self.replies)})
         self.replies.append(reply)
         return reply
 
@@ -137,7 +138,7 @@ def _run(seed: int) -> None:
             pass
         assert 1 <= world.sent[f"closing-{number}"] <= gh.CLOSING_RETRIES + 1  # B3
     spent = world.failed["budgeted"] + world.slept - before
-    extra = (calls - 1) * gh.TIMEOUT_SECONDS
+    extra = (calls - 1) * hc.TIMEOUT_SECONDS
     assert spent <= gh.CLOSING_SECONDS + extra + 1e-6  # B2
     assert budget.closing.used <= gh.CLOSING_RETRIES
     sent_writes = [n for key, n in world.sent.items() if key.startswith("write")]
@@ -158,17 +159,17 @@ def test_the_numbers_are_the_owners_and_the_reserve_affords_one_retry() -> None:
     assert budget.closing.reserve and not budget.work.reserve
     assert budget.work is not budget.closing
     # Two attempts that time out and the wait between them: the reserve's one retry fits.
-    assert gh.CLOSING_SECONDS == 2 * gh.TIMEOUT_SECONDS + gh.RETRY_WAITS[0]
+    assert gh.CLOSING_SECONDS == 2 * hc.TIMEOUT_SECONDS + gh.RETRY_WAITS[0]
     assert (gh.Budget().retries, gh.Budget().seconds) == (6, 180.0)  # feedback, metrics, review
 
 
-def _down(world: World) -> gh.Http:
+def _down(world: World) -> hc.Http:
     """Return a sender that always answers 502 after ten seconds."""
 
-    def send(method: str, url: str, token: str, body: object) -> gh.Reply:
+    def send(method: str, url: str, token: str, body: object) -> hc.Reply:
         world.sent[url] = world.sent.get(url, 0) + 1
         world.now += 10.0
-        return gh.Reply(502, None)
+        return hc.Reply(502, None)
 
     return send
 
@@ -207,7 +208,7 @@ def test_a_run_with_github_down_stops_asking_and_says_so_on_standard_error(
 
 def test_a_spent_budget_is_not_a_failure_that_may_pass() -> None:
     """Nothing was sent: a caller that looks before sending again must not think it was."""
-    assert not issubclass(gh.Spent, gh.Unavailable) and issubclass(gh.Spent, ReviewError)
+    assert not issubclass(hc.Spent, hc.Unavailable) and issubclass(hc.Spent, ReviewError)
 
 
 def test_a_write_is_sent_once_even_when_the_budget_is_spent() -> None:
@@ -230,25 +231,25 @@ def test_the_reserve_keeps_its_retry_when_github_times_out_a_little_late() -> No
     """An attempt is charged the 30 s timeout at most, so 75 s still holds one retry."""
     world = World(0, down=0.0)
     closing = gh.job_budget(world.clock, world.sleep).closing
-    replies = iter([gh.Reply(502, None), gh.Reply(201, {})])
+    replies = iter([hc.Reply(502, None), hc.Reply(201, {})])
 
-    def late(method: str, url: str, token: str, body: object) -> gh.Reply:
+    def late(method: str, url: str, token: str, body: object) -> hc.Reply:
         world.sent[url] = world.sent.get(url, 0) + 1
-        world.now += gh.TIMEOUT_SECONDS + 0.2
+        world.now += hc.TIMEOUT_SECONDS + 0.2
         return next(replies)
 
     fb.post_status("o/r", SHA, {"state": "failure"}, "t", send=late, budget=closing)
     assert sum(world.sent.values()) == 2 and closing.used == 1
-    assert closing.spent == gh.TIMEOUT_SECONDS + gh.RETRY_WAITS[0]  # not 30.2 s
+    assert closing.spent == hc.TIMEOUT_SECONDS + gh.RETRY_WAITS[0]  # not 30.2 s
 
 
 def test_the_work_is_charged_the_whole_time_of_a_late_timeout() -> None:
     """The timeout is per socket operation: a work budget pays what the attempt took."""
     world = World(0, down=0.0)
     work = gh.job_budget(world.clock, world.sleep).work
-    replies = iter([gh.Reply(502, None), gh.Reply(200, {})])
+    replies = iter([hc.Reply(502, None), hc.Reply(200, {})])
 
-    def late(method: str, url: str, token: str, body: object) -> gh.Reply:
+    def late(method: str, url: str, token: str, body: object) -> hc.Reply:
         world.now += 45.0
         return next(replies)
 
@@ -275,9 +276,9 @@ def test_a_status_that_looks_before_it_repeats_counts_its_retry() -> None:
     """The read before a repeat is a retry of the run, as a read's own retry is."""
     world = World(0, down=0.0)
     budget = gh.job_reads(world.clock, world.sleep)
-    replies = iter([gh.Reply(502, None), gh.Reply(201, {})])
+    replies = iter([hc.Reply(502, None), hc.Reply(201, {})])
 
-    def flaky(method: str, url: str, token: str, body: object) -> gh.Reply:
+    def flaky(method: str, url: str, token: str, body: object) -> hc.Reply:
         world.now += 45.0
         return next(replies)
 

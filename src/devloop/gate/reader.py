@@ -33,9 +33,10 @@ from urllib.parse import quote
 
 from devloop.config import CONFIG_FILE, ConfigError, Gate, load_config
 from devloop.gate import rules
+from devloop.github_client import GITHUB_API, Http, http
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
-from devloop.review.github import GITHUB_API, Http, JobBudget, http, job_budget
+from devloop.review.github import JobBudget, job_budget
 from devloop.review.labels import write_outputs
 
 #: A list from the API is read to at most this many pages of 100.

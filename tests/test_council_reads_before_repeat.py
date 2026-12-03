@@ -20,8 +20,8 @@ from test_council_status import CARDS, MERGE, TIERED, Fake, _outputs, _report
 from devloop.council import Rules
 from devloop.council_report import NOT_REQUIRED, parse_report
 from devloop.council_status import COULD_NOT_CHECK, Api, publish
+from devloop.github_client import Reply, Unavailable
 from devloop.review import feedback as fb
-from devloop.review.github import Reply, Unavailable
 
 VERDICT = f"safe: P0 0, P1 0, P2 0, P3 0 [#7 base {MERGE} tier 1]"
 

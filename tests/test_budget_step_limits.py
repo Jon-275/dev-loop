@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 import yaml
 
+from devloop import github_client as hc
 from devloop.review import github as gh
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
@@ -59,7 +60,7 @@ def test_a_short_jobs_budget_fits_its_step(name: str, command: str, closes: bool
     most = budget.work.seconds + (budget.closing.seconds if closes else 0)
     # Each further call on the reserve may add one attempt: the council's read of the
     # standing verdict, the base check's second mark.
-    most += gh.TIMEOUT_SECONDS if closes else 0
+    most += hc.TIMEOUT_SECONDS if closes else 0
     assert most <= limit * 60
     assert limit * 60 == 300  # the step the owner's numbers were chosen for
 

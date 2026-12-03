@@ -68,10 +68,10 @@ from devloop.council_report import (
     read_report,
 )
 from devloop.git import FULL_ID, git
+from devloop.github_client import GITHUB_API
 from devloop.pull_reader import COMPARE_FILES, Change, PullReader
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
-from devloop.review.github import GITHUB_API
 from devloop.review.labels import write_outputs
 from devloop.review.run import pr_tier
 
