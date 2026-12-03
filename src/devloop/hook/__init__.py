@@ -171,7 +171,8 @@ def _makes_repository(real: Path, root: Path) -> str | None:
     Git takes a folder holding ``HEAD``, ``objects/`` and ``refs/`` for a repository and
     reads its ``config``. The write is judged with what is already there, so no order of
     writes gets round it: a folder with ``HEAD``, ``objects`` and ``refs``, or with
-    ``config`` and any one of them, is refused, whichever file comes last.
+    ``config`` and any one of them, is refused, whichever file comes last. ``config``
+    counts only as a file (on disk, or the file being written), never as a folder.
     """
     parts = real.relative_to(root).parts
     for i, part in enumerate(parts):
@@ -181,7 +182,9 @@ def _makes_repository(real: Path, root: Path) -> str | None:
         elif not (name in ("head", "config") and i == len(parts) - 1):
             continue
         folder = root.joinpath(*parts[:i])
-        have = {n for n in ("HEAD", "objects", "refs", "config") if (folder / n).exists()}
+        have = {n for n in ("HEAD", "objects", "refs") if (folder / n).exists()}
+        if (folder / "config").is_file():  # a config/ folder is not git's config
+            have.add("config")
         have.add({"head": "HEAD"}.get(name, name))
         if {"HEAD", "objects", "refs"} <= have or ("config" in have and len(have) > 1):
             return folder.relative_to(root).as_posix() or "."

@@ -246,6 +246,12 @@ def test_a_redirection_that_makes_a_bare_repository_is_refused(root: Path) -> No
             judge(_bash(f"git status > {target}", root), root, PERMS)
 
 
+def test_a_config_folder_is_not_gits_config(root: Path) -> None:
+    (root / "config").mkdir()
+    for rel in ("objects/foo.py", "refs/x.md", "HEAD"):
+        judge(_write_call(str(root / rel), root), root, Permissions(writable=(".",)))
+
+
 @pytest.mark.parametrize(
     "rel", ["src/app/config", "src/app/HEAD", "src/app/refs/x", "src/objects.py"]
 )
