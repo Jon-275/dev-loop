@@ -398,13 +398,37 @@ def test_an_agent_binary_that_is_not_there_raises(tmp_path: Path) -> None:
         )
 
 
+def test_each_task_leaves_a_session_record_beside_its_log(tmp_path: Path) -> None:
+    """How the agent ended is on disk before the checks run: no sandbox is claimed."""
+    out = tmp_path / "out"
+    code = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
+    runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), out)
+    record = session.read_record(out / "fix-bug" / "session.json")
+    assert (record["state"], record["tool"]) == ("signalled", "claude")
+    measured = record["measured"]
+    assert isinstance(measured, dict)
+    assert {**measured, "seconds": 0} == {
+        "exit_code": None,
+        "signal": 15,
+        "seconds": 0,
+        "children_killed": False,
+        "kill_confirmed": True,
+        "log_bytes": 0,
+    }
+    environment = record["environment"]
+    assert isinstance(environment, dict) and environment["mode"] == "inherited"
+    assert TASKS["fix-bug"].prompt not in (out / "fix-bug" / "session.json").read_text()
+
+
 def test_a_task_whose_session_was_interrupted_is_not_judged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A stopped benchmark never scores what a half-run agent left."""
 
     def interrupted(request: session.Request) -> session.Result:
-        return session.Result("interrupted", None, None, 1.0, request.log, None, True)
+        return session.Result(
+            "interrupted", None, None, 1.0, request.log, request.record, None, True
+        )
 
     monkeypatch.setattr(session, "launch", interrupted)
     monkeypatch.setattr(checks, "run", lambda *a: pytest.fail("the task was judged"))
