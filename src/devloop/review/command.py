@@ -3,7 +3,10 @@
 In CI the working directory is the pull request's checkout, read only through Git, and
 ``--trusted`` is the base branch's checkout: ``devloop.toml``, the lenses and the review
 feedback come from there, never from the pull request. A local review prints the summary
-and each finding instead of posting, and needs only the reviewer's API key.
+and each finding instead of posting, and needs only the reviewer's API key. When it ran to
+a result and a model was asked, it records that in the clone's git folder
+(:mod:`devloop.local_review`), which the pre-push guard reads; a review that failed, was
+refused or sent nothing records nothing.
 """
 
 from __future__ import annotations
@@ -16,13 +19,15 @@ from pathlib import Path
 from typing import Any
 
 from devloop import github_client as hc
+from devloop import local_review
 from devloop.config import BUILT_IN_REVIEWERS, Config, ConfigError, load_config
 from devloop.review import github
 from devloop.review.gitread import run_git
-from devloop.review.model import ReviewError, Settings, ThreadMark, Usage
+from devloop.review.model import Effort, ReviewError, Settings, ThreadMark, Usage
 from devloop.review.providers import asker, lens_for, provider_for, resolve
 from devloop.review.run import Policy, outcome, run_review
 from devloop.review.threads import load_feedback
+from devloop.task_store import common_dir
 
 #: The variable ``review.yml`` hands the reviewer's key in, whatever the reviewer.
 SHARED_KEY = "DEVLOOP_API_KEY"
@@ -116,7 +121,15 @@ def review(
         trusted / config.review.feedback if config.review.feedback else None,
         trusted / config.review.lessons if config.review.lessons else None,
     )
-    ask = asker(reviewer, provider, settings.api_key, usage)
+    model = asker(reviewer, provider, settings.api_key, usage)
+    asked: list[bool] = []
+    findings: list[int] = []
+
+    def ask(prompt: str, effort: Effort) -> str:
+        """Ask the model, noting that it was asked."""
+        asked.append(True)
+        return model(prompt, effort)
+
     names = marker_names(config)
     budget = hc.Budget()  # one retry budget for the whole run, reads and post
     send = hc.client(budget)
@@ -143,6 +156,7 @@ def review(
             github.post_review(settings, provider, body, comments, send, budget)
             return
         print(body)
+        findings.append(len(comments))
         for comment in comments:
             print(
                 f"\n--- {comment['path']}:{comment['line']} ({comment['side']})\n{comment['body']}"
@@ -171,7 +185,28 @@ def review(
             if usage.used():  # a failed review's tokens, and failed attempts, are billed too
                 print(usage.line())
 
-    return outcome(provider, run)
+    code = outcome(provider, run)
+    if local:
+        _record(name, settings.head_sha, base, code == 0 and bool(asked), sum(findings))
+    return code
+
+
+def _record(name: str, head: str, base: str, ran: bool, findings: int) -> None:
+    """Record a local review that ran to a result, or say why none was recorded."""
+    if not ran:
+        print(
+            f"devloop review: no local review recorded for {head[:12]} "
+            "(the review did not complete, or sent nothing to the model)."
+        )
+        return
+    try:
+        local_review.write(common_dir(Path.cwd()), head, name, base, findings)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"devloop review: could not record the review of {head[:12]} ({error}).")
+        return
+    print(
+        f"devloop review: recorded the {name} review of {head[:12]} ({findings} finding thread(s))."
+    )
 
 
 def main(argv: Sequence[str]) -> int:

@@ -11,10 +11,12 @@ import json
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from devloop import local_review
 from devloop import pr_open as guard
 from devloop.cli import main as devloop_main
 
@@ -55,6 +57,9 @@ class World:
     current: str | None = "feat/x"
     local_sha: str | None = PUSHED
     ssh_hosts: dict[str, str] = field(default_factory=dict)
+    #: The clone's common git folder (None: git cannot say), and the pushed commit's history.
+    common: str | None = None
+    history: list[str] = field(default_factory=lambda: [PUSHED, PR_HEAD])
     calls: list[list[str]] = field(default_factory=list)
 
     def gh_calls(self) -> list[list[str]]:
@@ -86,6 +91,10 @@ class World:
             )
         if argv[:2] == ["git", "symbolic-ref"]:
             return done(0, f"{self.current}\n") if self.current else done(1)
+        if argv[:2] == ["git", "rev-parse"] and "--git-common-dir" in argv:
+            return done(0, f"{self.common}\n") if self.common else done(128)
+        if argv[:2] == ["git", "rev-list"]:
+            return done(0, "".join(f"{sha}\n" for sha in self.history))
         if argv[:2] == ["git", "rev-parse"]:
             return done(0, f"{self.local_sha}\n") if self.local_sha else done(1)
         if argv[:2] == ["ssh", "-G"]:
@@ -449,3 +458,83 @@ def test_the_devloop_command_runs_the_guard(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(guard, "main", fake)
     assert devloop_main(["pr-open", "--remote", "upstream", "feat/x"]) == 0
     assert seen == [["--remote", "upstream", "feat/x"]]
+
+
+class TestLocalReviewNote:
+    """A branch with no pull request yet is reminded of a missing local review."""
+
+    def _push(self, world: World, capsys: pytest.CaptureFixture[str]) -> str:
+        """Push ``feat/x`` as git's hook does; return what the guard wrote."""
+        assert (
+            guard.main(
+                ["--git-pre-push", "origin", GITHUB], env={}, run=world, stdin=_stdin("feat/x")
+            )
+            == 0
+        )
+        return capsys.readouterr().err
+
+    def test_no_record_warns_and_never_refuses(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """No record for the pushed commit or any before it: a warning, exit 0."""
+        err = self._push(World(common=str(tmp_path)), capsys)
+        assert err == (
+            f"warning: no local review is recorded for 'feat/x' at {PUSHED[:12]}; run devloop "
+            "review --local --provider <name> (the review-locally skill) before opening its "
+            "pull request.\n"
+        )
+
+    def test_a_record_for_the_pushed_commit_is_silent(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The pushed commit was reviewed: nothing more is said."""
+        local_review.write(tmp_path, PUSHED, "gemini", "main", 0)
+        assert self._push(World(common=str(tmp_path)), capsys) == ""
+
+    def test_a_record_for_an_earlier_commit_is_a_note_naming_how_far_back(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A fix after the review gets a note, not the warning."""
+        local_review.write(tmp_path, PR_HEAD, "gemini", "main", 0)
+        err = self._push(World(common=str(tmp_path)), capsys)
+        assert err.startswith("note: the last local review of 'feat/x' was 1 commit(s) before ")
+
+    def test_a_branch_with_an_open_pr_is_not_reminded(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Once the PR is open the reminder is over, and no record is read."""
+        world = World(prs={"feat/x": [_pr("OPEN")]}, common=str(tmp_path))
+        assert self._push(world, capsys) == ""
+        assert not [c for c in world.calls if c[:2] == ["git", "rev-list"]]
+
+    def test_when_github_could_not_be_asked_there_is_no_reminder(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Fail-open says nothing was checked; it adds no reminder."""
+        err = self._push(World(gh_raises=FileNotFoundError("gh"), common=str(tmp_path)), capsys)
+        assert "local review" not in err
+
+    def test_records_that_cannot_be_read_are_said_so_and_the_push_goes_ahead(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A broken record folder is named, never taken for a review."""
+        blocker = tmp_path / "devloop"
+        blocker.write_text("not a folder", encoding="utf-8")
+        err = self._push(World(common=str(tmp_path), history=[PUSHED, "../x"]), capsys)
+        assert err.startswith("note: could not read the local review records (")
+        assert err.endswith("not checked.\n")
+
+    def test_git_that_cannot_name_the_folder_is_said_so(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """When git cannot name the common folder, the guard says so."""
+        err = self._push(World(common=None), capsys)
+        assert err == "note: could not read the local review records (git failed); not checked.\n"
+
+    def test_the_guard_asks_only_gh_and_git(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """No model is called and nothing else is run."""
+        world = World(common=str(tmp_path))
+        self._push(world, capsys)
+        assert {c[0] for c in world.calls} == {"gh", "git"}

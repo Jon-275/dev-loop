@@ -14,6 +14,12 @@ the named branches, or the current one. ``devloop pr-open --install`` installs t
 hook in the hooks folder git runs (``core.hooksPath`` when set); when pre-commit owns
 ``pre-push``, the guard goes in ``pre-push.legacy``, which pre-commit runs first.
 
+A branch with no pull request yet gets one more line, never a refusal: a warning when
+no local model review is recorded for the pushed commit or the commits before it
+(:mod:`devloop.local_review`, written by ``devloop review --local``), or a note naming
+how many commits ago the last one was. The record is a note that a review ran, not
+proof. Only git is asked; no model is called and no key is read.
+
 It fails open, with a warning, only when it cannot ask GitHub: ``gh`` missing or signed
 out, a timeout, or no network. A remote that is not a GitHub repository is not checked
 (a warning). Any other failure refuses the push.
@@ -32,6 +38,8 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 from typing import Any
+
+from devloop import local_review
 
 #: Seconds to wait for ``gh``; past this the guard fails open.
 GH_TIMEOUT = 15.0
@@ -141,6 +149,8 @@ class Verdict:
     allowed: bool
     message: str = ""
     warning: bool = False
+    #: GitHub answered and the branch has no pull request in the pushed repository.
+    no_pr: bool = False
 
 
 @dataclass(frozen=True)
@@ -282,7 +292,7 @@ def check_push(
     for pr in prs:  # newest first, as gh lists them
         if str(pr["state"]).upper() in _FINISHED:
             return _refusal(branch, pr)
-    return Verdict(allowed=True)
+    return Verdict(allowed=True, no_pr=not prs)
 
 
 def _git_output(args: Sequence[str], run: Runner) -> str | None:
@@ -293,6 +303,52 @@ def _git_output(args: Sequence[str], run: Runner) -> str | None:
         return None
     out = (done.stdout or "").strip()
     return out if done.returncode == 0 and out else None
+
+
+def review_note(push: Push, run: Runner) -> str:
+    """Return what to say about the local review of a branch that has no pull request yet.
+
+    Only the branch's own commits count: those no other remote branch holds, so a review
+    of a branch already merged into the default branch never counts for this one. Nothing
+    when the pushed commit has a record; a note when an earlier commit does; a warning
+    when none of the last :data:`local_review.LOOK_BACK` does. A record folder that
+    cannot be looked at is said so, never taken for a review. A record's contents are not
+    read: any record file counts.
+    """
+    if push.sha is None:
+        return ""
+    run_review = "devloop review --local --provider <name> (the review-locally skill)"
+    common = _git_output(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], run)
+    listed = _git_output(  # the branch's own commits: none another remote branch holds
+        [
+            "git",
+            "rev-list",
+            f"--max-count={local_review.LOOK_BACK}",
+            push.sha,
+            "--not",
+            f"--exclude=*/{push.branch}",  # matched against the name after refs/remotes/
+            "--remotes",
+            "--",
+        ],
+        run,
+    )
+    if common is None or listed is None:
+        return "note: could not read the local review records (git failed); not checked."
+    try:
+        back = local_review.last_reviewed(Path(common), listed.split())
+    except (OSError, ValueError) as error:
+        return f"note: could not read the local review records ({error}); not checked."
+    if back == 0:
+        return ""
+    if back is not None:
+        return (
+            f"note: the last local review of {push.branch!r} was {back} commit(s) before "
+            f"{push.sha[:12]}; run {run_review} again before opening its pull request."
+        )
+    return (
+        f"warning: no local review is recorded for {push.branch!r} at {push.sha[:12]}; "
+        f"run {run_review} before opening its pull request."
+    )
 
 
 def _report(
@@ -314,6 +370,9 @@ def _report(
         if verdict.allowed:
             if verdict.message:
                 print(verdict.message, file=sys.stderr)
+            note = review_note(push, run) if verdict.no_pr else ""
+            if note:
+                print(note, file=sys.stderr)
         elif env.get(OVERRIDE) == "1":
             print(f"warning: {OVERRIDE}=1; {verdict.message}", file=sys.stderr)
         else:
