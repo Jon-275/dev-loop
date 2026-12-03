@@ -132,6 +132,12 @@ benchmark from. Then `devloop bench --tool gemini --trials 1`.
   named `none` would still load.
 - **No sandbox.** `GEMINI_SANDBOX=false`, as Claude Code has none; the record says
   `"sandbox": "none"`.
+- **The fixture's settings apply.** Gemini CLI 0.72.0 loads its settings before it reads
+  `--skip-trust`, so devloop also sets `GEMINI_CLI_TRUST_WORKSPACE=true`. The trial
+  folder is then trusted when the settings load, and the fixture's
+  `.gemini/settings.json` applies: `AGENTS.md` as a context file, redaction on, and
+  `ignoreLocalEnv`. A test checks all three with the installed Gemini CLI's own settings
+  loader, no prompt and no sign-in (skipped without `gemini` and `node`).
 - **Environment.** Gemini starts with the minimal environment, plus `GEMINI_API_KEY`,
   `GOOGLE_API_KEY`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`,
   `GOOGLE_APPLICATION_CREDENTIALS` and `GOOGLE_GENAI_USE_VERTEXAI` when they are set.
@@ -139,8 +145,9 @@ benchmark from. Then `devloop bench --tool gemini --trials 1`.
   folders above the trial, else `~/.gemini/.env` or `~/.env`. devloop refuses to start
   when any of these exists, naming it, and checks again before each trial. The fixture's
   settings also turn on Gemini's redaction of tokens from the commands it runs and its
-  `ignoreLocalEnv`. The sign-in key, if you use one, reaches Gemini itself; the
-  redaction is meant to keep it out of the agent's commands, which no run has checked.
+  `ignoreLocalEnv` (see above). The sign-in key, if you use one, reaches Gemini itself; with
+  the redaction on, Gemini removes it from the commands it runs, which no signed-in run
+  has checked yet.
 - **Bounds.** No turn limit is passed: the time limit is the only bound.
 - **What it reports.** The model is the one asked for, which may be an alias. Tokens come
   from the one `result` event, summed over every model that answered, routing and utility

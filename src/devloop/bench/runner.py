@@ -67,6 +67,9 @@ GEMINI_FILE_TOOLS = (
 )
 #: Gemini's tools that reach the network or start another agent: denied, as for Claude.
 GEMINI_DENIED = ("web_fetch", "google_web_search", "invoke_agent")
+#: Set for Gemini CLI: no sandbox, and the working folder trusted when its settings load
+#: (0.72.0 loads them before it reads ``--skip-trust``, so the flag alone is too late).
+GEMINI_SET = {"GEMINI_SANDBOX": "false", "GEMINI_CLI_TRUST_WORKSPACE": "true"}
 #: The variables Gemini CLI reads to sign in, passed when set; its cached login is in HOME.
 GEMINI_LOGIN = (
     "GEMINI_API_KEY",
@@ -213,10 +216,10 @@ def environment(tool: str) -> session.Environment:
     """Return what the agent starts with (docs/benchmark.md).
 
     Claude Code gets the caller's environment, as before. Gemini CLI gets the minimal
-    one, with only the variables it signs in with, when set, and its sandbox off.
+    one, with only the variables it signs in with, when set, and :data:`GEMINI_SET`.
     """
     if tool == "gemini":
-        return session.minimal_env(inherit=GEMINI_LOGIN, extra={"GEMINI_SANDBOX": "false"})
+        return session.minimal_env(inherit=GEMINI_LOGIN, extra=GEMINI_SET)
     return session.inherited_env()
 
 

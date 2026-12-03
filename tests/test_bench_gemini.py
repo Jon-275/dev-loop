@@ -7,6 +7,8 @@ Gemini CLI is not signed in where these run, so a stand-in script prints the eve
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -179,6 +181,51 @@ def test_claude_keeps_its_own_permissions_and_environment() -> None:
     assert session.TOOLS["claude"].permissions == {}
     assert runner.environment("claude").mode == "inherited"
     assert runner.environment("gemini").values["GEMINI_SANDBOX"] == "false"
+    assert runner.environment("gemini").values["GEMINI_CLI_TRUST_WORKSPACE"] == "true"
+
+
+PROBE = """
+const [chunk, work] = process.argv.slice(2);
+const { loadSettings } = await import(chunk);
+const merged = loadSettings(work).merged;
+console.log(JSON.stringify({
+  context: merged.context?.fileName ?? null,
+  redaction: merged.security?.environmentVariableRedaction?.enabled ?? false,
+  ignoreLocalEnv: merged.advanced?.ignoreLocalEnv ?? false,
+}));
+process.exit(0);
+"""
+
+
+def _settings_chunk() -> Path | None:
+    """Return the installed Gemini CLI file that exports ``loadSettings``, if any."""
+    found, node = shutil.which("gemini"), shutil.which("node")
+    if found is None or node is None:
+        return None
+    for chunk in sorted(Path(found).resolve().parent.glob("chunk-*.js")):
+        text = chunk.read_text(encoding="utf-8", errors="replace")
+        if "function loadSettings(" in text and "\n  loadSettings,\n" in text:
+            return chunk
+    return None
+
+
+@pytest.mark.skipif(_settings_chunk() is None, reason="gemini or node is not installed")
+def test_the_installed_gemini_applies_the_fixture_s_settings_in_the_session_s_environment(
+    tmp_path: Path,
+) -> None:
+    """Gemini's own ``loadSettings``, no prompt and no sign-in: AGENTS.md and both guards."""
+    chunk = _settings_chunk()
+    assert chunk is not None
+    work = tmp_path / "work"
+    materialize(work, "gemini")
+    (tmp_path / "home").mkdir()
+    (tmp_path / "probe.mjs").write_text(PROBE, encoding="utf-8")
+    env = {**runner.environment("gemini").values, "HOME": str(tmp_path / "home")}
+    argv = [shutil.which("node") or "node", str(tmp_path / "probe.mjs"), str(chunk), str(work)]
+    done = subprocess.run(argv, cwd=work, env=env, capture_output=True, text=True, check=True)
+    found = json.loads(done.stdout.strip().splitlines()[-1])
+    assert "AGENTS.md" in found["context"]
+    assert (found["redaction"], found["ignoreLocalEnv"]) == (True, True)
 
 
 def test_the_fixture_s_gemini_settings_name_agents_md_and_keep_tokens_out(tmp_path: Path) -> None:
