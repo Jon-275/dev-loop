@@ -43,9 +43,8 @@ from pathlib import Path
 from devloop.config import CONFIG_FILE, Permissions, load_config
 from devloop.hook.shell import Refused, Simple, parse
 
-#: Paths no tool call may write, whatever ``writable`` says: the agent's own rules and
-#: hooks, every tool's settings, and git's folder (its config and hooks run code later,
-#: outside any sandbox). Compared case-folded, from the project root.
+#: Paths no tool call may write, whatever ``writable`` says, compared case-folded from the
+#: project root: the agent's rules, every tool's settings, and what runs code later.
 PROTECTED = (
     CONFIG_FILE,
     # The agent's instructions and every tool's settings, hooks and skills.
@@ -63,8 +62,7 @@ PROTECTED = (
     ".github/hooks",
     ".github/skills",
     ".github/copilot-instructions.md",
-    # Files that run code later, outside any sandbox: git's config and hooks, commit
-    # hooks, direnv, and editor tasks that run when a folder is opened.
+    # What runs code later, outside any sandbox: git, commit hooks, direnv, editor tasks.
     ".git",
     ".gitattributes",  # its filters and diff drivers name commands git runs
     ".pre-commit-config.yaml",
