@@ -234,15 +234,16 @@ class Api(PullReader):
         previous one's ``after`` to its ``before``, ``base`` one of its tips, and the
         last tip containing every tip. Any tests that merged into the branch while it
         lived merged into a commit that tip contains. None when the log does not show
-        that (two lives, a force-push, a gap, a creation older than the log, a log too
-        long): the branch is then a base nothing contains.
+        that (two lives, a force-push, a creation older than the log, a log too long):
+        the branch is then a base nothing contains.
 
         Trusted: that GitHub's log lists every move of the branch.
 
         Raises:
             FeedbackError: the log cannot be read, is not of the shape GitHub
-                documents, is for another branch, or shows no deletion yet (it may lag
-                behind the branch read): a later run reads it again.
+                documents, is for another branch, or does not show the deletion or a
+                move before it (it may lag behind the branch read): a re-run of the
+                job reads it again.
 
         """
         if not ref_ok(ref):
@@ -300,11 +301,18 @@ class Api(PullReader):
         The moves are linked by commit, not by the log's order: each move's ``before``
         is the tip the one before it left. None when they do not make one chain that
         uses every move.
+
+        Raises:
+            FeedbackError: no listed move starts where the chain has got to: a move the
+                log does not show yet.
+
         """
         left = [move for move in moves if move[0] != "branch_creation"]
         tips = [move[2] for move in moves if move[0] == "branch_creation"][:1]
         while left and tips:
             found = [move for move in left if move[1] == tips[-1]]
+            if not found:  # a move not listed yet: the log may lag behind the branch
+                raise fb.FeedbackError("GitHub's activity log does not show every move yet")
             if len(found) != 1:
                 return None
             left.remove(found[0])

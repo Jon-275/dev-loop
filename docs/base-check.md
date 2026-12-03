@@ -31,7 +31,7 @@ check then runs again.
 | failure | the new base changed files this pull request changes: update the branch | update the branch |
 | failure | too many files to compare the old base with the new: update the branch | update the branch |
 | failure | checks ran against bases that cannot stand for one another: update the branch | update the branch, or push: only a new head clears it |
-| failure | could not settle a base this head's checks ran against: re-run the job | re-run the job of the event that failed (also when the activity log of a deleted base branch could not be read) (after a later event that runs a check, the status links to that event's run instead), or push. The next event settles it by itself when the failed event was not a push and, for an `at` mark, the pull request still has the same base commit and branch |
+| failure | could not settle a base this head's checks ran against: re-run the job | re-run the job of the event that failed (also when the activity log of a deleted base branch could not be read or was behind; when the log never shows the deletion, only a push) (after a later event that runs a check, the status links to that event's run instead), or push. The next event settles it by itself when the failed event was not a push and, for an `at` mark, the pull request still has the same base commit and branch |
 | failure | Base check could not check this head; see the run | re-run the job |
 | pending | no record of the base this head's checks ran against: push to it | push; expected on a pull request that was open before the workflow existed, and after a push whose run failed or was cancelled (re-running that run also clears it) |
 
@@ -83,8 +83,17 @@ a push, as on any change of base.
 When the log does not show that (the name had an earlier life, a force-push, a gap, a
 creation older than the log, more than 30 tips or 1,000 moves), the branch is a base nothing
 contains: "cannot stand for one another", which only a new head clears. A failure, never
-a pass. When the log cannot be read, or does not show the deletion yet, the run fails
-with "could not settle", and only a re-run of that job, or a push, clears it.
+a pass.
+
+When the log cannot be read, or does not show yet the deletion or a move before it
+(GitHub may list them a little after the branch is gone), the run fails with "could not
+settle". A re-run of that job, once the log shows them, clears it; no other event's run
+does, since after the move to main no run has that base branch. A log that never shows
+them (a branch renamed rather than deleted, if GitHub logs no deletion then) fails every
+re-run the same way: then only a push clears it.
+
+The job reads the log with the token's `contents: read`, which the caller already
+grants: GitHub lists the activity endpoint under the Contents permission, read.
 
 This trusts GitHub's activity log to list every move of the branch. It matters mostly
 while the status only reports: a project that requires it forbids deletions (see "Before

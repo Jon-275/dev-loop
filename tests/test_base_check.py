@@ -51,7 +51,7 @@ class Branches(dict[str, str]):
         """Move (or make) branch ``name`` to ``sha``: a creation, a push or a force-push."""
         old = self.get(name)
         if old != sha:
-            kind = (
+            kind = self.world.logged or (
                 "branch_creation"
                 if old is None
                 else "push"
@@ -102,6 +102,9 @@ class World:
     unlisted: set[int] = field(default_factory=set)
     #: How many times the activity log was read.
     logs_read: int = 0
+    #: What the log calls the next move, when set: a force-push called a push (what
+    #: the base check must not take on trust), or a forward push made with force.
+    logged: str = ""
 
     def __post_init__(self) -> None:
         """Log every move of a branch, however a test makes it."""
@@ -1027,15 +1030,19 @@ def test_a_stacked_child_whose_parent_merged_while_its_job_waited_passes() -> No
     assert squashed.said() == ("failure", write(bc.MOVED, Record(7, squashed.events[0][2])))
 
 
-@pytest.mark.parametrize("why", ["lags", "fails"])
+@pytest.mark.parametrize("why", ["lags", "push lags", "fails"])
 def test_a_log_that_lags_or_cannot_be_read_keeps_the_event_until_its_job_runs_again(
     why: str,
 ) -> None:
     world = _stack()
     opened = world.events[0]
+    world.grow("parent", **{"parent.py": "2"})
+    pushed = len(world.log) - 1
     _merged(world)
     if why == "lags":
         world.unlisted = {len(world.log) - 1}  # the deletion is not in the log yet
+    elif why == "push lags":
+        world.unlisted = {pushed}  # the deletion is, the push before it is not yet
     else:
         world.fail = "/activity"
     with pytest.raises(fb.FeedbackError):
@@ -1047,6 +1054,23 @@ def test_a_log_that_lags_or_cannot_be_read_keeps_the_event_until_its_job_runs_ag
     world.unlisted, world.fail = set(), ""
     world.run(*opened)  # the job run again
     assert world.said() == ("success", write(bc.CONTAINED, Record(7, world.branches["main"])))
+
+
+def test_a_log_that_cannot_be_read_is_asked_for_once_in_a_run() -> None:
+    world = _stack()
+    _merged(world)
+    asked: list[str] = []
+
+    def send(method: str, url: str, token: str, body: object) -> Reply:
+        asked.append(url)
+        return world(method, url, token, body)
+
+    world.fail = "/activity"
+    api = Api("t", "o/r", send=send, budget=quiet())
+    with pytest.raises(fb.FeedbackError):
+        judge(api, 7, *world.events[0])
+    assert sum("/activity?" in url for url in asked) == 1
+    assert world.said()[0] == "failure"  # the mark is still written, from the one read
 
 
 def _lived(pushes: int = 2) -> tuple[World, list[str]]:
@@ -1076,7 +1100,8 @@ def test_the_last_tip_is_read_only_from_one_life_that_only_moved_forward() -> No
     assert _last(world, tips[0]) == tips[-1]
     gap, tips = _lived()
     gap.log = [move for move in gap.log if move[1] != "push" or move[2] != tips[0]]
-    assert _last(gap, tips[0]) is None  # a move missing from the log: nothing proven
+    with pytest.raises(fb.FeedbackError, match="does not show every move"):
+        _last(gap, tips[0])  # a move missing from the log: it may lag, so it is read again
     old, tips = _lived()
     old.log = [move for move in old.log if move[1] != "branch_creation" or move[0] != "side"]
     assert _last(old, tips[0]) is None  # its creation is older than the log
@@ -1309,8 +1334,10 @@ def stacked(seeds: range) -> Stacks:
 
     Pushes to #7 and to parent, labels, "Update branch", jobs late and failing (the
     activity log too); then parent is merged into main with a merge commit or a squash,
-    maybe pushed to afterwards (with a label's job waiting on it), deleted while jobs
-    wait, and #7 moved to main. At the end every job runs, failed ones again.
+    maybe force-pushed first (the log saying so, or calling it a push) with a label's
+    job waiting on the tip it dropped, maybe pushed to afterwards (with a label's job
+    waiting on it), deleted while jobs wait, and #7 moved to main. At the end every job
+    runs, failed ones again.
     """
     tally = Stacks()
     for seed in seeds:
@@ -1318,9 +1345,20 @@ def stacked(seeds: range) -> Stacks:
         world = _stack()
         late, failed = [world.events[0]], []
         steps = rng.randrange(2, 14)
-        merge_at, squash, after = rng.randrange(steps), rng.random() < 0.3, False
+        merge_at, squash, after, forced = rng.randrange(steps), rng.random() < 0.3, False, False
+        how, kept = "", ""
         for step in range(steps):
             if step == merge_at:
+                if rng.random() < 0.3:  # a label's tests merge into a tip, then a force-push
+                    forced, kept = True, world.head
+                    dropped = world.grow("parent", **{"parent.py": "dropped"})
+                    world.events.append(world.checks("labeled"))
+                    late.append(world.events[-1])
+                    how = rng.choice(["force_push", "push", "forward"])  # as the log says it
+                    world.logged = "force_push" if how == "forward" else how
+                    onto = dropped if how == "forward" else world.base_sha
+                    world.branches["parent"] = world.commit(onto, **{"f.py": "1"})
+                    world.logged = ""
                 tip = world.branches["parent"]
                 if squash:
                     world.grow("main", **{f: v for f, v in world.trees[tip].items()})
@@ -1367,7 +1405,9 @@ def stacked(seeds: range) -> Stacks:
         if _unsound(world, seed):
             tally.broken.append(_unsound(world, seed))
         tally.passes += world.said()[0] == "success"
-        if not squash and not after:
+        if forced and how == "forward" and world.head == kept and world.said()[0] == "success":
+            tally.broken.append(f"{seed}: a log with a force-push proved a tip")  # the rule
+        if not squash and not after and not forced:
             tally.oracle += 1
             end = ("success", write(bc.CONTAINED, Record(7, world.branches["main"])))
             if world.said() != end:
@@ -1383,4 +1423,4 @@ def test_a_stacked_parent_merged_and_deleted_while_jobs_wait_never_makes_a_false
     """
     tally = stacked(range(800))
     assert tally.broken == [], (len(tally.broken), tally.broken[:5])
-    assert tally.gone > 600 and tally.oracle > 300 and tally.passes > tally.oracle
+    assert tally.gone > 600 and tally.oracle > 250 and tally.passes > tally.oracle

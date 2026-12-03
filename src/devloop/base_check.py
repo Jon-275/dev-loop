@@ -179,7 +179,7 @@ def judge(
             tips[name] = api.tip(name)
         return tips[name]
 
-    lasts: dict[str, str | None] = {}
+    lasts: dict[str, str | None | fb.FeedbackError] = {}  # a failed read too: read once a run
 
     def ran() -> list[str]:
         """Return the commits this event's checks ran against.
@@ -189,9 +189,17 @@ def judge(
         """
         end = tip_of(ref)
         if end is None:
-            if ref not in lasts:  # never the pull request's own base: that is read live
-                lasts[ref] = api.last_tip(ref, base)
-            end = lasts[ref]
+            # Only for what this event's checks ran against, even when the pull request's
+            # own base is this branch: the base it is judged at is never taken from the log.
+            if ref not in lasts:
+                try:
+                    lasts[ref] = api.last_tip(ref, base)
+                except fb.FeedbackError as error:
+                    lasts[ref] = error
+            found = lasts[ref]
+            if isinstance(found, fb.FeedbackError):
+                raise found
+            end = found
         return [base, NONE if end is None else end]
 
     def remember(sha: str, known: tuple[Record, ...] = (), *, last: bool = False) -> None:
