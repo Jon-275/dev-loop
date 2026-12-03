@@ -85,11 +85,13 @@ code: status reports, it does not gate. Whether a pull request may merge is the
 - The pull request is found by its head, `OWNER:BRANCH`, with `OWNER` the repository's
   owner. A branch pushed to a fork is not found; the reason line names the head that
   was looked up.
-- Every read shares one budget for GitHub's failures: the short jobs' 4 retries and
-  120 seconds, with waits of 15 and 30 seconds ([decision 0012](decisions/0012-github-budget.md)).
-  With no network, the pull request is marked not read after 45 seconds of waits and
-  the failed attempts between them, and status says on standard error when it starts
-  reading GitHub. `--offline` asks nothing.
+- Every read shares one budget for GitHub's failures, status's own: 1 retry and
+  45 seconds ([decision 0012](decisions/0012-github-budget.md)). A read that fails in
+  passing is tried once more after 15 seconds, if that wait and one more failed attempt
+  of up to 30 seconds still fit in the 45. With no network the pull request is marked
+  not read after that one wait; when each attempt waits out its 30-second timeout, there
+  is no retry. Status says on standard error when it starts reading GitHub.
+  `--offline` asks nothing.
 
 ## Text from outside
 

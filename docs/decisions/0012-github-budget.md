@@ -61,6 +61,10 @@ choices, checked by the council, which can change without a new decision.
   again. Asked whether this reading was acceptable, with that window stated, the owner
   answered "Accept read-before" (2 December 2026). A maintainer's report is still sent
   again blind.
+- `devloop status`, added after the questions were asked, has its own numbers
+  (`STATUS_RETRIES`, `STATUS_SECONDS`). Asked whether status, run at a session's start,
+  should have a shorter budget than the short jobs' 4 retries and 120 seconds, the owner
+  answered "1 retry, 45 s" (3 December 2026).
 - The base check, added after the questions were asked, is built with the short jobs'
   numbers, and so is the one label read `devloop size` makes. Neither was the owner's
   answer: both are open to them.

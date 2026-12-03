@@ -15,10 +15,11 @@ The exit code is 0 when every part was read or is absent, and 3 when a part was 
 does not change it: status reports, it does not gate.
 
 Nothing is written and nothing is run but git: no gate, no acceptance command, no record
-changed. GitHub is only read, through the one client and one short job's budget
-(decision 0012), with ``GITHUB_TOKEN``. Text from outside (the task file, GitHub, a note)
-is escaped by :func:`devloop.notes.visible` and cut at :data:`TEXT_CAP` characters, with
-the cut counted; thread bodies and pull request titles are never printed.
+changed. GitHub is only read, through the one client and status's own budget
+(``status_reads``, decision 0012), with ``GITHUB_TOKEN``. Text from outside (the task
+file, GitHub, a note) is escaped by :func:`devloop.notes.visible` and cut at
+:data:`TEXT_CAP` characters, with the cut counted; thread bodies and pull request titles
+are never printed.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ from devloop import notes as nt
 from devloop import task_file as tf
 from devloop import task_records as tr
 from devloop import task_store as ts
-from devloop.github_client import Budget, Http, http, job_reads, to_stderr
+from devloop.github_client import Budget, Http, http, status_reads, to_stderr
 
 SCHEMA = 1
 READ, ABSENT, NOT_READ = "read", "absent", "not_read"
@@ -107,7 +108,7 @@ class Sources:
     root: Path
     env: Mapping[str, str]
     send: Http = http
-    budget: Budget = field(default_factory=job_reads)
+    budget: Budget = field(default_factory=status_reads)
     offline: bool = False
     repo: str | None = None
     remote: str = "origin"

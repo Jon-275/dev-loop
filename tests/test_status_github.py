@@ -359,3 +359,22 @@ def test_a_hundred_pull_requests_with_this_head_are_not_read(project: Path) -> N
     found = run(project, FakeGitHub(healthy(**{"repos/own/repo/pulls?": many})))
     assert found.parts["pull_request"].state == "not_read"
     assert "more than one page" in str(found.parts["pull_request"].reason)
+
+
+def test_status_uses_its_own_budget_not_the_jobs() -> None:
+    from devloop import github_client as hc
+
+    budget = status.Sources(Path("."), {}).budget
+    assert (budget.retries, budget.seconds) == (hc.STATUS_RETRIES, hc.STATUS_SECONDS) == (1, 45.0)
+
+
+def test_with_github_down_status_waits_once_and_gives_up(project: Path) -> None:
+    from devloop import github_client as hc
+
+    send = FakeGitHub({"": Unavailable("no network")})
+    waits: list[float] = []
+    budget = hc.status_reads(clock=lambda: 0.0, sleep=waits.append)
+    src = status.Sources(project, TOKEN, send, budget, say=lambda line: None)
+    found = status.collect(src)
+    assert waits == [15.0] and len(send.calls) == 2
+    assert found.parts["pull_request"].state == "not_read" and found.exit_code() == 3

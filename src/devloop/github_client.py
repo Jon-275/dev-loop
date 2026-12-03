@@ -50,6 +50,10 @@ JOB_SECONDS = 120.0
 #: the 300-second step each of those jobs runs in (``tests/test_budget_step_limits.py``).
 CLOSING_RETRIES = 1
 CLOSING_SECONDS = 75.0
+#: ``devloop status``, run at a session's start: one retry and 45 s, so a session with
+#: no network is told "not read" soon (the owner's answer, decision 0012).
+STATUS_RETRIES = 1
+STATUS_SECONDS = 45.0
 _NEXT = re.compile(r'<([^>]+)>;\s*rel="next"')
 
 
@@ -244,6 +248,13 @@ def job_reads(
 ) -> Budget:
     """Return a short job's budget for its work (``JOB_RETRIES``, ``JOB_SECONDS``)."""
     return Budget(JOB_RETRIES, JOB_SECONDS, clock, sleep)
+
+
+def status_reads(
+    clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep
+) -> Budget:
+    """Return ``devloop status``'s budget (``STATUS_RETRIES``, ``STATUS_SECONDS``)."""
+    return Budget(STATUS_RETRIES, STATUS_SECONDS, clock, sleep)
 
 
 def job_budget(
