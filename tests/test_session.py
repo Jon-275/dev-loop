@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import tracemalloc
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -183,6 +184,13 @@ def test_a_harness_that_is_stopped_stops_its_agent_and_records_it(
     assert record["harness_signals"] == "handled"
 
 
+def _only_ignoring(number: signal.Signals) -> None:
+    """In the child: ignore ``number`` alone, whatever the test runner itself ignores."""
+    for each in session.STOPPING:
+        signal.signal(each, signal.SIG_DFL)
+    signal.signal(number, signal.SIG_IGN)
+
+
 @pytest.mark.parametrize("number", [signal.SIGHUP, signal.SIGINT])
 def test_a_signal_the_harness_was_started_ignoring_stays_ignored(
     tmp_path: Path, number: signal.Signals
@@ -195,7 +203,7 @@ def test_a_signal_the_harness_was_started_ignoring_stays_ignored(
     harness = subprocess.Popen(
         [sys.executable, "-c", keeping, str(asked.cwd), str(asked.log.parent), asked.argv[1]],
         env={**os.environ, "PYTHONPATH": str(Path(session.__file__).parents[1])},
-        preexec_fn=lambda: signal.signal(number, signal.SIG_IGN),
+        preexec_fn=lambda: _only_ignoring(number),
     )
     written(asked.log)
     harness.send_signal(number)
@@ -204,6 +212,10 @@ def test_a_signal_the_harness_was_started_ignoring_stays_ignored(
     go.write_text("go", encoding="utf-8")
     assert harness.wait(timeout=20) == 0
     assert asked.log.read_text(encoding="utf-8") == "child started\ndone\n"
+    names = [item.name for item in session.STOPPING if item != number]
+    assert session.read_record(asked.record)["harness_signals"] == (
+        f"handled: {', '.join(names)}; ignored, as the caller had them: {number.name}"
+    )
 
 
 def test_the_caller_s_own_handlers_are_put_back(tmp_path: Path) -> None:
@@ -246,6 +258,29 @@ def test_a_harness_stopped_during_the_version_probe_never_starts_the_agent(
     record = session.read_record(asked.record)
     assert record["reason"] == "signal 15 to the harness before the agent started"
     assert "pgid" not in record and not (asked.cwd / "started").exists()
+    said = record["reported"]
+    assert isinstance(said, dict) and said["not_known"]["cli_version"] == "stopped while it ran"
+
+
+def test_a_stop_during_a_slow_version_probe_is_seen_within_a_slice(tmp_path: Path) -> None:
+    """The probe's five seconds are not waited out: the stop ends it at once."""
+    binary = tmp_path / "tool.py"
+    binary.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    asked = request(tmp_path, "open('started', 'w').close()")
+    asked = session.Request(**{**asked.__dict__, "version_argv": (sys.executable, str(binary))})
+    caller = signal.signal(signal.SIGTERM, lambda number, frame: None)
+    timer = threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGTERM))
+    started = time.monotonic()
+    timer.start()
+    try:
+        assert session.launch(asked).state == "interrupted"
+    finally:
+        timer.join()
+        signal.signal(signal.SIGTERM, caller)
+    assert time.monotonic() - started < 2
+    said = session.read_record(asked.record)["reported"]
+    stopped = "signal 15 to the harness stopped the version command"
+    assert isinstance(said, dict) and said["not_known"]["cli_version"] == stopped
 
 
 def test_a_session_started_off_the_main_thread_says_signals_are_not_handled(
@@ -368,6 +403,43 @@ def test_a_log_that_cannot_be_opened_leaves_nothing_and_a_retry_starts(tmp_path:
     assert list(asked.record.parent.iterdir()) == []
     asked.log.parent.mkdir()
     assert session.launch(asked).exit_code == 0
+
+
+def test_a_session_that_ends_while_its_record_is_read_is_not_called_abandoned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read ``running``, then the harness writes ``exited`` and lets go of the lock."""
+    record = tmp_path / "session.json"
+    record.write_text('{"state": "running"}', encoding="utf-8")
+
+    def ended(path: Path) -> bool:
+        """Stand for a harness that finished between the read and the lock's check."""
+        path.write_text('{"state": "exited"}', encoding="utf-8")
+        return False
+
+    monkeypatch.setattr(session, "_live", ended)
+    assert session.read_record(record) == {"state": "exited"}
+
+
+def test_a_lock_put_in_place_of_the_held_one_is_not_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a failed log open, only the lock file this launch holds is removed."""
+    asked = request(tmp_path, "print('x')")
+    lock, opened = session._lock_path(asked.record), os.open
+
+    def swapped(path: str | os.PathLike[str], flags: int, mode: int = 0o777) -> int:
+        """Stand for another process replacing the lock just before the log fails to open."""
+        if path == asked.log:
+            lock.unlink()
+            lock.write_text("theirs", encoding="utf-8")
+            raise PermissionError(13, "Permission denied")
+        return opened(path, flags, mode)
+
+    monkeypatch.setattr(os, "open", swapped)
+    with pytest.raises(PermissionError):
+        session.launch(asked)
+    assert lock.read_text(encoding="utf-8") == "theirs"
 
 
 @pytest.mark.parametrize(
@@ -737,14 +809,139 @@ def test_log_lines_are_read_whole_in_bounded_memory_up_to_the_size(
     log = tmp_path / "log"
     read = b"first line\nsecond\n\n" + b"a" * 1_000_000 + b"\nlast, no end"
     log.write_bytes(read + b"\nwritten later\n")
-    skipped = [0]
+    reading = session._Reading()
     tracemalloc.start()
     with open(log, "rb") as handle:
-        found = list(session._lines(handle.fileno(), len(read), skipped))
+        found = list(session._lines(handle.fileno(), len(read), reading))
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
-    assert (found, skipped) == ([b"first line", b"second", b"", b"last, no end"], [1])
+    assert found == [b"first line", b"second", b"", b"last, no end"]
+    assert (reading.skipped, reading.read, reading.stopped) == (1, len(read), False)
     assert peak < 500_000  # the line alone is 1 MB
+
+
+def read_lines(tmp_path: Path, data: bytes, size: int) -> tuple[list[bytes], int]:
+    """Return the lines :func:`session._lines` finds in ``data``'s first ``size`` bytes."""
+    log = tmp_path / "log"
+    log.write_bytes(data)
+    reading = session._Reading()
+    with open(log, "rb") as handle:
+        return list(session._lines(handle.fileno(), size, reading)), reading.skipped
+
+
+def test_a_size_that_ends_inside_a_chunk_is_not_read_past(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The last read is cut to the size, so bytes written after it never join a line."""
+    monkeypatch.setattr(session, "_CHUNK", 4)
+    assert read_lines(tmp_path, b"ab\ncdefg\n", 6) == ([b"ab", b"cde"], 0)
+
+
+def test_a_line_of_exactly_the_limit_is_read_and_one_byte_more_is_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limit is the longest line kept, with or without its line end."""
+    monkeypatch.setattr(session, "_CHUNK", 3)
+    monkeypatch.setattr(session, "_LINE_BYTES", 10)
+    data = b"x" * 10 + b"\n" + b"z" * 11 + b"\n" + b"y" * 10
+    assert read_lines(tmp_path, data, len(data)) == ([b"x" * 10, b"y" * 10], 1)
+    over = b"y" * 11
+    assert read_lines(tmp_path, over, len(over)) == ([], 1)
+
+
+RESULT = json.dumps({"type": "result", "modelUsage": {"m": ONE}})
+VERSION = tuple[str | None, str]
+
+
+def test_a_log_grown_after_the_stop_is_read_and_counted_only_to_the_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``log_bytes`` is the size when the group was killed; later bytes are not the session's."""
+    report = session._reported
+
+    def grown(
+        asked: session.Request, sink: int, size: int, version: VERSION, pending: Sequence[int]
+    ) -> session.Reported:
+        """Stand for a process outside the group that writes once the session is over."""
+        asked.log.open("a", encoding="utf-8").write(RESULT + "\n")
+        return report(asked, sink, size, version, pending)
+
+    monkeypatch.setattr(session, "_reported", grown)
+    asked = claude_request(tmp_path, f"print({json.dumps(INIT)!r})")
+    result = session.launch(asked)
+    assert (result.reported.model, result.reported.tokens) == ("model-a", None)
+    measured = session.read_record(asked.record)["measured"]
+    assert isinstance(measured, dict) and measured["log_bytes"] == len(json.dumps(INIT)) + 1
+
+
+def test_a_log_cut_short_after_the_stop_is_said_to_be_read_short(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A log cut after the session ended may have lost its result line: tokens not known."""
+    report = session._reported
+    keep = len(json.dumps(INIT)) + 1
+
+    def cut(
+        asked: session.Request, sink: int, size: int, version: VERSION, pending: Sequence[int]
+    ) -> session.Reported:
+        """Stand for a process outside the group that cuts the log once the session is over."""
+        os.truncate(asked.log, keep)
+        return report(asked, sink, size, version, pending)
+
+    monkeypatch.setattr(session, "_reported", cut)
+    asked = claude_request(tmp_path, f"print({json.dumps(INIT)!r})\nprint({RESULT!r})")
+    reported = session.launch(asked).reported
+    size = keep + len(RESULT) + 1
+    assert (reported.model, reported.tokens) == ("model-a", None)
+    assert reported.not_known["tokens"] == (
+        f"the log was cut after the session ended: {keep} of {size} bytes were read"
+    )
+
+
+def test_a_log_grown_to_any_size_is_read_only_to_its_cap(tmp_path: Path) -> None:
+    """An agent that makes its log 8 TiB long (one call, a sparse file) cannot stall the end."""
+    code = f"import os\nprint({json.dumps(INIT)!r})\nprint({RESULT!r}, flush=True)\n"
+    asked = claude_request(tmp_path, code + "os.ftruncate(1, 2**43)\n")  # 2**50 is over ext4's
+    results: list[session.Result] = []
+    thread = threading.Thread(target=lambda: results.append(session.launch(asked)), daemon=True)
+    thread.start()
+    thread.join(timeout=15)
+    assert results, "the launch was still reading the log"
+    reported = results[0].reported
+    assert (results[0].state, reported.model, reported.tokens) == ("exited", "model-a", None)
+    assert reported.not_known["tokens"] == (
+        f"the log is over 256 MiB ({2**43} bytes); only its start was read"
+    )
+    assert session.read_record(asked.record)["state"] == "exited"
+
+
+def test_a_stop_during_a_long_read_of_the_log_is_obeyed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read ends at the next chunk, the record is final and the signal is delivered."""
+    monkeypatch.setattr(session, "_LOG_BYTES", 2**43)
+    pread, reads = os.pread, [0]
+
+    def slow(handle: int, length: int, offset: int) -> bytes:
+        """Read, and be sent SIGTERM on the third read; refuse to read on for ever."""
+        reads[0] += 1
+        assert reads[0] < 1000, "the read went on after the stop"
+        if reads[0] == 3:
+            signal.raise_signal(signal.SIGTERM)
+        return pread(handle, length, offset)
+
+    monkeypatch.setattr(os, "pread", slow)
+    asked = claude_request(tmp_path, "import os\nos.ftruncate(1, 2**43)\n")
+    stops: list[int] = []
+    caller = signal.signal(signal.SIGTERM, lambda number, frame: stops.append(number))
+    try:
+        reported = session.launch(asked).reported
+    finally:
+        signal.signal(signal.SIGTERM, caller)
+    gap = f"a signal to the harness stopped the log's read after {3 * session._CHUNK} bytes"
+    assert (reads[0], stops, reported.tokens) == (3, [signal.SIGTERM], None)
+    assert reported.not_known["tokens"] == reported.not_known["model"] == gap
+    assert session.read_record(asked.record)["state"] == "exited"
 
 
 ESCAPER = """

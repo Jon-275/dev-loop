@@ -73,6 +73,9 @@ _PRIVATE = 0o600
 _VERSION_BYTES = 4096
 #: A longer log line is skipped (a report needs short ones); a count this high is not real.
 _LINE_BYTES, _CHUNK, _COUNT_LIMIT = 4 * 1024 * 1024, 64 * 1024, 2**63
+#: At most this much of the log is read back, so a log the agent grew to any size (a sparse
+#: file of 2**50 bytes is one call) cannot hold up the final record.
+_LOG_BYTES = 256 * 1024 * 1024
 #: The longest model name or CLI version kept, after unprintable characters are dropped.
 _TEXT_CHARACTERS = 100
 _TRUST = (
@@ -182,6 +185,18 @@ class Result:
     def timed_out(self) -> bool:
         """Whether the session was stopped at its time limit."""
         return self.state == "timed_out"
+
+
+@dataclass
+class _Reading:
+    """What one read of the log found besides its lines."""
+
+    #: Lines over :data:`_LINE_BYTES`, dropped as they were read.
+    skipped: int = 0
+    #: Bytes read; fewer than asked when the log was cut short or the read was stopped.
+    read: int = 0
+    #: Whether a stopping signal to the harness ended the read early.
+    stopped: bool = False
 
 
 def claude_argv(
@@ -402,12 +417,12 @@ def launch(request: Request) -> Result:
         try:
             sink = os.open(request.log, _NEW_LOG, _PRIVATE)
         except OSError:  # no record exists yet, so the lock is nobody's: a retry can start
-            _lock_path(request.record).unlink()
+            _release(lock, _lock_path(request.record))
             raise
         try:
             os.close(os.open(request.record, _NEW, _PRIVATE))
-            with _noting(pending) as handled:
-                result = _run(request, sink, pending, _facts(request, handled))
+            with _noting(pending) as ignored:
+                result = _run(request, sink, pending, _facts(request, ignored))
         finally:
             os.close(sink)
             if pending:  # also when the run raised: the caller's own handler still runs
@@ -423,19 +438,31 @@ def read_record(record: Path) -> dict[str, object]:
     An abandoned session was not judged: its harness died without writing how it ended,
     and its agent may still be running. A record that is empty or not JSON (the harness
     was stopped before its first write) reads ``abandoned`` too, with the reason, or
-    ``running`` while its harness is still there.
+    ``running`` while its harness is still there. A harness writes its final record before
+    it lets go of the lock, so a record read as ``running`` is read again once no harness
+    holds the lock: a session that ended between the two reads is not called abandoned.
+
+    Raises FileNotFoundError when there is no record yet: :func:`launch` creates it only
+    once it holds the lock and has opened the log.
     """
+    data = _parse(record)
+    if data.get("state") == "running" and not _live(record):
+        data = _parse(record)
+        if data.get("state") == "running":
+            data["state"] = "abandoned"
+    return data
+
+
+def _parse(record: Path) -> dict[str, object]:
+    """Return the record's JSON object, or ``running`` with why it could not be read."""
     try:
         parsed: object = json.loads(record.read_bytes())
         unread = "" if isinstance(parsed, dict) else "not a JSON object"
     except (ValueError, RecursionError) as error:  # empty, not UTF-8 or not JSON
         parsed, unread = None, f"empty or not JSON ({type(error).__name__})"
-    data: dict[str, object] = {"state": "running", "reason": f"the record is {unread}"}
     if isinstance(parsed, dict):
-        data = {str(key): value for key, value in parsed.items()}
-    if data.get("state") == "running" and not _live(record):
-        data["state"] = "abandoned"
-    return data
+        return {str(key): value for key, value in parsed.items()}
+    return {"state": "running", "reason": f"the record is {unread}"}
 
 
 def _check(request: Request) -> None:
@@ -461,6 +488,20 @@ def _lock_path(record: Path) -> Path:
     return record.with_name(f"{record.name}.lock")
 
 
+def _release(lock: int, path: Path) -> None:
+    """Remove the lock file at ``path`` only if it is still the file ``lock`` holds.
+
+    Another process may have put its own file there since; that one is not removed.
+    """
+    try:
+        there = os.lstat(path)
+    except FileNotFoundError:
+        return
+    held = os.fstat(lock)
+    if (there.st_dev, there.st_ino) == (held.st_dev, held.st_ino):
+        path.unlink()
+
+
 def _live(record: Path) -> bool:
     """Return whether a harness still holds the record's lock."""
     try:
@@ -476,14 +517,21 @@ def _live(record: Path) -> bool:
     return False
 
 
-def _facts(request: Request, handled: bool) -> dict[str, object]:
+def _facts(request: Request, ignored: tuple[int, ...] | None) -> dict[str, object]:
     """Return what the record says about the request: no prompt text, no variable's value.
 
+    ``ignored`` is the stopping signals the caller ignores, or None off the main thread.
     The prompt is replaced wherever it is in an argument (``--prompt=<text>`` too), not
     only when it is a whole argument.
     """
     prompt = request.prompt.encode("utf-8")
     shown = f"<prompt: {len(request.prompt)} characters>"
+    signals = "not handled: not on the main thread"
+    if ignored is not None:
+        names = [signal.Signals(number).name for number in STOPPING if number not in ignored]
+        kept = [signal.Signals(number).name for number in ignored]
+        signals = "handled" if not kept else f"handled: {', '.join(names) or 'none'}; "
+        signals += f"ignored, as the caller had them: {', '.join(kept)}" if kept else ""
     return {
         "version": 1,
         "tool": request.tool,
@@ -496,7 +544,7 @@ def _facts(request: Request, handled: bool) -> dict[str, object]:
         "log": str(request.log),
         "timeout_seconds": request.timeout,
         "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "harness_signals": "handled" if handled else "not handled: not on the main thread",
+        "harness_signals": signals,
         "environment": {
             "mode": request.environment.mode,
             "names": sorted(request.environment.values),
@@ -523,16 +571,17 @@ def _without(part: str, prompt: str, shown: str) -> str:
 
 
 @contextmanager
-def _noting(pending: list[int]) -> Iterator[bool]:
-    """Note the harness's stopping signals in ``pending`` instead of dying; yield whether it can.
+def _noting(pending: list[int]) -> Iterator[tuple[int, ...] | None]:
+    """Note the harness's stopping signals in ``pending`` instead of dying.
 
     The handlers only note the signal, so there is no moment when the agent has started
     and an exception keeps it from being stopped. Signals can be handled only on the main
-    thread; elsewhere nothing is installed and False is yielded. A signal the caller
-    ignores (SIGHUP under ``nohup``, SIGINT for a background job) stays ignored.
+    thread; elsewhere nothing is installed and None is yielded. A signal the caller
+    ignores (SIGHUP under ``nohup``, SIGINT for a background job) stays ignored, and the
+    ones kept ignored are yielded.
     """
     if threading.current_thread() is not threading.main_thread():
-        yield False
+        yield None
         return
 
     def note(number: int, frame: FrameType | None) -> None:
@@ -544,7 +593,7 @@ def _noting(pending: list[int]) -> Iterator[bool]:
         if handler != signal.SIG_IGN:
             signal.signal(number, note)
     try:
-        yield True
+        yield tuple(number for number, handler in before.items() if handler == signal.SIG_IGN)
     finally:
         for number, handler in before.items():
             signal.signal(number, signal.SIG_DFL if handler is None else handler)
@@ -555,7 +604,7 @@ def _run(request: Request, sink: int, pending: list[int], facts: dict[str, objec
     _write(request.record, {**facts, "state": "running"})
     version: tuple[str | None, str] = (None, "the request names no version command")
     if request.version_argv:
-        version = cli_version(request.version_argv, request.environment.values)
+        version = cli_version(request.version_argv, request.environment.values, pending)
     if pending:  # stopped during the version probe: the agent is never started
         return _not_run(request, pending[0], version, facts)
     started = time.monotonic()
@@ -589,7 +638,7 @@ def _run(request: Request, sink: int, pending: list[int], facts: dict[str, objec
         state: State = "interrupted" if ended == "interrupted" else "timed_out"
         if ended == "ended" and code is not None:
             state = "exited" if code >= 0 else "signalled"
-        reported = _reported(request, sink, size, version)
+        reported = _reported(request, sink, size, version, pending)
         result = Result(
             state=state,
             exit_code=code if state == "exited" else None,
@@ -628,12 +677,15 @@ def _not_run(
     return Result("interrupted", None, None, 0.0, request.log, request.record, None, True, reported)
 
 
-def cli_version(argv: Sequence[str], env: Mapping[str, str]) -> tuple[str | None, str]:
+def cli_version(
+    argv: Sequence[str], env: Mapping[str, str], pending: Sequence[int] = ()
+) -> tuple[str | None, str]:
     """Run the tool's version command; return its first line, or None and why not.
 
     It runs like a session: no input, its own process group, killed when done. It has
     five seconds and at most 4 KiB is read, so a binary that hangs or floods cannot hold
-    up or fill anything. The line is what the binary printed, which proves nothing.
+    up or fill anything; a stopping signal in ``pending`` ends the wait within a slice.
+    The line is what the binary printed, which proves nothing.
     """
     read, write = os.pipe()
     try:
@@ -653,9 +705,15 @@ def cli_version(argv: Sequence[str], env: Mapping[str, str]) -> tuple[str | None
         os.close(write)
     data, deadline = b"", time.monotonic() + _REAP
     try:
-        while len(data) < _VERSION_BYTES and b"\n" not in data:
-            ready, _, _ = select.select([read], [], [], max(0.0, deadline - time.monotonic()))
-            chunk = os.read(read, _VERSION_BYTES - len(data)) if ready else b""
+        while len(data) < _VERSION_BYTES and b"\n" not in data and not pending:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            # In slices: a select a signal interrupts is retried, so it would not see it.
+            ready, _, _ = select.select([read], [], [], min(_SLICE, left))
+            if not ready:
+                continue
+            chunk = os.read(read, _VERSION_BYTES - len(data))
             if not chunk:
                 break
             data += chunk
@@ -663,50 +721,82 @@ def cli_version(argv: Sequence[str], env: Mapping[str, str]) -> tuple[str | None
         _stop(probe)
         os.close(read)
     line = _printable(data.decode("utf-8", "replace").split("\n")[0])
-    return (line, "") if line else (None, "the version command printed nothing in time")
+    if line:
+        return line, ""
+    if pending:
+        return None, f"signal {pending[0]} to the harness stopped the version command"
+    return None, "the version command printed nothing in time"
 
 
-def _reported(request: Request, sink: int, size: int, version: tuple[str | None, str]) -> Reported:
+def _reported(
+    request: Request,
+    sink: int,
+    size: int,
+    version: tuple[str | None, str],
+    pending: Sequence[int] = (),
+) -> Reported:
     """Return what the session reported, read from the harness's own handle on the log.
 
     Reading by path would follow whatever the agent put there since; the handle still
-    names the file the session wrote to. Only its first ``size`` bytes are read, at an
-    offset of devloop's own, so a process still writing or seeking cannot hold this up.
+    names the file the session wrote to. At most the first ``size`` bytes, and never more
+    than :data:`_LOG_BYTES`, are read at an offset of devloop's own, so a process still
+    writing or seeking cannot hold this up. A stopping signal that comes during the read
+    ends it. Whenever the read did not cover the whole log, the tokens are not known: the
+    last result line may be in the part not read.
     """
     tool = TOOLS.get(request.tool)
-    skipped = [0]
+    reading, read = _Reading(), False
     if tool is None:
         unknown = f"devloop has no reader for the tool {request.tool!r}"
         found = Reported(not_known={"model": unknown, "tokens": unknown})
     else:
+        before = len(pending)
         try:
-            found = tool.report(_lines(sink, size, skipped))
+            lines = _lines(sink, min(size, _LOG_BYTES), reading, lambda: len(pending) > before)
+            found, read = tool.report(lines), True
         except OSError as error:  # not known, with the reason: the session's ending is kept
             unread = f"the log could not be read: {type(error).__name__}"
             found = Reported(not_known={"model": unread, "tokens": unread})
     not_known = {**found.not_known, **({} if version[0] else {"cli_version": version[1]})}
-    if skipped[0]:  # the last result line may be one of them
-        over = f"{skipped[0]} log lines over {_LINE_BYTES // 2**20} MiB were not read"
-        not_known["tokens"] = f"{over}, and the last result line may be one of them"
-    tokens = None if skipped[0] else found.tokens
-    return Reported(version[0], found.model, tokens, not_known, skipped[0])
+    gap = ""  # why the last result line may not have been read; the first that holds
+    if reading.stopped:
+        gap = f"a signal to the harness stopped the log's read after {reading.read} bytes"
+        if found.model is None:
+            not_known["model"] = gap
+    elif read and size > _LOG_BYTES:
+        gap = f"the log is over {_LOG_BYTES // 2**20} MiB ({size} bytes); only its start was read"
+    elif reading.skipped:
+        over = f"{reading.skipped} log lines over {_LINE_BYTES // 2**20} MiB were not read"
+        gap = f"{over}, and the last result line may be one of them"
+    elif read and reading.read < size:
+        gap = f"the log was cut after the session ended: {reading.read} of {size} bytes were read"
+    if gap:
+        not_known["tokens"] = gap
+    tokens = None if gap else found.tokens
+    return Reported(version[0], found.model, tokens, not_known, reading.skipped)
 
 
-def _lines(sink: int, size: int, skipped: list[int]) -> Iterator[bytes]:
+def _lines(
+    sink: int, size: int, reading: _Reading, stop: Callable[[], bool] = lambda: False
+) -> Iterator[bytes]:
     """Yield the lines in ``sink``'s first ``size`` bytes, read at devloop's own offsets.
 
-    A line over :data:`_LINE_BYTES` is dropped as it is read and counted in ``skipped[0]``.
+    A line over :data:`_LINE_BYTES` is dropped as it is read and counted in ``reading``,
+    which also gets the bytes read, and whether ``stop`` ended the read before ``size``.
     """
-    offset, line, over = 0, b"", False
-    while offset < size:
-        chunk = os.pread(sink, min(_CHUNK, size - offset), offset)
-        if not chunk:  # the agent cut its log short
+    line, over = b"", False
+    while reading.read < size:
+        if stop():
+            reading.stopped = True
+            return
+        chunk = os.pread(sink, min(_CHUNK, size - reading.read), reading.read)
+        if not chunk:  # the log was cut short
             break
-        offset += len(chunk)
+        reading.read += len(chunk)
         *ends, rest = chunk.split(b"\n")
         for part in ends:
             if over or len(line) + len(part) > _LINE_BYTES:
-                skipped[0] += 1
+                reading.skipped += 1
             else:
                 yield line + part
             line, over = b"", False
@@ -714,7 +804,7 @@ def _lines(sink: int, size: int, skipped: list[int]) -> Iterator[bytes]:
         if over or len(line) > _LINE_BYTES:
             line, over = b"", True
     if over:
-        skipped[0] += 1
+        reading.skipped += 1
     elif line:
         yield line
 

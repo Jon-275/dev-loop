@@ -56,7 +56,9 @@ agent started with. It says `"sandbox": "none"`, because devloop enforces nothin
 allow rules are arguments to the agent CLI. The log and the record are readable only by
 you, but the agent runs as you and can write both, so they are a report, not evidence.
 If you stop the benchmark (Ctrl-C, or SIGTERM or SIGHUP to it), the agent's group is
-killed first, the record says `interrupted`, and that task is not judged. If the
+killed first, the record says `interrupted`, and that task is not judged. A second
+stop while devloop reads the agent's log back ends that read too, and the tokens are then
+not known. If the
 benchmark itself is killed with SIGKILL, the agent keeps running until its own limits;
 its record then stays `running`, which `devloop.session.read_record` reports as
 `abandoned`.
@@ -67,7 +69,9 @@ the model and the session's tokens (input, output, cache read, cache write, summ
 every model the session used), and from `claude --version` the CLI's version. A figure
 the tool did not give is `null` with the reason under `not_known`, never 0: a session
 that was stopped has no token count. A log line over 4 MiB is not read; the record
-counts such lines under `lines_skipped`, and the tokens are then not known. The model
+counts such lines under `lines_skipped`, and the tokens are then not known. Only the
+log's first 256 MiB are read, and only up to its size when the session ended; for a
+longer log, or one cut after the session ended, the tokens are not known either. The model
 name and the version keep printable characters only, 100 at most. These three are what the tool printed. Nothing
 checks them, and the agent can write the log, so do not use them as a limit.
 
