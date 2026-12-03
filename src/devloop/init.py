@@ -319,20 +319,50 @@ def _same_call(root: Path, rel: str, wanted: dict[str, bytes]) -> str | None:
 
     Only devloop's own workflow counts, not one of the same name elsewhere (a project's
     own ``./.github/workflows/base.yml``); GitHub reads an owner's and a repository's name
-    whatever their case. Comments are left out, as :func:`devloop.council._callers` does.
+    whatever their case. Without a YAML reader, any mention outside a comment counts, so a
+    call written in any form (a quoted key, an anchor or alias, a block scalar, an escape)
+    is found, and a mention that is no call (a ``run:`` line) refuses too: fail closed.
     """
     try:
         lines = (root / rel).read_text("utf-8").splitlines()
     except UnicodeDecodeError:
         return "not UTF-8 text, so init cannot tell which workflows it calls"
-    text = "\n".join(line.split("#", 1)[0] for line in lines)
+    text = _ESCAPES.sub(_unescaped, "\n".join(_uncommented(line) for line in lines))
     for name, shared in CALLERS.items():
         if caller_path(name) in wanted and rel != caller_path(name):
             for workflow in sorted(set(shared + _SAME_CHECKS.get(name, ())) - _CALLED_BY_MANY):
                 own = rf"(?i:{re.escape(SOURCE)})/{re.escape(WORKFLOWS)}/{re.escape(workflow)}@"
-                if re.search(rf"\buses:\s*[\"']?{own}", text):
-                    return f"already calls {workflow}, which runs checks {caller_path(name)} would"
+                if re.search(rf"(?<![A-Za-z0-9_.-]){own}", text):
+                    return (
+                        f"already calls {workflow}, or names it where init cannot tell it from "
+                        f"a call; that call runs checks {caller_path(name)} would"
+                    )
     return None
+
+
+#: The escapes of a double-quoted YAML string that could spell a call's text, and a
+#: line ended by a backslash, which joins the next one without its indent.
+_ESCAPES = re.compile(r"\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|(/)|\n[ \t]*)")
+
+
+def _unescaped(escape: re.Match[str]) -> str:
+    """Return the text an escape in :data:`_ESCAPES` stands for."""
+    code = escape[1] or escape[2] or escape[3]
+    if code:
+        return chr(int(code, 16)) if int(code, 16) <= 0x10FFFF else ""
+    return escape[4] or ""
+
+
+def _uncommented(line: str) -> str:
+    """Return ``line`` without its YAML comment: a ``#`` at its start or after a space.
+
+    A ``#`` with a quote before it may be inside a string, so that line is kept whole:
+    keeping a comment can only refuse more, never miss a call.
+    """
+    comment = re.search(r"(?:^|[ \t])#", line)
+    if comment is None or re.search(r"[\"']", line[: comment.start()]):
+        return line
+    return line[: comment.start()]
 
 
 def _plan(root: Path, wanted: dict[str, bytes]) -> list[Change]:
