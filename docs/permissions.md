@@ -182,6 +182,10 @@ it never sets it.
 
 The hook limits what the agent types, not what runs. Know its limits:
 
+- **A protected name you link to a writable file is only as safe as that file.** If you
+  make `.envrc` a link to `src/env.sh`, a write to `.envrc` is refused but a write to
+  `src/env.sh` is not. Keep protected files as files, or their targets out of `writable`.
+
 - **An allowed program can make a repository whose config git runs later.** `mkdir`,
   `cp`, `mv`, `git init` or `git clone`, or a runner such as `pytest` running the
   agent's code, can build a nested `.git` folder or a bare repository with its own
