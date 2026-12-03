@@ -357,7 +357,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             for note in outcome.notes:
                 print(f"note: {note}")
         elif args.command == "sync":
-            _report(apply(root, load_config(root / CONFIG_FILE)))
+            config = load_config(root / CONFIG_FILE)
+            _report(apply(root, config))
+            if config.agents.permissions is not None:  # what would get round them
+                from devloop.hook import git_warnings
+
+                for warning in git_warnings(root):
+                    print(f"warning: {warning}")
         elif args.command == "size":
             return _size(args, root)
         elif args.command == "changelog":

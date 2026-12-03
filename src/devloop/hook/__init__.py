@@ -34,6 +34,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -359,6 +360,37 @@ def judge(call: Mapping[str, object], root: Path, permissions: Permissions) -> N
         _writable(path if path.is_absolute() else real_cwd / path, context)
         return
     raise Refused(f"the tool {tool} is not allowed; list it in agents.permissions.tools")
+
+
+def git_warnings(root: Path, environ: Mapping[str, str] | None = None) -> list[str]:
+    """Return a warning unless git here reads only explicitly named bare repositories.
+
+    With ``safe.bareRepository`` at its default, ``all``, git takes any folder holding
+    ``HEAD``, ``objects/`` and ``refs/`` for a repository and runs what its ``config``
+    names. The hook refuses the writes that build one, but a command the agent runs is
+    not judged file by file. The value is only read, never set.
+    """
+    try:
+        done = subprocess.run(
+            ["git", "config", "--get", "safe.bareRepository"],
+            cwd=root,
+            env=dict(os.environ if environ is None else environ),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return [f"git config could not be read ({exc}), so safe.bareRepository was not judged"]
+    value = done.stdout.strip()
+    if done.returncode not in (0, 1):  # 1: the key is not set
+        return [f"git config --get safe.bareRepository failed: {done.stderr.strip()}"]
+    if value == "explicit":
+        return []
+    return [
+        f"safe.bareRepository is {value or 'not set (all)'}: git will run the config of any "
+        "folder that looks like a repository; run "
+        "git config --global safe.bareRepository explicit"
+    ]
 
 
 def pre_tool(stdin: bytes, environ: Mapping[str, str]) -> None:

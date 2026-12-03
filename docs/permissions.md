@@ -112,6 +112,20 @@ and later) does the same when the hook cannot start or runs out of time:
 }
 ```
 
+## Set git to read only explicit bare repositories
+
+Git takes any folder holding `HEAD`, `objects/` and `refs/` for a bare repository and
+runs what its `config` names (a pager, `core.fsmonitor`) when git runs there. The hook
+refuses the writes that build such a folder, but an allowed program can still make one.
+Git's own fix closes it for every command:
+
+```bash
+git config --global safe.bareRepository explicit
+```
+
+With `[agents.permissions]` set, `devloop sync` warns when the value git reads in the
+project is not `explicit`. It only reads the value; it never sets it.
+
 ## What it does not do
 
 The hook limits what the agent types, not what runs. Know its limits:
