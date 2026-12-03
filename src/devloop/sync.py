@@ -43,7 +43,7 @@ TEMPORARY_DIR = ".devloop/tmp"
 #: Held while a sync changes the project, so two syncs never run over each other.
 LOCK = ".devloop/sync.lock"
 #: ``IGNORE``'s lines: the hand-off notes, and devloop's own working files, the record
-#: a stopped ``devloop upgrade`` leaves (``devloop.upgrade.RECORD``) included.
+#: a stopped ``devloop upgrade`` leaves (``devloop.upgrade_record.RECORD``) included.
 IGNORED = b"notes/\ntmp/\nsync.lock\nupgrade.json\n"
 CLAUDE_FILE = "CLAUDE.md"
 CLAUDE_IMPORT = "@AGENTS.md"
