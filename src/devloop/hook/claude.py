@@ -228,5 +228,9 @@ def read_record(content: bytes | None) -> list[str]:
 
 
 def write_record(entries: list[str]) -> bytes:
-    """Return the record file listing the ``allow`` entries devloop added."""
-    return (json.dumps({"allow": entries}, indent=2) + "\n").encode()
+    """Return the record file listing the ``allow`` entries devloop added.
+
+    Always sorted, so the record sync writes first and the final one agree whatever
+    order the commands are listed in.
+    """
+    return (json.dumps({"allow": sorted(entries)}, indent=2) + "\n").encode()

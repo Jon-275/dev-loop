@@ -64,11 +64,19 @@ def test_permissions_render_rules_hook_and_sandbox(tmp_path: Path) -> None:
     assert sandbox["autoAllowBashIfSandboxed"] is False
     assert "./devloop.toml" in sandbox["filesystem"]["denyWrite"]
     assert "./.git" in sandbox["filesystem"]["denyWrite"]
-    assert (
-        json.loads((tmp_path / RECORD).read_text(encoding="utf-8"))["allow"]
-        == (data["permissions"]["allow"])
+    assert json.loads((tmp_path / RECORD).read_text(encoding="utf-8"))["allow"] == sorted(
+        data["permissions"]["allow"]
     )
     assert plan(tmp_path, _config(PERMS)) == []
+
+
+def test_a_sync_that_changes_another_file_leaves_the_record_in_place(tmp_path: Path) -> None:
+    """Commands out of sorted order: the record written first must equal the final one."""
+    config = _config(Permissions(commands=(("uv", "run", "pytest"), ("git", "status"))))
+    apply(tmp_path, config)
+    (tmp_path / "AGENTS.md").write_text("changed\n", encoding="utf-8")
+    assert apply(tmp_path, config) != []
+    assert plan(tmp_path, config) == []
 
 
 def test_the_network_on_adds_no_deny_rule(tmp_path: Path) -> None:
