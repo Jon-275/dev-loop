@@ -87,6 +87,16 @@ Each is an error that names the link, and nothing is changed until you act:
   does a relative path such as `./`. The name `dev-loop` is not registered on PyPI, so
   such an input either failed or installed whatever someone registered under it.
 
+GitHub Enterprise Server is no longer supported
+([decision 0012](decisions/0012-github-budget.md)). Do not run devloop's commands or
+shared workflows on a GitHub Enterprise Server runner: every other command that calls
+GitHub, in this version and before it, sends its token to `https://api.github.com/`,
+whatever `GITHUB_API_URL` names. Only `devloop size` read `GITHUB_API_URL`; it now reads labels
+only from `https://api.github.com/`, and where `GITHUB_API_URL` names another host it
+sends nothing and uses the event payload's labels, as when the read fails, so a label
+added after the push counts only on a new push. If a repository is on GitHub Enterprise
+Server, take devloop's shared workflows out of it.
+
 And one change that needs nothing from you: `.devloop/.gitignore` gains `tmp/` and
 `sync.lock` on the first sync.
 
