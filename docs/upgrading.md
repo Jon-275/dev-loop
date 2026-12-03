@@ -11,6 +11,8 @@ Upgrade in its own pull request:
 3. Point every shared workflow call at the new tag, and its `devloop` input with it.
    In the jobs that install by hash, the input is the new release's pin instead
    ([the release's wheel](security.md#the-releases-wheel)).
+   For callers `devloop init --callers` wrote, run the same command again with the new
+   ref ([adoption](adoption.md#let-devloop-init-write-the-callers)).
 4. Run `devloop sync`. It rewrites the managed blocks of `AGENTS.md`, every rendered skill
    and the adapters, and leaves the project's own text and skills untouched.
 5. Read the changelog's entries for each version you skip, especially "Breaking

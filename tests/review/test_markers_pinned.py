@@ -27,6 +27,7 @@ from typing import Any
 import pytest
 from review_helpers import PROVIDER
 
+from devloop import github_client as hc
 from devloop import metrics
 from devloop.review import feedback, threads
 from devloop.review import github as gh
@@ -284,13 +285,13 @@ API_BOT = {"login": BOT_LOGIN}
 SETTINGS = Settings("k", "t", "o/r", "7", "c" * 40, "d" * 40)
 
 
-def _api(reviews: list[dict[str, Any]]) -> gh.Http:
+def _api(reviews: list[dict[str, Any]]) -> hc.Http:
     """Return a GitHub that lists ``reviews`` and says this reviewer's status passed."""
 
-    def send(method: str, url: str, token: str, body: object) -> gh.Reply:
+    def send(method: str, url: str, token: str, body: object) -> hc.Reply:
         if "/reviews" in url:
-            return gh.Reply(200, reviews)
-        return gh.Reply(
+            return hc.Reply(200, reviews)
+        return hc.Reply(
             200, [{"context": "Testbot review", "state": "success", "creator": API_BOT}]
         )
 

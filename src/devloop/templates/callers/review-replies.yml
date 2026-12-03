@@ -1,0 +1,43 @@
+# The Review labels check and the merge gate when a thread gets a reply or a review is
+# submitted, through devloop's shared workflows. These events run without the model
+# keys, and a fork's events get a read-only token, so its replies are checked on its
+# next push.
+name: devloop review replies
+
+'on':
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  pull_request_review_comment:
+    types: [created, edited, deleted]
+
+permissions:
+  contents: read
+
+jobs:
+  labels:
+    uses: Jon-275/dev-loop/.github/workflows/labels.yml@__REF__
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    with:
+      devloop: "git+https://github.com/Jon-275/dev-loop@__REF__"
+
+  # Not for a bot's per-finding comments (its review event runs it once), and not for a
+  # fork's review or reply: that event's token cannot write a status.
+  merge-gate:
+    needs: [labels]
+    if: >-
+      always()
+      && (github.event_name != 'pull_request_review_comment'
+      || github.event.sender.type != 'Bot')
+      && github.event.pull_request.head.repo.full_name == github.repository
+    uses: Jon-275/dev-loop/.github/workflows/gate.yml@__REF__
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    with:
+      devloop: "git+https://github.com/Jon-275/dev-loop@__REF__"

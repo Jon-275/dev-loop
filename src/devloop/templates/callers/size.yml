@@ -1,0 +1,23 @@
+# The pull request size check, through devloop's shared pr-size.yml. The one file with
+# label events, so the approved exception label runs the size check and nothing else.
+name: devloop PR size
+
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devloop-size-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene:
+    uses: Jon-275/dev-loop/.github/workflows/pr-size.yml@__REF__
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      devloop: "git+https://github.com/Jon-275/dev-loop@__REF__"

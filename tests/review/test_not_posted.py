@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from review_helpers import PROVIDER, commit, run
 
+from devloop import github_client as hc
 from devloop.config import REVIEWED_FILES
 from devloop.review import github as gh
 from devloop.review import run as r
@@ -163,14 +164,14 @@ def test_the_post_s_unknown_outcomes_are_unconfirmed() -> None:
     """The retries ran out, there was no budget, or the listing failed: GitHub may hold it."""
     settings = Settings("k", "t", "o/r", "7", "c" * 40, "d" * 40)
 
-    def lost(method: str, url: str, token: str, body: object) -> gh.Reply:
-        raise gh.Unavailable("GitHub could not be reached (TimeoutError)")
+    def lost(method: str, url: str, token: str, body: object) -> hc.Reply:
+        raise hc.Unavailable("GitHub could not be reached (TimeoutError)")
 
     with pytest.raises(Unconfirmed, match="may have been posted"):
         gh.post_review(settings, PROVIDER, "S", [], lost)
 
-    def refused(method: str, url: str, token: str, body: object) -> gh.Reply:
-        return gh.Reply(422, {})
+    def refused(method: str, url: str, token: str, body: object) -> hc.Reply:
+        return hc.Reply(422, {})
 
     with pytest.raises(ReviewError) as caught:
         gh.post_review(settings, PROVIDER, "S", [], refused)
@@ -180,10 +181,10 @@ def test_the_post_s_unknown_outcomes_are_unconfirmed() -> None:
 def test_a_listing_that_fails_after_a_lost_reply_is_unconfirmed() -> None:
     settings = Settings("k", "t", "o/r", "7", "c" * 40, "d" * 40)
 
-    def send(method: str, url: str, token: str, body: object) -> gh.Reply:
+    def send(method: str, url: str, token: str, body: object) -> hc.Reply:
         if method == "POST":
-            raise gh.Unavailable("GitHub could not be reached (TimeoutError)")
-        return gh.Reply(403, {})
+            raise hc.Unavailable("GitHub could not be reached (TimeoutError)")
+        return hc.Reply(403, {})
 
     budget = gh.Budget(clock=lambda: 0.0, sleep=lambda seconds: None)
     with pytest.raises(Unconfirmed, match="refused to list reviews"):
@@ -284,14 +285,14 @@ def test_a_status_that_cannot_be_written_does_not_lose_the_review(
 
 @pytest.mark.parametrize(
     "answer",
-    [gh.Reply(201, {}), gh.Reply(200, None), gh.Reply(201, []), gh.Unreadable("not JSON")],
+    [hc.Reply(201, {}), hc.Reply(200, None), hc.Reply(201, []), hc.Unreadable("not JSON")],
     ids=["no-id", "no-body", "a-list", "not-json"],
 )
-def test_a_success_that_is_not_the_review_is_unconfirmed(answer: gh.Reply | ReviewError) -> None:
+def test_a_success_that_is_not_the_review_is_unconfirmed(answer: hc.Reply | ReviewError) -> None:
     """GitHub said yes without saying what it made: the review may be there."""
     settings = Settings("k", "t", "o/r", "7", "c" * 40, "d" * 40)
 
-    def send(method: str, url: str, token: str, body: object) -> gh.Reply:
+    def send(method: str, url: str, token: str, body: object) -> hc.Reply:
         if isinstance(answer, ReviewError):
             raise answer
         return answer
@@ -303,8 +304,8 @@ def test_a_success_that_is_not_the_review_is_unconfirmed(answer: gh.Reply | Revi
 def test_retries_that_run_out_are_unconfirmed() -> None:
     settings = Settings("k", "t", "o/r", "7", "c" * 40, "d" * 40)
 
-    def send(method: str, url: str, token: str, body: object) -> gh.Reply:
-        return gh.Reply(502, None) if method == "POST" else gh.Reply(200, [])
+    def send(method: str, url: str, token: str, body: object) -> hc.Reply:
+        return hc.Reply(502, None) if method == "POST" else hc.Reply(200, [])
 
     budget = gh.Budget(clock=lambda: 0.0, sleep=lambda seconds: None)
     with pytest.raises(Unconfirmed, match=r"failed to post the review \(502\)"):

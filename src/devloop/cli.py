@@ -19,7 +19,7 @@ from pathlib import Path
 from devloop import __version__, changelog, changes, job_log, main_health, pr_open
 from devloop.config import CONFIG_FILE, Config, ConfigError, load_config
 from devloop.doctor import diagnose
-from devloop.init import init
+from devloop.init import CALLERS, from_flags
 from devloop.rules import base_config
 from devloop.size import run as run_size
 from devloop.sync import Change, SyncError, apply
@@ -64,6 +64,12 @@ def _parser() -> argparse.ArgumentParser:
     ):
         sub = commands.add_parser(name, help=text)
         sub.add_argument("--root", type=Path, default=Path.cwd(), help="project root")
+        if name == "init":
+            known = ", ".join(CALLERS)
+            sub.add_argument("--callers", help=f"also write these caller workflows: {known}")
+            sub.add_argument("--ref", help="the devloop commit (or release tag) they call")
+            sub.add_argument("--default-branch", help="the default branch, where a caller names it")
+            sub.add_argument("--reviewers", help="the model reviewers: gemini,other=SECRET_NAME")
         if name == "doctor":
             sub.add_argument("--check", action="store_true", help="exit 1 on any problem")
             sub.add_argument(
@@ -341,7 +347,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return settings_main(root, args.repo, args.json, os.environ)
     try:
         if args.command == "init":
-            _report(init(root))
+            outcome = from_flags(root, args.callers, args.ref, args.default_branch, args.reviewers)
+            _report(outcome.changes)
+            for note in outcome.notes:
+                print(f"note: {note}")
         elif args.command == "sync":
             _report(apply(root, load_config(root / CONFIG_FILE)))
         elif args.command == "size":

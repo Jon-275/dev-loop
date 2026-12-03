@@ -9,7 +9,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from devloop.review.github import GITHUB_API, Reply
+from devloop.github_client import GITHUB_API, Reply
 
 R = "repos/acme/widgets"
 PROTECTION = f"{R}/branches/main/protection"

@@ -28,9 +28,9 @@ from dataclasses import dataclass
 from urllib.parse import quote
 
 from devloop.council_report import DESCRIPTION_LIMIT
+from devloop.github_client import GITHUB_API
 from devloop.pull_reader import COMPARE_FILES, STATUS_PAGES, PullReader
 from devloop.review import feedback as fb
-from devloop.review.github import GITHUB_API
 from devloop.review.model import BOT_LOGIN
 
 CONTEXT = "Base check"
@@ -253,4 +253,4 @@ class Api(PullReader):
         body = {"state": state, "context": CONTEXT, "description": description}
         if url:
             body["target_url"] = url
-        fb.post_status(self.repo, sha, body, self.token, send=self.send, budget=self.budget)
+        fb.post_status(self.repo, sha, body, self.token, send=self.send, budget=self.budget.work)

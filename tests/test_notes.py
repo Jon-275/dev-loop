@@ -6,6 +6,7 @@ import json
 import os
 import random
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -146,6 +147,32 @@ def test_the_file_opens_with_one_header_that_a_read_skips(project: Path) -> None
     assert (found.damaged, found.other_lines, found.newest_damaged) == (1, 0, True)
 
 
+def test_a_header_below_a_note_or_in_an_old_file_is_skipped_wherever_it_is(project: Path) -> None:
+    """As after two first adds racing, or a file that existed before the header did."""
+    path = project / ".devloop" / "notes" / "feat%2Fx.md"
+    path.parent.mkdir()
+    path.write_bytes(b"")  # an existing empty file: the add writes no header
+    notes.append(project, tried="one")
+    assert not path.read_bytes().startswith(notes.HEADER)
+    path.write_bytes(path.read_bytes() + notes.HEADER + b"\n" + path.read_bytes() + b"Hand\n")
+    found = notes.read(project)
+    assert [note.tried for note in found.notes] == ["one", "one"]
+    assert (found.damaged, found.other_lines) == (1, 0)  # "Hand" reads as a header cut short
+
+
+def test_a_git_without_worktree_list_z_is_named_in_the_error(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def old_git(_root: Path, *args: str) -> str:
+        if args[0] == "worktree":
+            raise subprocess.CalledProcessError(129, ["git", *args])
+        return real_git(_root, *args)
+
+    monkeypatch.setattr(notes, "_git", old_git)
+    with pytest.raises(notes.NotesError, match="git is older than 2.36"):
+        notes.append(project, tried="x")
+
+
 def test_a_main_checkout_whose_path_has_a_quote_and_a_line_end_keeps_notes(tmp_path: Path) -> None:
     project = make_project(tmp_path / 'a"b\nc')
     assert add(project, "--tried", "x") == 0
@@ -162,6 +189,15 @@ def test_every_new_file_counts_once_whatever_git_is_set_to_show(project: Path) -
     blob = git(project, "hash-object", "-w", "/dev/null").strip()  # a name that is not UTF-8:
     git(project, "update-index", "--add", "--cacheinfo", f"100644,{blob},{os.fsdecode(b'\xe9')}")
     assert notes.append(project)[1].uncommitted == 4
+
+
+def test_a_staged_rename_counts_as_the_two_paths_it_changes(project: Path) -> None:
+    """With ``--no-renames`` a rename is a deletion and an addition, as it is for a reader."""
+    (project / "old.txt").write_text("x\n", encoding="utf-8")
+    git(project, "add", "old.txt")
+    git(project, "commit", "-q", "-m", "old")
+    git(project, "mv", "old.txt", "renamed.txt")
+    assert notes.append(project)[1].uncommitted == 2
 
 
 def test_a_branch_name_is_one_file_name_inside_the_folder() -> None:
@@ -225,17 +261,28 @@ def test_every_line_that_is_not_a_note_of_the_branch_is_counted_and_named(projec
         {**record, "devloop": {**record["devloop"], "commit": "abc"}},
         {**record, "caller": {**record["caller"], "gates": [{"name": "t", "result": "ok"}]}},
         {**record, "time": "soon"},
+        {**record, "time": "2026-12-01T09:30:05.123456+00:00:00.123456"},  # 42 characters
+        {**record, "branch": "x" * 256},
+        {**record, "caller": {**record["caller"], "tokens": True}},  # a bool is not a count
+        {**record, "devloop": {**record["devloop"], "uncommitted": True}},
+        {
+            **record,
+            "caller": {**record["caller"], "gates": [{"name": "t", "result": "passed"}] * 21},
+        },
         [record],
     ]
+    utf8 = {**record, "caller": {**record["caller"], "tried": "é"}}
     with path.open("ab") as file:
         file.write(b"a hand-written line\n\n# heading\n")
         file.write(b"".join(b"devloop-note: " + json.dumps(r).encode() + b"\n" for r in bad))
+        file.write(b"devloop-note: " + json.dumps(utf8, ensure_ascii=False).encode() + b"\n")
         file.write(b"devloop-note: " + b"[" * 50_000 + b"\n")
+        file.write(b"devloop-note: " + b"[" * 80_000 + b"]" * 80_000 + b"\n")  # RecursionError
         file.write(b"devloop-note: " + json.dumps({**record, "branch": "other"}).encode() + b"\n")
         file.write(b"devloop-no")
     found = notes.read(project)
     assert [note.tried for note in found.notes] == ["real"]
-    assert (found.damaged, found.foreign, found.other_lines) == (len(bad) + 2, 1, 2)
+    assert (found.damaged, found.foreign, found.other_lines) == (len(bad) + 4, 1, 2)
     assert found.newest_damaged
 
 
@@ -297,9 +344,77 @@ def test_no_branch_no_repository_and_bad_values_are_exit_2_and_write_nothing(
         add(project, "--branch", "main")
 
 
+def test_a_note_over_a_cap_is_never_written(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ran, said = [notes.Gate("t", 0)] * 11, [notes.Report("t", "passed")] * 10
+    with pytest.raises(notes.NotesError, match="at most 20 gate results"):
+        notes.append(project, gates=ran, reported=said)
+    with pytest.raises(notes.NotesError, match="whole numbers"):
+        notes.append(project, tokens=True)
+    fake_git(monkeypatch, project, "x" * 256)
+    with pytest.raises(notes.NotesError, match="too long"):
+        notes.append(project)
+    fake_git(monkeypatch, project, "feat/x")
+    notes.append(project, gates=ran, reported=said[1:], tokens=0)  # 20 gates: the most
+    assert notes.read(project).total == 1
+
+
+def test_a_branch_name_that_is_not_utf8_is_exit_2_not_a_traceback(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (project / ".git" / "HEAD").write_bytes(b"ref: refs/heads/bad\xff\n")
+    assert add(project, "--tried", "x") == 2
+    assert cli.main(["notes", "show", "--root", str(project)]) == 2
+    assert capsys.readouterr().err.count("not UTF-8") == 2
+
+
 def test_a_file_kept_by_hand_at_the_branch_path_is_named_not_read(project: Path) -> None:
     by_hand = project / ".devloop" / "notes" / "feat" / "x.md"
     by_hand.parent.mkdir(parents=True)
     by_hand.write_text("do this next\n", encoding="utf-8")
     found = notes.read(project)
     assert found.legacy == by_hand and not found.exists
+
+
+def test_a_read_is_capped_newest_first_and_counts_what_it_left_out(project: Path) -> None:
+    for number in range(12):
+        notes.append(project, tried=str(number))
+    found = notes.read(project)
+    assert [note.tried for note in found.notes] == ["11", "10", "9"]
+    assert (found.total, found.left_out) == (12, 9)
+    last = notes.read(project, limit=1)  # what `devloop status` asks for
+    assert [note.tried for note in last.notes] == ["11"] and last.left_out == 11
+    assert notes.read(project, limit=0).left_out == 12
+
+
+def test_only_the_end_of_a_large_file_is_read_and_the_rest_is_counted(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for number in range(6):
+        path, _ = notes.append(project, tried=str(number))
+    size = path.stat().st_size
+    monkeypatch.setattr(notes, "READ_CAP", size // 2)
+    found = notes.read(project, limit=99)
+    assert [note.tried for note in found.notes][0] == "5" and 0 < found.total < 6
+    assert size // 2 < found.unread_bytes < size and (found.damaged, found.other_lines) == (0, 0)
+
+
+def test_the_time_is_utc_to_the_second(project: Path) -> None:
+    _, note = notes.append(project, now=datetime(2026, 12, 1, 9, 30, 5, 99, tzinfo=UTC))
+    assert note.time == "2026-12-01T09:30:05+00:00"
+
+
+def test_a_file_that_cannot_be_read_is_an_error_not_no_notes(project: Path) -> None:
+    assert not notes.read(project).exists
+    path, _ = notes.append(project, tried="x")
+    path.chmod(0)
+    if not os.access(path, os.R_OK):  # root reads anything
+        with pytest.raises(PermissionError):
+            notes.read(project)
+
+
+def test_a_branch_with_no_commit_yet_has_a_note_without_one(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q", "-b", "new")
+    (tmp_path / ".devloop").mkdir()
+    (tmp_path / ".devloop" / ".gitignore").write_text("notes/\n", encoding="utf-8")
+    _, note = notes.append(tmp_path, tried="x")
+    assert note.commit is None and note.uncommitted == 1

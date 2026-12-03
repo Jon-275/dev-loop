@@ -25,8 +25,8 @@ from repo_helpers import (
 )
 
 from devloop import repo_read as rr
+from devloop.github_client import Reply
 from devloop.repo_read import Facts, Read, Reader, Seen, read
-from devloop.review.github import Reply
 from devloop.review.model import ReviewError
 
 

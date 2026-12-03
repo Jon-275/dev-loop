@@ -30,8 +30,8 @@ from repo_helpers import (
 from devloop import repo_settings as rs
 from devloop.cli import main as cli
 from devloop.config import GitHub, parse_config
+from devloop.github_client import Reply
 from devloop.repo_read import Reader, read
-from devloop.review.github import Reply
 from devloop.review.model import ReviewError
 
 CONFIG = '[framework]\nversion = "0.11"\n[github]\nrequired_checks = ["check", "Merge gate"]\n'

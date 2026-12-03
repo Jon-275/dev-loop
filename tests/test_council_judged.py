@@ -26,9 +26,9 @@ from devloop.council_status import (
     Api,
     publish,
 )
+from devloop.github_client import Http, Reply
 from devloop.pull_reader import Pull
 from devloop.review import feedback as fb
-from devloop.review.github import Http, Reply
 from devloop.review.status_guard import Head
 
 #: A second tier-1 card that no path of these tests summons, under another reviewer.

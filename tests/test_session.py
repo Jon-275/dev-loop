@@ -1,0 +1,522 @@
+"""Tests for the session launcher (devloop.session), with scripted agents only."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import signal
+import stat
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from process_helpers import gone, group_gone
+
+from devloop import session
+
+
+def written(path: Path, seconds: float = 20.0) -> str:
+    """Return the text of ``path`` once something is in it."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if path.exists() and path.read_text(encoding="utf-8"):
+            return path.read_text(encoding="utf-8")
+        time.sleep(0.01)
+    raise AssertionError(f"{path} was never written")
+
+
+def request(tmp_path: Path, code: str, timeout: float = 30, **env: str) -> session.Request:
+    """Return a request to run ``code`` as the agent, in ``tmp_path/work``."""
+    work, out = tmp_path / "work", tmp_path / "out"
+    work.mkdir(exist_ok=True)
+    out.mkdir(exist_ok=True)
+    agent = tmp_path / "agent.py"
+    agent.write_text(code, encoding="utf-8")
+    return session.Request(
+        tool="fake",
+        argv=(sys.executable, str(agent), "the prompt text"),
+        prompt="the prompt text",
+        cwd=work,
+        timeout=timeout,
+        log=out / "agent.log",
+        record=out / "session.json",
+        environment=session.inherited_env({"PATH": os.environ["PATH"], **env}),
+    )
+
+
+def with_child(tmp_path: Path, then: str) -> str:
+    """Return an agent that starts a child, prints once the child runs, then does ``then``."""
+    pid_file = str(tmp_path / "child.pid")
+    return f"""
+import os, signal, subprocess, sys, time
+child = "import os, time; open({pid_file!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+subprocess.Popen([sys.executable, "-c", child])
+while not os.path.exists({pid_file!r}) or not open({pid_file!r}).read():
+    time.sleep(0.01)
+print("child started", flush=True)
+{then}
+"""
+
+
+def child_gone(tmp_path: Path) -> bool:
+    """Return whether the child of :func:`with_child`'s agent stopped."""
+    return gone(int((tmp_path / "child.pid").read_text(encoding="utf-8")))
+
+
+def end_state(tmp_path: Path, state: str) -> dict[str, object]:
+    """Check what must hold however a session ended, and return its record."""
+    out = tmp_path / "out"
+    record = session.read_record(out / "session.json")
+    assert record["state"] == state
+    assert child_gone(tmp_path)
+    assert isinstance(record["pgid"], int) and group_gone(record["pgid"])
+    assert (out / "agent.log").read_text(encoding="utf-8") == "child started\n"
+    assert sorted(path.name for path in out.iterdir()) == [
+        "agent.log",
+        "session.json",
+        "session.json.lock",
+    ]
+    return record
+
+
+ENDINGS = [
+    ("", 30, "exited", 0, None),
+    ("sys.exit(3)", 30, "exited", 3, None),
+    ("os.kill(os.getpid(), signal.SIGSEGV)", 30, "signalled", None, signal.SIGSEGV),
+    ("time.sleep(60)", 0.5, "timed_out", None, None),
+]
+
+
+@pytest.mark.parametrize(("then", "timeout", "state", "code", "signalled"), ENDINGS)
+def test_however_a_session_ends_its_group_is_gone_and_its_record_says_how(
+    tmp_path: Path, then: str, timeout: float, state: str, code: int | None, signalled: int | None
+) -> None:
+    """Exit, a signal of its own or the time limit: one final state, no process left."""
+    result = session.launch(request(tmp_path, with_child(tmp_path, then), timeout))
+    assert (result.state, result.exit_code, result.signal) == (state, code, signalled)
+    assert result.timed_out == (state == "timed_out") and result.kill_confirmed
+    assert result.children_killed == (None if state == "timed_out" else True)
+    record = end_state(tmp_path, state)
+    measured = record["measured"]
+    assert isinstance(measured, dict)
+    assert (measured["exit_code"], measured["signal"]) == (code, signalled)
+    assert measured["log_bytes"] == len("child started\n")
+    assert measured["children_killed"] is result.children_killed
+
+
+def test_an_agent_that_left_nothing_running_is_said_to_have_left_nothing(tmp_path: Path) -> None:
+    """``children_killed`` is false only when the group was empty at the exit."""
+    assert session.launch(request(tmp_path, "")).children_killed is False
+
+
+def test_the_time_limit_is_kept_to_within_a_slice(tmp_path: Path) -> None:
+    """A session stopped at 0.5 seconds has not run a second past it."""
+    result = session.launch(request(tmp_path, "import time; time.sleep(60)", timeout=0.5))
+    assert result.state == "timed_out" and result.seconds < 1.3
+
+
+def test_a_group_that_refuses_the_kill_says_its_children_are_not_known(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On macOS a group of only the unreaped agent refuses SIGKILL: that is not "none left"."""
+
+    def refused(pgid: int, number: int) -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    asked = request(tmp_path, "")
+    monkeypatch.setattr(os, "killpg", refused)
+    assert session.launch(asked).children_killed is None
+
+
+def test_an_agent_still_there_after_the_kill_is_not_confirmed_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kill that did not take within the reap time is reported, never assumed."""
+    kill, pgids = os.killpg, []
+    monkeypatch.setattr(os, "killpg", lambda pgid, number: pgids.append(pgid))
+    monkeypatch.setattr(session, "_REAP", 0.2)
+    try:
+        result = session.launch(request(tmp_path, "import time; time.sleep(60)", timeout=0.2))
+    finally:
+        for pgid in pgids:
+            kill(pgid, signal.SIGKILL)
+    assert (result.state, result.kill_confirmed, result.children_killed) == (
+        "timed_out",
+        False,
+        None,
+    )
+
+
+HARNESS = """
+import signal, sys
+from pathlib import Path
+from devloop import session
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+work, out, agent = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+session.launch(session.Request("fake", (sys.executable, agent), "p", work, 60,
+    out / "agent.log", out / "session.json", session.inherited_env()))
+"""
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+def test_a_harness_that_is_stopped_stops_its_agent_and_records_it(
+    tmp_path: Path, number: signal.Signals
+) -> None:
+    """The group is killed, the record says interrupted, and the harness ends by the signal."""
+    asked = request(tmp_path, with_child(tmp_path, "time.sleep(60)"))
+    harness = subprocess.Popen(
+        [sys.executable, "-c", HARNESS, str(asked.cwd), str(asked.log.parent), asked.argv[1]],
+        env={**os.environ, "PYTHONPATH": str(Path(session.__file__).parents[1])},
+    )
+    written(asked.log)
+    harness.send_signal(number)
+    assert harness.wait(timeout=20) == -number
+    record = end_state(tmp_path, "interrupted")
+    assert record["reason"] == f"signal {int(number)} to the harness"
+    assert record["harness_signals"] == "handled"
+
+
+@pytest.mark.parametrize("number", [signal.SIGHUP, signal.SIGINT])
+def test_a_signal_the_harness_was_started_ignoring_stays_ignored(
+    tmp_path: Path, number: signal.Signals
+) -> None:
+    """Under ``nohup`` (or SIGINT for a background job) the signal does not stop the session."""
+    go = tmp_path / "go"
+    then = f"while not os.path.exists({str(go)!r}):\n    time.sleep(0.01)\nprint('done')"
+    asked = request(tmp_path, with_child(tmp_path, then))
+    keeping = "\n".join(line for line in HARNESS.splitlines() if not line.startswith("signal."))
+    harness = subprocess.Popen(
+        [sys.executable, "-c", keeping, str(asked.cwd), str(asked.log.parent), asked.argv[1]],
+        env={**os.environ, "PYTHONPATH": str(Path(session.__file__).parents[1])},
+        preexec_fn=lambda: signal.signal(number, signal.SIG_IGN),
+    )
+    written(asked.log)
+    harness.send_signal(number)
+    with pytest.raises(subprocess.TimeoutExpired):  # a handled signal ends it within 0.1 s
+        harness.wait(timeout=1)
+    go.write_text("go", encoding="utf-8")
+    assert harness.wait(timeout=20) == 0
+    assert asked.log.read_text(encoding="utf-8") == "child started\ndone\n"
+
+
+def test_the_caller_s_own_handlers_are_put_back(tmp_path: Path) -> None:
+    """A handler the caller installed is in place again after the session, not the default."""
+
+    def mine(number: int, frame: object) -> None:
+        """Stand for the caller's own handler."""
+
+    before = {number: signal.getsignal(number) for number in session.STOPPING}
+    for number in session.STOPPING:
+        signal.signal(number, mine)
+    try:
+        session.launch(request(tmp_path, ""))
+        assert {number: signal.getsignal(number) for number in session.STOPPING} == {
+            number: mine for number in session.STOPPING
+        }
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+def test_a_session_started_off_the_main_thread_says_signals_are_not_handled(
+    tmp_path: Path,
+) -> None:
+    """It still runs; while it does, its record reads running, and afterwards exited."""
+    asked = request(tmp_path, with_child(tmp_path, f"written = {str(tmp_path / 'go')!r}\n" + WAIT))
+    results: list[session.Result] = []
+    thread = threading.Thread(target=lambda: results.append(session.launch(asked)))
+    thread.start()
+    written(asked.log)
+    assert session.read_record(asked.record)["state"] == "running"
+    (tmp_path / "go").write_text("go", encoding="utf-8")
+    thread.join(timeout=20)
+    assert results[0].state == "exited"
+    record = end_state(tmp_path, "exited")
+    assert record["harness_signals"] == "not handled: not on the main thread"
+
+
+WAIT = "while not os.path.exists(written):\n    time.sleep(0.01)\n"
+
+
+def test_a_record_left_running_by_a_dead_harness_reads_abandoned(tmp_path: Path) -> None:
+    """SIGKILL of the harness cannot be handled: the record must not read as running."""
+    asked = request(tmp_path, with_child(tmp_path, "time.sleep(60)"))
+    harness = subprocess.Popen(
+        [sys.executable, "-c", HARNESS, str(asked.cwd), str(asked.log.parent), asked.argv[1]],
+        env={**os.environ, "PYTHONPATH": str(Path(session.__file__).parents[1])},
+    )
+    written(asked.log)
+    raw = json.loads(asked.record.read_text(encoding="utf-8"))
+    harness.kill()
+    harness.wait(timeout=20)
+    try:
+        assert raw["state"] == "running"
+        assert session.read_record(asked.record)["state"] == "abandoned"
+    finally:
+        os.killpg(raw["pgid"], signal.SIGKILL)  # the agent the dead harness left running
+
+
+def test_a_binary_that_cannot_be_started_is_recorded_and_raised(tmp_path: Path) -> None:
+    """Not started is a final state with the reason; the error is not swallowed."""
+    asked = request(tmp_path, "")
+    asked = session.Request(**{**asked.__dict__, "argv": (str(tmp_path / "no-such-agent"),)})
+    with pytest.raises(FileNotFoundError):
+        session.launch(asked)
+    record = session.read_record(asked.record)
+    assert record["state"] == "not_started"
+    assert record["reason"] == "FileNotFoundError: No such file or directory"
+    assert "measured" not in record
+
+
+@pytest.mark.parametrize("failing", [1, 2, 3])
+def test_a_record_that_cannot_be_written_still_stops_the_agent_and_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: int
+) -> None:
+    """Disk full at any of the three writes: the error is raised and nothing keeps running."""
+    asked = request(tmp_path, with_child(tmp_path, "time.sleep(60)"), timeout=1)
+    replace, calls = os.replace, [0]
+
+    def full(source: str, target: Path) -> None:
+        calls[0] += 1
+        if calls[0] == failing:
+            raise OSError("disk full")
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", full)
+    with pytest.raises(OSError, match="disk full"):
+        session.launch(asked)
+    monkeypatch.undo()
+    assert not list(asked.record.parent.glob("*.part"))
+    if failing == 1:  # before the agent started: the record was never written
+        assert not asked.log.read_text(encoding="utf-8")
+        record = session.read_record(asked.record)
+        assert record == {
+            "state": "abandoned",
+            "reason": "the record is empty or not JSON (JSONDecodeError)",
+        }
+        return
+    record = session.read_record(asked.record)
+    assert record["state"] == {2: "interrupted", 3: "abandoned"}[failing]
+    assert isinstance(record["pgid"], int) and group_gone(record["pgid"])
+
+
+def test_a_stop_signal_is_replayed_to_the_caller_also_when_the_final_record_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record's error is raised, and the caller's own handler still gets the signal."""
+    agent = "import os, signal, time\nos.kill(os.getppid(), signal.SIGTERM)\ntime.sleep(60)"
+    asked = request(tmp_path, agent)
+    replace, calls, got = os.replace, [0], []
+
+    def full(source: str, target: Path) -> None:
+        calls[0] += 1
+        if calls[0] == 3:  # the final record
+            raise OSError("disk full")
+        replace(source, target)
+
+    def mine(number: int, frame: object) -> None:
+        """Stand for the caller's own handler."""
+        got.append(number)
+
+    before = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, mine)
+    monkeypatch.setattr(os, "replace", full)
+    try:
+        with pytest.raises(OSError, match="disk full"):
+            session.launch(asked)
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert got == [signal.SIGTERM]
+
+
+def test_a_log_that_cannot_be_opened_leaves_nothing_and_a_retry_starts(tmp_path: Path) -> None:
+    """No empty record and no lock are left behind, so the same session can be started again."""
+    asked = request(tmp_path, "print('x')")
+    asked = session.Request(**{**asked.__dict__, "log": tmp_path / "absent" / "agent.log"})
+    with pytest.raises(FileNotFoundError):
+        session.launch(asked)
+    assert list(asked.record.parent.iterdir()) == []
+    asked.log.parent.mkdir()
+    assert session.launch(asked).exit_code == 0
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        (b"", "empty or not JSON (JSONDecodeError)"),
+        (b'{"state": "runn', "empty or not JSON (JSONDecodeError)"),
+        (b"\xff", "empty or not JSON (UnicodeDecodeError)"),
+        (b"[1]", "not a JSON object"),
+    ],
+)
+def test_a_record_that_was_never_written_reads_abandoned_with_the_reason(
+    tmp_path: Path, text: bytes, reason: str
+) -> None:
+    """A harness stopped before its first write leaves an empty record: not judged, no error."""
+    record = tmp_path / "session.json"
+    record.write_bytes(text)
+    assert session.read_record(record) == {
+        "state": "abandoned",
+        "reason": f"the record is {reason}",
+    }
+    with open(tmp_path / "session.json.lock", "w") as lock:  # a harness about to write it
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert session.read_record(record)["state"] == "running"
+
+
+@pytest.mark.parametrize("timeout", [0, -1, True, float("inf"), float("nan"), "60"])
+def test_a_session_without_a_real_time_limit_is_refused(tmp_path: Path, timeout: float) -> None:
+    """No agent starts without a finite time limit above zero."""
+    asked = request(tmp_path, "open('started', 'w')", timeout)
+    with pytest.raises(ValueError, match="time limit"):
+        session.launch(asked)
+    assert not (asked.cwd / "started").exists() and not asked.record.exists()
+
+
+@pytest.mark.parametrize("field", ["log", "record"])
+def test_a_log_or_record_inside_the_working_folder_is_refused(tmp_path: Path, field: str) -> None:
+    """The agent works there, so nothing devloop writes about the session may."""
+    asked = request(tmp_path, "")
+    asked = session.Request(**{**asked.__dict__, field: asked.cwd / "x" / ".." / "file"})
+    with pytest.raises(ValueError, match="inside the session's working folder"):
+        session.launch(asked)
+
+
+@pytest.mark.parametrize("name", ["agent.log", "session.json", "session.json.lock"])
+@pytest.mark.parametrize("kind", ["file", "link"])
+def test_a_launch_never_writes_over_or_through_what_is_already_there(
+    tmp_path: Path, name: str, kind: str
+) -> None:
+    """An earlier session's file, or a link left in its place, stops the launch untouched."""
+    asked = request(tmp_path, "open('started', 'w')")
+    outside = tmp_path / "outside.txt"
+    if kind == "file":
+        (asked.log.parent / name).write_text("earlier", encoding="utf-8")
+    else:
+        (asked.log.parent / name).symlink_to(outside)
+    with pytest.raises(FileExistsError):
+        session.launch(asked)
+    assert not (asked.cwd / "started").exists() and not outside.exists()
+    assert [path.name for path in asked.log.parent.iterdir()] == [name]  # nothing left behind
+    if kind == "file":
+        assert (asked.log.parent / name).read_text(encoding="utf-8") == "earlier"
+
+
+@pytest.mark.parametrize("name", ["agent.log", "session.json", "session.json.lock"])
+def test_a_file_that_appears_after_the_check_is_still_not_written_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Each file is created exclusively, so losing a race is a refusal too."""
+    asked = request(tmp_path, "")
+    (asked.log.parent / name).write_text("earlier", encoding="utf-8")
+    monkeypatch.setattr(os.path, "lexists", lambda path: False)
+    with pytest.raises(FileExistsError):
+        session.launch(asked)
+    assert (asked.log.parent / name).read_text(encoding="utf-8") == "earlier"
+
+
+def test_the_log_and_record_are_private_and_hold_no_value_and_no_prompt(tmp_path: Path) -> None:
+    """Names, a length and a hash: never a variable's value or the prompt's text."""
+    code = "import os; print(os.environ['A_LOGIN'] == 'sentinel-value', sorted(os.environ))"
+    asked = request(tmp_path, code, A_LOGIN="sentinel-value")
+    assert session.launch(asked).exit_code == 0
+    text = asked.record.read_text(encoding="utf-8")
+    assert "sentinel-value" not in text and "the prompt text" not in text
+    record = json.loads(text)
+    assert record["command"][2] == "<prompt: 15 characters>"
+    assert record["prompt"]["characters"] == 15 and len(record["prompt"]["sha256"]) == 64
+    assert "A_LOGIN" in record["environment"]["names"]
+    assert record["permissions"]["sandbox"] == "none"
+    assert record["permissions"]["enforced_by_devloop"] == "nothing"
+    for path in (asked.log, asked.record):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert asked.log.read_text(encoding="utf-8").startswith("True ")
+
+
+SHOWN = "<prompt: 15 characters>"
+
+
+@pytest.mark.parametrize(
+    ("argument", "shown"),
+    [
+        ("--prompt=the prompt text", f"--prompt={SHOWN}"),
+        ("a:the prompt text:b:the prompt text", f"a:{SHOWN}:b:{SHOWN}"),
+    ],
+)
+def test_a_prompt_inside_an_argument_is_left_out_of_the_record(
+    tmp_path: Path, argument: str, shown: str
+) -> None:
+    """The prompt's text is replaced wherever it is in an argument, not only as a whole one."""
+    asked = request(tmp_path, "")
+    asked = session.Request(**{**asked.__dict__, "argv": (*asked.argv[:2], argument)})
+    assert session.launch(asked).exit_code == 0
+    text = asked.record.read_text(encoding="utf-8")
+    assert "the prompt text" not in text
+    assert json.loads(text)["command"][2] == shown
+
+
+def test_an_empty_prompt_replaces_only_an_empty_argument(tmp_path: Path) -> None:
+    """An empty prompt is in every string; the other arguments are kept as they are."""
+    asked = request(tmp_path, "")
+    asked = session.Request(**{**asked.__dict__, "argv": (*asked.argv[:2], ""), "prompt": ""})
+    assert session.launch(asked).exit_code == 0
+    command = json.loads(asked.record.read_text(encoding="utf-8"))["command"]
+    assert command == [*asked.argv[:2], "<prompt: 0 characters>"]
+
+
+def test_the_inherited_environment_drops_git_and_the_virtualenv_only() -> None:
+    """Everything else passes, a token included: the docs say so."""
+    env = session.inherited_env(
+        {"GIT_DIR": "x", "VIRTUAL_ENV": "v", "PATH": "/bin", "A_TOKEN": "t"}
+    )
+    first = f"{Path(sys.executable).parent}{os.pathsep}/bin"
+    assert env.values == {"PATH": first, "A_TOKEN": "t"}
+    assert (env.mode, env.not_passed) == ("inherited", 2)
+
+
+def test_a_session_gets_only_its_environment_and_no_input(tmp_path: Path) -> None:
+    """The caller's variables and whatever waits on the harness's input stay with the harness."""
+    os.environ["NOT_FOR_THE_AGENT"] = "x"
+    read, write = os.pipe()
+    os.write(write, b"typed by someone")
+    os.close(write)
+    saved = os.dup(0)
+    os.dup2(read, 0)
+    leaked = "sys.stdin.read() or 'NOT_FOR_THE_AGENT' in os.environ"
+    code = f"import os, sys; sys.exit(7 if {leaked} else 0)"
+    try:
+        result = session.launch(request(tmp_path, code))
+    finally:
+        os.dup2(saved, 0)
+        os.close(saved)
+        os.close(read)
+        del os.environ["NOT_FOR_THE_AGENT"]
+    assert result.exit_code == 0
+
+
+@pytest.mark.parametrize(
+    ("state", "code", "number"),
+    [
+        ("exited", None, None),
+        ("exited", -9, None),
+        ("exited", 0, 9),
+        ("timed_out", 0, None),
+        ("timed_out", None, 9),
+        ("signalled", None, None),
+        ("signalled", 1, 9),
+        ("interrupted", 0, None),
+        ("signalled", None, 0),
+    ],
+)
+def test_a_result_that_could_be_read_two_ways_cannot_be_built(
+    tmp_path: Path, state: session.State, code: int | None, number: int | None
+) -> None:
+    """Timed out with exit 0, or exited with a negative code, is not a result."""
+    with pytest.raises(ValueError, match="cannot have"):
+        session.Result(state, code, number, 1.0, tmp_path, tmp_path, None, True)

@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from budgets import quiet, work
 
+from devloop import github_client as hc
 from devloop.council_status import Api
 from devloop.review import feedback as fb
 from devloop.review import github as gh
@@ -21,11 +22,11 @@ from devloop.review import github as gh
 URL = "https://api.github.com/repos/o/r/pulls/7/comments?per_page=100"
 
 
-def _sender(*replies: gh.Reply | Exception) -> tuple[gh.Http, list[str]]:
+def _sender(*replies: hc.Reply | Exception) -> tuple[hc.Http, list[str]]:
     """Return a sender over canned replies (the last repeats) and the methods it was sent."""
-    left, sent = list(replies), []  # type: list[gh.Reply | Exception], list[str]
+    left, sent = list(replies), []  # type: list[hc.Reply | Exception], list[str]
 
-    def send(method: str, url: str, token: str, body: object) -> gh.Reply:
+    def send(method: str, url: str, token: str, body: object) -> hc.Reply:
         sent.append(method)
         # A listing with no limit would ask for ever: fail the test instead of hanging.
         assert len(sent) <= 2000, "asked 2,000 times: nothing stops this listing"
@@ -38,7 +39,7 @@ def _sender(*replies: gh.Reply | Exception) -> tuple[gh.Http, list[str]]:
 
 
 def test_a_read_that_fails_in_passing_is_tried_again() -> None:
-    send, sent = _sender(gh.Reply(502, None), gh.Unavailable("lost"), gh.Reply(200, [1]))
+    send, sent = _sender(hc.Reply(502, None), hc.Unavailable("lost"), hc.Reply(200, [1]))
     slept: list[float] = []
     assert fb.request("GET", URL, "t", send=send, budget=work(slept.append)).data == [1]
     assert sent == ["GET"] * 3 and slept == [15.0, 30.0]
@@ -48,18 +49,18 @@ def test_a_read_that_fails_in_passing_is_tried_again() -> None:
     ("reply", "message"),
     [
         (
-            gh.Reply(502, None),
+            hc.Reply(502, None),
             "GitHub refused GET https://api.github.com/repos/o/r/pulls/7/comments (502)",
         ),
         (
-            gh.Unavailable("GitHub could not be reached (TimeoutError)"),
+            hc.Unavailable("GitHub could not be reached (TimeoutError)"),
             "GitHub could not be read: GitHub could not be reached (TimeoutError)",
         ),
     ],
     ids=["a-502", "no-reply"],
 )
 def test_a_read_that_keeps_failing_is_an_error_with_the_same_words(
-    reply: gh.Reply | Exception, message: str
+    reply: hc.Reply | Exception, message: str
 ) -> None:
     send, sent = _sender(reply)
     slept: list[float] = []
@@ -70,7 +71,7 @@ def test_a_read_that_keeps_failing_is_an_error_with_the_same_words(
 
 @pytest.mark.parametrize("status", [401, 403, 404, 422, 501])
 def test_a_refusal_is_final_at_once(status: int) -> None:
-    send, sent = _sender(gh.Reply(status, {}))
+    send, sent = _sender(hc.Reply(status, {}))
     with pytest.raises(fb.FeedbackError, match=f"\\({status}\\)"):
         fb.request("GET", URL, "t", send=send, budget=work())
     assert sent == ["GET"]
@@ -79,7 +80,7 @@ def test_a_refusal_is_final_at_once(status: int) -> None:
 @pytest.mark.parametrize("method", ["POST", "PATCH", "PUT", "DELETE"])
 def test_a_write_is_sent_once(method: str) -> None:
     """GitHub may have done it before the reply was lost: a comment would be made twice."""
-    for fault in (gh.Reply(502, None), gh.Unavailable("lost")):
+    for fault in (hc.Reply(502, None), hc.Unavailable("lost")):
         send, sent = _sender(fault)
         slept: list[float] = []
         with pytest.raises(fb.FeedbackError):
@@ -88,17 +89,17 @@ def test_a_write_is_sent_once(method: str) -> None:
 
 
 def test_only_the_status_post_says_it_may_be_sent_again() -> None:
-    send, sent = _sender(gh.Unavailable("lost"), gh.Reply(502, None), gh.Reply(201, {"id": 1}))
+    send, sent = _sender(hc.Unavailable("lost"), hc.Reply(502, None), hc.Reply(201, {"id": 1}))
     slept: list[float] = []
     fb.post_status("o/r", "a" * 40, {"state": "success"}, "t", send=send, budget=work(slept.append))
     assert sent == ["POST"] * 3 and slept == [15.0, 30.0]
 
 
 def test_a_graphql_query_is_tried_again_and_a_mutation_is_not() -> None:
-    send, sent = _sender(gh.Reply(502, None), gh.Reply(200, {"data": {"x": 1}}))
+    send, sent = _sender(hc.Reply(502, None), hc.Reply(200, {"data": {"x": 1}}))
     assert fb.graphql("t", "query { x }", {}, send=send, budget=work()) == {"x": 1}
     assert sent == ["POST", "POST"]
-    send, sent = _sender(gh.Reply(502, None))
+    send, sent = _sender(hc.Reply(502, None))
     with pytest.raises(fb.FeedbackError):
         fb.graphql("t", "mutation { x }", {}, send=send, budget=work())
     assert sent == ["POST"]
@@ -109,19 +110,19 @@ def test_there_is_one_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     used: list[bool] = []
     real = gh.retrying
 
-    def spy(send: gh.Http, budget: gh.Budget, *, repeat: bool = False) -> gh.Http:
+    def spy(send: hc.Http, budget: gh.Budget, *, repeat: bool = False) -> hc.Http:
         used.append(repeat)
         return real(send, budget, repeat=repeat)
 
     monkeypatch.setattr(fb, "retrying", spy)
-    send, _ = _sender(gh.Reply(200, []))
+    send, _ = _sender(hc.Reply(200, []))
     fb.request("GET", URL, "t", send=send, budget=work())
     fb.post_status("o/r", "a" * 40, {}, "t", send=send, budget=work())
     assert used == [False, True]
 
 
 def test_each_retry_is_said_on_standard_error_only(capsys: pytest.CaptureFixture[str]) -> None:
-    send, _ = _sender(gh.Reply(502, None), gh.Reply(200, []))
+    send, _ = _sender(hc.Reply(502, None), hc.Reply(200, []))
     fb.request("GET", URL, "t", send=send, budget=work())
     printed = capsys.readouterr()
     assert printed.out == ""
@@ -135,19 +136,19 @@ def _comments(more: bool) -> dict[str, object]:
     return {"nodes": [{"id": "C"}], "pageInfo": {"hasNextPage": more, "endCursor": "c"}}
 
 
-def _threads(more: bool, comments_more: bool = False, count: int = 1) -> gh.Reply:
+def _threads(more: bool, comments_more: bool = False, count: int = 1) -> hc.Reply:
     """Return one page of ``count`` review threads, each with its first page of comments."""
     nodes = [{"id": f"T{n}", "comments": _comments(comments_more)} for n in range(count)]
     page = {"nodes": nodes, "pageInfo": {"hasNextPage": more, "endCursor": "p"}}
-    return gh.Reply(200, {"data": {"repository": {"pullRequest": {"reviewThreads": page}}}})
+    return hc.Reply(200, {"data": {"repository": {"pullRequest": {"reviewThreads": page}}}})
 
 
-def _more_comments(more: bool) -> gh.Reply:
+def _more_comments(more: bool) -> hc.Reply:
     """Return a further page of one thread's comments."""
-    return gh.Reply(200, {"data": {"node": {"comments": _comments(more)}}})
+    return hc.Reply(200, {"data": {"node": {"comments": _comments(more)}}})
 
 
-def _list(*replies: gh.Reply) -> tuple[list[dict[str, Any]], int]:
+def _list(*replies: hc.Reply) -> tuple[list[dict[str, Any]], int]:
     """List a pull request's threads over canned replies; return them and the requests made."""
     send, sent = _sender(*replies)
     threads = fb.pr_threads("t", "o", "r", 7, send=send, budget=work())
@@ -188,7 +189,7 @@ def test_the_two_limits_do_not_multiply() -> None:
 
 def test_a_listing_of_statuses_that_never_ends_is_an_error() -> None:
     """One status a page, for ever: the pages are bounded, and "no status" is never the answer."""
-    page = gh.Reply(200, {"statuses": [{"context": "ci"}]}, "https://api.github.com/next")
+    page = hc.Reply(200, {"statuses": [{"context": "ci"}]}, "https://api.github.com/next")
     send, sent = _sender(page)
     with pytest.raises(fb.TooLong, match="more than 10 pages of statuses"):
         Api("t", "o/r", send=send, budget=quiet()).current("a" * 40)
@@ -198,12 +199,12 @@ def test_a_listing_of_statuses_that_never_ends_is_an_error() -> None:
 def test_the_listing_of_closed_pull_requests_has_an_end() -> None:
     """Closed, never merged, all recent: without a limit the next page is asked for ever."""
     recent = {"number": 1, "merged_at": None, "updated_at": "9999-01-01T00:00:00Z"}
-    send, sent = _sender(gh.Reply(200, [recent], "https://api.github.com/next"))
+    send, sent = _sender(hc.Reply(200, [recent], "https://api.github.com/next"))
     with pytest.raises(fb.TooLong, match="closed pull requests has more than 50 pages"):
         fb.recent_merged_prs("t", "o/r", send=send, budget=work())
     assert len(sent) == 50
     send, sent = _sender(
-        *[gh.Reply(200, [recent], "https://api.github.com/next")] * 49, gh.Reply(200, [recent])
+        *[hc.Reply(200, [recent], "https://api.github.com/next")] * 49, hc.Reply(200, [recent])
     )
     assert fb.recent_merged_prs("t", "o/r", send=send, budget=work()) == []
     assert len(sent) == 50
@@ -212,16 +213,16 @@ def test_the_listing_of_closed_pull_requests_has_an_end() -> None:
 @pytest.mark.parametrize(
     ("pages", "found", "asked"),
     [
-        ([gh.Reply(200, [])], [], 1),
-        ([gh.Reply(200, {"message": "not a list"})], [], 1),
+        ([hc.Reply(200, [])], [], 1),
+        ([hc.Reply(200, {"message": "not a list"})], [], 1),
         (
             [
-                gh.Reply(
+                hc.Reply(
                     200,
                     [{"number": 3, "merged_at": "x", "updated_at": "9999-01-01T00:00:00Z"}],
                     "https://api.github.com/next",
                 ),
-                gh.Reply(200, [], "https://api.github.com/next"),
+                hc.Reply(200, [], "https://api.github.com/next"),
             ],
             [3],
             2,
@@ -230,7 +231,7 @@ def test_the_listing_of_closed_pull_requests_has_an_end() -> None:
     ids=["no-closed-pull-request", "a-reply-that-is-no-list", "an-empty-second-page"],
 )
 def test_a_listing_of_closed_pull_requests_that_ends_is_not_too_long(
-    pages: list[gh.Reply], found: list[int], asked: int
+    pages: list[hc.Reply], found: list[int], asked: int
 ) -> None:
     """An empty page is the end of the list, whatever next page it names."""
     send, sent = _sender(*pages)

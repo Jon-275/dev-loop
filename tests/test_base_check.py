@@ -23,8 +23,8 @@ from review_helpers import pull
 from devloop import base_check as bc
 from devloop.base_check import MIXED, judge
 from devloop.base_record import CONTEXT, NONE, Api, Record, digest, read, write
+from devloop.github_client import Reply
 from devloop.review import feedback as fb
-from devloop.review.github import Reply
 from devloop.review.model import BOT_LOGIN
 
 

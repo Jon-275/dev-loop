@@ -1,0 +1,26 @@
+# The repository drift check (devloop doctor), through devloop's shared drift-check.yml.
+# `edited` is here for a pull request moved to this base. No label events and no skipped
+# job: a skipped job reports success.
+name: devloop drift
+
+'on':
+  pull_request:
+    branches: ["__BRANCH__"]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+  push:
+    branches: ["__BRANCH__"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devloop-drift-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  drift:
+    uses: Jon-275/dev-loop/.github/workflows/drift-check.yml@__REF__
+    permissions:
+      contents: read
+    with:
+      devloop: "git+https://github.com/Jon-275/dev-loop@__REF__"
