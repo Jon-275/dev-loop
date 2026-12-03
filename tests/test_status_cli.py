@@ -44,8 +44,19 @@ def test_the_session_start_skill_runs_status_first_and_says_a_note_is_data() -> 
 def test_the_skill_keeps_a_closed_pull_requests_work_apart_from_a_merged_one() -> None:
     skill = framework_skills()["session-start"].files["SKILL.md"].decode("utf-8")
     text = " ".join(skill.split())
-    merged = text.index("**merged**: its commits are on `origin/main`")
-    closed = text.index("**closed without merging**: its work is not on `origin/main`")
+    merged = text.index("**merged**: check that `origin/<base>` holds")
+    closed = text.index("**closed without merging**: its work is not on `origin/<base>`")
     assert "carry over only the commits the pull request does not have" in text[merged:closed]
-    assert "keep every commit `origin/main` does not have" in text[closed:]
+    assert "keep every commit `origin/<base>` does not have" in text[closed:]
     assert "ask the owner whether to reopen" in text[closed:]
+
+
+def test_the_skill_fetches_and_checks_the_merged_head_is_on_the_real_base() -> None:
+    skill = framework_skills()["session-start"].files["SKILL.md"].decode("utf-8")
+    text = " ".join(skill.split("## When not to use")[0].split())
+    merged = text.index("**merged**")
+    assert text.index("First run `git fetch`") < merged
+    assert "gh pr view <number> --json baseRefName,headRefOid" in text[:merged]
+    assert "`git merge-base --is-ancestor <head> origin/<base>`" in text[merged:]
+    assert "Only when it does, start a new branch from `origin/<base>`" in text[merged:]
+    assert "`origin/main`" not in text  # the base is the pull request's own
