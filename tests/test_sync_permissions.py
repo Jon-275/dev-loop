@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from devloop import sync as sync_module
 from devloop.config import Agents, Config, Permissions
 from devloop.hook.claude import HOOK_COMMAND, HOOK_GROUP, render
 from devloop.sync import SyncError, apply, plan
@@ -251,6 +252,59 @@ def test_the_hook_line_once_documented_is_devloops_too(tmp_path: Path) -> None:
     _write(tmp_path, {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [entry]}]}})
     apply(tmp_path, _config(PERMS))
     assert _settings(tmp_path)["hooks"]["PreToolUse"] == [HOOK_GROUP]
+
+
+def test_settings_that_are_a_link_are_refused(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/claude-settings.json").write_text("{}", encoding="utf-8")
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / SETTINGS).symlink_to("../src/claude-settings.json")
+    with pytest.raises(SyncError, match="is a link"):
+        apply(tmp_path, _config(PERMS))
+    assert (tmp_path / "src/claude-settings.json").read_text(encoding="utf-8") == "{}"
+
+
+@pytest.mark.parametrize("tools", [("codex",), Agents().tools])
+def test_dropping_claude_or_the_section_takes_devloops_entries_out(
+    tools: tuple[str, ...], tmp_path: Path
+) -> None:
+    apply(tmp_path, _config(PERMS))
+    for permissions in (PERMS, None):
+        apply(tmp_path, _config(permissions if tools == ("codex",) else None, tools))
+        data = _settings(tmp_path)
+        assert "hooks" not in data and "allow" not in data["permissions"]
+        assert not (tmp_path / RECORD).exists()
+
+
+@pytest.mark.parametrize("value", [1, "true", None])
+def test_auto_allow_that_is_not_a_boolean_stops_the_sync(value: object, tmp_path: Path) -> None:
+    text = _write(tmp_path, {"sandbox": {"autoAllowBashIfSandboxed": value}})
+    with pytest.raises(SyncError, match="autoAllowBashIfSandboxed"):
+        apply(tmp_path, _config(PERMS))
+    assert (tmp_path / SETTINGS).read_bytes() == text
+
+
+@pytest.mark.parametrize("stop", ["at the settings", "after the settings"])
+def test_a_stopped_sync_never_leaves_an_entry_untracked(
+    stop: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record is written first, listing old and new entries, as the manifest is."""
+    apply(tmp_path, _config(PERMS))
+    write = sync_module._write
+    done: list[str] = []
+
+    def faulty(root: Path, rel: str, content: bytes) -> None:
+        if (stop == "at the settings" and rel == SETTINGS) or SETTINGS in done:
+            raise OSError("stopped")
+        write(root, rel, content)
+        done.append(rel)
+
+    monkeypatch.setattr(sync_module, "_write", faulty)
+    with pytest.raises(OSError, match="stopped"):
+        apply(tmp_path, _config(Permissions(commands=(("make", "test"),))))
+    monkeypatch.setattr(sync_module, "_write", write)
+    apply(tmp_path, _config(None))
+    assert "allow" not in _settings(tmp_path)["permissions"]
 
 
 def test_the_hook_line_refuses_when_devloop_is_not_on_path(tmp_path: Path) -> None:

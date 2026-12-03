@@ -139,15 +139,17 @@ def _permissions(root: Path, config: Config) -> tuple[dict[str, bytes], set[str]
     The merge never weakens a setting the project has (:mod:`devloop.hook.claude`). The
     record of the entries devloop added is deleted once there are no permissions.
     """
+    if (root / CLAUDE_SETTINGS).is_symlink():  # the file it leads to may be the agent's
+        raise SyncError(f"{CLAUDE_SETTINGS} is a link; make it a file and sync again")
+    # Without Claude Code selected, only devloop's own entries are taken out.
+    permissions = config.agents.permissions if "claude" in config.agents.tools else None
     try:
         record = claude_settings.read_record(_read(root, claude_settings.RECORD))
-        content, added = claude_settings.render(
-            _read(root, CLAUDE_SETTINGS), config.agents.permissions, record
-        )
+        content, added = claude_settings.render(_read(root, CLAUDE_SETTINGS), permissions, record)
     except claude_settings.SettingsError as exc:
         raise SyncError(str(exc)) from exc
     files = {} if content is None else {CLAUDE_SETTINGS: content}
-    if config.agents.permissions is not None:
+    if permissions is not None:
         files[claude_settings.RECORD] = claude_settings.write_record(added)
         return files, set()
     return files, {claude_settings.RECORD} if (root / claude_settings.RECORD).is_file() else set()
@@ -208,9 +210,9 @@ def desired(root: Path, config: Config) -> tuple[dict[str, bytes], set[str]]:
     previous = _manifest(root, config.agents.skills_targets)
     tools = config.agents.tools
     # Permissions are Claude Code's settings only while there are some, or a record of them.
-    permissions = "claude" in tools and (
-        config.agents.permissions is not None or (root / claude_settings.RECORD).is_file()
-    )
+    permissions = ("claude" in tools and config.agents.permissions is not None) or (
+        root / claude_settings.RECORD
+    ).is_file()
     adapters = {AGENTS_FILE} | {
         adapter
         for tool, adapter in (("claude", CLAUDE_FILE), ("gemini", GEMINI_SETTINGS))
@@ -596,6 +598,11 @@ def _apply(root: Path, config: Config) -> list[Change]:
     rendered = set(json.loads(final)["files"])
     both = sorted(rendered | _manifest(root, config.agents.skills_targets))
     _write(root, MANIFEST, (json.dumps({"files": both}, indent=2) + "\n").encode())
+    if claude_settings.RECORD in files:  # like the manifest: old and new entries first
+        old = claude_settings.read_record(_read(root, claude_settings.RECORD))
+        new = claude_settings.read_record(files[claude_settings.RECORD])
+        intent = claude_settings.write_record(sorted(set(old) | set(new)))
+        _write(root, claude_settings.RECORD, intent)
     for change in changes:
         if change.action != "delete" and change.path != MANIFEST:
             _write(root, change.path, files[change.path])

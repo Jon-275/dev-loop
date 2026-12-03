@@ -133,7 +133,8 @@ def _sandbox(data: dict[str, Any]) -> None:
                 f"{json.dumps(strict)}, or remove [agents.permissions]"
             )
         sandbox[key] = strict
-    sandbox.setdefault("autoAllowBashIfSandboxed", False)
+    if not isinstance(sandbox.setdefault("autoAllowBashIfSandboxed", False), bool):
+        raise SettingsError(f"{SETTINGS}: sandbox.autoAllowBashIfSandboxed must be true or false")
     deny = _list(_object(sandbox, "filesystem", "sandbox.filesystem"), "denyWrite", "denyWrite")
     deny += [p for p in deny_paths() if p not in deny]
 
