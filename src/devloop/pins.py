@@ -87,7 +87,9 @@ def uncommented(text: str) -> str:
 
 #: The escapes of a double-quoted YAML string that could spell a ref's text, and a line
 #: ended by a backslash, which joins the next one without its indent (as ``init`` reads).
-_ESCAPES = re.compile(r"\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|(/)|\n[ \t]*)")
+_ESCAPES = re.compile(
+    r'\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|([/"\\])|\n[ \t]*)'
+)
 
 
 def _unescaped(escape: re.Match[str]) -> str:
@@ -123,18 +125,29 @@ def is_pin(ref: str) -> bool:
     return re.fullmatch(rf"{COMMIT}|{TAG}", ref) is not None
 
 
-def _value(raw: str) -> str | None:
-    """Return a ``devloop`` input's value as written in block or flow style, or ``None``.
+#: A quoted scalar at the start of a value: double (with backslash escapes) or single
+#: (where ``''`` is a quote), followed by the end of the value or a flow separator.
+_QUOTED = re.compile(r"""(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')[ \t]*(?:$|[,}])""")
 
-    ``None`` is a value this module does not read: a block scalar, an anchor or alias,
-    an expression, or an unclosed quote.
+
+def _value(raw: str) -> str | None:
+    """Return a ``devloop`` input's value as YAML reads it, or ``None``.
+
+    The closing quote is found on the text as written, so an escaped quote (a
+    backslash-escaped one, ``x22``, or ``''`` in single quotes) never ends the value;
+    then only the value's own escapes are decoded. ``None`` is a value this module does
+    not read: a block scalar, an anchor or alias, an expression, an unclosed quote, or
+    text after the closing quote.
     """
     raw = raw.strip()
     if raw[:1] in ('"', "'"):
-        end = raw.find(raw[0], 1)
-        value = raw[1:end] if end > 0 else None
+        quoted = _QUOTED.match(raw)
+        if quoted is None:
+            return None
+        double, single = quoted[1], quoted[2]
+        value = _decoded(double) if double is not None else single.replace("''", "'")
     else:
-        value = re.split(r"[,}]", raw, maxsplit=1)[0].strip()
+        value = re.split(r"[,}]", raw, maxsplit=1)[0].strip()  # a plain scalar: no escapes
     if not value or value[0] in "|>&*!" or "${{" in value:
         return None
     return value
@@ -149,9 +162,10 @@ def jobs(text: str) -> list[Job] | str:
     """
     plain = uncommented(text)
     calls = len(_CALL.findall(_decoded(plain)))
-    # Line by line, an escape that joins two lines is left as it is: a call it splits
-    # is then counted above and found in no job, which is a reason, never a skip.
-    lines = [_decoded(line) for line in plain.splitlines()]
+    # The jobs are read on the text as written: a value's quotes are found before its
+    # escapes are decoded. A call that only an escape joining two lines spells is then
+    # counted above and found in no job, which is a reason, never a skip.
+    lines = plain.splitlines()
     if not calls:
         return []
     try:
@@ -178,7 +192,7 @@ def jobs(text: str) -> list[Job] | str:
             return "its jobs are not written one key per line under `jobs:`"
     for name, body in blocks:
         text_of = "\n".join(body)
-        called = _CALL.findall(text_of)
+        called = _CALL.findall("\n".join(_decoded(line) for line in body))
         if not called:
             continue
         if len(called) > 1:
