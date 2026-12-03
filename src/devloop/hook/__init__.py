@@ -164,16 +164,17 @@ def _protected(rel: str) -> bool:
 
 
 def _link_steps(path: Path) -> list[Path]:
-    """Return each link met on the way to ``path``, and the place it finally leads.
+    """Return each name a write to ``path`` goes by, and the place it finally leads.
 
     The path is followed as the system follows it: name by name, a link replaced by what
-    it points to before any ``..`` after it is applied. So a protected name that is a
-    link, or a link on the way into a protected folder, is seen even when ``..`` would
-    hide it from a path tidied by text alone.
+    it points to before any ``..`` after it is applied. At each link the name is the link
+    with the rest of the path after it (with no link, the final place is the name asked
+    for): so neither a protected name reached through a link nor a ``..`` after a link
+    hides a protected step.
     """
-    steps: list[Path] = []
     current = Path(path.anchor or "/")
     pending = list(path.parts[1:]) if path.is_absolute() else list(path.parts)
+    steps: list[Path] = []
     links = 0
     while pending:
         name = pending.pop(0)
@@ -189,7 +190,7 @@ def _link_steps(path: Path) -> list[Path]:
         links += 1
         if links > 40:  # the most links a system follows on one path
             raise Refused(f"{path} goes through too many links to judge")
-        steps.append(candidate)
+        steps.append(candidate.joinpath(*pending))  # the name as reached through the links
         target = Path(os.readlink(candidate))
         pending = list(target.parts[1:] if target.is_absolute() else target.parts) + pending
         current = Path("/") if target.is_absolute() else current
