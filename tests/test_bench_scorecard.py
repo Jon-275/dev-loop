@@ -291,3 +291,14 @@ def test_a_stopped_trial_s_tokens_are_named_as_not_read() -> None:
     total = scorecard.as_json(scored)["tokens_total"]
     assert isinstance(total, dict) and total["trials_counted"] == 1
     assert total["left_out"] == [{"task": "fix-bug", "trial": 2, "reason": scorecard.UNREAD}]
+
+
+def test_bench_refuses_more_trials_than_the_cap(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Exit 2 naming the cap, before any folder is made."""
+    out = tmp_path / "out"
+    over = str(runner.MAX_TRIALS + 1)
+    assert main(["bench", "--command", sys.executable, "--trials", over, "--out", str(out)]) == 2
+    assert f"--trials can be at most {runner.MAX_TRIALS}" in capsys.readouterr().err
+    assert not out.exists() and runner.MAX_TRIALS == 10

@@ -16,11 +16,12 @@ Install the agent's CLI first (Claude Code: `claude` on the `PATH`, signed in), 
 ```bash
 devloop bench                       # every task, with Claude Code
 devloop bench --task fix-bug        # one task (repeat --task for more)
-devloop bench --trials 3            # each task three times (default 1)
+devloop bench --trials 3            # each task three times (default 1, at most 10)
 devloop bench --command /path/to/claude --timeout 600   # seconds, at least 1
 ```
 
-Before the first session it prints how many it will start (tasks times trials). Trials run
+Before the first session it prints how many it will start (tasks times trials).
+`--trials` is at most 10, so one run's spend has a bound. Trials run
 trial by trial: every task once, then every task again, so a run that is stopped has
 tried every task before it repeats one. Each trial runs in a fresh copy of the fixture
 project under `~/.cache/devloop/bench/<time>/<task>/trial-<n>/work` (`$XDG_CACHE_HOME`

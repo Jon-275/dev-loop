@@ -48,6 +48,8 @@ ALLOWED_TOOLS = (
     "Bash(devloop *)",
 )
 DEFAULT_TIMEOUT = 900
+#: The most trials of each task one run may ask for, so spend has a bound (owner, 2026-12-03).
+MAX_TRIALS = 10
 #: The most agentic turns one task may take.
 MAX_TURNS = 50
 INSTALL = {"claude": "install Claude Code and sign in: https://code.claude.com/docs"}
@@ -187,7 +189,9 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--task", action="append", help="a task to run (default: all)")
     parser.add_argument("--out", type=Path, help="where runs and the scorecard go")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="seconds per task")
-    parser.add_argument("--trials", type=int, default=1, help="runs of each task (default 1)")
+    parser.add_argument(
+        "--trials", type=int, default=1, help=f"runs of each task (default 1, at most {MAX_TRIALS})"
+    )
     args = parser.parse_args(list(argv))
     names = list(dict.fromkeys(args.task or TASKS))
     unknown = sorted(set(names) - set(TASKS))
@@ -199,6 +203,9 @@ def main(argv: Sequence[str]) -> int:
         return 2
     if args.trials < 1:
         print("devloop bench: --trials must be at least 1", file=sys.stderr)
+        return 2
+    if args.trials > MAX_TRIALS:
+        print(f"devloop bench: --trials can be at most {MAX_TRIALS}", file=sys.stderr)
         return 2
     try:  # before any agent starts, which could change devloop's own files
         tests = {name: hidden.load(TASKS[name]) for name in names}
