@@ -32,7 +32,7 @@ from devloop.doctor import diagnose
 from devloop.init import Request, caller_path, init_callers, render
 from devloop.pins import problems
 from devloop.repin import Refused
-from devloop.upgrade import Plan, plan, sections
+from devloop.upgrade import Plan, plan
 from devloop.upgrade import upgrade as run_upgrade
 
 
@@ -140,13 +140,6 @@ def test_the_dry_run_prints_the_plan_and_exits_zero(
     assert "would write devloop.toml" in capsys.readouterr().out
 
 
-def test_sections_are_chosen_by_both_ends() -> None:
-    text = "# U\n\n## From 0.1 to 0.2\n\na\n\n## From 0.2 to 0.3\n\nb\n\n## From 0.3 to 0.4\n\nc\n"
-    assert sections(text, "0.2", "0.3") == (["## From 0.2 to 0.3\n\nb\n"], [])
-    assert len(sections(text, "0.1", "0.4")[0]) == 3
-    assert sections(text, "0.3", "0.3") == ([], [])
-
-
 def test_a_sync_refusal_is_found_before_anything_is_written(tmp_path: Path) -> None:
     root = _old(tmp_path)
     outside = tmp_path / "outside"
@@ -211,23 +204,11 @@ def test_a_tag_newer_than_the_installed_release_is_a_downgrade(tmp_path: Path) -
     assert _tree(root) == before
 
 
-def test_the_next_version_heading_is_the_step_to_the_next_minor() -> None:
-    text = "## From 0.14 to the next version\n\nx\n\n## From one to two\n\ny\n"
-    found, unplaced = sections(text, "0.14", "0.15")
-    assert found == ["## From 0.14 to the next version\n\nx\n"]
-    assert unplaced == ["## From one to two"]
-
-
-def test_every_heading_of_the_upgrading_notes_is_placed() -> None:
-    text = (Path(__file__).resolve().parents[1] / "docs/upgrading.md").read_text("utf-8")
-    assert sections(text, "0.0", "99.0")[1] == []
-
-
 def test_a_heading_not_placed_is_not_judged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = _old(tmp_path)
-    monkeypatch.setattr(upgrade_module, "_notes_text", lambda: "## From some day to now\n")
+    monkeypatch.setattr(upgrade_module, "notes_text", lambda: "## From some day to now\n")
     assert main(["upgrade", "--root", str(root), "--ref", NEW]) == 3
     assert "not judged: the heading '## From some day to now'" in capsys.readouterr().out
 

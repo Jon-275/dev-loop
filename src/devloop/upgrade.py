@@ -38,7 +38,6 @@ import re
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from importlib import resources
 from pathlib import Path
 
 from devloop import __version__
@@ -58,10 +57,7 @@ from devloop.pins import (
 from devloop.repin import Refused, callers, config_with_version
 from devloop.sync import TEMPORARY_DIR, SyncError, _locked, _own_folder, _write, apply
 from devloop.sync import plan as sync_plan
-
-#: A heading of ``docs/upgrading.md`` that a release's steps sit under.
-_HEADING = re.compile(r"## From (\d+)\.(\d+) to (?:(\d+)\.(\d+)|the next version)\s*")
-DOCS_URL = "https://github.com/Jon-275/dev-loop/blob/{ref}/docs/upgrading.md"
+from devloop.upgrade_notes import DOCS_URL, minor, notes_text, sections
 
 
 @dataclass(frozen=True)
@@ -85,54 +81,9 @@ class Plan:
     moved_from: tuple[str, ...] = ()
 
 
-def _minor(version: str) -> tuple[int, int]:
-    """Return the first two numbers of a version (``N.N`` or ``N.N.N``)."""
-    major, minor = version.split(".")[:2]
-    return int(major), int(minor)
-
-
 def _release(tag: str) -> tuple[int, ...]:
     """Return a release tag ``vA.B.C`` as numbers."""
     return tuple(int(n) for n in tag[1:].split("."))
-
-
-def _notes_text() -> str:
-    """Return ``docs/upgrading.md``: packaged in the wheel, or from a source checkout.
-
-    Raises:
-        SyncError: neither can be read; the sections are never left out silently.
-
-    """
-    packaged = resources.files("devloop").joinpath("upgrading.md")
-    if packaged.is_file():
-        return packaged.read_text("utf-8")
-    checkout = Path(__file__).resolve().parents[2]
-    if (checkout / "pyproject.toml").is_file() and (checkout / "docs/upgrading.md").is_file():
-        return (checkout / "docs/upgrading.md").read_text("utf-8")
-    raise SyncError("this install has no docs/upgrading.md to print the upgrade's steps from")
-
-
-def sections(text: str, old: str, new: str) -> tuple[list[str], list[str]]:
-    """Return the sections from ``old`` to ``new``, and each ``## From`` heading not placed.
-
-    A section ``## From A.B to C.D`` applies when ``old <= A.B`` and ``C.D <= new``.
-    "to the next version" is the step from ``A.B`` to the minor after it, the heading the
-    release renames.
-    """
-    low, high = _minor(old), _minor(new)
-    found, unplaced = [], []
-    for part in re.split(r"(?m)^(?=## )", text):
-        if not part.startswith("## From "):
-            continue
-        head = _HEADING.fullmatch(part.split("\n", 1)[0])
-        if head is None:
-            unplaced.append(part.split("\n", 1)[0])
-            continue
-        start = int(head[1]), int(head[2])
-        end = (int(head[3]), int(head[4])) if head[3] else (start[0], start[1] + 1)
-        if low <= start and end <= high:
-            found.append(part.rstrip() + "\n")
-    return found, unplaced
 
 
 def _old(current: str, moving: set[str], new: str, notes: list[str]) -> str | None:
@@ -141,11 +92,11 @@ def _old(current: str, moving: set[str], new: str, notes: list[str]) -> str | No
     ``moving`` are the refs that move to the target. Each tag gives its minor; a commit
     gives nothing, so with ``framework.version`` already new the old release is unknown.
     """
-    lowest = min([_minor(current)] + [_minor(r[1:]) for r in moving if re.fullmatch(TAG, r)])
+    lowest = min([minor(current)] + [minor(r[1:]) for r in moving if re.fullmatch(TAG, r)])
     commits = sorted(r for r in moving if not re.fullmatch(TAG, r))
     for commit in commits:
         notes.append(f"not checked: which release commit {commit} is, or that it is older")
-    if commits and lowest == _minor(new):
+    if commits and lowest == minor(new):
         return None
     return f"{lowest[0]}.{lowest[1]}"
 
@@ -186,7 +137,7 @@ def _recorded(
         return None, set()
     notes.append(f"{RECORD}, left by a stopped run, names the old release {found}")
     # The record wins over commits, which hide the old release; a tag older than it wins.
-    return (found if old is None else min(old, found, key=_minor)), set(moved)
+    return (found if old is None else min(old, found, key=minor)), set(moved)
 
 
 def plan(root: Path, ref: str | None) -> Plan:
@@ -202,7 +153,7 @@ def plan(root: Path, ref: str | None) -> Plan:
     config = load_config(root / CONFIG_FILE)
     current, new = config.framework.version, ".".join(__version__.split(".")[:2])
     installed = _release(f"v{__version__}")
-    if _minor(current) > _minor(new):
+    if minor(current) > minor(new):
         raise Refused(
             f"framework.version is {current}, newer than the installed devloop {__version__}: "
             "install that release instead. Nothing was written"
@@ -252,7 +203,7 @@ def plan(root: Path, ref: str | None) -> Plan:
             "release they were at is not known, so which steps apply is not judged"
         )
     elif old != new:
-        found, unplaced = sections(_notes_text(), old, new)
+        found, unplaced = sections(notes_text(), old, new)
         not_judged += [f"the heading {h!r} names no version upgrade can place" for h in unplaced]
     edited = config_with_version(root, new)
     return Plan(
