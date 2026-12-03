@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -390,7 +392,7 @@ def test_a_second_upgrade_cannot_run_inside_the_first(tmp_path: Path) -> None:
             inner.append(error)
 
     run_upgrade(root, NEW, False, overlap)
-    assert inner and "another devloop sync is running" in str(inner[0])
+    assert inner and "another devloop sync or upgrade is running" in str(inner[0])
     assert problems(root, MINOR) == [] and diagnose(root) == []
 
 
@@ -414,3 +416,43 @@ def test_the_record_is_ignored_before_it_is_written(
     assert (root / RECORD).is_file()
     check = ["git", "-C", str(root), "check-ignore", "-q", RECORD]
     assert subprocess.run(check, check=False).returncode == 0
+
+
+def test_a_workflow_already_at_a_tag_newer_than_the_install_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Install x.y.0, --ref vx.y.1, a workflow already there: never newer than the install."""
+    monkeypatch.setattr(upgrade_module, "__version__", f"{MINOR}.0")
+    root = _old(tmp_path)
+    for name in CALLERS:
+        (root / caller_path(name)).unlink()
+    (root / ".github/workflows/mine.yml").write_text(_mine(f"v{MINOR}.1"), "utf-8")
+    with pytest.raises(Refused, match="newer than"):
+        upgrade(root, f"v{MINOR}.1", dry_run=True)
+
+
+class _Unflushable(io.StringIO):
+    """Standard output that cannot be flushed: the steps never reached anyone."""
+
+    def flush(self) -> None:
+        raise OSError(5, "Input/output error")
+
+
+def test_steps_that_could_not_be_flushed_leave_the_version_and_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _old(tmp_path)
+    monkeypatch.setattr(sys, "stdout", _Unflushable())
+    assert main(["upgrade", "--root", str(root), "--ref", NEW]) == 2
+    assert load_config(root / "devloop.toml").framework.version == OLDER
+    assert (root / RECORD).is_file()
+
+
+def test_the_upgrades_own_sync_runs_inside_its_lock(tmp_path: Path) -> None:
+    """Sync has work to do: it runs without taking the lock the upgrade holds."""
+    root = _old(tmp_path)
+    skill = next((root / ".claude" / "skills").glob("*/SKILL.md"))
+    text = skill.read_bytes()
+    skill.unlink()
+    upgrade(root, NEW, dry_run=False)
+    assert skill.read_bytes() == text

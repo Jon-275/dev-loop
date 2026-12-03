@@ -147,19 +147,22 @@ def plan(root: Path, ref: str | None) -> Plan:
         raise Refused("; ".join(unread) + ". Nothing was written")
     every: set[str] = set().union(*(refs(text) for text in texts.values()))
     moving = every - {target}
+    # No tag, the target's included, is newer than the install; a ref that moves is
+    # never newer than a tag target.
     ahead = [
         r
-        for r in moving
+        for r in every | {target}
         if re.fullmatch(TAG, r)
         and (
             _release(r) > installed
-            or (re.fullmatch(TAG, target) and _release(r) > _release(target))
+            or (r in moving and re.fullmatch(TAG, target) and _release(r) > _release(target))
         )
     ]
     if ahead:
         raise Refused(
-            f"the workflows call {', '.join(sorted(ahead))}, newer than {target}: that is a "
-            "downgrade. Install that release instead. Nothing was written"
+            f"{', '.join(sorted(ahead))} is newer than the installed devloop {__version__} "
+            f"or than {target}: that is a downgrade. Install that release instead. Nothing "
+            "was written"
         )
     files = callers(texts, target, new, notes)
     left = text_problems({**texts, **{r: d.decode("utf-8") for r, d in files.items()}}, new)
@@ -214,6 +217,7 @@ def upgrade(
             _write(root, rel, again.files[rel])
         config = load_config(root / CONFIG_FILE)
         report(again, [f"{c.action} {c.path}" for c in _apply(root, config)])
+        sys.stdout.flush()  # the steps are out before the version and the record go
         version = config_with_version(root, again.new)
         if version is not None:
             _write(root, CONFIG_FILE, version)
