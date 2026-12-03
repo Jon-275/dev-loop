@@ -360,7 +360,8 @@ def gemini_argv(binary: str, prompt: str, policy: Path | None = None) -> list[st
     Checked against ``gemini --help`` and the code of Gemini CLI 0.72.0: ``-p`` runs
     headless, where every call its policy would ask about is denied; ``-o stream-json``
     prints one event per line; ``auto_edit`` approves file edits; ``--skip-trust`` trusts
-    the working folder, so its ``.gemini/settings.json`` applies. ``policy`` is a policy
+    the working folder, so its ``.gemini/settings.json`` applies; ``-e none`` and the MCP
+    allow list turn off extensions and MCP servers. ``policy`` is a policy
     file of allow and deny rules (the benchmark writes one); without it Gemini's own
     defaults apply. A prompt starting with ``/`` or ``@`` is refused: Gemini reads it as a
     command or a file to include.
@@ -368,7 +369,10 @@ def gemini_argv(binary: str, prompt: str, policy: Path | None = None) -> list[st
     if prompt.startswith(("/", "@")):
         raise ValueError("a prompt for gemini cannot start with '/' or '@': it reads it as more")
     argv = [binary, "-p", prompt, "-o", "stream-json", "--approval-mode", "auto_edit"]
-    return [*argv, "--skip-trust", *(["--policy", str(policy)] if policy else [])]
+    # ``-e none`` loads no extension; an MCP allow list naming only "none" allows no
+    # server (an empty list would allow every one).
+    argv += ["--skip-trust", "-e", "none", "--allowed-mcp-server-names", "none"]
+    return [*argv, *(["--policy", str(policy)] if policy else [])]
 
 
 def _gemini_tokens(models: object) -> Tokens | str:

@@ -15,7 +15,7 @@ import pytest
 from test_bench_runner import GOOD_FIX
 
 from devloop import session
-from devloop.bench import runner
+from devloop.bench import hidden, runner
 from devloop.bench.fixture import materialize
 from devloop.bench.tasks import TASKS
 from devloop.cli import main
@@ -45,6 +45,10 @@ def test_the_gemini_command_line_is_exactly_this_and_never_approves_everything()
         "--approval-mode",
         "auto_edit",
         "--skip-trust",
+        "-e",
+        "none",
+        "--allowed-mcp-server-names",
+        "none",
         "--policy",
         runner.POLICY,
     ]
@@ -61,13 +65,16 @@ def test_a_prompt_gemini_would_read_as_more_is_refused(prompt: str) -> None:
 def test_the_policy_allows_what_claude_is_allowed_and_denies_the_network() -> None:
     """The shell programs are exactly Claude's; web, search and subagents are denied."""
     rules = tomllib.loads(runner.gemini_policy())["rule"]
-    shell = [r for r in rules if r["toolName"] == "run_shell_command"]
+    shell = [r for r in rules if r["toolName"] == "run_shell_command" and r["decision"] == "allow"]
     claude = {r[5:-3] for r in runner.ALLOWED_TOOLS if r.startswith("Bash(")}
     assert [set(r["commandPrefix"]) for r in shell] == [claude]
-    [denied] = [r for r in rules if r["decision"] == "deny"]
+    [denied, other_shell] = [r for r in rules if r["decision"] == "deny"]
     assert set(denied["toolName"]) == {"web_fetch", "google_web_search", "invoke_agent"}
     assert all(0 <= r["priority"] <= 999 and r["decision"] in ("allow", "deny") for r in rules)
     assert denied["priority"] > max(r["priority"] for r in rules if r["decision"] == "allow")
+    # Every other shell command is denied: below the allowed programs, above user settings.
+    assert other_shell == {"toolName": "run_shell_command", "decision": "deny", "priority": 800}
+    assert other_shell["priority"] < shell[0]["priority"]
 
 
 def test_a_whole_run_gives_its_kinds_summed_over_every_model_and_names_the_rest() -> None:
@@ -133,6 +140,7 @@ def test_a_gemini_run_is_judged_like_a_claude_run_and_its_gaps_are_named(
     """The same checks and hidden tests judge it; a token in the shell never reaches it."""
     monkeypatch.setenv("SOME_TOKEN", "secret")
     monkeypatch.setenv("GEMINI_API_KEY", "test-value")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     fake = tmp_path / "gemini"
     fake.write_text(
         FAKE_GEMINI.format(python=sys.executable, init=INIT, fix=GOOD_FIX, result=RESULT),
@@ -173,8 +181,48 @@ def test_claude_keeps_its_own_permissions_and_environment() -> None:
     assert runner.environment("gemini").values["GEMINI_SANDBOX"] == "false"
 
 
-def test_the_fixture_s_gemini_settings_only_name_its_context_file(tmp_path: Path) -> None:
-    """``--skip-trust`` applies the fixture's settings: they hold nothing but AGENTS.md."""
+def test_the_fixture_s_gemini_settings_name_agents_md_and_keep_tokens_out(tmp_path: Path) -> None:
+    """``--skip-trust`` applies the fixture's settings: AGENTS.md, and the two guards."""
     materialize(tmp_path / "work", "gemini")
     settings = json.loads((tmp_path / "work" / ".gemini" / "settings.json").read_text())
-    assert set(settings) == {"context"} and "AGENTS.md" in json.dumps(settings["context"])
+    assert set(settings) == {"context", "security", "advanced"}
+    assert "AGENTS.md" in json.dumps(settings["context"])
+    assert settings["security"] == {"environmentVariableRedaction": {"enabled": True}}
+    assert settings["advanced"] == {"ignoreLocalEnv": True}
+
+
+@pytest.mark.parametrize("where", [".env", ".gemini/.env", "home/.env", "home/.gemini/.env"])
+def test_bench_refuses_an_env_file_gemini_would_load_before_any_agent_starts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    where: str,
+) -> None:
+    """An ``.env`` above the run, or in the home folder, would bypass the minimal environment."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    planted = tmp_path / where
+    planted.parent.mkdir(parents=True, exist_ok=True)
+    planted.write_text("GITHUB_TOKEN=x\n", encoding="utf-8")
+    monkeypatch.setattr(runner, "run_task", lambda *a, **k: pytest.fail("an agent was started"))
+    out = tmp_path / "runs" / "out"
+    args = ["bench", "--tool", "gemini", "--command", sys.executable, "--out", str(out)]
+    assert main(args) == 2
+    assert str(planted) in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_an_env_file_left_above_a_later_trial_stops_the_run_naming_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An earlier trial's agent could leave one under the run folder: the trial never starts."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    out = tmp_path / "out"
+    planted = out / "fix-bug" / ".env"
+    planted.parent.mkdir(parents=True)
+    planted.write_text("GITHUB_TOKEN=x\n", encoding="utf-8")
+    command = runner.gemini_command(sys.executable)
+    with pytest.raises(ValueError, match=str(planted)):
+        runner.run_task(
+            TASKS["fix-bug"], "gemini", command, out, tests=hidden.load(TASKS["fix-bug"])
+        )
+    assert not (out / "fix-bug" / "trial-1" / "agent.log").exists()

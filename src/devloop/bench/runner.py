@@ -100,7 +100,8 @@ def gemini_policy() -> str:
 
     Shell commands are allowed only for the programs ``ALLOWED_TOOLS`` names; in headless
     mode Gemini denies any other call its policy would ask about. Its network tools and
-    subagents are denied outright, above its own defaults that allow them.
+    subagents are denied outright, above its own defaults that allow them, and every
+    other shell command is denied below the allowed ones, above what user settings allow.
     """
     programs = [
         rule[len("Bash(") : -len(" *)")] for rule in ALLOWED_TOOLS if rule.startswith("Bash(")
@@ -112,8 +113,31 @@ def gemini_policy() -> str:
         f'[[rule]]\ntoolName = "run_shell_command"\ncommandPrefix = [{quoted}]\n'
         'decision = "allow"\npriority = 900\n\n'
         f"[[rule]]\ntoolName = {json.dumps(list(GEMINI_DENIED))}\n"
-        'decision = "deny"\npriority = 950\n'
+        'decision = "deny"\npriority = 950\n\n'
+        '[[rule]]\ntoolName = "run_shell_command"\ndecision = "deny"\npriority = 800\n'
     )
+
+
+def gemini_env_files(start: Path) -> list[Path]:
+    """Return the ``.env`` files Gemini CLI would load for a run under ``start``.
+
+    In a trusted folder it walks up from its working folder to the first
+    ``.gemini/.env`` or ``.env``, then takes ``~/.gemini/.env`` or ``~/.env``, and copies
+    every key into the environment of the commands it runs. Each one found is named.
+    """
+    home = Path.home()
+    folders = [start, *start.parents]
+    candidates = [d / name for d in folders for name in (".gemini/.env", ".env")]
+    candidates += [home / ".gemini" / ".env", home / ".env"]
+    return [path for path in dict.fromkeys(candidates) if os.path.lexists(path)]
+
+
+def _no_env_files(start: Path) -> None:
+    """Raise ValueError naming every ``.env`` Gemini CLI would load under ``start``."""
+    found = gemini_env_files(start)
+    if found:
+        names = ", ".join(str(path) for path in found)
+        raise ValueError(f"Gemini CLI would load these into the agent's commands: {names}")
 
 
 def gemini_command(binary: str) -> AgentCommand:
@@ -155,6 +179,8 @@ def run_task(
     folder.mkdir(parents=True, exist_ok=True)
     base = materialize(work, tool)
     argv = command(task.prompt)
+    if tool == "gemini":  # an earlier trial's agent could have left one above this one
+        _no_env_files(work)
     if POLICY in argv:  # written for this trial, outside the agent's folder, never reused
         policy = folder / "policy.toml"
         with os.fdopen(os.open(policy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
@@ -280,6 +306,12 @@ def main(argv: Sequence[str]) -> int:
     except (OSError, ValueError, SyntaxError) as error:
         print(f"devloop bench: the hidden tests cannot be read: {error}", file=sys.stderr)
         return 2
+    if args.tool == "gemini":
+        try:
+            _no_env_files((args.out or default_out()).resolve())
+        except ValueError as error:
+            print(f"devloop bench: {error}; move them away first", file=sys.stderr)
+            return 2
     found = shutil.which(args.command or args.tool)
     if found is None:
         hint = INSTALL.get(args.tool, "install it")

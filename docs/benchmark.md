@@ -107,11 +107,11 @@ checks them, and the agent can write the log, so do not use them as a limit.
 ## Gemini CLI
 
 `--tool gemini` runs `gemini -p <prompt> -o stream-json --approval-mode auto_edit
---skip-trust --policy <trial>/policy.toml`, with the same tasks, checks and hidden tests
-as Claude Code. The command line and the events it reads were checked against
-`gemini --help` and the code of Gemini CLI 0.72.0; no run with a signed-in `gemini` has
-checked them yet. Gemini CLI was replaced by Antigravity CLI on 2026-06-18 for unpaid and
-Google One users.
+--skip-trust -e none --allowed-mcp-server-names none --policy <trial>/policy.toml`, with
+the same tasks, checks and hidden tests as Claude Code. The command line and the events
+it reads were checked against `gemini --help` and the code of Gemini CLI 0.72.0; no run
+with a signed-in `gemini` has checked them yet. Gemini CLI was replaced by Antigravity CLI
+on 2026-06-18 for unpaid and Google One users.
 
 To run it, sign in first: run `gemini` once in a terminal and choose a login (the login
 is cached under `~/.gemini`), or export `GEMINI_API_KEY` in the shell you run the
@@ -119,18 +119,28 @@ benchmark from. Then `devloop bench --tool gemini --trials 1`.
 
 - **Approvals.** File edits are approved (`auto_edit`). Each trial writes a policy file
   beside its log that allows shell commands only for `git`, Python and `devloop`, as
-  Claude's allow rules do, and denies Gemini's web fetch, web search and subagents. In
-  headless mode Gemini denies every other call its policy would ask about. The policy is
-  asked of Gemini, not enforced by devloop, and your own Gemini settings and policies
-  still load. Gemini also denies a shell command that uses redirection or `$(...)`,
-  which Claude Code's rules allow, so the two are not judged under the same rules.
+  Claude's allow rules do; denies every other shell command, Gemini's own read-only
+  ones (`cat`, `ls`, `grep`, `echo`) included; and denies Gemini's web fetch, web search
+  and subagents. In headless mode Gemini also denies every other call its policy would
+  ask about. The policy is asked of Gemini, not enforced by devloop. It replaces your own
+  `~/.gemini/policies`; your user settings still load, and their `tools.allowed` can
+  allow a tool the policy does not name, but not a denied one. Gemini also denies a shell
+  command that uses redirection or `$(...)`, which Claude Code's rules allow, so the two
+  are not judged under the same rules.
+- **Extensions and MCP.** `-e none` loads no extension. The MCP allow list names only
+  `none`, so no MCP server is allowed (an empty list would allow every one): a server you
+  named `none` would still load.
 - **No sandbox.** `GEMINI_SANDBOX=false`, as Claude Code has none; the record says
   `"sandbox": "none"`.
 - **Environment.** Gemini starts with the minimal environment, plus `GEMINI_API_KEY`,
   `GOOGLE_API_KEY`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`,
-  `GOOGLE_APPLICATION_CREDENTIALS` and `GOOGLE_GENAI_USE_VERTEXAI` when they are set: no
-  other token in your shell reaches it. The key, if you use one, is readable by the
-  commands Gemini runs.
+  `GOOGLE_APPLICATION_CREDENTIALS` and `GOOGLE_GENAI_USE_VERTEXAI` when they are set.
+  Gemini also loads an `.env` file on its own: the first `.gemini/.env` or `.env` in the
+  folders above the trial, else `~/.gemini/.env` or `~/.env`. devloop refuses to start
+  when any of these exists, naming it, and checks again before each trial. The fixture's
+  settings also turn on Gemini's redaction of tokens from the commands it runs and its
+  `ignoreLocalEnv`. The sign-in key, if you use one, reaches Gemini itself; the
+  redaction is meant to keep it out of the agent's commands, which no run has checked.
 - **Bounds.** No turn limit is passed: the time limit is the only bound.
 - **What it reports.** The model is the one asked for, which may be an alias. Tokens come
   from the one `result` event, summed over every model that answered, routing and utility
@@ -139,9 +149,11 @@ benchmark from. Then `devloop bench --tool gemini --trials 1`.
   models used and its own total are shown apart and added to no total. A log with no
   `result` event or more than one has no tokens. Its kinds and scores do not compare with
   Claude Code's.
-- **Not verified.** Whether your user settings, `~/.gemini/GEMINI.md`, extensions or MCP
-  servers load in a run (no flag turns them off), and whether Gemini keeps the session
-  under `~/.gemini`.
+- **Not verified.** Whether your user settings and `~/.gemini/GEMINI.md` load in a run;
+  whether Gemini keeps the session under `~/.gemini`; and whether it reads the
+  workspace's `.gemini/settings.json` again during a run once its 10-second settings
+  cache expires, so that an agent editing that file could change later decisions (its
+  policy rules are built once, at the start, so the denies hold either way).
 
 ## The fixture
 
