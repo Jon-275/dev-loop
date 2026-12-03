@@ -201,7 +201,7 @@ def test_a_tag_newer_than_the_installed_release_is_a_downgrade(tmp_path: Path) -
     root = _old(tmp_path)
     (root / ".github/workflows/mine.yml").write_text(_mine(f"v{MINOR}.999"), "utf-8")
     before = _tree(root)
-    with pytest.raises(Refused, match="downgrade"):
+    with pytest.raises(Refused, match="newer than the installed devloop"):
         upgrade(root, NEW, dry_run=False)
     assert _tree(root) == before
 

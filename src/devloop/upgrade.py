@@ -160,9 +160,13 @@ def plan(root: Path, ref: str | None) -> Plan:
     ]
     if ahead:
         raise Refused(
-            f"{', '.join(sorted(ahead))} is newer than the installed devloop {__version__} "
-            f"or than {target}: that is a downgrade. Install that release instead. Nothing "
-            "was written"
+            "; ".join(
+                f"{r} is newer than the installed devloop {__version__}"
+                if _release(r) > installed
+                else f"{r} is newer than {target}: moving it there is a downgrade"
+                for r in sorted(ahead)
+            )
+            + ". Install the newest of them instead. Nothing was written"
         )
     files = callers(texts, target, new, notes)
     left = text_problems({**texts, **{r: d.decode("utf-8") for r, d in files.items()}}, new)
