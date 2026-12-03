@@ -20,6 +20,13 @@ Upgrade in its own pull request:
 6. Run `devloop doctor --check` and the project's own gates, then commit everything
    together.
 
+## From 0.14 to the next version
+
+- **The `session-start` skill.** It makes `devloop status` the first step of every
+  session ([session status](status.md)). A project whose `devloop.toml` lists its skills
+  in `[skills] include` (every project `devloop init` made does) gets it only once the
+  list names it: add `"session-start"` to `[skills] include`, then run `devloop sync`.
+
 ## From 0.13 to 0.14
 
 `devloop sync` and `devloop doctor` now refuse some linked layouts they used to follow.
@@ -99,10 +106,20 @@ Server, take devloop's shared workflows out of it.
 
 Not a change in devloop, but one you may meet while upgrading: since 2 December 2026,
 GitHub does not start `pull_request_target` workflows in a public repository unless an
-Actions policy allows them. The callers of `review.yml`, `council.yml` and `base.yml` use
-that event, so without a policy their statuses never arrive and the pull request waits.
+Actions policy allows them. These callers use that event, so without a policy their
+statuses never arrive and the pull request waits:
+
+- the caller of `review.yml` (with `unapprove.yml`, `labels.yml` and `gate.yml` in the
+  same file; `devloop-reviews.yml` when `devloop init --callers reviews` wrote it);
+- the caller of `council.yml` (`devloop-council.yml`);
+- the caller of `base.yml` (`devloop-base.yml`);
+- a caller of `labels.yml` written like the example at the top of `labels.yml`, which
+  lists `pull_request_target` among its events. `devloop-review-replies.yml` does not
+  use it.
+
 Allow `pull_request_target` for those caller files only, in the repository's Actions
-policy.
+policy. `devloop doctor --repo OWNER/NAME` names any workflow on that event that no
+policy allows ([check the settings](github-settings.md#check-the-settings)).
 
 And one change that needs nothing from you: `.devloop/.gitignore` gains `tmp/` and
 `sync.lock` on the first sync.

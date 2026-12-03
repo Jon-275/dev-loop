@@ -59,6 +59,7 @@ def _parser() -> argparse.ArgumentParser:
         ("bench", "run a coding agent on the conformance benchmark's tasks (local only)"),
         ("notes", "add to or show the branch's hand-off notes (never committed)"),
         ("tasks", "check a plan's task file, or run its acceptance commands (local only)"),
+        ("status", "one screen to start a session: task, pull request, checks, threads, note"),
         ("release-notes", "print a version's section of the changelog, as its release notes"),
         ("release-due", "in CI, say whether a push to main is a new version to tag and publish"),
         ("release-wheel", "in CI, record the wheel built for a release: its hash and pin line"),
@@ -79,6 +80,13 @@ def _parser() -> argparse.ArgumentParser:
                 help="instead, compare the repository's GitHub settings with [github] (read-only)",
             )
             sub.add_argument("--json", action="store_true", help="with --repo, print records")
+            sub.add_argument(
+                "--informational",
+                action="append",
+                choices=["pull_request_target_allowed"],
+                default=[],
+                help="with --repo, report this line but leave it out of the exit when not judged",
+            )
         if name in ("size", "changes"):
             event = os.environ.get("GITHUB_EVENT_NAME", "")
             sub.add_argument("--event", default=event, help="github.event_name")
@@ -301,6 +309,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from devloop.task_file import main as tasks_main
 
         return tasks_main(argv[1:])
+    if argv[:1] == ["status"]:  # the status screen parses its own arguments
+        from devloop.status import main as status_main
+
+        return status_main(argv[1:])
     if argv[:1] == ["review"]:  # the review parses its own arguments
         from devloop.review.command import main as review_main
 
@@ -343,13 +355,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         from devloop.metrics import main as metrics_main
 
         return metrics_main(root, args.days, args.json, os.environ)
-    if args.command == "doctor" and (args.repo is not None or args.json):
+    if args.command == "doctor" and (args.repo is not None or args.json or args.informational):
         if args.repo is None:
-            print("devloop doctor: --json needs --repo", file=sys.stderr)
+            print("devloop doctor: --json and --informational need --repo", file=sys.stderr)
             return 2
         from devloop.repo_settings import main as settings_main
 
-        return settings_main(root, args.repo, args.json, os.environ)
+        return settings_main(
+            root, args.repo, args.json, os.environ, informational=frozenset(args.informational)
+        )
     try:
         if args.command == "init":
             outcome = from_flags(root, args.callers, args.ref, args.default_branch, args.reviewers)
