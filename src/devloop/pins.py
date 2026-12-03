@@ -43,7 +43,7 @@ _GIT = re.compile(rf"git\+https://github\.com/{_OWN}(?:\.git)?@({_ANY_REF})")
 #: A git install over ssh, and a source archive: their refs count as the others do.
 _SSH = re.compile(rf"git\+ssh://git@github\.com/{_OWN}(?:\.git)?@({_ANY_REF})")
 _ARCHIVE = re.compile(
-    rf"github\.com/{_OWN}/archive/(?:refs/(?:heads|tags)/)?({_ANY_REF}?)\.(?:tar\.gz|zip)\b"
+    rf"github\.com/{_OWN}/archive/((?:refs/(?:heads|tags)/)?({_ANY_REF}?))\.(?:tar\.gz|zip)\b"
 )
 _INSTALL = re.compile(
     rf"(?:dev-loop(?:\[[a-z0-9,-]+\])? ?@ ?)?git\+https://github\.com/{_OWN}(?:\.git)?@({_ANY_REF})"
@@ -114,8 +114,9 @@ def refs(text: str) -> set[str]:
     """
     plain = _decoded(uncommented(text))
     found = {m[2] for m in _CALL.finditer(plain)}
-    for pattern in (_GIT, _SSH, _ARCHIVE):
+    for pattern in (_GIT, _SSH):
         found |= {m[1] for m in pattern.finditer(plain)}
+    found |= {m[2] for m in _ARCHIVE.finditer(plain)}
     return found
 
 
@@ -250,12 +251,15 @@ def repinned(text: str, ref: str) -> str:
     On a line whose ref moved, a release label after it (``# v0.13.0``) names ``ref``
     when it is a tag, and is dropped when it is a commit, whose release is not known here.
     """
+    # An archive's path takes the ref's own form: refs/tags/ for a tag, none for a commit.
+    archive = f"refs/tags/{ref}" if re.fullmatch(TAG, ref) else ref
     moved_lines = []
     for line in text.splitlines(keepends=True):
         body = line.rstrip("\r\n")
         moved = body
-        for pattern, group in ((_CALL, 2), (_GIT, 1), (_SSH, 1), (_ARCHIVE, 1)):
+        for pattern, group in ((_CALL, 2), (_GIT, 1), (_SSH, 1)):
             moved = pattern.sub(partial(_moved, group=group, ref=ref), moved)
+        moved = _ARCHIVE.sub(partial(_moved, group=1, ref=archive), moved)
         if moved != body:
             moved = _LABEL.sub(f"  # {ref}" if re.fullmatch(TAG, ref) else "", moved)
         moved_lines.append(moved + line[len(body) :])

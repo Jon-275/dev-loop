@@ -263,3 +263,13 @@ def test_a_call_split_over_lines_by_an_escape_is_a_problem(tmp_path: Path) -> No
     )
     assert refs(text) == {"main"}
     assert isinstance(jobs(text), str)
+
+
+@pytest.mark.parametrize("prefix", ["", "refs/tags/", "refs/heads/"])
+def test_an_archive_url_takes_the_form_its_new_ref_needs(prefix: str) -> None:
+    """A commit's archive has no refs/ part; a tag's is under refs/tags/."""
+    old = f"https://github.com/Jon-275/dev-loop/archive/{prefix}main.tar.gz\n"
+    base = "https://github.com/Jon-275/dev-loop/archive/"
+    assert repinned(old, B) == f"{base}{B}.tar.gz\n"
+    assert repinned(old, TAG) == f"{base}refs/tags/{TAG}.tar.gz\n"
+    assert refs(repinned(old, B)) == {B}
