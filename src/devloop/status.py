@@ -29,6 +29,7 @@ import os
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import takewhile
 from pathlib import Path
 
 from devloop import notes as nt
@@ -63,6 +64,8 @@ FIELDS: Mapping[str, tuple[str, ...]] = {
 PARTS = tuple(FIELDS)
 #: The most characters of one text from outside that is printed; the rest is counted.
 TEXT_CAP = 200
+#: How many lines of each text of the note the screen shows (``--json`` has them all).
+NOTE_LINES = 5
 #: How many failing or pending checks, and open threads, the text lists (JSON lists all).
 SHOWN = 5
 
@@ -113,7 +116,11 @@ class Sources:
 
 def safe(text: object) -> str:
     """Return ``text`` escaped and cut at :data:`TEXT_CAP` characters, the cut counted."""
-    shown = nt.visible(str(text))
+    return cut(nt.visible(str(text)))
+
+
+def cut(shown: str) -> str:
+    """Return text already escaped, cut at :data:`TEXT_CAP` characters, the cut counted."""
     if len(shown) <= TEXT_CAP:
         return shown
     return f"{shown[:TEXT_CAP]}... ({len(shown) - TEXT_CAP} more characters not shown)"
@@ -161,7 +168,8 @@ def read_tasks(root: Path) -> tuple[Part, Part]:
         return Part(NOT_READ, why), Part(NOT_READ, why)
     try:
         file = ts.load(root)
-        uncommitted = bool(git_text(root, "status", "--porcelain", "--", tf.TASKS_FILE).strip())
+        seen = git_text(root, "--no-optional-locks", "status", "--porcelain", "--", tf.TASKS_FILE)
+        uncommitted = bool(seen.strip())  # the option: status never rewrites .git/index
     except FileNotFoundError as error:
         if error.filename == str(path):
             return _no_task_file(root)
@@ -243,6 +251,9 @@ def read_note(root: Path, head: object) -> Part:
     }
     if found.newest_damaged:
         return Part(NOT_READ, "the newest line of the notes is damaged: the last note is unknown")
+    if not found.notes and found.unread_bytes:
+        why = f"no note in the file's last {nt.READ_CAP} bytes, and {found.unread_bytes} before"
+        return Part(NOT_READ, f"{why} them were not read: an older note may be there")
     if not found.notes:
         return Part(ABSENT, "no note for this branch", data)
     note = found.notes[0]
@@ -257,12 +268,10 @@ def read_note(root: Path, head: object) -> Part:
 
 
 def read_github(src: Sources, branch: Part) -> tuple[Part, Part, Part]:
-    """Read the branch's pull request, its review threads and its head's checks.
+    """Read the branch's pull request, its review threads and its head's checks."""
+    from devloop import status_github
 
-    Not built yet: each of the three is not read, and says so.
-    """
-    why = "GitHub is not read by this version of devloop status"
-    return Part(NOT_READ, why), Part(NOT_READ, why), Part(NOT_READ, why)
+    return status_github.read_github(src, branch)
 
 
 def collect(src: Sources) -> Status:
@@ -360,10 +369,16 @@ _LINES: Mapping[str, Callable[[Part], list[str]]] = {
     "task": _task_lines,
     "tasks": _tasks_lines,
 }
+#: The parts GitHub answers (:mod:`devloop.status_github`).
+GITHUB_PARTS = ("pull_request", "threads", "checks")
 
 
 def _lines_of(name: str) -> Callable[[Part], list[str]]:
     """Return the function that prints part ``name`` once it was read."""
+    if name in GITHUB_PARTS:
+        from devloop import status_github
+
+        return status_github.LINES[name]
     return _LINES[name]
 
 
@@ -395,7 +410,15 @@ def _note_lines(part: Part, head: object) -> list[str]:
     """Return the note as ``devloop notes show`` prints it, and whether its commit is HEAD's."""
     rendered = part.data.get("lines")
     assert isinstance(rendered, list)
-    lines = ["Hand-off note:", *(f"  {line}" if line else "" for line in rendered)]
+    lines = ["Hand-off note:"]
+    run = 0  # lines of the caller's text in a row: each text is shown to NOTE_LINES lines
+    for number, line in enumerate(rendered):
+        run = run + 1 if line.startswith("    | ") else 0
+        if run == NOTE_LINES + 1:
+            rest = len(list(takewhile(lambda x: x.startswith("    | "), rendered[number:])))
+            lines.append(f"      | ({rest} more lines not shown; devloop notes show prints them)")
+        elif run <= NOTE_LINES:
+            lines.append(f"  {cut(line)}" if line else "")
     commit = part.data.get("commit")
     if part.state == READ and commit is None:
         lines.append("  The note records no commit.")
