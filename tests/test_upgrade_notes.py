@@ -19,6 +19,8 @@ def test_the_next_version_heading_is_the_step_to_the_next_minor() -> None:
     found, unplaced = sections(text, "0.14", "0.15")
     assert found == ["## From 0.14 to the next version\n\nx\n"]
     assert unplaced == ["## From one to two"]
+    released = "## From 0.13 to 0.14\n\nr\n\n" + text
+    assert sections(released, "0.13", "0.14")[0] == ["## From 0.13 to 0.14\n\nr\n"]
 
 
 def test_every_heading_of_the_upgrading_notes_is_placed() -> None:
