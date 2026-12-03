@@ -99,10 +99,20 @@ Server, take devloop's shared workflows out of it.
 
 Not a change in devloop, but one you may meet while upgrading: since 2 December 2026,
 GitHub does not start `pull_request_target` workflows in a public repository unless an
-Actions policy allows them. The callers of `review.yml`, `council.yml` and `base.yml` use
-that event, so without a policy their statuses never arrive and the pull request waits.
+Actions policy allows them. These callers use that event, so without a policy their
+statuses never arrive and the pull request waits:
+
+- the caller of `review.yml` (with `unapprove.yml`, `labels.yml` and `gate.yml` in the
+  same file; `devloop-reviews.yml` when `devloop init --callers reviews` wrote it);
+- the caller of `council.yml` (`devloop-council.yml`);
+- the caller of `base.yml` (`devloop-base.yml`);
+- a caller of `labels.yml` written like the example at the top of `labels.yml`, which
+  lists `pull_request_target` among its events. `devloop-review-replies.yml` does not
+  use it.
+
 Allow `pull_request_target` for those caller files only, in the repository's Actions
-policy.
+policy. `devloop doctor --repo OWNER/NAME` names any workflow on that event that no
+policy allows ([check the settings](github-settings.md#check-the-settings)).
 
 And one change that needs nothing from you: `.devloop/.gitignore` gains `tmp/` and
 `sync.lock` on the first sync.

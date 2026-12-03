@@ -1,0 +1,165 @@
+"""``devloop doctor --repo``: may each pull_request_target workflow start, by policy."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+import pytest
+from budgets import work
+from repo_helpers import Fake, R, baseline, refused
+
+from devloop import repo_settings as rs
+from devloop.repo_policy import SETTING, Verdict, judge, workflows
+from devloop.repo_read import Read, Reader
+
+CONFIG = '[framework]\nversion = "0.11"\n[github]\nrequired_checks = ["check", "Merge gate"]\n'
+LIST = f"{R}/actions/policies?per_page=100"
+TRUSTED = ".github/workflows/review-trusted.yml"
+OTHER = ".github/workflows/labels.yml"
+PUBLIC = Read({"visibility": "public"})
+
+
+def _policy(number: int = 19742, **changes: object) -> dict[str, Any]:
+    """Return one policy as ``GET actions/policies/<id>`` answered on Jon-275/dev-loop."""
+    made = {
+        "id": number,
+        "name": "Allow pull_request_target for the trusted callers",
+        "target": "actions",
+        "source_type": "Repository",
+        "enforcement": "active",
+        "conditions": {"workflow_path": {"exclude": [], "include": [TRUSTED]}},
+        "rules": [
+            {
+                "type": "restrict_action_events",
+                "parameters": {"allowed_events": ["pull_request_target"]},
+            }
+        ],
+    }
+    return {**made, **changes}
+
+
+def _answers(*policies: dict[str, Any]) -> dict[str, Any]:
+    """Return the listing (as GitHub's, with no conditions or rules) and each policy."""
+    answers: dict[str, Any] = {
+        LIST: {
+            "total_count": len(policies),
+            "policies": [{"id": p["id"], "name": p["name"]} for p in policies],
+        }
+    }
+    for one in policies:
+        answers[f"{R}/actions/policies/{one['id']}"] = one
+    return answers
+
+
+def _judge(answers: dict[str, Any], local: list[str] | str, info: Read = PUBLIC) -> Verdict:
+    fake = Fake(answers)
+    verdict = judge(Reader("t0ken", fake, work()), "acme/widgets", info, local)
+    assert all(method == "GET" for method, _, _ in fake.calls)
+    return verdict
+
+
+def _workflow(root: Path, name: str, on: str) -> None:
+    folder = root / ".github" / "workflows"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(f"name: x\n'on':\n  {on}:\n    types: [opened]\njobs: {{}}\n")
+
+
+def test_a_workflow_a_policy_allows_is_ok() -> None:
+    assert _judge(_answers(_policy()), [TRUSTED]).status == "ok"
+
+
+def test_a_workflow_no_policy_allows_is_named() -> None:
+    verdict = _judge(_answers(_policy()), [TRUSTED, OTHER])
+    assert verdict.status == "differs" and OTHER in verdict.reason and TRUSTED not in verdict.reason
+    assert verdict.found == [TRUSTED]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"enforcement": "disabled"},
+        {"conditions": {"workflow_path": {"exclude": [TRUSTED], "include": [TRUSTED]}}},
+        {"rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["push"]}}]},
+        {"rules": []},
+        {"conditions": {"workflow_path": {"exclude": [], "include": [".github/workflows/x.yml"]}}},
+    ],
+)
+def test_a_policy_that_does_not_allow_it_leaves_it_blocked(changes: dict[str, Any]) -> None:
+    assert _judge(_answers(_policy(**changes)), [TRUSTED]).status == "differs"
+
+
+def test_no_policy_at_all_leaves_it_blocked() -> None:
+    assert _judge(_answers(), [TRUSTED]).status == "differs"
+
+
+def test_a_pattern_covers_the_workflows_it_matches() -> None:
+    wide = {"workflow_path": {"exclude": [OTHER], "include": [".github/workflows/*"]}}
+    verdict = _judge(_answers(_policy(conditions=wide)), [TRUSTED, OTHER])
+    assert verdict.status == "differs" and verdict.found == [TRUSTED]
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        {LIST: refused(404)},
+        {LIST: refused(403, "Forbidden")},
+        {LIST: {"total_count": 2, "policies": [{"id": 1, "name": "a"}]}},
+        {LIST: {"policies": []}},
+        {LIST: {"total_count": 1, "policies": [{"name": "no id"}]}},
+        {**_answers(_policy()), f"{R}/actions/policies/19742": refused(500, "Server")},
+        _answers(_policy(enforcement="evaluate")),
+        _answers(_policy(conditions={})),
+        _answers(_policy(rules=[{"type": "restrict_action_events"}])),
+        _answers(_policy(rules=["not a rule"])),
+        _answers(_policy(conditions={"workflow_path": {"exclude": [], "include": ["[ab].yml"]}})),
+    ],
+)
+def test_what_cannot_be_read_is_not_judged(answers: dict[str, Any]) -> None:
+    verdict = _judge(answers, [TRUSTED])
+    assert verdict.status == "not judged" and verdict.reason
+
+
+def test_a_repository_that_is_not_public_needs_no_policy() -> None:
+    verdict = _judge({}, [TRUSTED], Read({"visibility": "private"}))
+    assert verdict.status == "ok" and "private" in verdict.reason
+
+
+def test_an_unknown_visibility_is_not_judged() -> None:
+    assert _judge({}, [TRUSTED], Read({})).status == "not judged"
+    assert _judge({}, [TRUSTED], Read(reason="HTTP 403")).status == "not judged"
+
+
+def test_no_workflow_on_the_event_reads_nothing_and_is_ok() -> None:
+    assert _judge({}, []).status == "ok"
+
+
+def test_the_workflows_on_the_event_are_found_outside_comments(tmp_path: Path) -> None:
+    _workflow(tmp_path, "a.yml", "pull_request_target")
+    _workflow(tmp_path, "b.yml", "pull_request")
+    (tmp_path / ".github/workflows/c.yml").write_text("# pull_request_target\non: push\n")
+    (tmp_path / ".github/workflows/d.yaml").write_text("on: [push, pull_request_target]\n")
+    assert workflows(tmp_path) == [".github/workflows/a.yml", ".github/workflows/d.yaml"]
+
+
+def test_a_workflow_that_cannot_be_read_is_a_reason(tmp_path: Path) -> None:
+    _workflow(tmp_path, "a.yml", "pull_request")
+    (tmp_path / ".github/workflows/b.yml").write_bytes(b"\xff")
+    os.symlink(tmp_path / "x", tmp_path / ".github/workflows/c.yml")
+    found = workflows(tmp_path)
+    assert isinstance(found, str) and "b.yml" in found and "c.yml" in found
+
+
+def test_doctor_repo_prints_the_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "devloop.toml").write_text(CONFIG, encoding="utf-8")
+    _workflow(tmp_path, "review-trusted.yml", "pull_request_target")
+    _workflow(tmp_path, "labels.yml", "pull_request_target")
+    answers = {**baseline(), **_answers(_policy())}
+    answers[R] = {**answers[R], "visibility": "public"}
+    code = rs.main(
+        tmp_path, "acme/widgets", False, {"GITHUB_TOKEN": "t0ken"}, Fake(answers), work()
+    )
+    out = capsys.readouterr().out
+    assert code == 1
+    assert f"differs    {SETTING}" in out and OTHER in out

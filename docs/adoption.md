@@ -45,6 +45,13 @@ the job to copy. The two workflows that take a secret, `review.yml` and
 The review caller runs on `pull_request_target`, so it holds secrets: it must never check
 out or run the pull request's code. `review.yml` only reads the pull request through git.
 
+In a public repository, GitHub starts a `pull_request_target` workflow only when an
+Actions policy of the repository allows it (since 2 December 2026): allow the event for
+the callers of `review.yml`, `council.yml` and `base.yml`, and any other caller of yours
+on that event (a `labels.yml` caller written like the example at the top of
+`labels.yml`), and no other file. `devloop doctor --repo OWNER/NAME` says whether each
+one is allowed ([check the settings](github-settings.md#check-the-settings)).
+
 ### Let `devloop init` write the callers
 
 `devloop init --callers` writes a caller file for each name you give it, from templates

@@ -57,6 +57,18 @@ Each line is one of:
   kind of repository.
 - `skipped`: the key is set to `"skip"`.
 
+After the settings comes one more line, `pull_request_target_allowed`. Since 2 December
+2026, GitHub does not start a `pull_request_target` workflow in a public repository
+unless an Actions policy allows it, and the callers of `review.yml`, `council.yml` and
+`base.yml` run on that event. The line names each workflow of the checkout (where the
+command runs) that runs on the event: `ok` when every one is allowed by an active
+repository policy (a rule `restrict_action_events` whose `allowed_events` name the event,
+on a `workflow_path` that includes the file and does not exclude it), when there is none,
+or when the repository is not public; `differs` naming each one no policy allows; and
+`not judged` when the policies, the visibility or a workflow cannot be read. Only the
+repository's own policies are read: an organisation's or an enterprise's can still block
+the event. It has no key in `[github]`.
+
 The exit code is 1 when a setting differs, 3 when none differs but one was not judged,
 and 0 only when every setting was judged ok. "Not judged" is never "healthy". Exit code 2
 means the command could not start: no token, or a `devloop.toml` that is not valid.

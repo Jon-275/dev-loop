@@ -19,13 +19,14 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import astuple, dataclass, replace
 from pathlib import Path
 
 from devloop.config import CONFIG_FILE, SKIP, ConfigError, GitHub, load_config
 from devloop.github import REPOSITORY
 from devloop.github_client import Budget, Http, http, job_reads
 from devloop.repo_admins import admins
+from devloop.repo_policy import SETTING, judge, workflows
 from devloop.repo_read import (
     Facts,
     Reader,
@@ -280,7 +281,10 @@ def main(
     if not token or not REPOSITORY.fullmatch(repo):
         print("devloop doctor: GITHUB_TOKEN and --repo owner/name are required", file=sys.stderr)
         return 2
-    lines = check(github, read(Reader(token, send, budget or job_reads()), repo))
+    reader = Reader(token, send, budget or job_reads())
+    facts = read(reader, repo)
+    policy = judge(reader, repo, facts.repo, workflows(root))
+    lines = [*check(github, facts), Line(SETTING, *astuple(policy))]
     if as_json:
         records = [
             {
