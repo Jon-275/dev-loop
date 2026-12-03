@@ -20,7 +20,7 @@ Upgrade in its own pull request:
 6. Run `devloop doctor --check` and the project's own gates, then commit everything
    together.
 
-## From 0.13 to the next version
+## From 0.13 to 0.14
 
 `devloop sync` and `devloop doctor` now refuse some linked layouts they used to follow.
 Each is an error that names the link, and nothing is changed until you act:
@@ -96,6 +96,13 @@ only from `https://api.github.com/`, and where `GITHUB_API_URL` names another ho
 sends nothing and uses the event payload's labels, as when the read fails, so a label
 added after the push counts only on a new push. If a repository is on GitHub Enterprise
 Server, take devloop's shared workflows out of it.
+
+Not a change in devloop, but one you may meet while upgrading: since 2 December 2026,
+GitHub does not start `pull_request_target` workflows in a public repository unless an
+Actions policy allows them. The callers of `review.yml`, `council.yml` and `base.yml` use
+that event, so without a policy their statuses never arrive and the pull request waits.
+Allow `pull_request_target` for those caller files only, in the repository's Actions
+policy.
 
 And one change that needs nothing from you: `.devloop/.gitignore` gains `tmp/` and
 `sync.lock` on the first sync.
