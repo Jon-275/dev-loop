@@ -232,3 +232,25 @@ def test_a_tag_and_a_commit_say_to_pin_the_commit_everywhere(tmp_path: Path) -> 
         {"a.yml": _caller("pr-size.yml", A, _git(A)), "b.yml": _caller("base.yml", TAG, _git(TAG))},
     )
     assert any("pin the commit everywhere" in p for p in problems(tmp_path, MINOR))
+
+
+@pytest.mark.parametrize("escape", ["\\x40", "\\u0040", "\\U00000040"])
+def test_an_escaped_call_in_a_double_quoted_value_is_read(tmp_path: Path, escape: str) -> None:
+    """YAML decodes the escape, so GitHub calls the ref after it: doctor reads it too."""
+    text = (
+        "on: push\njobs:\n  x:\n"
+        f'    uses: "Jon-275/dev-loop/.github/workflows/pr-size.yml{escape}main"\n'
+        f'    with: {{ devloop: "{_git(A)}" }}\n'
+    )
+    assert refs(text) == {"main", A}
+    _project(tmp_path, {"a.yml": text})
+    assert any("'main'" in p for p in problems(tmp_path, MINOR))
+
+
+def test_a_call_split_over_lines_by_an_escape_is_a_problem(tmp_path: Path) -> None:
+    text = (
+        "on: push\njobs:\n  x:\n"
+        '    uses: "Jon-275/dev-loop/.github/workflows/\\\n      pr-size.yml@main"\n'
+    )
+    assert refs(text) == {"main"}
+    assert isinstance(jobs(text), str)
