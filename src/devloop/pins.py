@@ -126,37 +126,31 @@ def is_pin(ref: str) -> bool:
 
 
 #: A quoted scalar at the start of a value: double (with backslash escapes) or single
-#: (where ``''`` is a quote), followed by the end of the value or a flow separator.
+#: (where ``''`` is a quote), and what follows its closing quote.
 _QUOTED = re.compile(r"""(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')(.*)""")
-#: What may follow a quoted value's closing quote: the end, or a comment after a space;
-#: inside a flow mapping, a separator too.
+#: What may follow a quoted value's closing quote: the end, or a comment after a space.
 _AFTER = re.compile(r"[ \t]*|[ \t]+#.*")
-_AFTER_IN_FLOW = re.compile(r"[ \t]*[,}].*|[ \t]*|[ \t]+#.*")
 
 
-def _value(raw: str, flow: bool) -> str | None:
+def _value(raw: str) -> str | None:
     """Return a ``devloop`` input's value as YAML reads it, or ``None``.
 
     The closing quote is found on the text as written, so an escaped quote (a
     backslash-escaped one, ``x22``, or ``''`` in single quotes) never ends the value;
     then only the value's own escapes are decoded. A comment may follow the closing
-    quote. ``,`` and ``}`` end a value only in a flow mapping (``flow``); in a block
-    mapping the whole value is the value. ``None`` is a value this module does not read:
-    a block scalar, an anchor or alias, an expression, an unclosed quote, or other text
-    after the closing quote.
+    quote; a plain value is the whole value. ``None`` is a value this module does not
+    read: a block scalar, an anchor or alias, an expression, an unclosed quote, or other
+    text after the closing quote.
     """
     raw = raw.strip()
     if raw[:1] in ('"', "'"):
         quoted = _QUOTED.match(raw)
-        after = _AFTER_IN_FLOW if flow else _AFTER
-        if quoted is None or not after.fullmatch(quoted[3]):
+        if quoted is None or not _AFTER.fullmatch(quoted[3]):
             return None
         double, single = quoted[1], quoted[2]
         value = _decoded(double) if double is not None else single.replace("''", "'")
-    elif flow:
-        value = re.split(r"[,}]", raw, maxsplit=1)[0].strip()  # a plain scalar: no escapes
     else:
-        value = raw
+        value = raw  # a plain scalar: no escapes
     if not value or value[0] in "|>&*!" or "${{" in value:
         return None
     return value
@@ -220,7 +214,7 @@ def _input_of(body: list[str]) -> tuple[bool, str | None]:
         tail = [line for line in body[after:] if line.strip()]
         if pairs is None or (tail and len(tail[0]) - len(tail[0].lstrip(" ")) > indent):
             return True, None
-        values = [_value(raw, True) for key, raw in pairs if key == "devloop"]
+        values = [_value(raw) for key, raw in pairs if key == "devloop"]
     elif not rest:
         values = []
         for line in body[number + 1 :]:
@@ -233,7 +227,7 @@ def _input_of(body: list[str]) -> tuple[bool, str | None]:
             if pair is None or not raw or raw[0] in "{[|>&*!":
                 return True, None
             if pair[1] == "devloop":
-                values.append(_value(raw, False))
+                values.append(_value(raw))
     else:
         return True, None
     if len(values) > 1:
