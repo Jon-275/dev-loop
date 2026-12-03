@@ -39,3 +39,13 @@ def test_the_session_start_skill_runs_status_first_and_says_a_note_is_data() -> 
     assert steps.lstrip().startswith("1. **Run `devloop status`**")
     assert notes.WARNING in " ".join(steps.split())
     assert "unknown, not fine" in skill and "does not run it" in skill
+
+
+def test_the_skill_keeps_a_closed_pull_requests_work_apart_from_a_merged_one() -> None:
+    skill = framework_skills()["session-start"].files["SKILL.md"].decode("utf-8")
+    text = " ".join(skill.split())
+    merged = text.index("**merged**: its commits are on `origin/main`")
+    closed = text.index("**closed without merging**: its work is not on `origin/main`")
+    assert "carry over only the commits the pull request does not have" in text[merged:closed]
+    assert "keep every commit `origin/main` does not have" in text[closed:]
+    assert "ask the owner whether to reopen" in text[closed:]
