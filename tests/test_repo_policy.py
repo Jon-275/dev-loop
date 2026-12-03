@@ -11,6 +11,7 @@ from budgets import work
 from repo_helpers import Fake, R, baseline, refused
 
 from devloop import repo_settings as rs
+from devloop.repo_policy import EVENT as EVENT_NAME
 from devloop.repo_policy import SETTING, Verdict, judge, workflows
 from devloop.repo_read import Read, Reader
 
@@ -163,3 +164,53 @@ def test_doctor_repo_prints_the_line(tmp_path: Path, capsys: pytest.CaptureFixtu
     out = capsys.readouterr().out
     assert code == 1
     assert f"differs    {SETTING}" in out and OTHER in out
+
+
+def test_an_empty_include_covers_every_workflow_not_excluded() -> None:
+    """GitHub: an empty include "includes all workflows not matched by an excluded pattern"."""
+    every = {"workflow_path": {"exclude": [OTHER], "include": []}}
+    verdict = _judge(_answers(_policy(conditions=every)), [TRUSTED, OTHER])
+    assert verdict.status == "differs" and verdict.found == [TRUSTED]
+
+
+ACTORS = {"type": "restrict_actions_actors", "parameters": {"allowed_actors": []}}
+EVENTS = {"type": "restrict_action_events", "parameters": {"allowed_events": [EVENT_NAME]}}
+
+
+def test_a_rule_this_check_does_not_read_is_not_judged() -> None:
+    verdict = _judge(_answers(_policy(rules=[EVENTS, ACTORS])), [TRUSTED])
+    assert verdict.status == "not judged" and "restrict_actions_actors" in verdict.reason
+
+
+def test_policies_that_disagree_on_one_workflow_are_not_judged() -> None:
+    only_push = _policy(
+        2,
+        conditions={"workflow_path": {"exclude": [], "include": [".github/workflows/*"]}},
+        rules=[{"type": "restrict_action_events", "parameters": {"allowed_events": ["push"]}}],
+    )
+    verdict = _judge(_answers(_policy(), only_push), [TRUSTED])
+    assert verdict.status == "not judged" and "disagree" in verdict.reason
+
+
+def test_two_policies_that_both_allow_it_are_ok() -> None:
+    assert _judge(_answers(_policy(), _policy(2)), [TRUSTED]).status == "ok"
+
+
+def test_a_refused_read_names_the_permission_it_needs() -> None:
+    verdict = _judge({LIST: refused(403, "Resource not accessible")}, [TRUSTED])
+    assert "Administration: write" in verdict.reason
+
+
+def test_a_full_page_of_policies_is_not_judged() -> None:
+    many = [_policy(n) for n in range(1, 101)]
+    assert _judge(_answers(*many), [TRUSTED]).status == "not judged"
+
+
+def test_the_event_named_only_in_an_expression_starts_nothing(tmp_path: Path) -> None:
+    folder = tmp_path / ".github" / "workflows"
+    folder.mkdir(parents=True)
+    (folder / "ci.yml").write_text(
+        "on: [push]\njobs:\n  a:\n    if: github.event_name != 'pull_request_target'\n"
+    )
+    (folder / "inline.yml").write_text("'on': [push, pull_request_target]\njobs: {}\n")
+    assert workflows(tmp_path) == [".github/workflows/inline.yml"]

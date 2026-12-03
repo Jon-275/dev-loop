@@ -61,13 +61,22 @@ After the settings comes one more line, `pull_request_target_allowed`. Since 2 D
 2026, GitHub does not start a `pull_request_target` workflow in a public repository
 unless an Actions policy allows it, and the callers of `review.yml`, `council.yml` and
 `base.yml` run on that event. The line names each workflow of the checkout (where the
-command runs) that runs on the event: `ok` when every one is allowed by an active
-repository policy (a rule `restrict_action_events` whose `allowed_events` name the event,
-on a `workflow_path` that includes the file and does not exclude it), when there is none,
-or when the repository is not public; `differs` naming each one no policy allows; and
-`not judged` when the policies, the visibility or a workflow cannot be read. Only the
+command runs) whose `on:` names the event: `ok` when every one is allowed by the active
+repository policies that cover it (a rule `restrict_action_events` whose
+`allowed_events` name the event, on a `workflow_path` that includes the file, or
+includes nothing, and does not exclude it), when there is none, or when the repository
+is not public; `differs` naming each one no policy allows; and `not judged` when the
+policies, the visibility or a workflow cannot be read, when a policy covering one has a
+rule of another kind (such as `restrict_actions_actors`), or when two policies covering
+one disagree on the event, since GitHub does not say how they combine. Only the
 repository's own policies are read: an organisation's or an enterprise's can still block
 the event. It has no key in `[github]`.
+
+GitHub answers the Actions policies only to a token with Administration **write** (a
+fine-grained token or a GitHub App); the workflow's own token cannot be given it. So in
+the weekly workflow this line is `not judged` unless its `token` has that permission,
+and the reason says so. Run `devloop doctor --repo` locally, as an administrator, to
+judge it.
 
 The exit code is 1 when a setting differs, 3 when none differs but one was not judged,
 and 0 only when every setting was judged ok. "Not judged" is never "healthy". Exit code 2
@@ -104,8 +113,8 @@ header shows the job to copy.
 The workflow's own token cannot read admin settings: branch protection, the Actions
 permissions, and the security and merge fields come back `not judged`, so the issue
 stays open. To judge them, pass the optional secret `token`: a fine-grained token with
-read access to the repository's Administration. It is used for the report's GET calls
-only. The issue is written with the workflow's own token.
+read access to the repository's Administration (the Actions policy line needs write,
+see above). It is used for the report's GET calls only. The issue is written with the workflow's own token.
 
 ### Check by hand
 
