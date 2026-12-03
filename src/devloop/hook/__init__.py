@@ -190,23 +190,36 @@ def _protected(rel: str) -> bool:
 
 
 def _link_steps(path: Path) -> list[Path]:
-    """Return ``path`` as written and each place a link on the way to it leads.
+    """Return each link met on the way to ``path``, and the place it finally leads.
 
-    Each step is the path with its first link replaced by where that link points, so a
-    protected name that is a link to an unprotected file is still seen by its own name.
+    The path is followed as the system follows it: name by name, a link replaced by what
+    it points to before any ``..`` after it is applied. So a protected name that is a
+    link, or a link on the way into a protected folder, is seen even when ``..`` would
+    hide it from a path tidied by text alone.
     """
-    steps = [Path(os.path.normpath(path))]
-    for _ in range(40):  # the most links a system follows on one path
-        current = steps[-1]
-        for i in range(1, len(current.parts) + 1):
-            place = Path(*current.parts[:i])
-            if place.is_symlink():
-                target = place.parent / os.readlink(place)
-                steps.append(Path(os.path.normpath(target.joinpath(*current.parts[i:]))))
-                break
-        else:
-            return steps
-    raise Refused(f"{path} goes through too many links to judge")
+    steps: list[Path] = []
+    current = Path(path.anchor or "/")
+    pending = list(path.parts[1:]) if path.is_absolute() else list(path.parts)
+    links = 0
+    while pending:
+        name = pending.pop(0)
+        if name in ("", "."):
+            continue
+        if name == "..":
+            current = current.parent
+            continue
+        candidate = current / name
+        if not candidate.is_symlink():
+            current = candidate
+            continue
+        links += 1
+        if links > 40:  # the most links a system follows on one path
+            raise Refused(f"{path} goes through too many links to judge")
+        steps.append(candidate)
+        target = Path(os.readlink(candidate))
+        pending = list(target.parts[1:] if target.is_absolute() else target.parts) + pending
+        current = Path("/") if target.is_absolute() else current
+    return [*steps, current]
 
 
 def _makes_repository(real: Path, root: Path) -> str | None:
@@ -245,7 +258,7 @@ def _writable(path: Path, context: Context) -> None:
     rel = real.relative_to(context.root).as_posix()
     if _protected(rel):
         raise Refused(f"{rel} is protected: no tool call may write it")
-    for step in _link_steps(Path(os.path.abspath(path))):  # the name asked for, and each link
+    for step in _link_steps(path if path.is_absolute() else Path.cwd() / path):
         if step.is_relative_to(context.root) and _protected(
             step.relative_to(context.root).as_posix()
         ):
@@ -338,6 +351,8 @@ def _judge_simple(simple: Simple, context: Context, depth: int, moved: bool) -> 
     if name in RESERVED:
         raise Refused(f"the shell keyword {name!r} is not judged")
     if name in ("cd", "pushd", "popd"):
+        if len(words) < len(simple.words):  # env cd runs a program called cd, not the builtin
+            raise Refused(f"{' '.join(simple.words)!r} runs {name} as a program, not judged")
         return True
     if name in SHELLS and len(words) > 1:
         if words[1] != "-c" or len(words) < 3:

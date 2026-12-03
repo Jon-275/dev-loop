@@ -152,6 +152,10 @@ REFUSED = [
     ),
     # Paths to executables.
     ("cd /tmp && .venv/bin/ruff check", "is a path"),
+    ("env cd src", "as a program"),
+    ("timeout 5 cd src", "as a program"),
+    ("nohup pushd src", "as a program"),
+    ("time popd", "as a program"),
     # A shell started after a cd starts in the cd's folder.
     ("cd .claude && bash -c 'git status > settings.json'", "follows a cd"),
     ("cd .git && bash -c 'git status > config'", "follows a cd"),
@@ -338,6 +342,19 @@ def test_a_protected_name_that_links_elsewhere_is_refused(root: Path) -> None:
             judge(_write_call(str(root / rel), root), root, perms)
     with pytest.raises(Refused, match="is protected: no tool call"):
         judge(_bash("git status > CLAUDE.md", root), root, perms)
+
+
+def test_a_dotdot_after_a_link_is_followed_as_the_system_does(root: Path) -> None:
+    """Tidied as text, src/x/y/link/../.claude passes the protected .claude by."""
+    (root / "src/target").mkdir()
+    (root / ".claude").symlink_to("src/target")
+    (root / "src/x/y").mkdir(parents=True)
+    (root / "src/x/y/link").symlink_to("../..")
+    perms = Permissions(writable=("src",))
+    path = root / "src/x/y/link/../.claude/settings.json"
+    with pytest.raises(Refused, match="is protected: no tool call"):
+        judge(_write_call(str(path), root), root, perms)
+    judge(_write_call(str(root / "src/x/y/link/target/ok.py"), root), root, perms)
 
 
 def test_a_second_hard_link_is_refused(root: Path) -> None:
