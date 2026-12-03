@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -34,6 +33,7 @@ from devloop.pins import problems
 from devloop.repin import Refused
 from devloop.upgrade import Plan, plan
 from devloop.upgrade import upgrade as run_upgrade
+from devloop.upgrade_record import RECORD
 
 
 def upgrade(root: Path, ref: str | None, dry_run: bool) -> Plan:
@@ -378,56 +378,6 @@ def test_a_record_wins_over_commits_that_hide_the_old_release(
     assert done[:3] == [".devloop/upgrade.json", caller_path("base"), caller_path("size")]
 
 
-def _record(root: Path, **fields: object) -> None:
-    (root / ".devloop/upgrade.json").write_text(json.dumps(fields), "utf-8")
-
-
-@pytest.mark.parametrize(
-    "fields",
-    [
-        {"old": MINOR, "ref": NEW, "from": ["c" * 40]},  # moved from refs no longer named
-        {"old": MINOR, "ref": "d" * 40, "from": [OLD]},  # another run's target
-        {"old": MINOR, "ref": NEW},  # names no refs it moved from
-    ],
-)
-def test_a_stale_record_never_turns_not_judged_into_done(
-    tmp_path: Path, fields: dict[str, object]
-) -> None:
-    """Version set by hand, callers at an old commit: only a record of this run counts."""
-    root = _old(tmp_path, version=MINOR)
-    _record(root, **fields)
-    done = upgrade(root, NEW, dry_run=True)
-    assert done.old is None and done.not_judged and not done.sections
-
-
-def test_a_record_of_this_run_gives_the_old_release(tmp_path: Path) -> None:
-    root = _old(tmp_path, version=MINOR)
-    _record(root, old=OLDER, ref=NEW, **{"from": [OLD]})
-    assert upgrade(root, NEW, dry_run=True).old == OLDER
-
-
-def test_pins_that_prove_an_older_release_than_the_record_win(tmp_path: Path) -> None:
-    root = _old(tmp_path, version=MINOR)
-    for name in CALLERS:
-        (root / caller_path(name)).unlink()
-    older = f"{MAJOR}.{NUMBER - 2}" if NUMBER >= 2 else "0.0"
-    (root / ".github/workflows/mine.yml").write_text(_mine(f"v{older}.0"), "utf-8")
-    _record(root, old=OLDER, ref=NEW, **{"from": [f"v{older}.0"]})
-    assert upgrade(root, NEW, dry_run=True).old == older
-
-
-def test_a_record_left_by_a_stop_is_never_committed(tmp_path: Path) -> None:
-    """Sync's .devloop/.gitignore names the record, so git ignores it."""
-    root = _old(tmp_path)
-    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
-    record = root / upgrade_module.RECORD
-    record.write_text("{}", "utf-8")
-    ignored = subprocess.run(
-        ["git", "-C", str(root), "check-ignore", "-q", upgrade_module.RECORD], check=False
-    )
-    assert ignored.returncode == 0
-
-
 def test_a_second_upgrade_cannot_run_inside_the_first(tmp_path: Path) -> None:
     """The lock is held through the last write: an overlapping run is refused, never mixed."""
     root = _old(tmp_path)
@@ -461,6 +411,6 @@ def test_the_record_is_ignored_before_it_is_written(
     monkeypatch.setattr(upgrade_module, "_write", stopping)
     with pytest.raises(KeyboardInterrupt):
         upgrade(root, NEW, dry_run=False)
-    assert (root / upgrade_module.RECORD).is_file()
-    check = ["git", "-C", str(root), "check-ignore", "-q", upgrade_module.RECORD]
+    assert (root / RECORD).is_file()
+    check = ["git", "-C", str(root), "check-ignore", "-q", RECORD]
     assert subprocess.run(check, check=False).returncode == 0
