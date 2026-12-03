@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from review_helpers import PROVIDER, commit, run
 
+from devloop import github_client as hc
 from devloop.config import REVIEWED_FILES, parse_config
 from devloop.review import github as gh
 from devloop.review import markers
@@ -113,7 +114,7 @@ def test_every_status_name_is_the_reviewer_name_capitalised_so_the_workflow_can_
 
 def test_a_listing_cut_at_its_page_limit_fails_instead_of_reading_short() -> None:
     settings = Settings("k", "t", "o/r", "7", "a", "b")
-    pages = iter([gh.Reply(200, [1], "https://api.github.com/next")] * 3)
+    pages = iter([hc.Reply(200, [1], "https://api.github.com/next")] * 3)
     with pytest.raises(ReviewError, match="more than 2 pages"):
         gh._get_all(
             settings, "https://api.github.com/x", "comments", lambda *a: next(pages), pages=2
@@ -128,9 +129,9 @@ def test_a_dropped_github_read_is_a_review_error(monkeypatch: pytest.MonkeyPatch
         """Drop the connection mid-body."""
         raise http.client.IncompleteRead(b"")
 
-    monkeypatch.setattr(gh._OPENER, "open", urlopen)
+    monkeypatch.setattr(hc._OPENER, "open", urlopen)
     with pytest.raises(ReviewError, match="IncompleteRead"):
-        gh.http("GET", "https://api.github.com/x", "t")
+        hc.http("GET", "https://api.github.com/x", "t")
 
 
 def test_a_p1_another_reviewer_raised_follows_the_blocking_severities_too(repo: Path) -> None:

@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from budgets import work
 
+from devloop import github_client as hc
 from devloop.review import feedback as fb
 from devloop.review import github as gh
 from devloop.review.model import ReviewError
@@ -25,11 +26,11 @@ SRC = Path(gh.__file__).resolve().parents[1]
 URL = "https://api.github.com/repos/o/r/pulls/7/reviews"
 
 
-def _retrying(replies: list[gh.Reply]) -> tuple[gh.Http, list[str], list[float]]:
+def _retrying(replies: list[hc.Reply]) -> tuple[hc.Http, list[str], list[float]]:
     """Return a retrying client over canned replies (the last repeats), its sends and sleeps."""
     sent, slept = [], []  # type: list[str], list[float]
 
-    def send(method: str, url: str, token: str, body: object) -> gh.Reply:
+    def send(method: str, url: str, token: str, body: object) -> hc.Reply:
         sent.append(method)
         return replies.pop(0) if len(replies) > 1 else replies[0]
 
@@ -86,8 +87,8 @@ def _retrying(replies: list[gh.Reply]) -> tuple[gh.Http, list[str], list[float]]
 )
 def test_a_graphql_post_that_is_not_a_query_is_sent_once(body: object) -> None:
     """A mutation may have been done before its reply was lost."""
-    send, sent, slept = _retrying([gh.Reply(502, None)])
-    assert send("POST", gh.GITHUB_GRAPHQL, "t", body).status == 502
+    send, sent, slept = _retrying([hc.Reply(502, None)])
+    assert send("POST", hc.GITHUB_GRAPHQL, "t", body).status == 502
     assert sent == ["POST"] and slept == []
 
 
@@ -116,8 +117,8 @@ def test_a_graphql_post_that_is_not_a_query_is_sent_once(body: object) -> None:
 )
 def test_a_graphql_query_is_a_read(query: str) -> None:
     """Every GraphQL text devloop sends today is one."""
-    send, sent, slept = _retrying([gh.Reply(502, None), gh.Reply(200, {"data": {}})])
-    assert send("POST", gh.GITHUB_GRAPHQL, "t", {"query": query}).status == 200
+    send, sent, slept = _retrying([hc.Reply(502, None), hc.Reply(200, {"data": {}})])
+    assert send("POST", hc.GITHUB_GRAPHQL, "t", {"query": query}).status == 200
     assert sent == ["POST", "POST"] and slept == [15.0]
 
 
@@ -138,14 +139,14 @@ def test_a_request_that_cannot_be_sent_is_refused_not_retried(
     def refuse(*args: object, **kwargs: object) -> None:
         raise error
 
-    monkeypatch.setattr(gh._OPENER, "open", refuse)
+    monkeypatch.setattr(hc._OPENER, "open", refuse)
     slept: list[float] = []
     budget = gh.Budget(clock=lambda: 0.0, sleep=slept.append)
     with pytest.raises(
         ReviewError, match="this request cannot be sent to GitHub as written"
     ) as caught:
-        gh.retrying(gh.http, budget)("GET", "https://api.github.com/x y", "t", None)
-    assert not isinstance(caught.value, gh.Unavailable) and slept == [] and budget.used == 0
+        gh.retrying(hc.http, budget)("GET", "https://api.github.com/x y", "t", None)
+    assert not isinstance(caught.value, hc.Unavailable) and slept == [] and budget.used == 0
 
 
 def _trees() -> list[tuple[str, ast.Module]]:
@@ -170,18 +171,18 @@ def _stores(name: str) -> list[str]:
 
 def test_what_may_pass_is_defined_once_for_github() -> None:
     """One set of statuses and one list of waits, whatever a second one were called."""
-    assert _stores("TRANSIENT_STATUS") == ["review/github.py"]
+    assert _stores("TRANSIENT_STATUS") == ["github_client.py"]
     assert _stores("RETRY_WAITS") == ["review/github.py"]
     assert _stores("MODEL_TRANSIENT_STATUS") == ["review/model.py"]
-    for name in ("TRANSIENT_STATUS", "RETRY_WAITS"):  # where feedback has one, it is github's
-        assert vars(fb).get(name, getattr(gh, name)) is getattr(gh, name)
+    for name, home in (("TRANSIENT_STATUS", hc), ("RETRY_WAITS", gh)):  # feedback's is github's
+        assert vars(fb).get(name, getattr(home, name)) is getattr(home, name)
     # A list under another name would still have to say 502: only these two files do.
     with_502 = [
         file
         for file, tree in _trees()
         if any(isinstance(node, ast.Constant) and node.value == 502 for node in ast.walk(tree))
     ]
-    assert with_502 == ["review/github.py", "review/model.py"]
+    assert with_502 == ["github_client.py", "review/model.py"]
 
 
 def test_a_commit_status_is_posted_in_one_place() -> None:
@@ -205,9 +206,9 @@ def test_a_status_post_is_sent_again_and_says_what_it_posts() -> None:
     sent: list[tuple[str, str, Any]] = []
     slept: list[float] = []
 
-    def send(method: str, url: str, token: str, body: object) -> gh.Reply:
+    def send(method: str, url: str, token: str, body: object) -> hc.Reply:
         sent.append((method, url, body))
-        return gh.Reply(502, None) if len(sent) == 1 else gh.Reply(201, {"id": 1})
+        return hc.Reply(502, None) if len(sent) == 1 else hc.Reply(201, {"id": 1})
 
     body = {"state": "failure", "context": "Merge gate", "description": "x"}
     fb.post_status("o/r", "a" * 40, body, "t", send=send, budget=work(slept.append))
@@ -234,7 +235,7 @@ def test_a_status_post_is_sent_again_and_says_what_it_posts() -> None:
 def test_a_status_goes_only_to_a_repository_s_commit(repo: str, sha: str) -> None:
     """Nothing but ``owner/name`` and a full commit can be put in the status's URL."""
 
-    def send(method: str, url: str, token: str, body: object) -> gh.Reply:
+    def send(method: str, url: str, token: str, body: object) -> hc.Reply:
         raise AssertionError(f"sent to {url}")
 
     with pytest.raises(fb.FeedbackError, match="a repository .* and a full commit"):
@@ -249,7 +250,7 @@ def test_the_model_apis_keep_their_own_list(status: int) -> None:
 
     error = ModelError(status, {}, {})
     assert is_retryable_status(error) and _gemini_transient(error) and _openai_transient(error)
-    assert (status in gh.TRANSIENT_STATUS) == (status != 408)
+    assert (status in hc.TRANSIENT_STATUS) == (status != 408)
 
 
 @pytest.mark.parametrize(("repo", "sha"), [("my.org/re.po_x", "a" * 40), ("o/.github", "b" * 64)])
@@ -257,9 +258,9 @@ def test_a_dotted_name_and_a_sha_256_commit_are_posted(repo: str, sha: str) -> N
     """What GitHub allows in a name, and the longer commit id the gate also takes."""
     sent: list[str] = []
 
-    def send(method: str, url: str, token: str, body: object) -> gh.Reply:
+    def send(method: str, url: str, token: str, body: object) -> hc.Reply:
         sent.append(url)
-        return gh.Reply(201, {"id": 1})
+        return hc.Reply(201, {"id": 1})
 
     fb.post_status(repo, sha, {}, "t", send=send, budget=work())
     assert sent == [f"https://api.github.com/repos/{repo}/statuses/{sha}"]
@@ -274,6 +275,6 @@ def test_a_certificate_failure_is_a_connection_that_may_come_back(
     def refuse(*args: object, **kwargs: object) -> None:
         raise ssl.SSLCertVerificationError("certificate verify failed")
 
-    monkeypatch.setattr(gh._OPENER, "open", refuse)
-    with pytest.raises(gh.Unavailable, match="SSLCertVerificationError"):
-        gh.http("GET", "https://api.github.com/x", "t")
+    monkeypatch.setattr(hc._OPENER, "open", refuse)
+    with pytest.raises(hc.Unavailable, match="SSLCertVerificationError"):
+        hc.http("GET", "https://api.github.com/x", "t")

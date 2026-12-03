@@ -26,16 +26,17 @@ from __future__ import annotations
 import re
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
 
 from devloop.config import CONFIG_FILE, ConfigError, Gate, load_config
 from devloop.gate import rules
+from devloop.github_client import GITHUB_API, Http, http
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
-from devloop.review.github import GITHUB_API, Budget, Http, http, job_reads
+from devloop.review.github import JobBudget, job_budget
 from devloop.review.labels import write_outputs
 
 #: A list from the API is read to at most this many pages of 100.
@@ -55,12 +56,18 @@ class GitHub(Protocol):
         """Post the gate's status on ``sha``; raises ``FeedbackError``."""
         ...
 
+    def closing(self) -> GitHub:
+        """Return this API for a run that could not check: it spends the reserve."""
+        ...
+
 
 @dataclass(frozen=True)
 class Api:
     """GitHub's REST API with the token of the job, within the run's one budget.
 
-    Every read and status post of a run shares ``budget`` (``fb.request``).
+    Every read and status post of a run shares ``budget.work`` (``fb.request``); the
+    failure status of a run that could not check is paid from ``budget.closing``
+    (:meth:`closing`), so it is tried even when the work used up its time.
     """
 
     token: str
@@ -68,19 +75,23 @@ class Api:
     context: str
     run_url: str = ""
     send: Http = http
-    budget: Budget = field(default_factory=job_reads)
+    budget: JobBudget = field(default_factory=job_budget)
 
     def get(self, path: str) -> object:
         """Return the decoded JSON of ``GET <api>/<path>``."""
         url = f"{GITHUB_API}/{path}"
-        return fb.request("GET", url, self.token, send=self.send, budget=self.budget).data
+        return fb.request("GET", url, self.token, send=self.send, budget=self.budget.work).data
 
     def post(self, sha: str, state: str, description: str) -> None:
         """Post the gate's status on ``sha``, linked to the run when its URL is known."""
         body = {"state": state, "context": self.context, "description": description[:140]}
         if self.run_url:
             body["target_url"] = self.run_url
-        fb.post_status(self.repo, sha, body, self.token, send=self.send, budget=self.budget)
+        fb.post_status(self.repo, sha, body, self.token, send=self.send, budget=self.budget.work)
+
+    def closing(self) -> Api:
+        """Return this API for a run that could not check: it spends the reserve."""
+        return replace(self, budget=self.budget.closed())
 
 
 def _field(record: object, *keys: str) -> object:
@@ -237,7 +248,7 @@ def evaluate(hub: GitHub, repo: str, number: int, gate: Gate, *, outputs: str = 
             print("\n".join(lines))
     except Exception as error:
         # Anything unexpected is "could not check": a failure on the head and a failed run.
-        hub.post(sha, "failure", "The merge gate could not check this head; re-run it")
+        hub.closing().post(sha, "failure", "The merge gate could not check this head; re-run it")
         # Only devloop's own errors are quoted: another error's text may hold what was read.
         detail = f": {error}" if isinstance(error, fb.FeedbackError) else ""
         print(f"devloop gate: could not check: {type(error).__name__}{detail}", file=sys.stderr)

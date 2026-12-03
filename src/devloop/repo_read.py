@@ -14,8 +14,9 @@ from typing import Any
 from urllib.parse import quote
 
 from devloop.gate.rules import matches
+from devloop.github_client import GITHUB_API, Http, Reply, http
 from devloop.review import feedback as fb
-from devloop.review.github import GITHUB_API, Budget, Http, Reply, http, job_reads
+from devloop.review.github import Budget, job_reads
 
 #: What a refusal usually means, by status.
 _HINTS = {

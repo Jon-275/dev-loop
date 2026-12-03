@@ -9,9 +9,9 @@ import pytest
 from budgets import quiet
 from review_helpers import PROVIDER, pull
 
+from devloop.github_client import Reply
 from devloop.review import feedback as fb
 from devloop.review import labels as lb
-from devloop.review.github import Reply
 from devloop.review.model import DiffLines, Finding
 from devloop.review.threads import anchor
 

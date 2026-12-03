@@ -21,6 +21,7 @@ def test_installed_wheel_initialises_a_doctor_clean_repo(tmp_path: Path) -> None
     assert "devloop/templates/AGENTS.md" in names
     assert "devloop/skills/devloop-setup/SKILL.md" in names
     assert "devloop/templates/hooks/pre-push" in names
+    assert "devloop/templates/callers/council.yml" in names
     assert "devloop/council_library/architect.md" in names
     env = tmp_path / "env"
     venv.create(env, with_pip=False)

@@ -4,17 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from devloop.review.github import Budget, job_reads
+from devloop.review.github import Budget, JobBudget, job_budget
 
 
-def quiet(sleep: Callable[[float], None] = lambda _: None) -> Budget:
-    """Return a short job's budget whose waits go to ``sleep`` (by default nowhere)."""
-    return job_reads(sleep=sleep)
+def quiet(sleep: Callable[[float], None] = lambda _: None) -> JobBudget:
+    """Return a short job's budgets whose waits go to ``sleep`` (by default nowhere)."""
+    return job_budget(sleep=sleep)
 
 
 def work(sleep: Callable[[float], None] = lambda _: None) -> Budget:
-    """Return a short job's budget for a call made outside a command's own object."""
-    return quiet(sleep)
+    """Return a short job's budget for its work alone, waits going to ``sleep``."""
+    return quiet(sleep).work
 
 
 def reads(sleep: Callable[[float], None] = lambda _: None) -> Budget:

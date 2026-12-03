@@ -28,8 +28,8 @@ from devloop.council_report import (
     parse_report,
 )
 from devloop.council_status import COULD_NOT_CHECK, UNLISTED, Api, publish
+from devloop.github_client import Reply
 from devloop.review import feedback as fb
-from devloop.review.github import Reply
 
 J = Binding(7, MERGE, 1)
 TAIL = f" [#7 base {MERGE} tier 1]"

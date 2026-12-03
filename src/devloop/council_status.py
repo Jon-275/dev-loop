@@ -68,10 +68,10 @@ from devloop.council_report import (
     read_report,
 )
 from devloop.git import FULL_ID, git
+from devloop.github_client import GITHUB_API
 from devloop.pull_reader import COMPARE_FILES, Change, PullReader
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
-from devloop.review.github import GITHUB_API
 from devloop.review.labels import write_outputs
 from devloop.review.run import pr_tier
 
@@ -166,12 +166,41 @@ class Api(PullReader):
         found = self.status(sha, CONTEXT)
         return Verdict(found.state, found.description) if found is not None else None
 
-    def post(self, sha: str, verdict: Verdict, url: str) -> None:
-        """Post ``verdict`` as the Council review status on ``sha``."""
+    def post(
+        self, sha: str, verdict: Verdict, url: str, keep: Callable[[Verdict], bool] | None = None
+    ) -> str:
+        """Post ``verdict`` as the Council review status on ``sha``; return what was done.
+
+        With ``keep`` (CI's posts), a post whose reply was lost is not sent again blind:
+        the head's status is read first (decision 0012). It is not sent again when the
+        head shows it (``posted``) or a verdict ``keep`` says stands (``kept``). Without
+        ``keep`` (a maintainer's report) it is sent again, so the verdict ends on top.
+
+        Raises:
+            FeedbackError: the post failed, or the head could not be read before sending
+                it again; nothing more is sent.
+
+        """
         body = {"state": verdict.state, "context": CONTEXT, "description": verdict.description}
         if url:
             body["target_url"] = url
-        fb.post_status(self.repo, sha, body, self.token, send=self.send, budget=self.budget)
+
+        def look() -> str | None:
+            """Return what the head shows instead of this post, or None to send it again."""
+            now = self.current(sha)
+            if now == verdict:
+                return "posted"
+            return "kept" if keep is not None and now is not None and keep(now) else None
+
+        return fb.post_status(
+            self.repo,
+            sha,
+            body,
+            self.token,
+            send=self.send,
+            budget=self.budget.work,
+            look=None if keep is None else look,
+        )
 
 
 def _verdict_for(standing: Verdict | None, number: int) -> Binding | None:
@@ -188,17 +217,26 @@ def _verdict_for(standing: Verdict | None, number: int) -> Binding | None:
     return read[1] if read[1].pr == number else None
 
 
-def _stands(api: Api, head: str, number: int, base: str | None, tier: int | None) -> bool:
+def _stands(
+    api: Api, head: str, number: int, base: str | None, tier: int | None, ours: Verdict | None
+) -> bool:
     """Return whether a council's verdict for this pull request stands on ``head``.
 
     For a run that failed. ``base`` and ``tier`` are the merge base and the tier when
     the run had read them: the verdict must then name them too. When it had not, the
-    number decides. False when the status cannot be read either.
+    number decides. ``ours``, the verdict the run was posting, stands when the head shows
+    it: the post landed. False when the status cannot be read either.
     """
     try:
-        said = _verdict_for(api.current(head), number)
+        now = api.current(head)
     except fb.FeedbackError:
         return False
+    return (now is not None and now == ours) or _covers(now, number, base, tier)
+
+
+def _covers(standing: Verdict | None, number: int, base: str | None, tier: int | None) -> bool:
+    """Return whether ``standing`` is a council's verdict for this change (:func:`_stands`)."""
+    said = _verdict_for(standing, number)
     return said is not None and base in (None, said.base) and tier in (None, said.tier)
 
 
@@ -309,8 +347,10 @@ def publish(
     any other success or failure is judged again, with a notice on the run unless it
     was CI's own. Where the tier
     needs no council, CI posts its "not required" pass whatever stands. CI posts nothing
-    when the head already says what it would post. A verdict posted while CI runs can be
-    overwritten with pending: post it again.
+    when the head already says what it would post. CI's post is not sent again blind:
+    after a lost reply it reads the head first, and keeps a verdict it would have kept
+    (:meth:`Api.post`). A verdict posted while CI runs can still be overwritten with
+    pending: post it again.
 
     ``outputs`` is ``$GITHUB_OUTPUT``. The workflow is told the head (``sha``) as soon as
     it is known, and then what was done (``result``): ``posted``, ``kept``, ``not-due``
@@ -340,6 +380,16 @@ def publish(
         return None
     base: str | None = None
     tier: int | None = None
+
+    def could_not_check(ours: Verdict | None = None) -> None:
+        """Post, from the reserve, that CI could not check, unless a verdict stands."""
+        if report is None:  # CI's status must say something on every head it was asked about
+            last = api.closing()  # the reserve: tried even when the work used up its time
+            if not _stands(last, head, number, base, tier, ours):  # a verdict is not replaced
+                covered = partial(_covers, number=number, base=base, tier=tier)
+                last.post(head, Verdict("failure", COULD_NOT_CHECK), run_url, keep=covered)
+            write_outputs(outputs, result="could-not-check")
+
     try:
         change = api.change(pull)
         base = change.merge_base
@@ -362,10 +412,7 @@ def publish(
             print(f"In full: {full}")
         standing = _standing(api, head, verdict) if report is None else None
     except (fb.FeedbackError, CouncilError, ReportError):
-        if report is None:  # CI's status must say something on every head it was asked about
-            if not _stands(api, head, number, base, tier):  # a verdict is not replaced
-                api.post(head, Verdict("failure", COULD_NOT_CHECK), run_url)
-            write_outputs(outputs, result="could-not-check")
+        could_not_check()
         raise
     if standing is not None and verdict.state == "pending":
         if _verdict_for(standing, number) == judged:
@@ -381,8 +428,27 @@ def publish(
         print("Nothing posted: the head already says this")
         write_outputs(outputs, result="kept")
         return verdict
-    api.post(head, verdict, run_url)
-    write_outputs(outputs, result="posted")
+    if report is not None:  # a maintainer's post is sent again blind: it ends on top
+        api.post(head, verdict, run_url)
+        write_outputs(outputs, result="posted")
+        return verdict
+    kept: list[Verdict] = []
+
+    def keep(now: Verdict) -> bool:
+        """Return whether ``now``, read before a repeat, is a verdict CI keeps (as above)."""
+        stands = verdict.state == "pending" and _verdict_for(now, number) == judged
+        if stands:
+            kept.append(now)
+        return stands
+
+    try:  # a post that fails, or whose reply is lost, is reported too
+        done = api.post(head, verdict, run_url, keep=keep)
+    except fb.FeedbackError:
+        could_not_check(verdict)
+        raise
+    write_outputs(outputs, result=done)
+    if kept:
+        return Verdict(kept[0].state, "kept the verdict already on this head")
     return verdict
 
 

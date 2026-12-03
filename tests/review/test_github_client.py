@@ -23,13 +23,14 @@ import pytest
 from budgets import work
 from review_helpers import PROVIDER
 
+from devloop import github_client as hc
 from devloop.review import command, feedback, parts
 from devloop.review import github as gh
 from devloop.review.model import JOB_OVERHEAD_SECONDS, Provider, ReviewError, Settings
 
 SETTINGS = Settings("k", "t", "o/r", "7", "c" * 40, "d" * 40)
 URL = "https://api.github.com/repos/o/r/pulls/7/reviews?per_page=100"
-OK = gh.Reply(200, [{"id": 1}])
+OK = hc.Reply(200, [{"id": 1}])
 
 
 class Clock:
@@ -49,17 +50,17 @@ class Clock:
         self.now += seconds
 
 
-def _client(replies: list[Any], took: float = 0.0) -> tuple[gh.Http, Clock, list[str], list[str]]:
+def _client(replies: list[Any], took: float = 0.0) -> tuple[hc.Http, Clock, list[str], list[str]]:
     """Return a retrying client over canned ``replies`` (a ``ReviewError`` is raised)."""
     clock, sent, said = Clock(), [], []  # type: Clock, list[str], list[str]
 
-    def send(method: str, url: str, token: str, body: object) -> gh.Reply:
+    def send(method: str, url: str, token: str, body: object) -> hc.Reply:
         sent.append(f"{method} {url}")
         clock.now += took
         reply = replies.pop(0) if len(replies) > 1 else replies[0]
         if isinstance(reply, ReviewError):
             raise reply
-        assert isinstance(reply, gh.Reply)
+        assert isinstance(reply, hc.Reply)
         return reply
 
     budget = gh.Budget(clock=clock, sleep=clock.sleep)
@@ -73,7 +74,7 @@ def _client(replies: list[Any], took: float = 0.0) -> tuple[gh.Http, Clock, list
 def test_the_token_is_never_sent_outside_the_github_api(url: str) -> None:
     """A next-page link is a URL GitHub's reply chose: it is checked like any other."""
     with pytest.raises(ReviewError, match="outside https://api.github.com/"):
-        gh.http("GET", url, "secret-token")
+        hc.http("GET", url, "secret-token")
 
 
 @pytest.mark.parametrize("status", [301, 302, 307, 308])
@@ -81,15 +82,15 @@ def test_a_redirect_is_never_followed_and_never_read_as_a_reply(
     monkeypatch: pytest.MonkeyPatch, status: int
 ) -> None:
     """Followed, a redirected POST becomes a GET whose 200 would read as "posted"."""
-    handlers: list[object] = getattr(gh._OPENER, "handlers")  # noqa: B009 - untyped
-    assert any(isinstance(handler, gh._NoRedirect) for handler in handlers)
+    handlers: list[object] = getattr(hc._OPENER, "handlers")  # noqa: B009 - untyped
+    assert any(isinstance(handler, hc._NoRedirect) for handler in handlers)
 
     def redirected(*args: object, **kwargs: object) -> None:
         raise urllib.error.HTTPError(URL, status, "moved", Message(), None)
 
-    monkeypatch.setattr(gh._OPENER, "open", redirected)
+    monkeypatch.setattr(hc._OPENER, "open", redirected)
     with pytest.raises(ReviewError, match=f"redirect \\({status}\\)"):
-        gh.http("POST", URL, "t", {})
+        hc.http("POST", URL, "t", {})
 
 
 class _Wire(urllib.request.BaseHandler):
@@ -123,7 +124,7 @@ def _wired(
 ) -> _Wire:
     """Put the client's own redirect rule over a fake network, and return the network."""
     wire = _Wire(list(replies))
-    monkeypatch.setattr(gh, "_OPENER", urllib.request.build_opener(gh._NoRedirect, wire))
+    monkeypatch.setattr(hc, "_OPENER", urllib.request.build_opener(hc._NoRedirect, wire))
     return wire
 
 
@@ -136,7 +137,7 @@ def test_a_redirect_makes_one_request_whatever_it_points_at(
     there = "https://api.github.com/elsewhere"
     wire = _wired(monkeypatch, (status, b"", there), (200, b'{"id": 1}', ""))
     with pytest.raises(ReviewError, match=f"redirect \\({status}\\)"):
-        gh.http(method, URL, "t", None if method == "GET" else {})
+        hc.http(method, URL, "t", None if method == "GET" else {})
     assert wire.asked == [f"{method} {URL}"]
 
 
@@ -191,19 +192,19 @@ def test_what_cannot_pass_is_not_tried_again(
     wire, clock, said = _wired(monkeypatch, reply), Clock(), []  # type: _Wire, Clock, list[str]
     budget = gh.Budget(clock=clock, sleep=clock.sleep)
     with pytest.raises(ReviewError, match=error) as caught:
-        gh.retrying(gh.http, budget, said.append)("GET", url, "t", None)
-    assert not isinstance(caught.value, gh.Unavailable)
+        gh.retrying(hc.http, budget, said.append)("GET", url, "t", None)
+    assert not isinstance(caught.value, hc.Unavailable)
     assert len(wire.asked) == asked and clock.slept == [] and said == [] and budget.used == 0
 
 
 def test_a_success_that_is_not_json_has_its_own_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """For a write it leaves unknown what GitHub did, so the post can say so."""
     _wired(monkeypatch, (201, b"<html>", ""))
-    with pytest.raises(gh.Unreadable, match=r"reply \(201\) is not JSON"):
-        gh.http("POST", URL, "t", {})
+    with pytest.raises(hc.Unreadable, match=r"reply \(201\) is not JSON"):
+        hc.http("POST", URL, "t", {})
     _wired(monkeypatch, (404, b"<html>", ""))
     with pytest.raises(ReviewError) as caught:
-        gh.http("GET", URL, "t")
+        hc.http("GET", URL, "t")
     assert type(caught.value) is ReviewError
 
 
@@ -217,9 +218,9 @@ def test_the_gate_s_reads_do_not_retry_a_redirect_either(monkeypatch: pytest.Mon
 
 @pytest.mark.parametrize(
     "fault",
-    [*(gh.Reply(status, None) for status in (429, 500, 502, 503, 504)), gh.Unavailable("lost")],
+    [*(hc.Reply(status, None) for status in (429, 500, 502, 503, 504)), hc.Unavailable("lost")],
 )
-def test_a_read_that_fails_in_passing_is_tried_again(fault: gh.Reply | ReviewError) -> None:
+def test_a_read_that_fails_in_passing_is_tried_again(fault: hc.Reply | ReviewError) -> None:
     """Twice more, after 15 and 30 s, and the reply is the one a clean read gives."""
     send, clock, sent, said = _client([fault, fault, OK])
     assert send("GET", URL, "t", None) == OK
@@ -229,19 +230,19 @@ def test_a_read_that_fails_in_passing_is_tried_again(fault: gh.Reply | ReviewErr
 
 
 def test_a_graphql_query_is_a_read() -> None:
-    send, _, sent, _ = _client([gh.Reply(503, None), OK])
-    assert send("POST", gh.GITHUB_GRAPHQL, "t", {"query": "query { x }"}) == OK and len(sent) == 2
+    send, _, sent, _ = _client([hc.Reply(503, None), OK])
+    assert send("POST", hc.GITHUB_GRAPHQL, "t", {"query": "query { x }"}) == OK and len(sent) == 2
 
 
 @pytest.mark.parametrize("status", [401, 403, 404, 422, 501, 505])
 def test_a_refusal_is_not_tried_again(status: int) -> None:
-    send, clock, sent, _ = _client([gh.Reply(status, None)])
+    send, clock, sent, _ = _client([hc.Reply(status, None)])
     assert send("GET", URL, "t", None).status == status
     assert len(sent) == 1 and clock.slept == []
 
 
-@pytest.mark.parametrize("fault", [gh.Reply(502, None), gh.Unavailable("lost")])
-def test_a_write_is_sent_once(fault: gh.Reply | ReviewError) -> None:
+@pytest.mark.parametrize("fault", [hc.Reply(502, None), hc.Unavailable("lost")])
+def test_a_write_is_sent_once(fault: hc.Reply | ReviewError) -> None:
     """GitHub may have made the review before the reply was lost: never sent again blind."""
     send, clock, sent, _ = _client([fault])
     if isinstance(fault, ReviewError):
@@ -253,9 +254,9 @@ def test_a_write_is_sent_once(fault: gh.Reply | ReviewError) -> None:
 
 
 def test_a_read_that_keeps_failing_fails_as_it_did() -> None:
-    send, _, sent, _ = _client([gh.Reply(502, None)])
+    send, _, sent, _ = _client([hc.Reply(502, None)])
     assert send("GET", URL, "t", None).status == 502 and len(sent) == 3
-    lost, _, sent, _ = _client([gh.Unavailable("GitHub could not be reached (URLError)")])
+    lost, _, sent, _ = _client([hc.Unavailable("GitHub could not be reached (URLError)")])
     with pytest.raises(ReviewError, match="could not be reached"):
         lost("GET", URL, "t", None)
     assert len(sent) == 3
@@ -270,7 +271,7 @@ def test_a_clean_run_sends_nothing_more() -> None:
 
 def test_one_budget_bounds_the_retries_of_a_whole_run() -> None:
     """Six retries, then a failing read fails at once: no sleep, no further request."""
-    send, clock, sent, said = _client([gh.Reply(502, None)])
+    send, clock, sent, said = _client([hc.Reply(502, None)])
     for _ in range(3):
         send("GET", URL, "t", None)
     assert len(sent) == 9 and len(clock.slept) == gh.MAX_RETRIES == 6
@@ -285,13 +286,13 @@ def test_one_budget_bounds_the_retries_of_a_whole_run() -> None:
 
 def test_the_budget_is_also_a_time() -> None:
     """A retry runs only if its wait and one more request still fit."""
-    send, clock, sent, _ = _client([gh.Reply(502, None)], took=30.0)
+    send, clock, sent, _ = _client([hc.Reply(502, None)], took=30.0)
     send("GET", URL, "t", None)
     send("GET", URL, "t", None)
     assert clock.now <= gh.RETRY_SECONDS
     assert all(wait in gh.RETRY_WAITS for wait in clock.slept) and len(sent) >= 3
     before = len(sent)
-    with pytest.raises(gh.Spent, match="165 s of 180 s"):  # an attempt that fails would not fit
+    with pytest.raises(hc.Spent, match="165 s of 180 s"):  # an attempt that fails would not fit
         send("GET", URL, "t", None)
     assert len(sent) == before and clock.now <= gh.RETRY_SECONDS  # so nothing is sent
 
@@ -300,19 +301,19 @@ def test_the_model_s_time_leaves_room_for_the_retries() -> None:
     """The job fits the model's worst case and every GitHub retry the budget allows."""
     job = parts.JOB_TIMEOUT_MINUTES * 60
     assert parts.MODEL_BUDGET_SECONDS + gh.RETRY_SECONDS + JOB_OVERHEAD_SECONDS == job
-    worst = gh.MAX_RETRIES * (max(gh.RETRY_WAITS) + gh.TIMEOUT_SECONDS)
+    worst = gh.MAX_RETRIES * (max(gh.RETRY_WAITS) + hc.TIMEOUT_SECONDS)
     assert worst >= gh.RETRY_SECONDS  # the time bound, not the count, is what holds
 
 
 @pytest.mark.parametrize(
     "reply",
-    [gh.Reply(200, {}), gh.Reply(200, []), gh.Reply(307, {"id": 1}), gh.Reply(204, None)],
+    [hc.Reply(200, {}), hc.Reply(200, []), hc.Reply(307, {"id": 1}), hc.Reply(204, None)],
     ids=["no-id", "a-list", "a-redirect", "no-content"],
 )
-def test_a_review_counts_as_posted_only_when_github_says_it_made_one(reply: gh.Reply) -> None:
+def test_a_review_counts_as_posted_only_when_github_says_it_made_one(reply: hc.Reply) -> None:
     with pytest.raises(ReviewError, match="did not confirm the review"):
         gh.post_review(SETTINGS, PROVIDER, "S", [], lambda *a: reply)
-    gh.post_review(SETTINGS, PROVIDER, "S", [], lambda *a: gh.Reply(201, {"id": 5}))
+    gh.post_review(SETTINGS, PROVIDER, "S", [], lambda *a: hc.Reply(201, {"id": 5}))
 
 
 def test_the_listing_of_open_threads_has_an_end() -> None:
@@ -331,9 +332,9 @@ def test_the_listing_of_open_threads_has_an_end() -> None:
     }
     sent: list[str] = []
 
-    def send(method: str, url: str, token: str, body: object) -> gh.Reply:
+    def send(method: str, url: str, token: str, body: object) -> hc.Reply:
         sent.append(url)
-        return gh.Reply(200, page)
+        return hc.Reply(200, page)
 
     with pytest.raises(ReviewError, match="more than 50 pages"):
         gh.open_thread_comment_ids(SETTINGS, send)
@@ -344,21 +345,21 @@ def test_every_github_call_of_a_review_goes_through_the_one_client(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The reads before the model, the reads after it and the post share one budget."""
-    made: list[gh.Http] = []
+    made: list[hc.Http] = []
     used: list[str] = []
     budgets: list[gh.Budget] = []
     posted_with: list[object] = []
 
-    def client(budget: gh.Budget) -> gh.Http:
+    def client(budget: gh.Budget) -> hc.Http:
         budgets.append(budget)
 
-        def send(method: str, url: str, token: str, body: object) -> gh.Reply:
-            used.append(f"{method} {url.removeprefix(gh.GITHUB_API)}".split("?")[0])
-            if url == gh.GITHUB_GRAPHQL:
+        def send(method: str, url: str, token: str, body: object) -> hc.Reply:
+            used.append(f"{method} {url.removeprefix(hc.GITHUB_API)}".split("?")[0])
+            if url == hc.GITHUB_GRAPHQL:
                 threads = {"nodes": [], "pageInfo": {"hasNextPage": False}}
                 found = {"repository": {"pullRequest": {"reviewThreads": threads}}}
-                return gh.Reply(200, {"data": found})
-            return gh.Reply(201, {"id": 1}) if method == "POST" else gh.Reply(200, [])
+                return hc.Reply(200, {"data": found})
+            return hc.Reply(201, {"id": 1}) if method == "POST" else hc.Reply(200, [])
 
         made.append(send)
         return send
@@ -383,7 +384,7 @@ def test_every_github_call_of_a_review_goes_through_the_one_client(
         provider: Provider,
         body: str,
         comments: Sequence[Mapping[str, Any]],
-        send: gh.Http,
+        send: hc.Http,
         budget: gh.Budget,
     ) -> None:
         posted_with.append(budget)
