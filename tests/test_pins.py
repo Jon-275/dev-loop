@@ -254,3 +254,33 @@ def test_a_call_split_over_lines_by_an_escape_is_a_problem(tmp_path: Path) -> No
     )
     assert refs(text) == {"main"}
     assert isinstance(jobs(text), str)
+
+
+@pytest.mark.parametrize(
+    "install",
+    [
+        '"git+https://github.com/Jon-275/dev-loop@{a}\\" --extra-index-url https://x"',
+        '"git+https://github.com/Jon-275/dev-loop@{a}\\x22 --extra-index-url https://x"',
+        "'git+https://github.com/Jon-275/dev-loop@{a}'' --extra-index-url https://x'",
+    ],
+)
+def test_an_escaped_quote_never_ends_the_value_early(tmp_path: Path, install: str) -> None:
+    """The value ends at its real closing quote: text after the ref is a problem."""
+    text = (
+        "on: push\njobs:\n  x:\n"
+        f"    uses: Jon-275/dev-loop/.github/workflows/pr-size.yml@{A}\n"
+        f"    with:\n      devloop: {install.format(a=A)}\n"
+    )
+    _project(tmp_path, {"a.yml": text})
+    found = problems(tmp_path, MINOR)
+    assert any("job 'x'" in p for p in found), found
+
+
+def test_a_value_with_an_escape_inside_reads_whole(tmp_path: Path) -> None:
+    text = (
+        "on: push\njobs:\n  x:\n"
+        f"    uses: Jon-275/dev-loop/.github/workflows/pr-size.yml@{A}\n"
+        f'    with:\n      devloop: "git+https://github.com/Jon-275/dev-loop\\x40{A}"\n'
+    )
+    _project(tmp_path, {"a.yml": text})
+    assert problems(tmp_path, MINOR) == []
