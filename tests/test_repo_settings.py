@@ -312,7 +312,7 @@ def test_exit_codes_and_the_printed_report(
     out = capsys.readouterr().out.splitlines()
     assert "differs    sha_pinning_required: expected true, found false" in out
     assert 'ok         merge_methods: ["merge"]' in out
-    assert out[-1] == "acme/widgets: 15 ok, 1 differ, 0 not judged, 0 skipped"
+    assert out[-1] == "acme/widgets: 16 ok, 1 differ, 0 not judged, 0 skipped"
     answers[FORK] = refused(403, "Forbidden")
     assert _run(tmp_path, answers)[0] == 1  # a difference outranks "not judged"
     assert _run(tmp_path, {**baseline(), FORK: refused(403, "Forbidden")})[0] == 3
@@ -325,13 +325,14 @@ def test_json_prints_the_same_lines_as_records(
     code, _ = _run(tmp_path, {**baseline(), REPORTING: refused(404)}, as_json=True)
     records = json.loads(capsys.readouterr().out)
     assert code == 3
-    assert len(records) == 16
+    assert len(records) == 17  # the settings, then pull_request_target_allowed
     assert records[0] == {
         "setting": "required_checks",
         "status": "ok",
         "expected": ["Merge gate", "check"],
         "found": ["Merge gate", "check"],
         "reason": "",
+        "informational": False,
     }
     reporting = next(r for r in records if r["setting"] == "private_vulnerability_reporting")
     assert reporting["status"] == "not judged" and reporting["reason"].startswith("HTTP 404")

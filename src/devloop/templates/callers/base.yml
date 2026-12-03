@@ -2,6 +2,8 @@
 # check, and `edited`. Report it only; do not require it (docs/base-check.md).
 # pull_request_target runs the default branch's copy of this file; the job holds no
 # secret. No concurrency here: base.yml queues its own runs and must lose none.
+# In a public repository, GitHub starts it only if an Actions policy allows
+# pull_request_target for this file (docs/adoption.md); `devloop doctor --repo` checks.
 name: devloop base
 
 'on':
