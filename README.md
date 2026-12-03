@@ -69,6 +69,8 @@ devloop doctor --check    # check nothing has drifted; run this in CI
 - `devloop notes add|show`: append a hand-off note for the branch to `.devloop/notes/`
   in the main checkout (never committed), or print the newest ones for the next session
   ([notes](docs/notes.md)).
+- `devloop hook pre-tool`: a Claude Code hook that refuses every tool call
+  `[agents.permissions]` does not allow, and fails closed ([agent permissions](docs/permissions.md)).
 - `devloop bench`: run a coding agent on the conformance benchmark's tasks, on your own
   machine only ([benchmark](docs/benchmark.md)).
 - `devloop tasks check|verify`: validate a plan's task file, `.devloop/tasks.json`, and

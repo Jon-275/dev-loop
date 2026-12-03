@@ -54,6 +54,7 @@ def _parser() -> argparse.ArgumentParser:
         ("lessons", "rank the bug classes review found and write the lessons and rules"),
         ("metrics", "measure the review loop over the pull requests merged in a window"),
         ("agent", "add an opted-in commit trailer or install its commit-msg hook"),
+        ("hook", "pre-tool: refuse a tool call [agents.permissions] does not allow"),
         ("council", "check the council's role cards, or plan which roles review a change"),
         ("bench", "run a coding agent on the conformance benchmark's tasks (local only)"),
         ("notes", "add to or show the branch's hand-off notes (never committed)"),
@@ -276,6 +277,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["pr-open"]:  # the guard parses its own arguments
         return pr_open.main(argv[1:])
+    if argv[:1] == ["hook"]:  # the agent hook parses its own arguments and never exits 1
+        from devloop.hook import main as hook_main
+
+        return hook_main(argv[1:])
     if argv[:1] == ["agent"]:  # the hook parses its own arguments
         from devloop.agent import main as agent_main
 

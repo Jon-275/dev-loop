@@ -16,6 +16,7 @@ nav:
   - Council: council.md
   - Hand-off notes: notes.md
   - Security model: security.md
+  - Agent permissions: permissions.md
   - GitHub settings: github-settings.md
   - Cost model: cost.md
   - Upgrading: upgrading.md

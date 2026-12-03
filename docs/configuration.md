@@ -92,7 +92,9 @@ its check; the lessons page and the reviewers still get the rule.
 
 ### [agents.permissions]
 
-Opt-in: what a coding agent may run and write. Without this section nothing is limited.
+Opt-in: what a coding agent may run and write, enforced in Claude Code by
+`devloop hook pre-tool` ([Agent permissions](permissions.md)). Without this section
+nothing is limited.
 
 | Key | Default | Meaning |
 |---|---|---|
