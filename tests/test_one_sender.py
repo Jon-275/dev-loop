@@ -288,7 +288,10 @@ def _called(call: ast.Call, executors: set[str]) -> list[str]:
         for one in _starts((program,))
     ]
     if EXECUTORS.fullmatch(name) or name in executors:
-        found += _starts(tuple(t for a in call.args if (t := _text(a)) is not None))
+        words = _words(call.args)  # an unknown word keeps its place, as None
+        while words and words[0] is None:  # a mode first (os.P_WAIT), or a path held in a name
+            words = words[1:]
+        found += _starts(words)
     shell = any(
         k.arg == "shell" and not (isinstance(k.value, ast.Constant) and not k.value.value)
         for k in call.keywords
@@ -581,6 +584,9 @@ WRAPPED = [
     "os.posix_spawnp('gh', ['x'], env)",
     "asyncio.create_subprocess_exec('wget', u)",
     "from os import execvp as e\ne('curl', ['curl', u])",
+    # An argument held in a name keeps its place (review of #195).
+    "os.execl('/usr/bin/env', 'env', '-u', var, 'curl')",
+    "os.execl('/usr/bin/python3', 'python3', '-c', code_var, 'arg1')",
     # Code in a string is code.
     "exec('import socket')",
     "exec(\"subprocess.run(['curl', u])\")",
@@ -617,6 +623,7 @@ NOT_WRAPPED = [
     "subprocess.run('echo \"ok; curl x\"', shell=True)",
     "subprocess.run(\"printf '%s\\\\n' 'a | gh b'\", shell=True)",
     "os.execlp('git', 'git', 'log')",
+    "os.execl('/usr/bin/python3', 'python3', '-c', 'pass', 'arg1')",
     "exec('x = 1')",
     "re.compile(r'curl')",
     "pattern.compile('not python (')",
