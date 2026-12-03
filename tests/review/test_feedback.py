@@ -11,8 +11,8 @@ from budgets import reads
 from review_helpers import PROVIDER
 
 from devloop.cli import main
+from devloop.github_client import Reply
 from devloop.review import feedback as fb
-from devloop.review.github import Reply
 from devloop.review.model import DiffLines, Finding
 from devloop.review.threads import anchor, legacy_fingerprint
 

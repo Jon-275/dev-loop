@@ -20,14 +20,15 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from devloop.github_client import GITHUB_API, Http, http
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
-from devloop.review.github import GITHUB_API, Budget, Http, http, job_reads
+from devloop.review.github import JobBudget, job_budget
 
 #: The commit status this check posts.
 CONTEXT = "Review labels"
@@ -137,12 +138,16 @@ def write_outputs(path: str, **values: str) -> None:
 
 @dataclass(frozen=True)
 class Github:
-    """The GitHub calls the check makes: every one shares the run's one budget."""
+    """The GitHub calls the check makes, within the run's one budget.
+
+    Every read and status post shares ``budget.work``; the failure status of a run that
+    could not check is paid from ``budget.closing`` (:meth:`closing`).
+    """
 
     token: str
     repo: str
     send: Http = http
-    budget: Budget = field(default_factory=job_reads)
+    budget: JobBudget = field(default_factory=job_budget)
 
     def get(self, url: str) -> dict[str, Any]:
         """Return the JSON object of a GET.
@@ -151,7 +156,7 @@ class Github:
             FeedbackError: GitHub refused it, or answered with something else.
 
         """
-        data = fb.request("GET", url, self.token, send=self.send, budget=self.budget).data
+        data = fb.request("GET", url, self.token, send=self.send, budget=self.budget.work).data
         if not isinstance(data, dict):
             raise fb.FeedbackError(f"GitHub's reply to GET {url.split('?')[0]} is not an object")
         return data
@@ -163,7 +168,9 @@ class Github:
             FeedbackError: GitHub could not be read, so the status could not be checked.
 
         """
-        return guard.read_head(self.repo, number, self.token, send=self.send, budget=self.budget)
+        return guard.read_head(
+            self.repo, number, self.token, send=self.send, budget=self.budget.work
+        )
 
     def reviews(
         self, sha: str, wait_for_checks: Sequence[str]
@@ -180,13 +187,19 @@ class Github:
     def threads(self, number: int) -> list[dict[str, Any]]:
         """Return the pull request's review threads with all their comments."""
         owner, name = self.repo.split("/", 1)
-        return fb.pr_threads(self.token, owner, name, number, send=self.send, budget=self.budget)
+        return fb.pr_threads(
+            self.token, owner, name, number, send=self.send, budget=self.budget.work
+        )
 
     def post(self, sha: str, state: str, description: str, url: str) -> None:
         """Post the ``Review labels`` status on ``sha``."""
         body = {"state": state, "context": CONTEXT, "description": description[:140]}
         status = {**body, "target_url": url}
-        fb.post_status(self.repo, sha, status, self.token, send=self.send, budget=self.budget)
+        fb.post_status(self.repo, sha, status, self.token, send=self.send, budget=self.budget.work)
+
+    def closing(self) -> Github:
+        """Return these calls for a run that could not check: they spend the reserve."""
+        return replace(self, budget=self.budget.closed())
 
 
 def run(
@@ -209,7 +222,7 @@ def run(
     at this", and the status alone says whether the threads are labelled.
 
     The status goes to pending before the threads are read, so an earlier success never
-    stands while this run checks. A failed read posts a failure and re-raises. When the
+    stands while this run checks. A failed read or post posts a failure and re-raises. When the
     pull request itself cannot be read, the failure goes on ``event_sha``, if any.
 
     A fork's pull request whose head is also the head of a branch in this repository gets
@@ -230,15 +243,13 @@ def run(
         pull = gh.head(number)
     except fb.FeedbackError:
         if event_sha:
-            gh.post(event_sha, "failure", unreadable, run_url)
+            gh.closing().post(event_sha, "failure", unreadable, run_url)
             write_outputs(outputs, sha=event_sha, posted="true")
         raise
     if not pull.due:
         print(guard.notice(CONTEXT, number, pull.sha))
         return 0
     head = pull.sha
-    gh.post(head, "pending", "Checking the review threads for labels", run_url)
-    write_outputs(outputs, sha=head)
 
     def read() -> tuple[str, str, list[str]]:
         """Return the verdict for the threads and reviews as they are now."""
@@ -251,6 +262,8 @@ def run(
         return state, description, lines
 
     try:
+        write_outputs(outputs, sha=head)
+        gh.post(head, "pending", "Checking the review threads for labels", run_url)
         state, description, lines = read()
         gh.post(head, state, description, run_url)
         # Read once more: a reply may have landed, or a review finished, while this run
@@ -261,11 +274,11 @@ def run(
             state, description, lines = again
             gh.post(head, state, description, run_url)
     except fb.TooLong:  # asking again gives the same answer: do not say "re-run"
-        gh.post(head, "failure", too_long, run_url)
+        gh.closing().post(head, "failure", too_long, run_url)
         write_outputs(outputs, posted="true")
         raise
     except fb.FeedbackError:
-        gh.post(head, "failure", unreadable, run_url)
+        gh.closing().post(head, "failure", unreadable, run_url)
         write_outputs(outputs, posted="true")
         raise
     write_outputs(outputs, posted="true")

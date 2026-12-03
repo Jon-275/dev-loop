@@ -45,6 +45,79 @@ the job to copy. The two workflows that take a secret, `review.yml` and
 The review caller runs on `pull_request_target`, so it holds secrets: it must never check
 out or run the pull request's code. `review.yml` only reads the pull request through git.
 
+### Let `devloop init` write the callers
+
+`devloop init --callers` writes a caller file for each name you give it, from templates
+that ship with devloop, all pinned to one ref:
+
+```bash
+devloop init --callers validation,size,drift,council --default-branch main
+devloop init --callers reviews,review-replies --reviewers gemini --ref <commit>
+```
+
+| Caller | File in `.github/workflows/` | Calls | Needs |
+|---|---|---|---|
+| `validation` | `devloop-validation.yml` | `pr-validation.yml`, as job `hygiene` | `--default-branch` |
+| `size` | `devloop-size.yml` | `pr-size.yml`, as job `hygiene` | |
+| `drift` | `devloop-drift.yml` | `drift-check.yml` | `--default-branch` |
+| `council` | `devloop-council.yml` | `council.yml` | a council ([the council](council.md)) |
+| `base` | `devloop-base.yml` | `base.yml` | report it only ([Base check](base-check.md)) |
+| `metrics` | `devloop-metrics.yml` | `metrics.yml`, weekly | |
+| `settings` | `devloop-settings.yml` | `settings-check.yml`, weekly | |
+| `reviews` | `devloop-reviews.yml` | `unapprove.yml`, `review.yml` once for each reviewer, then `labels.yml` and `gate.yml` | `--reviewers`, a commit as `--ref`, each reviewer's key as a secret |
+| `review-replies` | `devloop-review-replies.yml` | `labels.yml` and `gate.yml`, on reviews and replies | |
+
+Which callers a project has is its own choice: init writes only the ones named, and none
+without `--callers`.
+
+- **The default branch.** `validation` and `drift` run on pushes to the default branch
+  and name it, so they need `--default-branch`, up to 100 characters. It has no
+  default, because a wrong name is a check that never runs
+  ([decision 0016](decisions/0016-init-callers-refusals.md)).
+- **The reviewers.** `--reviewers gemini,reflection=REFLECTION_KEY` names each model
+  reviewer and, after `=`, the secret that holds its key (`<NAME>_API_KEY` when left
+  out). Each gets one job, which is passed that one secret by name. A reviewer's name is
+  up to 90 characters and a secret's up to 100. A reviewer cannot be named like one of
+  the caller's other jobs, and its secret cannot be one of GitHub's own (`GITHUB_TOKEN`
+  would be sent to the model's vendor). Init does not check that the reviewer exists in
+  `devloop.toml` or that the secret is set: a review whose key is missing fails closed.
+  `reviews` holds the keys, so init pins it to a commit and refuses a tag
+  ([security model](security.md), [decision 0016](decisions/0016-init-callers-refusals.md)). The labels check and the merge
+  gate may be called from other workflows of yours too (when an app's check finishes,
+  or by hand): those are left alone. Another caller of `review.yml` or `unapprove.yml`
+  refuses the run.
+- **The ref.** Every call and every `devloop` input in the files of one run names the
+  same ref. It is the commit the installed devloop was built from, when the install
+  records one and came from `https://github.com/Jon-275/dev-loop` (an install from a
+  fork or a local clone does not count; one of a branch or a pull request's head from
+  that repository does, and pins that commit as is). Otherwise pass `--ref`
+  with a commit, or with a release tag of the installed version; init says that a tag
+  can be moved. Init does not contact GitHub, so it prints a note for any ref that is
+  not the install's own commit: it could not know that the ref holds the workflows its
+  templates were written for. A caller file that was not written and names another ref
+  is named too.
+- **What init replaces.** The first line of each file is a seal: the caller's name, the
+  values it was rendered with and a hash of the rest. Init replaces a file only while
+  that seal verifies, so only a file it wrote and nobody changed. Anything else at a
+  caller's path (a file you edited, a file of your own, a link) refuses the whole run,
+  and so does another workflow that already calls the same workflow of
+  `Jon-275/dev-loop` (one of that name elsewhere does not count), which would run every
+  check twice, or a workflow file that is a link or not UTF-8, which init does not read.
+  The error names every such file and nothing is written. To change a caller, edit it and keep it out
+  of later runs, or move it aside, run init, and make the edit again. Keep these files
+  out of a YAML formatter: a reformatted file no longer verifies. A caller of the
+  combined `pr-hygiene.yml` counts as a caller of `validation`'s and `size`'s workflows,
+  since it runs the same checks: remove it when you add either.
+- **Stopped part-way.** Each file takes its place in one step. Run the same command
+  again and it finishes; a second run changes nothing.
+- **What it does not do.** It creates no secret, label or branch protection, and adds no
+  `merge_group` trigger. A `pull_request_target` caller (`council`, `base`, `reviews`) first
+  reports on the pull request after the one that adds it, so require its status only
+  after that ([rule 10](status-checks.md#10-introduce-a-required-status-in-three-steps)).
+  Require the statuses (`Council review`, `<Name> review`, `Review labels`,
+  `Merge gate`), not the jobs' check runs, and never a job that can be skipped: a
+  skipped job reports success.
+
 ## 3. Secrets
 
 | Secret | Used by | Notes |

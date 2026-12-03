@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from review_helpers import PROVIDER
 
+from devloop import github_client as hc
 from devloop import metrics
 from devloop.review import github
 from devloop.review.model import DiffLines, Finding, ReviewError, Settings
@@ -358,12 +359,12 @@ def _posted(summary_fails: bool) -> list[dict[str, Any]]:
     """Return the reviews a real three-part post leaves, as the metrics query gives them."""
     stored: list[dict[str, Any]] = []
 
-    def send(method: str, url: str, token: str, body: object) -> github.Reply:
+    def send(method: str, url: str, token: str, body: object) -> hc.Reply:
         assert isinstance(body, dict)
         if summary_fails and len(stored) == 2:
-            return github.Reply(422, {})
+            return hc.Reply(422, {})
         stored.append({"author": {"login": "github-actions"}, "body": body["body"]})
-        return github.Reply(200, {"id": len(stored)})
+        return hc.Reply(200, {"id": len(stored)})
 
     usage = "<!-- model-usage: requests=1 input=1000 output=200 unreported=0 failed=0 -->"
     summary = f"S\n{usage}\n<!-- gemini-review findings=120 posted=120 not_posted=0 -->"

@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from review_helpers import PROVIDER
 
+from devloop import github_client as hc
 from devloop.review import github as gh
 from devloop.review.model import (
     MAX_COMMENTS_PER_REVIEW,
@@ -28,7 +29,7 @@ NOW = datetime.now(UTC).isoformat().replace("+00:00", "Z")
 class FakeApi:
     """Answer requests from canned replies keyed by a URL fragment, recording each one."""
 
-    def __init__(self, **replies: list[gh.Reply]) -> None:
+    def __init__(self, **replies: list[hc.Reply]) -> None:
         """Keep the replies; each key is matched against the request URL."""
         self.replies = replies
         self.sent: list[tuple[str, str, object]] = []
@@ -37,7 +38,7 @@ class FakeApi:
         """Return the JSON bodies sent, in order."""
         return [body for _, _, body in self.sent if isinstance(body, dict)]
 
-    def __call__(self, method: str, url: str, token: str, body: object) -> gh.Reply:
+    def __call__(self, method: str, url: str, token: str, body: object) -> hc.Reply:
         """Return the next canned reply for the first key found in ``url``."""
         assert token == "t"
         self.sent.append((method, url, body))
@@ -47,10 +48,10 @@ class FakeApi:
         raise AssertionError(f"unexpected request {method} {url}")
 
 
-def _threads(*pages: tuple[list[dict[str, Any]], bool]) -> list[gh.Reply]:
+def _threads(*pages: tuple[list[dict[str, Any]], bool]) -> list[hc.Reply]:
     """Return GraphQL replies, one per page of (threads, has next page)."""
     return [
-        gh.Reply(
+        hc.Reply(
             200,
             {
                 "data": {
@@ -80,8 +81,8 @@ def test_open_threads_are_read_across_pages() -> None:
     assert [body["variables"]["after"] for body in api.bodies()] == [None, "c"]
 
 
-@pytest.mark.parametrize("reply", [gh.Reply(502, None), gh.Reply(200, {"data": None})])
-def test_a_failed_thread_query_fails_the_check(reply: gh.Reply) -> None:
+@pytest.mark.parametrize("reply", [hc.Reply(502, None), hc.Reply(200, {"data": None})])
+def test_a_failed_thread_query_fails_the_check(reply: hc.Reply) -> None:
     with pytest.raises(ReviewError, match="review threads|review-thread"):
         gh.open_thread_comment_ids(SETTINGS, FakeApi(graphql=[reply]))
 
@@ -96,8 +97,8 @@ def test_known_threads_keep_own_marks_and_only_open_threads_of_others() -> None:
     ]
     api = FakeApi(
         comments=[
-            gh.Reply(200, comments[:2], "https://api.github.com/next/comments"),
-            gh.Reply(200, comments[2:]),
+            hc.Reply(200, comments[:2], "https://api.github.com/next/comments"),
+            hc.Reply(200, comments[2:]),
         ],
         graphql=_threads(([_thread(2), _thread(3, True)], False)),
     )
@@ -110,14 +111,14 @@ def test_known_threads_keep_own_marks_and_only_open_threads_of_others() -> None:
 
 def test_a_refused_listing_is_never_read_as_empty() -> None:
     with pytest.raises(ReviewError, match="refused to list review comments"):
-        gh.known_threads(SETTINGS, PROVIDER, {}, FakeApi(comments=[gh.Reply(403, {})]))
+        gh.known_threads(SETTINGS, PROVIDER, {}, FakeApi(comments=[hc.Reply(403, {})]))
 
 
 def test_every_finding_is_posted_in_batches() -> None:
     comments = [
         {"path": "a.py", "line": n, "body": "b"} for n in range(MAX_COMMENTS_PER_REVIEW + 1)
     ]
-    api = FakeApi(reviews=[gh.Reply(200, {"id": 1}), gh.Reply(201, {"id": 2})])
+    api = FakeApi(reviews=[hc.Reply(200, {"id": 1}), hc.Reply(201, {"id": 2})])
     gh.post_review(SETTINGS, PROVIDER, "Summary", comments, api)
     first, last = api.bodies()
     assert first["body"].endswith("part 2 of 2") and first["event"] == "COMMENT"
@@ -126,7 +127,7 @@ def test_every_finding_is_posted_in_batches() -> None:
 
 def test_a_refused_review_fails_the_check() -> None:
     with pytest.raises(ReviewError, match="refused the review"):
-        gh.post_review(SETTINGS, PROVIDER, "S", [], FakeApi(reviews=[gh.Reply(422, {})]))
+        gh.post_review(SETTINGS, PROVIDER, "S", [], FakeApi(reviews=[hc.Reply(422, {})]))
 
 
 def _review(
@@ -143,7 +144,7 @@ SUCCESS = {"context": "Testbot review", "state": "success", "creator": BOT}
 
 def _lookup(reviews: list[Any], statuses: list[Any], status: int = 200) -> Baseline | None:
     """Run ``previous_review`` against canned review and status listings."""
-    api = FakeApi(reviews=[gh.Reply(status, reviews)], statuses=[gh.Reply(200, statuses)])
+    api = FakeApi(reviews=[hc.Reply(status, reviews)], statuses=[hc.Reply(200, statuses)])
     return gh.previous_review(SETTINGS, PROVIDER, api)
 
 
@@ -200,8 +201,8 @@ def test_the_token_is_sent_only_in_an_unredirected_header(monkeypatch: pytest.Mo
         seen.append(request)
         return _Response()
 
-    monkeypatch.setattr(gh._OPENER, "open", urlopen)
-    reply = gh.http("GET", "https://api.github.com/x", "secret")
+    monkeypatch.setattr(hc._OPENER, "open", urlopen)
+    reply = hc.http("GET", "https://api.github.com/x", "secret")
     assert (reply.status, reply.data, reply.next_url) == (
         200,
         [1, 2],
@@ -215,17 +216,17 @@ def test_the_token_is_sent_only_in_an_unredirected_header(monkeypatch: pytest.Mo
 NOISE = {"context": "Review labels", "state": "success", "creator": BOT}
 
 
-def _pages(*pages: list[Any]) -> list[gh.Reply]:
+def _pages(*pages: list[Any]) -> list[hc.Reply]:
     """Return status listings, newest first, each but the last naming a next page."""
     more = "https://api.github.com/repos/o/r/commits/x/statuses?page=next"
     return [
-        gh.Reply(200, page, more if n < len(pages) else None) for n, page in enumerate(pages, 1)
+        hc.Reply(200, page, more if n < len(pages) else None) for n, page in enumerate(pages, 1)
     ]
 
 
 def test_a_head_with_more_than_a_page_of_statuses_is_still_read() -> None:
     """Each reply on a thread adds statuses, so a busy head passes 100 of them."""
-    api = FakeApi(reviews=[gh.Reply(200, [_review(1)])], statuses=_pages([NOISE] * 100, [SUCCESS]))
+    api = FakeApi(reviews=[hc.Reply(200, [_review(1)])], statuses=_pages([NOISE] * 100, [SUCCESS]))
     assert gh.previous_review(SETTINGS, PROVIDER, api) == Baseline(HEAD, BASE)
     assert len(api.sent) == 3
 
@@ -233,21 +234,21 @@ def test_a_head_with_more_than_a_page_of_statuses_is_still_read() -> None:
 def test_the_newest_status_of_the_reviewer_decides_and_older_pages_are_not_read() -> None:
     """Statuses come newest first: a failure on page one outranks a success behind it."""
     failed = {**SUCCESS, "state": "failure"}
-    api = FakeApi(reviews=[gh.Reply(200, [_review(1)])], statuses=_pages([failed], [SUCCESS]))
+    api = FakeApi(reviews=[hc.Reply(200, [_review(1)])], statuses=_pages([failed], [SUCCESS]))
     assert gh.previous_review(SETTINGS, PROVIDER, api) is None
     assert len(api.sent) == 2
 
 
 def test_a_reviewer_status_not_found_within_the_page_limit_means_a_full_review() -> None:
     pages = _pages(*([[NOISE]] * (gh.STATUS_PAGES + 1)))
-    api = FakeApi(reviews=[gh.Reply(200, [_review(1)])], statuses=pages)
+    api = FakeApi(reviews=[hc.Reply(200, [_review(1)])], statuses=pages)
     assert gh.previous_review(SETTINGS, PROVIDER, api) is None
     assert len(api.sent) == 1 + gh.STATUS_PAGES
 
 
 def test_a_refused_status_page_fails_the_check() -> None:
     more = "https://api.github.com/repos/o/r/commits/x/statuses?page=next"
-    statuses = [gh.Reply(200, [NOISE], more), gh.Reply(502, {})]
-    api = FakeApi(reviews=[gh.Reply(200, [_review(1)])], statuses=statuses)
+    statuses = [hc.Reply(200, [NOISE], more), hc.Reply(502, {})]
+    api = FakeApi(reviews=[hc.Reply(200, [_review(1)])], statuses=statuses)
     with pytest.raises(ReviewError, match=r"refused to list commit statuses \(502\)"):
         gh.previous_review(SETTINGS, PROVIDER, api)

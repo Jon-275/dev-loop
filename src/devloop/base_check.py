@@ -74,9 +74,9 @@ import sys
 
 from devloop import job_log
 from devloop.base_record import COMMIT, CONTEXT, NONE, Api, Record, digest, ref_ok, write
+from devloop.github_client import GITHUB_API
 from devloop.review import feedback as fb
 from devloop.review import status_guard as guard
-from devloop.review.github import GITHUB_API
 from devloop.review.labels import write_outputs
 from devloop.review.model import BOT_LOGIN
 
@@ -160,6 +160,7 @@ def judge(
     tip of ``ref`` (the checks that run on the merge), read now: it is at or after the
     tip they used unless the branch was moved back in between. The base the pull
     request has now is the tip of its base branch, read in the same run.
+    A failed read or post, the verdict's included, leaves the reserve's failure.
     """
     if event not in EVENTS:
         raise fb.FeedbackError(f"{event!r} is not an event the base check knows")
@@ -178,21 +179,26 @@ def judge(
         end = tip_of(ref)
         return [base, NONE if end is None else end]
 
-    def remember(sha: str, known: tuple[Record, ...] = ()) -> None:
-        """Post, as failures on ``sha``, the marks of this event that are not there yet."""
+    def remember(sha: str, known: tuple[Record, ...] = (), *, last: bool = False) -> None:
+        """Post, as failures on ``sha``, the marks of this event that are not there yet.
+
+        ``last`` says the run could not check: the marks are then paid from the reserve.
+        """
         try:
             new = [Record(number, fact, "ran") for fact in dict.fromkeys(ran())]
         except fb.FeedbackError:  # the tip is not known: a later run that knows the branch reads it
             new = [Record(number, digest(base, ref), "at")]
         for one in new:
             if one not in known:
-                api.post(sha, "failure", write(UNSETTLED, one), run_url)
+                (api.closing() if last else api).post(
+                    sha, "failure", write(UNSETTLED, one), run_url
+                )
 
     try:
         pull = api.pull(number)
     except fb.FeedbackError:
         if own:
-            remember(head)
+            remember(head, last=True)
         raise
     now, current = pull.base, pull.head.sha
     write_outputs(outputs, sha=current)
@@ -247,17 +253,18 @@ def judge(
             why = MIXED if tip == NONE else _forward(api, current, tip, live)
             state = "failure" if why else "success"
             said = write(why or CONTAINED, Record(number, tip if why else live))
+        ours = top is not None and top.creator == BOT_LOGIN
+        same = ours and top is not None and (top.state, top.description) == (state, said)
+        done = "kept" if same else "posted"
+        if done == "posted":  # the last call that can fail before the verdict stands
+            api.post(current, state, said, run_url)
     except fb.FeedbackError:
         if own:
-            remember(current, marks)
+            remember(current, marks, last=True)
         else:
-            api.post(current, "failure", COULD_NOT, run_url)
+            api.closing().post(current, "failure", COULD_NOT, run_url)
         raise
-    ours = top is not None and top.creator == BOT_LOGIN
-    done = "kept" if ours and top and (top.state, top.description) == (state, said) else "posted"
-    if done == "posted":
-        api.post(current, state, said, run_url)
-    if unread is not None:
+    if unread is not None:  # after the verdict: it stands, and the workflow marks the event
         raise unread
     return done, state, said
 

@@ -25,8 +25,8 @@ from devloop.base_record import (
     ref_ok,
     write,
 )
+from devloop.github_client import Reply
 from devloop.review import feedback as fb
-from devloop.review.github import Reply
 from devloop.review.model import BOT_LOGIN, ReviewError
 
 HEAD, TIP = "a" * 40, "d" * 40

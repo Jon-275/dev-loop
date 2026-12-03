@@ -61,7 +61,8 @@ requests per repository per hour. GraphQL calls count against a separate limit. 
 pin the counts below, so a change that adds a request fails a test. The counts are for a
 run in which nothing fails. A read from `devloop labels`, `devloop gate` or the council
 status that fails in passing is sent up to three times, and so is the status each
-posts: at most 4 retries in a run. `devloop review` tries its reads again, and its post only after
+posts: at most 4 retries in a run, and one more for the status that says the run could
+not check. `devloop review` tries its reads again, and its post only after
 checking it was not made: at most 6 retries in a run.
 
 One evaluation of a typical pull request (from a branch of the repository, with under

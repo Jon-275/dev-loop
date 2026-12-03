@@ -6,13 +6,18 @@ is tested end to end (fixture, agent run, checks, scorecard) without a real agen
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
+from process_helpers import gone
 
-from devloop.bench import runner
+from devloop import session
+from devloop.bench import checks, runner
 from devloop.bench.tasks import TASKS, Task
 from devloop.cli import main
 
@@ -135,8 +140,6 @@ def test_a_timed_out_agent_s_children_are_stopped_too(tmp_path: Path) -> None:
     )
     run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o", 1)
     assert run.agent_exit is None
-    import time
-
     time.sleep(4)
     assert not late.exists()
 
@@ -280,3 +283,208 @@ def test_a_link_left_where_the_scorecard_is_written_is_not_written_through(tmp_p
     runner._save([], "claude", out, ["fix-bug"])
     assert not outside.exists()
     assert all((out / name).is_file() and not (out / name).is_symlink() for name in SCORECARDS)
+
+
+# What the benchmark does when it starts an agent, pinned before the launcher moved to
+# ``devloop.session``: the command line, the environment, the log and the stop.
+
+
+def test_the_claude_command_line_is_exactly_this() -> None:
+    """Every argument, in order: a changed flag is a changed benchmark."""
+    assert runner.claude_command("/bin/claude")("fix it") == [
+        "/bin/claude",
+        "-p",
+        "fix it",
+        "--permission-mode",
+        "acceptEdits",
+        "--max-turns",
+        "50",
+        "--no-session-persistence",
+        "--allowedTools",
+        "Read",
+        "Edit",
+        "Write",
+        "Glob",
+        "Grep",
+        "Bash(git *)",
+        "Bash(python *)",
+        "Bash(python3 *)",
+        "Bash(devloop *)",
+    ]
+
+
+def test_the_agent_gets_the_caller_s_environment_less_git_and_the_virtualenv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Everything else in the maintainer's shell reaches the agent, tokens included."""
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path))
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "venv"))
+    monkeypatch.setenv("SOME_TOKEN", "passes-through")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    seen = tmp_path / "env.json"
+    code = f"import json, os; open({str(seen)!r}, 'w').write(json.dumps(dict(os.environ)))"
+    run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o")
+    assert run.agent_exit == 0
+    got = json.loads(seen.read_text(encoding="utf-8"))
+    want = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    del want["VIRTUAL_ENV"]
+    want["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}/usr/bin:/bin"
+    # The interpreter adds its own (``__CF_USER_TEXT_ENCODING`` on macOS, ``LC_CTYPE``).
+    assert {k: got.get(k) for k in want} == want
+    assert not [k for k in got if k.startswith("GIT_") or k == "VIRTUAL_ENV"]
+
+
+def test_the_agent_runs_in_the_fixture_with_no_input_and_its_log_beside_it(tmp_path: Path) -> None:
+    """The working folder is the fixture, input is closed, the log is ``<task>/agent.log``."""
+    seen = tmp_path / "cwd.txt"
+    code = (
+        "import os, sys\n"
+        f"open({str(seen)!r}, 'w').write(os.getcwd())\n"
+        "sys.exit(7 if sys.stdin.read() else 0)\n"
+    )
+    out = tmp_path / "out"
+    run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), out)
+    assert run.agent_exit == 0
+    assert Path(seen.read_text(encoding="utf-8")) == (out / "fix-bug" / "work").resolve()
+    assert run.log == out / "fix-bug" / "agent.log"
+
+
+def test_what_a_stopped_agent_wrote_is_in_its_log_errors_too(tmp_path: Path) -> None:
+    """Output written before the time limit, on either stream, survives the stop."""
+    code = (
+        "import sys, time\n"
+        "print('before the stop', flush=True)\n"
+        "print('an error line', file=sys.stderr, flush=True)\n"
+        "time.sleep(30)\n"
+    )
+    run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o", 1)
+    assert run.agent_exit is None
+    assert run.seconds < 20
+    log = run.log.read_text(encoding="utf-8")
+    assert "before the stop" in log and "an error line" in log
+
+
+def test_what_an_agent_left_running_is_stopped_when_it_exits(tmp_path: Path) -> None:
+    """A background process never outlives the session, even one that ended on its own."""
+    pid_file = tmp_path / "child.pid"
+    child = tmp_path / "child.py"
+    child.write_text(
+        f"import os, time\nopen({str(pid_file)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)\n"
+    )
+    code = (
+        "import os, subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, {str(child)!r}])\n"
+        f"while not os.path.exists({str(pid_file)!r}) or not open({str(pid_file)!r}).read():\n"
+        "    time.sleep(0.01)\n"
+    )
+    run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o")
+    assert run.agent_exit == 0
+    assert gone(int(pid_file.read_text(encoding="utf-8")))
+
+
+def test_an_agent_ended_by_a_signal_keeps_its_negative_exit(tmp_path: Path) -> None:
+    """Killed by a signal of its own is not a time limit: the exit says which signal."""
+    code = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
+    run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o")
+    assert run.agent_exit == -15
+    assert "exit -15" in runner.scorecard([run], "claude")
+
+
+def test_an_agent_binary_that_is_not_there_raises(tmp_path: Path) -> None:
+    """``run_task`` raises FileNotFoundError; ``devloop bench`` checks before it starts."""
+    with pytest.raises(FileNotFoundError):
+        runner.run_task(
+            TASKS["fix-bug"], "claude", lambda p: [str(tmp_path / "none"), p], tmp_path / "o"
+        )
+
+
+def test_each_task_leaves_a_session_record_beside_its_log(tmp_path: Path) -> None:
+    """How the agent ended is on disk before the checks run: no sandbox is claimed."""
+    out = tmp_path / "out"
+    code = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
+    runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), out)
+    record = session.read_record(out / "fix-bug" / "session.json")
+    assert (record["state"], record["tool"]) == ("signalled", "claude")
+    measured = record["measured"]
+    assert isinstance(measured, dict)
+    assert {**measured, "seconds": 0} == {
+        "exit_code": None,
+        "signal": 15,
+        "seconds": 0,
+        "children_killed": False,
+        "kill_confirmed": True,
+        "log_bytes": 0,
+    }
+    environment = record["environment"]
+    assert isinstance(environment, dict) and environment["mode"] == "inherited"
+    assert TASKS["fix-bug"].prompt not in (out / "fix-bug" / "session.json").read_text()
+
+
+def test_a_task_whose_session_was_interrupted_is_not_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stopped benchmark never scores what a half-run agent left."""
+
+    def interrupted(request: session.Request) -> session.Result:
+        return session.Result(
+            "interrupted", None, None, 1.0, request.log, request.record, None, True
+        )
+
+    monkeypatch.setattr(session, "launch", interrupted)
+    monkeypatch.setattr(checks, "run", lambda *a: pytest.fail("the task was judged"))
+    with pytest.raises(InterruptedError, match="fix-bug: the benchmark was stopped"):
+        runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, ""), tmp_path / "out")
+
+
+@pytest.mark.parametrize("seconds", ["0", "-5"])
+def test_bench_refuses_a_time_limit_under_a_second(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], seconds: str
+) -> None:
+    """Exit 2 with the reason, before any folder is made."""
+    out = tmp_path / "out"
+    code = main(["bench", "--command", sys.executable, "--timeout", seconds, "--out", str(out)])
+    assert code == 2 and not out.exists()
+    assert "--timeout must be at least 1 second" in capsys.readouterr().err
+
+
+def _unconfirmed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every session end as one whose killed agent was still there after the wait."""
+    launch = session.launch
+
+    def still_there(request: session.Request) -> session.Result:
+        return dataclasses.replace(launch(request), kill_confirmed=False)
+
+    monkeypatch.setattr(session, "launch", still_there)
+
+
+def test_a_task_whose_agent_was_not_confirmed_stopped_is_not_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Files an agent may still be changing are never judged; the reason is shown and saved."""
+    _unconfirmed(monkeypatch)
+    monkeypatch.setattr(checks, "run", lambda *a: pytest.fail("the task was judged"))
+    run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, ""), tmp_path / "out")
+    assert run.results == [] and run.not_judged == runner.STILL_RUNNING
+    report = runner.scorecard([run], "claude")
+    assert "| fix-bug | not judged |" in report
+    assert f"Not judged (1):\n\n- fix-bug: {runner.STILL_RUNNING}" in report
+    assert "0 of 0 checks passed; 1 of 1 tasks not judged." in report
+
+
+def test_bench_exits_3_and_saves_the_reason_when_a_task_is_not_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No check failed, but a task was not judged: that is not a pass."""
+    _unconfirmed(monkeypatch)
+    script = tmp_path / "agent.py"
+    script.write_text("", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setitem(
+        runner.AGENTS, "claude", lambda binary: lambda p: [sys.executable, binary, p]
+    )
+    out = tmp_path / "out"
+    assert main(["bench", "--command", str(script), "--task", "fix-bug", "--out", str(out)]) == 3
+    assert runner.STILL_RUNNING in capsys.readouterr().out
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert saved["tasks"][0]["not_judged"] == runner.STILL_RUNNING
+    assert saved["tasks"][0]["checks"] == []

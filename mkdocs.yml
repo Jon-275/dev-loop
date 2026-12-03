@@ -14,6 +14,7 @@ nav:
   - Configuration: configuration.md
   - Skills: skills.md
   - Council: council.md
+  - Hand-off notes: notes.md
   - Security model: security.md
   - GitHub settings: github-settings.md
   - Cost model: cost.md
@@ -40,3 +41,4 @@ nav:
       - One budget for GitHub's failures: decisions/0012-github-budget.md
       - Installing devloop by a release's pin: decisions/0013-release-wheel-pin.md
       - Task records outside the task file: decisions/0014-task-records-outside-the-task-file.md
+      - What init --callers refuses: decisions/0016-init-callers-refusals.md

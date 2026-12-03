@@ -1,0 +1,22 @@
+# The Base check status, through devloop's shared base.yml: every event that runs a
+# check, and `edited`. Report it only; do not require it (docs/base-check.md).
+# pull_request_target runs the default branch's copy of this file; the job holds no
+# secret. No concurrency here: base.yml queues its own runs and must lose none.
+name: devloop base
+
+'on':
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  base:
+    uses: Jon-275/dev-loop/.github/workflows/base.yml@__REF__
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    with:
+      devloop: "git+https://github.com/Jon-275/dev-loop@__REF__"
