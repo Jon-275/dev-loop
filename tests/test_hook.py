@@ -323,6 +323,23 @@ def test_a_link_into_a_protected_file_is_refused(root: Path) -> None:
         judge(_bash("git status > src/link", root), root, PERMS)
 
 
+def test_a_protected_name_that_links_elsewhere_is_refused(root: Path) -> None:
+    (root / "docs").mkdir()
+    (root / "docs/agent-rules.md").write_text("x\n", encoding="utf-8")
+    (root / "CLAUDE.md").symlink_to("docs/agent-rules.md")
+    (root / "src/sub").mkdir()
+    (root / "src/sub/AGENTS.md").symlink_to("../../docs/agent-rules.md")
+    (root / "src/hop").symlink_to("../.git")  # a link on the way into a protected folder
+    (root / "src/alias").symlink_to("../CLAUDE.md")  # a protected name in the middle
+    perms = Permissions(writable=("docs", "src"))
+    judge(_write_call(str(root / "docs/agent-rules.md"), root), root, perms)
+    for rel in ("CLAUDE.md", "src/sub/AGENTS.md", "src/hop/config", "src/alias"):
+        with pytest.raises(Refused, match="is protected: no tool call"):
+            judge(_write_call(str(root / rel), root), root, perms)
+    with pytest.raises(Refused, match="is protected: no tool call"):
+        judge(_bash("git status > CLAUDE.md", root), root, perms)
+
+
 def test_a_second_hard_link_is_refused(root: Path) -> None:
     os.link(root / "devloop.toml", root / "src/hard")
     with pytest.raises(Refused, match="hard link"):
@@ -359,6 +376,27 @@ def test_calls_the_hook_cannot_judge_are_refused(
         call = {**call, "cwd": str(root)}
     with pytest.raises(Refused, match=reason):
         judge(call, root, PERMS)
+
+
+def test_listing_a_network_tool_does_not_open_the_network(root: Path) -> None:
+    perms = Permissions(tools=("WebFetch", "WebSearch"))
+    for tool in ("WebFetch", "WebSearch"):
+        with pytest.raises(Refused, match="network"):
+            judge({"tool_name": tool}, root, perms)
+
+
+@pytest.mark.parametrize("command", ["nohup git status", "bash -c 'git status'", "env git status"])
+def test_a_wrapper_or_shell_found_inside_the_project_is_refused(
+    command: str, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = root / "bin"
+    folder.mkdir()
+    for name in ("nohup", "bash", "env"):
+        (folder / name).write_text("#!/bin/sh\n", encoding="utf-8")
+        (folder / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    with pytest.raises(Refused, match="inside the project"):
+        judge(_bash(command, root), root, PERMS)
 
 
 def test_read_only_listed_and_network_tools_pass(root: Path) -> None:

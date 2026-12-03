@@ -67,6 +67,7 @@ def _sandboxed(root: Path, script: str) -> int:
         "echo x > .git/hooks/pre-commit",
         "echo x > .gitattributes",
         "echo x > devloop.toml",
+        "mkdir -p .devloop && echo '{}' > .devloop/tasks.json",
         "echo x > .claude/settings.json",
     ],
 )

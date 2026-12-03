@@ -139,22 +139,25 @@ It never weakens a setting the project already has:
   them. A project's own entry that was there first is never listed, even one that
   matches; one you add by hand after devloop added the same entry cannot be told
   apart, and goes with it.
-- A sandbox switch that is not `true` or `false` (`1`, `"true"`) stops the sync too.
+- A sandbox switch that is not `true` or `false` (`1`, `"true"`) stops the sync too,
+  `autoAllowBashIfSandboxed` included.
 - A sandbox switch the project set to the weaker value (`enabled: false`, say) stops
   the sync with an error naming it, and nothing is written. Set the stricter value or
   remove `[agents.permissions]`.
-- Removing the section takes out its `allow` entries and its hook. What stays, because
+- Removing the section, or `claude` from `agents.tools`, takes out its `allow` entries
+  and its hook. What stays, because
   devloop never loosens a setting, even its own: the `deny` entries (`WebFetch`,
   `WebSearch`), the sandbox switches (`enabled`, `failIfUnavailable`,
   `allowUnsandboxedCommands`, `autoAllowBashIfSandboxed`) and the `denyWrite` paths.
   Remove them by hand if you mean to.
 
 It writes `.claude/settings.json`, never `.claude/settings.local.json` or your user
-settings. A rewritten file keeps its indent and its non-ASCII text. After writing,
-`devloop sync` warns about what turns the enforcement off: `disableAllHooks: true` in
-either project file or in your user settings (`~/.claude/settings.json`, read only),
-commands in `sandbox.excludedCommands` (they run outside the sandbox), and a weaker
-sandbox switch in `settings.local.json`.
+settings, and refuses a `.claude/settings.json` that is a link, since the file it leads
+to may be one the agent can write. A rewritten file keeps its indent and non-ASCII text.
+
+`devloop sync` warns when a settings file turns the hook off (`disableAllHooks`, also in
+`~/.claude/settings.json`), runs `sandbox.excludedCommands` outside the sandbox, or
+weakens a sandbox switch in `settings.local.json`; it only reads them.
 
 ## Set git to read only explicit bare repositories
 

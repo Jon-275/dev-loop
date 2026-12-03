@@ -36,7 +36,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -92,7 +92,14 @@ def deny_paths() -> list[str]:
     read git but not ``git add`` or ``git commit`` (docs/permissions.md says how).
     """
     paths = [p for p in PROTECTED if p != ".devloop"]
-    paths += [".devloop/manifest.json", ".devloop/permissions.json", ".devloop/.gitignore"]
+    # What sync and the task harness keep there; the task records are under .git.
+    paths += [
+        ".devloop/manifest.json",
+        ".devloop/permissions.json",
+        ".devloop/.gitignore",
+        ".devloop/tasks.json",
+        ".devloop/tmp",
+    ]
     return [f"./{p}" for p in paths]
 
 
@@ -182,6 +189,26 @@ def _protected(rel: str) -> bool:
     return any(under(p) for p in PROTECTED) and not any(under(u) for u in UNPROTECTED)
 
 
+def _link_steps(path: Path) -> list[Path]:
+    """Return ``path`` as written and each place a link on the way to it leads.
+
+    Each step is the path with its first link replaced by where that link points, so a
+    protected name that is a link to an unprotected file is still seen by its own name.
+    """
+    steps = [Path(os.path.normpath(path))]
+    for _ in range(40):  # the most links a system follows on one path
+        current = steps[-1]
+        for i in range(1, len(current.parts) + 1):
+            place = Path(*current.parts[:i])
+            if place.is_symlink():
+                target = place.parent / os.readlink(place)
+                steps.append(Path(os.path.normpath(target.joinpath(*current.parts[i:]))))
+                break
+        else:
+            return steps
+    raise Refused(f"{path} goes through too many links to judge")
+
+
 def _makes_repository(real: Path, root: Path) -> str | None:
     """Return the folder a write to ``real`` would make look like a bare repository.
 
@@ -218,6 +245,11 @@ def _writable(path: Path, context: Context) -> None:
     rel = real.relative_to(context.root).as_posix()
     if _protected(rel):
         raise Refused(f"{rel} is protected: no tool call may write it")
+    for step in _link_steps(Path(os.path.abspath(path))):  # the name asked for, and each link
+        if step.is_relative_to(context.root) and _protected(
+            step.relative_to(context.root).as_posix()
+        ):
+            raise Refused(f"{step} is protected: no tool call may write it, or what it links to")
     if real.is_file() and real.stat().st_nlink > 1:
         raise Refused(f"{rel} has another hard link, so where it really is cannot be judged")
     folder = _makes_repository(real, context.root)
@@ -234,13 +266,16 @@ def _writable(path: Path, context: Context) -> None:
         )
 
 
-def _unwrap(words: list[str]) -> list[str]:
+def _unwrap(words: list[str], check: Callable[[str], None]) -> list[str]:
     """Remove the wrappers that only run the rest (``timeout 5``, ``nohup``) and return it.
 
-    A wrapper with an option the hook does not know is refused.
+    Each wrapper is itself a program, so ``check`` judges it before it is removed. A
+    wrapper with an option the hook does not know is refused.
     """
     while words:
         name, rest = words[0], words[1:]
+        if name in ("nohup", "time", "env", "nice", "timeout"):
+            check(name)
         if name == "nohup":
             words = rest
         elif name == "time":
@@ -268,6 +303,21 @@ def _unwrap(words: list[str]) -> list[str]:
     return words
 
 
+def _executable(name: str, context: Context, moved: bool) -> None:
+    """Refuse a program the agent could have written.
+
+    That is a path run from anywhere but the project root, or a bare name found on
+    ``PATH`` inside the project.
+    """
+    if "/" in name:
+        if moved or context.cwd != context.root:
+            raise Refused(f"{name} is a path, run from outside the project root")
+        return
+    found = context.which(name)
+    if found is not None and Path(os.path.realpath(found)).is_relative_to(context.root):
+        raise Refused(f"{name} is {found}, inside the project, where it can be rewritten")
+
+
 def _judge_simple(simple: Simple, context: Context, depth: int, moved: bool) -> bool:
     """Refuse ``simple`` unless it is allowed; return whether it changes folder."""
     for op, target in simple.redirects:
@@ -283,7 +333,7 @@ def _judge_simple(simple: Simple, context: Context, depth: int, moved: bool) -> 
         return False
     if _ASSIGNMENT.match(simple.words[0]):
         raise Refused(f"a variable set before the command ({simple.words[0]}) is not judged")
-    words = _unwrap(list(simple.words))
+    words = _unwrap(list(simple.words), lambda name: _executable(name, context, moved))
     name = words[0]
     if name in RESERVED:
         raise Refused(f"the shell keyword {name!r} is not judged")
@@ -294,15 +344,10 @@ def _judge_simple(simple: Simple, context: Context, depth: int, moved: bool) -> 
             raise Refused(f"{name} {words[1]} is not judged; only {name} -c 'command'")
         if depth >= _MAX_DEPTH:
             raise Refused(f"shells inside shells deeper than {_MAX_DEPTH}")
+        _executable(name, context, moved)  # the shell itself is a program too
         _judge(words[2], context, depth + 1, moved)  # it starts where the cd left it
         return False
-    if "/" in name:
-        if moved or context.cwd != context.root:
-            raise Refused(f"{name} is a path, run from outside the project root")
-    else:
-        found = context.which(name)
-        if found is not None and Path(os.path.realpath(found)).is_relative_to(context.root):
-            raise Refused(f"{name} is {found}, inside the project, where it can be rewritten")
+    _executable(name, context, moved)
     for allowed in context.permissions.commands:
         if tuple(words[: len(allowed)]) == allowed:
             return False
@@ -330,11 +375,11 @@ def judge(call: Mapping[str, object], root: Path, permissions: Permissions) -> N
     tool = call.get("tool_name")
     if not isinstance(tool, str) or not tool:
         raise Refused("the hook input names no tool")
-    if tool in READ_ONLY_TOOLS or tool in permissions.tools:
-        return
-    if tool in NETWORK_TOOLS:
+    if tool in NETWORK_TOOLS:  # before the listed tools: listing one does not open the network
         if not permissions.network:
             raise Refused(f"{tool} needs the network, and agents.permissions.network is false")
+        return
+    if tool in READ_ONLY_TOOLS or tool in permissions.tools:
         return
     tool_input = call.get("tool_input")
     if not isinstance(tool_input, dict):
