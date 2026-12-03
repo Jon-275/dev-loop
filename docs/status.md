@@ -45,7 +45,7 @@ Every part has one state:
 | State | Meaning |
 |---|---|
 | `read` | The source was read; the figures are what it said. |
-| `absent` | The source was read and holds nothing: no task file, no pull request for the branch, no note. Its reason is printed. |
+| `absent` | The source was read and holds nothing: no task file, no pull request for the branch, no note. Its reason is printed. With no task file, any task records there are named in the reason, since none of them has a task. |
 | `not_read` | The source could not be read. Its reason is printed, and it has no figures. |
 
 A part that was not read is never shown as "none" or as zero: its line says
@@ -58,7 +58,8 @@ does not end within 10 pages of 100, or whose items do not add up to GitHub's ow
 count, is not read.
 
 Causes of `not_read` include: no `GITHUB_TOKEN`, `--offline`, GitHub unreachable or
-refusing (its HTTP status is named), a detached `HEAD` (no branch to look up), a remote
+refusing (its HTTP status is named), an answer in another shape (such as a listed pull
+request whose head is another branch), a detached `HEAD` (no branch to look up), a remote
 that is not a repository on github.com, a task file that is not valid, task records
 that cannot be read, and a notes file whose newest line is damaged.
 
