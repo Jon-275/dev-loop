@@ -31,11 +31,13 @@ from pathlib import Path
 from typing import Any
 
 from devloop.config import Config, Permissions
-from devloop.hook import PROTECTED
+from devloop.hook import deny_paths
 
 SETTINGS = ".claude/settings.json"
 #: The personal settings Claude Code reads over :data:`SETTINGS`; devloop only reads it.
 LOCAL_SETTINGS = ".claude/settings.local.json"
+#: The user's own settings, read only for :func:`warnings`.
+USER_SETTINGS = "~/.claude/settings.json"
 #: The ``allow`` entries devloop added, so it removes only its own.
 RECORD = ".devloop/permissions.json"
 #: The hook line. It refuses every call when ``devloop`` is not on the agent's ``PATH``,
@@ -47,7 +49,15 @@ HOOK_COMMAND = (
 )
 #: The hook lines devloop writes or once wrote. Only a hook entry whose command is exactly
 #: one of them is devloop's; an entry that merely mentions the hook is the project's.
-HOOK_COMMANDS = frozenset({HOOK_COMMAND})
+HOOK_COMMANDS = frozenset(
+    {
+        HOOK_COMMAND,
+        # The line docs/permissions.md gave for registering the hook by hand, before sync
+        # wrote it.
+        "command -v devloop >/dev/null 2>&1 || { echo 'devloop is not on PATH' >&2; "
+        "exit 2; }; exec devloop hook pre-tool",
+    }
+)
 HOOK_GROUP: dict[str, Any] = {
     "matcher": "*",
     "hooks": [{"type": "command", "command": HOOK_COMMAND, "timeout": 30, "onFailure": "block"}],
@@ -117,20 +127,6 @@ def allow_entries(permissions: Permissions) -> list[str]:
         command = " ".join(words)
         entries += [f"Bash({command})", f"Bash({command} *)"]
     return entries
-
-
-def deny_paths() -> list[str]:
-    """Return the sandbox's ``denyWrite`` paths: the protected ones, from the project root.
-
-    ``.devloop`` is listed by its files, so the hand-off notes stay writable, and
-    ``.git`` by its hooks and config, so git can still add and commit.
-    """
-    paths = [p for p in PROTECTED if p not in (".devloop", ".git")]
-    paths += [".devloop/manifest.json", ".devloop/permissions.json", ".devloop/.gitignore"]
-    # git itself writes .git (its index, objects and refs) for git add and git commit;
-    # only the files that run code later are closed.
-    paths += [".git/hooks", ".git/config"]
-    return [f"./{p}" for p in paths]
 
 
 def _sandbox(data: dict[str, Any]) -> None:
@@ -219,15 +215,15 @@ def _dump(data: object, current: bytes | None) -> bytes:
     return (json.dumps(data, indent=indent, ensure_ascii=False) + "\n").encode("utf-8")
 
 
-def warnings(current: bytes | None, local: bytes | None) -> list[str]:
-    """Return what, in the project's settings, turns the rendered enforcement off.
+def warnings(current: bytes | None, local: bytes | None, user: bytes | None = None) -> list[str]:
+    """Return what, in the settings Claude Code reads, turns the rendered enforcement off.
 
-    ``current`` is ``.claude/settings.json`` and ``local`` is
-    ``.claude/settings.local.json``, which devloop never writes but Claude Code reads
-    over it. A file that cannot be read is named too: nothing is judged from it.
+    ``current`` is ``.claude/settings.json``; ``local`` is ``.claude/settings.local.json``
+    and ``user`` is ``~/.claude/settings.json``, which devloop never writes but Claude
+    Code reads too. A file that cannot be read is named: nothing is judged from it.
     """
     found = []
-    for name, content in ((SETTINGS, current), (LOCAL_SETTINGS, local)):
+    for name, content in ((SETTINGS, current), (LOCAL_SETTINGS, local), (USER_SETTINGS, user)):
         if content is None:
             continue
         try:
@@ -277,8 +273,11 @@ def write_record(entries: list[str]) -> bytes:
     return (json.dumps({"allow": entries}, indent=2) + "\n").encode()
 
 
-def project_warnings(root: Path, config: Config) -> list[str]:
-    """Return :func:`warnings` for the project at ``root``, when it renders permissions."""
+def project_warnings(root: Path, config: Config, home: Path | None = None) -> list[str]:
+    """Return :func:`warnings` for the project at ``root``, when it renders permissions.
+
+    The user's settings are read from ``home`` (the user's home folder by default).
+    """
     if "claude" not in config.agents.tools or config.agents.permissions is None:
         return []
 
@@ -287,4 +286,7 @@ def project_warnings(root: Path, config: Config) -> list[str]:
         path = root / rel
         return path.read_bytes() if path.is_file() else None
 
-    return warnings(read(SETTINGS), read(LOCAL_SETTINGS))
+    user = (home or Path.home()) / USER_SETTINGS.removeprefix("~/")
+    return warnings(
+        read(SETTINGS), read(LOCAL_SETTINGS), user.read_bytes() if user.is_file() else None
+    )

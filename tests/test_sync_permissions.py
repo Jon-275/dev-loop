@@ -12,7 +12,7 @@ import pytest
 
 from devloop.cli import main
 from devloop.config import Agents, Config, Permissions
-from devloop.hook.claude import HOOK_COMMAND, HOOK_GROUP, deny_paths, render, warnings
+from devloop.hook.claude import HOOK_COMMAND, HOOK_GROUP, project_warnings, render, warnings
 from devloop.sync import SyncError, apply, plan
 
 SETTINGS = ".claude/settings.json"
@@ -63,7 +63,7 @@ def test_permissions_render_rules_hook_and_sandbox(tmp_path: Path) -> None:
     assert sandbox["allowUnsandboxedCommands"] is False
     assert sandbox["autoAllowBashIfSandboxed"] is False
     assert "./devloop.toml" in sandbox["filesystem"]["denyWrite"]
-    assert "./.git/hooks" in sandbox["filesystem"]["denyWrite"]
+    assert "./.git" in sandbox["filesystem"]["denyWrite"]
     assert (
         json.loads((tmp_path / RECORD).read_text(encoding="utf-8"))["allow"]
         == (data["permissions"]["allow"])
@@ -264,13 +264,33 @@ def test_sync_prints_the_warnings(tmp_path: Path, capsys: pytest.CaptureFixture[
     assert "warning: .claude/settings.json sets disableAllHooks" in capsys.readouterr().out
 
 
-def test_the_sandbox_protects_the_files_that_hold_the_rules() -> None:
-    paths = deny_paths()
-    for path in ("./devloop.toml", "./.claude", "./.git/hooks", "./.git/config", "./AGENTS.md"):
-        assert path in paths
-    assert "./.devloop/permissions.json" in paths and "./.pre-commit-config.yaml" in paths
-    assert "./.devloop" not in paths  # the hand-off notes stay writable
-    assert "./.git" not in paths  # git add and git commit write .git
+def test_the_users_own_settings_are_read_for_disable_all_hooks(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    user = home / ".claude/settings.json"
+    text = '{"disableAllHooks": true, "sandbox": {"enabled": false, "excludedCommands": ["x"]}}'
+    user.write_text(text, encoding="utf-8")
+    found = project_warnings(tmp_path, _config(PERMS), home)
+    assert (
+        found[0] == "~/.claude/settings.json sets disableAllHooks: devloop hook pre-tool never runs"
+    )
+    # Its excluded commands are named; its sandbox switches are the user's own choice.
+    assert "['x']" in found[1] and len(found) == 2
+    assert user.read_text(encoding="utf-8") == text  # read, never written
+    assert project_warnings(tmp_path, _config(None), home) == []
+
+
+def test_the_documented_hook_line_is_the_one_sync_writes() -> None:
+    docs = (Path(__file__).resolve().parents[1] / "docs/permissions.md").read_text("utf-8")
+    assert HOOK_COMMAND in docs or json.dumps(HOOK_COMMAND) in docs
+
+
+def test_the_hook_line_once_documented_is_devloops_too(tmp_path: Path) -> None:
+    old = "command -v devloop >/dev/null 2>&1 || { echo 'devloop is not on PATH' >&2; exit 2; }; "
+    entry = {"type": "command", "command": old + "exec devloop hook pre-tool"}
+    _write(tmp_path, {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [entry]}]}})
+    apply(tmp_path, _config(PERMS))
+    assert _settings(tmp_path)["hooks"]["PreToolUse"] == [HOOK_GROUP]
 
 
 def test_the_hook_line_refuses_when_devloop_is_not_on_path(tmp_path: Path) -> None:

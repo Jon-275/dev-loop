@@ -9,7 +9,7 @@ every call (it has no rules to judge by).
 
 ```toml
 [agents.permissions]
-commands = ["git status", "git diff", "git add", "git commit", "uv run pytest", ".venv/bin/ruff"]
+commands = ["git status", "git diff", "git log", "uv run pytest", ".venv/bin/ruff"]
 network = false
 writable = ["src", "tests", "docs", "changes", ".devloop/notes"]
 tools = ["mcp__docs__search"]
@@ -97,13 +97,37 @@ When `claude` is in `agents.tools`, `devloop sync` merges the section into the p
 - `hooks.PreToolUse`: one group, matcher `*`, running the hook with
   `"onFailure": "block"` (Claude Code 2.1.295 and later), so a hook that cannot start or
   runs out of time blocks the call. The line first checks that `devloop` is on the
-  agent's `PATH` and refuses every call when it is not;
+  agent's `PATH` and refuses every call when it is not (the entry is below);
 - `sandbox`: `enabled`, `failIfUnavailable` and not `allowUnsandboxedCommands`, so Bash
   runs in the operating system's sandbox or not at all; `autoAllowBashIfSandboxed`
   false unless the project set it; and the protected paths in `filesystem.denyWrite`,
-  so no allowed command rewrites the rules. For `.git` only `.git/hooks` and
-  `.git/config` are listed, since `git add` and `git commit` write the rest. The sandbox asks before any network host
+  so no allowed command rewrites the rules. The sandbox asks before any network host
   that is not in `sandbox.network.allowedDomains`, and refuses in `dontAsk` mode.
+
+`.git` is in `denyWrite` whole. Git reads config and commands from many files in it
+(`config`, `hooks`, `commondir`, `modules/*/config`, `worktrees`, `info`,
+`objects/info/alternates`), and a sandboxed command that could write any of them, such
+as a test runner running the agent's `conftest.py`, could make your next `git status`
+run its code outside the sandbox. So inside the sandbox git can read (`git status`,
+`git diff`, `git log`) but not `git add` or `git commit`. Commit yourself, or list the
+git commands in `sandbox.excludedCommands` (they then run outside the sandbox, and
+`devloop sync` warns that they do).
+
+The hook entry it writes, which you can also add by hand:
+
+```json
+{
+  "matcher": "*",
+  "hooks": [
+    {
+      "type": "command",
+      "command": "command -v devloop >/dev/null 2>&1 || { echo 'devloop is not on PATH: every tool call is refused' >&2; exit 2; }; exec devloop hook pre-tool",
+      "timeout": 30,
+      "onFailure": "block"
+    }
+  ]
+}
+```
 
 It never weakens a setting the project already has:
 
@@ -127,9 +151,10 @@ It never weakens a setting the project already has:
 
 It writes `.claude/settings.json`, never `.claude/settings.local.json` or your user
 settings. A rewritten file keeps its indent and its non-ASCII text. After writing,
-`devloop sync` warns about what turns the enforcement off in either project file:
-`disableAllHooks: true`, commands in `sandbox.excludedCommands` (they run outside the
-sandbox), and a weaker sandbox switch in `settings.local.json`.
+`devloop sync` warns about what turns the enforcement off: `disableAllHooks: true` in
+either project file or in your user settings (`~/.claude/settings.json`, read only),
+commands in `sandbox.excludedCommands` (they run outside the sandbox), and a weaker
+sandbox switch in `settings.local.json`.
 
 ## Set git to read only explicit bare repositories
 
