@@ -4,6 +4,7 @@ Claude Code's sandbox uses Seatbelt on macOS; these tests deny exactly the paths
 :func:`devloop.hook.deny_paths` lists and run what an agent's command could run.
 """
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -18,14 +19,20 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+#: Git with no user or system config and no background maintenance, which could
+#: otherwise prune the test's worktree folder while a test looks at it.
+GIT = ["git", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]
+ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+
 def _repo(tmp_path: Path) -> Path:
     """Return a git repository with one commit, a submodule's and a worktree's git folder."""
     root = tmp_path.resolve()
     for args in (["init", "-q"], ["config", "user.email", "a@b"], ["config", "user.name", "a"]):
-        subprocess.run(["git", *args], cwd=root, check=True)
+        subprocess.run([*GIT, *args], cwd=root, check=True, env=ENV)
     (root / "a").write_text("a\n", encoding="utf-8")
-    subprocess.run(["git", "add", "a"], cwd=root, check=True)
-    subprocess.run(["git", "commit", "-qm", "a"], cwd=root, check=True)
+    subprocess.run([*GIT, "add", "a"], cwd=root, check=True, env=ENV)
+    subprocess.run([*GIT, "commit", "-qm", "a"], cwd=root, check=True, env=ENV)
     (root / ".git/modules/lib").mkdir(parents=True)
     (root / ".git/modules/lib/config").write_text("[core]\n", encoding="utf-8")
     (root / ".git/worktrees/w").mkdir(parents=True)
@@ -38,7 +45,10 @@ def _sandboxed(root: Path, script: str) -> int:
     rules = " ".join(f'(subpath "{root / p[2:]}")' for p in deny_paths())
     profile = f"(version 1)(allow default)(deny file-write* {rules})"
     done = subprocess.run(
-        ["sandbox-exec", "-p", profile, "sh", "-c", script], cwd=root, capture_output=True
+        ["sandbox-exec", "-p", profile, "sh", "-c", script],
+        cwd=root,
+        capture_output=True,
+        env={**ENV, "GIT_CONFIG_PARAMETERS": "'gc.auto=0' 'maintenance.auto=false'"},
     )
     return done.returncode
 
