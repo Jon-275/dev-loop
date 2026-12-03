@@ -1,0 +1,137 @@
+"""Judge a task's head: its acceptance command, then every local gate, on a clean tree.
+
+A pass needs all of them to exit 0 at ``head`` with the tree unchanged. A command that
+failed (exit 1 to 125) is a fail; anything else (a dirty tree, a moved ``HEAD``, a
+command that could not start, timed out or was killed, a definition at ``head`` that
+differs from the trusted one) is not judged. The acceptance command's text is read at
+the trusted commit, so an agent cannot pass by rewriting it (``devloop tasks verify``).
+
+Like ``devloop tasks verify``, the commands run with the caller's environment and files:
+this is not a sandbox, and it never runs in GitHub Actions. They run with
+``PYTHONSAFEPATH=1`` (:func:`safe_python`), so ``python -m pytest`` does not import a
+module the change put beside it in place of pytest's own (``_pytest/``, ``pluggy/``).
+
+A pass is the commands' exit status, nothing more: code the change adds can set that
+status itself (an ``atexit`` that calls ``os._exit(0)``). No rule here can see that;
+the owner's typed yes rests on reading the change.
+
+:func:`fresh` judges in a new checkout of the head that no session has had, so a file a
+session left beside its work (an ignored ``.venv`` with its own ``pytest``, say) is not
+what runs. The commands must bring what they need, as in CI (``uv run ...``).
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from pathlib import Path
+
+from devloop.run.api import WorldError
+from devloop.task_file import Task
+from devloop.task_store import StoreError, plain_git
+from devloop.task_verify import Unreadable, run_command, tree_state, verify
+
+
+def judge(
+    root: Path, task: Task, trusted: str, head: str, gates: Sequence[str], seconds: int, logs: Path
+) -> bool | None:
+    """Return True if ``task`` passes at ``head`` in ``root``, False if it fails, else None.
+
+    Raises:
+        WorldError: the records or the task file at ``trusted`` cannot be read.
+
+    """
+    with safe_python():
+        return _judged(root, task, trusted, head, gates, seconds, logs)
+
+
+@contextmanager
+def safe_python() -> Iterator[None]:
+    """Run the commands inside with ``PYTHONSAFEPATH=1``, then put the variable back.
+
+    Python then leaves the working folder off the front of ``sys.path``, so a module the
+    change adds there cannot stand in for one the test runner imports.
+    """
+    before = os.environ.get("PYTHONSAFEPATH")
+    os.environ["PYTHONSAFEPATH"] = "1"
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ["PYTHONSAFEPATH"]
+        else:
+            os.environ["PYTHONSAFEPATH"] = before
+
+
+def _judged(
+    root: Path, task: Task, trusted: str, head: str, gates: Sequence[str], seconds: int, logs: Path
+) -> bool | None:
+    """Judge as :func:`judge` says, in the environment it set."""
+    try:
+        report = verify(root, rev=trusted, ids=[task.id])
+    except StoreError as error:
+        raise WorldError(f"{task.id} cannot be judged: {error}") from error
+    (outcome,) = report.outcomes
+    if report.head != head or outcome.verdict not in ("passed", "failed", "regressed"):
+        return None
+    if outcome.verdict != "passed":
+        return False
+    for number, gate in enumerate(gates, start=1):
+        check = Task(f"gate-{number}", gate, 3, ("*",), gate, timeout=seconds)
+        ran = run_command(check, root, logs / f"{task.id}.{head[:12]}.gate-{number}.log")
+        if isinstance(ran, str) or not 0 <= ran <= 125 or not _unchanged(root, head):
+            return None
+        if ran:
+            return False
+    return True
+
+
+def _unchanged(root: Path, head: str) -> bool:
+    """Return whether ``root`` is still clean at ``head`` (false when git cannot tell)."""
+    try:
+        return tree_state(root) == (head, [])
+    except (subprocess.CalledProcessError, Unreadable):
+        return False
+
+
+def fresh(
+    clone: Path,
+    place: Path,
+    task: Task,
+    trusted: str,
+    head: str,
+    gates: Sequence[str],
+    seconds: int,
+    logs: Path,
+) -> bool | None:
+    """Judge ``head`` as :func:`judge` does, in a new detached checkout of it at ``place``.
+
+    Whatever was at ``place`` is removed first, and the checkout is removed after.
+
+    Raises:
+        WorldError: the checkout cannot be made, or the records cannot be read.
+
+    """
+    _remove(clone, place)
+    try:
+        place.parent.mkdir(parents=True, exist_ok=True)
+        plain_git(clone, "worktree", "add", "-q", "--detach", str(place), head)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise WorldError(f"{head[:12]} cannot be checked out to judge: {error}") from error
+    try:
+        return judge(place, task, trusted, head, gates, seconds, logs)
+    finally:
+        _remove(clone, place)
+
+
+def _remove(clone: Path, place: Path) -> None:
+    """Remove the checkout at ``place``, and git's note of it, if there is one."""
+    if place.exists():
+        shutil.rmtree(place)
+    try:
+        plain_git(clone, "worktree", "prune")
+    except subprocess.CalledProcessError as error:
+        raise WorldError(f"git worktree prune failed: {error.stderr}") from error
