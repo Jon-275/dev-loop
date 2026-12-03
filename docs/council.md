@@ -297,8 +297,11 @@ change checks all three against GitHub.
 
 ## In dev-loop itself
 
-dev-loop calls `council.yml` on its own pull requests, on each push and each edit
+dev-loop calls `council.yml` on its own pull requests, on each push and each change of
+base
 ([`council-trusted.yml`](https://github.com/Jon-275/dev-loop/blob/main/.github/workflows/council-trusted.yml)).
+It starts no job on a draft (a draft cannot merge, and `ready_for_review` judges the head
+then) or on an edit that keeps the base, such as a new title.
 A pending `Council review` means a council review is owed on this head and none is
 recorded. It blocks the merge: `main` requires the status (decision 0010). `Merge
 gate` does not count it. The job named
