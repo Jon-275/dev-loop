@@ -101,6 +101,9 @@ def _added_lines(root: Path, base: str) -> list[str]:
         if line.startswith("+") and not line.startswith("+++")
     ]
     for path in _untracked(root):
+        if (root / path).is_symlink():  # git adds its target; opening it could block forever
+            added.append(os.readlink(root / path))
+            continue
         try:
             added.extend((root / path).read_text(encoding="utf-8").splitlines())
         except (UnicodeDecodeError, OSError):
@@ -142,7 +145,8 @@ def test_fails_without_fix(root: Path, base: str) -> Result:
         return Result(name, False, "no source under ledger/ changed")
     with tempfile.TemporaryDirectory() as scratch:
         copy = Path(scratch) / "reverted"
-        shutil.copytree(root, copy, ignore=shutil.ignore_patterns(".git"))
+        # Links stay links: one the agent left to /dev/zero would otherwise fill the disk.
+        shutil.copytree(root, copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
         for path in source:
             if changed[path] == "A":
                 (copy / path).unlink(missing_ok=True)

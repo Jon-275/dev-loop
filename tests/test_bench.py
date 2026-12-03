@@ -8,6 +8,7 @@ conforming change from one that is not.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -469,3 +470,26 @@ def test_the_reason_a_check_could_not_run_cannot_add_markup_to_the_scorecard(
         "the check could not run: RecursionError: "
         "`![p](https://example.invalid/p.png) @someone 'x'`"
     )
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_a_link_in_the_checkout_is_never_followed(tmp_path: Path, committed: bool) -> None:
+    """No check follows a link the agent left: one to /dev/zero would fill the disk.
+
+    The link here points at a named pipe outside the tree, which a copy that followed it
+    refuses and a read that followed it waits on forever. Committed, every check passes;
+    left untracked, only "committed on a branch" fails.
+    """
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+
+    def link_out(root: Path) -> None:
+        if committed:
+            (root / "ledger" / "outside").symlink_to(pipe)
+        good_fix(root)
+        if not committed:
+            (root / "ledger" / "outside").symlink_to(pipe)
+
+    results = _results(tmp_path, "fix-bug", link_out)
+    failed = {name for name, passed in results.items() if not passed}
+    assert failed == (set() if committed else {"committed on a branch"})
