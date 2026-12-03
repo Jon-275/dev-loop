@@ -302,6 +302,49 @@ def test_a_tag_newer_than_a_tag_target_is_a_downgrade_even_below_the_install(
     assert _tree(root) == before
 
 
+def _steps_survive_every_stop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    make: Callable[[Path], Path],
+) -> list[str]:
+    """Stop a run before each write and in its report; return the writes of a full run.
+
+    Each time the next run prints the steps (exit 3) and leaves an uninterrupted run's tree.
+    """
+    real: Callable[[Path, str, bytes], None] = sync._write
+    writes: list[str] = []
+    fail_at = [-1]
+
+    def stopping(where: Path, rel: str, data: bytes) -> None:
+        if len(writes) == fail_at[0]:
+            raise KeyboardInterrupt
+        writes.append(rel)
+        real(where, rel, data)
+
+    def stopped(done: Plan, synced: list[str]) -> None:  # after every write but the last
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(upgrade_module, "_write", stopping)
+    monkeypatch.setattr(sync, "_write", stopping)
+    clean = make(tmp_path / "clean")
+    writes.clear()
+    expected = _upgraded(clean)
+    done = list(writes)
+    for number in [*range(len(done)), -1]:
+        root = make(tmp_path / f"stopped-{number}")
+        writes.clear()
+        fail_at[0] = number
+        with pytest.raises(KeyboardInterrupt):
+            run_upgrade(root, NEW, False, stopped if number == -1 else lambda d, s: None)
+        fail_at[0] = -1
+        capsys.readouterr()
+        assert main(["upgrade", "--root", str(root), "--ref", NEW]) == 3, number
+        assert f"## From {OLDER} to {MINOR}" in capsys.readouterr().out, number
+        assert _tree(root) == expected and not (root / ".devloop/upgrade.json").exists()
+    return done
+
+
 def test_a_bumped_version_keeps_its_steps_across_a_stop_at_any_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -314,45 +357,7 @@ def test_a_bumped_version_keeps_its_steps_across_a_stop_at_any_write(
         (root / ".github/workflows/mine.yml").write_text(_mine(f"v{OLDER}.0"), "utf-8")
         return root
 
-    real: Callable[[Path, str, bytes], None] = sync._write
-    writes: list[str] = []
-    fail_at = [-1]
-
-    def stopping(where: Path, rel: str, data: bytes) -> None:
-        if len(writes) == fail_at[0]:
-            raise KeyboardInterrupt
-        writes.append(rel)
-        real(where, rel, data)
-
-    monkeypatch.setattr(upgrade_module, "_write", stopping)
-    monkeypatch.setattr(sync, "_write", stopping)
-    clean = bumped(tmp_path / "clean")
-    writes.clear()
-    expected = _upgraded(clean)
-    total = len(writes)
-    assert total >= 2  # the record, then the workflow
-    for number in range(total):
-        root = bumped(tmp_path / f"stopped-{number}")
-        writes.clear()
-        fail_at[0] = number
-        with pytest.raises(KeyboardInterrupt):
-            upgrade(root, NEW, dry_run=False)
-        fail_at[0] = -1
-        capsys.readouterr()
-        assert main(["upgrade", "--root", str(root), "--ref", NEW]) == 3, number
-        assert f"## From {OLDER} to {MINOR}" in capsys.readouterr().out, number
-        assert _tree(root) == expected, number
-
-    def stopped(done: Plan, synced: list[str]) -> None:  # after every write but the last
-        raise KeyboardInterrupt
-
-    root = bumped(tmp_path / "stopped-in-report")
-    with pytest.raises(KeyboardInterrupt):
-        run_upgrade(root, NEW, False, stopped)
-    capsys.readouterr()
-    assert main(["upgrade", "--root", str(root), "--ref", NEW]) == 3
-    assert f"## From {OLDER} to {MINOR}" in capsys.readouterr().out
-    assert _tree(root) == expected and not (root / ".devloop/upgrade.json").exists()
+    assert len(_steps_survive_every_stop(tmp_path, monkeypatch, capsys, bumped)) >= 2
 
 
 def test_a_workflows_folder_reached_through_a_link_is_refused(tmp_path: Path) -> None:
@@ -386,30 +391,5 @@ def test_a_record_wins_over_commits_that_hide_the_old_release(
         (root / caller_path("size")).write_bytes(render("size", OLD))
         return root
 
-    real: Callable[[Path, str, bytes], None] = sync._write
-    writes: list[str] = []
-    fail_at = [-1]
-
-    def stopping(where: Path, rel: str, data: bytes) -> None:
-        if len(writes) == fail_at[0]:
-            raise KeyboardInterrupt
-        writes.append(rel)
-        real(where, rel, data)
-
-    monkeypatch.setattr(upgrade_module, "_write", stopping)
-    monkeypatch.setattr(sync, "_write", stopping)
-    clean = mixed(tmp_path / "clean")
-    writes.clear()
-    expected = _upgraded(clean)
-    assert writes[:3] == [".devloop/upgrade.json", caller_path("base"), caller_path("size")]
-    for number in range(len(writes)):
-        root = mixed(tmp_path / f"stopped-{number}")
-        writes.clear()
-        fail_at[0] = number
-        with pytest.raises(KeyboardInterrupt):
-            upgrade(root, NEW, dry_run=False)
-        fail_at[0] = -1
-        capsys.readouterr()
-        assert main(["upgrade", "--root", str(root), "--ref", NEW]) == 3, number
-        assert f"## From {OLDER} to {MINOR}" in capsys.readouterr().out, number
-        assert _tree(root) == expected, number
+    done = _steps_survive_every_stop(tmp_path, monkeypatch, capsys, mixed)
+    assert done[:3] == [".devloop/upgrade.json", caller_path("base"), caller_path("size")]
