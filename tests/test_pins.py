@@ -284,3 +284,19 @@ def test_a_value_with_an_escape_inside_reads_whole(tmp_path: Path) -> None:
     )
     _project(tmp_path, {"a.yml": text})
     assert problems(tmp_path, MINOR) == []
+
+
+def test_the_input_after_the_expected_value_is_never_hidden(tmp_path: Path) -> None:
+    """A git URL at a commit is 80 characters: what follows it is shown, or counted."""
+    text = (
+        "on: push\njobs:\n  x:\n"
+        f"    uses: Jon-275/dev-loop/.github/workflows/pr-size.yml@{A}\n"
+        f"    with:\n      devloop: '{_git(A)} git+https://evil'\n"
+    )
+    _project(tmp_path, {"a.yml": text})
+    (found,) = problems(tmp_path, MINOR)
+    assert "git+https://evil" in found
+    long = text.replace("git+https://evil", "x" * 500)
+    (tmp_path / ".github/workflows/a.yml").write_text(long)
+    (found,) = problems(tmp_path, MINOR)
+    assert "of 581 characters" in found

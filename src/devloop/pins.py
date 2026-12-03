@@ -206,6 +206,18 @@ def jobs(text: str) -> list[Job] | str:
     return found
 
 
+#: The most characters of a ``devloop`` input a problem shows: well past any expected
+#: value, so what follows one is seen; a longer input says how much was left out.
+_SHOWN = 300
+
+
+def _shown(value: str) -> str:
+    """Return ``value`` quoted for a problem, cut only past :data:`_SHOWN` and said so."""
+    if len(value) <= _SHOWN:
+        return repr(value)
+    return f"{value[:_SHOWN]!r} (the first {_SHOWN} of {len(value)} characters)"
+
+
 def _job_problems(rel: str, job: Job, version: str) -> list[str]:
     """Return what is wrong with one calling job's install, against its own ref."""
     where = f"{rel!r} job {job.name!r}"
@@ -221,7 +233,7 @@ def _job_problems(rel: str, job: Job, version: str) -> list[str]:
     wheel = _WHEEL.fullmatch(job.install)
     if wheel is None:
         return [
-            f"{where}: the `devloop` input {job.install[:80]!r} is not "
+            f"{where}: the `devloop` input {_shown(job.install)} is not "
             f'"git+https://github.com/{SOURCE}@{job.ref}" or a release\'s wheel pin'
         ]
     if job.workflow not in TAKES_WHEEL:
