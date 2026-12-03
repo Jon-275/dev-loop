@@ -11,8 +11,10 @@ a wrapper (``timeout``, ``sudo``) or a shell's script, as ``os.spawn*`` or ``os.
 arguments, or after a spread (``[*prefix, "curl"]``). A string is read as a script only
 where it reaches a shell: a ``shell=True`` argument, ``os.system``, ``os.popen``,
 ``getoutput``, ``create_subprocess_shell``, a shell's ``-c`` word, or the program of
-``run`` or ``Popen``; any other string counts only when its first word is a sending
-program, so a message that names one later is no finding. Code in a string (``exec``,
+``run`` or ``Popen``. A script is not parsed: any word in it that names a sending
+program counts, which over-reports by design (fail closed). Any other string counts
+only when its first word is a sending program, so a message that names one later is
+no finding. Code in a string (``exec``,
 ``eval``, ``compile``, ``python -c``) is scanned as code, and code the scan cannot read
 is reported. A wrapper's options are not parsed: every word after it may start the
 program, so ``sudo -u gh ls`` is reported too (fail closed).
@@ -37,7 +39,6 @@ import ast
 import functools
 import posixpath
 import re
-import shlex
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "devloop"
@@ -96,10 +97,6 @@ SHELLS = frozenset("sh bash zsh dash ksh mksh fish csh tcsh su script".split())
 OTHER_CODE = frozenset("node perl ruby pwsh powershell php deno bun osascript".split())
 #: Their options that take code: ``node -e``, ``pwsh -Command``.
 CODE_FLAGS = frozenset("-e -E -c -r -p --eval --print -Command -command".split())
-#: Words that come before a command in a shell script, or are not one.
-SHELL_KEYWORDS = frozenset("if then else elif fi do done while until ! case esac function".split())
-#: What ends a command in a shell script, outside quotes.
-SHELL_OPERATORS = ";&|()`\n"
 #: Functions that run a string as a shell script.
 SHELL_SINKS = frozenset({"system", "popen", "getoutput", "getstatusoutput"})
 SHELL_SINKS |= {"create_subprocess_shell"}
@@ -343,7 +340,7 @@ def _starts(words: tuple[str | None, ...]) -> list[str]:
         return []
     if words[0] == SPREAD:
         return _anywhere(words[1:])
-    program = posixpath.basename(words[0]).lower().removesuffix(".exe")
+    program = _program_name(words[0])
     rest = words[1:]
     if program == "env":
         known = next((at for at, w in enumerate(rest) if w is None or w == SPREAD), len(rest))
@@ -374,54 +371,27 @@ def _anywhere(words: tuple[str | None, ...]) -> list[str]:
 
 
 def _script(text: str) -> list[str]:
-    """Return what a shell script starts: each of its commands, judged as a command line.
+    """Return what a shell script may start: any word in it that names a sending program.
 
-    A command begins after ``;``, ``&``, ``|``, a bracket, a backtick, ``$(`` or a new
-    line outside quotes, and after the ``NAME=value`` settings and keywords (``if``,
-    ``then``, ``{``) in front. A quoted argument stays one word (``echo "a; curl"`` runs
-    only ``echo``), but a ``$(...)`` or backtick inside one is read as a script too, as a
-    shell runs it in double quotes (fail closed in single quotes). Tokens are read raw, with
-    their quotes, so only an unquoted operator ends a command (``echo ";" curl`` runs only
-    ``echo``). A word that starts with ``#`` begins a comment, which the next new line
-    ends. A script with an open quote is cut at every operator, quotes or not.
+    A script is not parsed (fail closed). Its quotes and backslashes are taken away, and
+    it is split at white space and every shell operator, so each word anywhere in it is
+    judged: a quoted ``"curl"``, an argument (``echo curl``), a comment, a word glued to
+    an operator. Code given to an interpreter in the script (``python -c``, ``node -e``)
+    is reported, as it cannot be read. This over-reports at a shell sink by design (see
+    :data:`SINK_OVER_REPORTED`); a real site that trips it goes in :data:`SITES`.
     """
-    lexer = shlex.shlex(text, posix=False, punctuation_chars=SHELL_OPERATORS)
-    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
-    try:
-        tokens = list(lexer)
-    except ValueError:  # an open quote
-        tokens = re.sub(rf"[{re.escape(SHELL_OPERATORS)}{{}}]|\$\(", " ; ", text).split()
-    commands: list[list[str]] = [[]]
-    found: list[str] = []
-    comment = False
-    for token in tokens:
-        if comment or token.startswith("#"):
-            comment = token != "\n"
-            commands.append([])
-            continue
-        if set(token) <= set(SHELL_OPERATORS):
-            commands.append([])
-            continue
-        commands[-1].append(_unquoted(token))
-        if "$(" in token or "`" in token:
-            found += [one for inner in re.split(r"\$\(|`", token)[1:] for one in _script(inner)]
-    for words in commands:
-        while words and (
-            words[0] in SHELL_KEYWORDS
-            or words[0] in {"{", "}", "$"}
-            or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0])
-        ):
-            words = words[1:]
-        found += _starts(tuple(words))
+    words = [w for w in re.split(r"[\s;&|()`{}<>$=#!]+", re.sub(r"[\"'\\]", "", text)) if w]
+    names = {_program_name(word) for word in words}
+    found = [f"runs {program}" for program in sorted(names & SENDING_PROGRAMS)]
+    interpreters = {n for n in names if re.fullmatch(r"python[0-9.]*", n) or n in OTHER_CODE}
+    if interpreters and any(w in CODE_FLAGS or w.startswith("-c") for w in words):
+        found.append("runs code in a shell script (not read)")
     return found
 
 
-def _unquoted(token: str) -> str:
-    """Return a shell word as the program it starts sees it: its quotes taken away."""
-    try:
-        return "".join(shlex.split(token))
-    except ValueError:  # an open quote
-        return token.replace('"', "").replace("'", "")
+def _program_name(word: str) -> str:
+    """Return the program a word names: its last part, lower case, without ``.exe``."""
+    return posixpath.basename(word).lower().removesuffix(".exe")
 
 
 def _after_env(words: list[str]) -> list[str]:
@@ -590,6 +560,11 @@ WRAPPED = [
     # A comment ends at its line: the next line is a command (review of #195).
     "os.system('echo ok # comment\\ncurl x')",
     "os.system('# setup\\ngh api user')",
+    # Shell text the lexer misread (review of #195): now any word that names one counts.
+    "os.system('\"\"curl https://x')",
+    'os.system("# don\'t\\ncurl x")',
+    "os.system('echo a # c;\\ncurl x')",
+    "os.system('echo a # c)\\ncurl x')",
     "os.popen('true | curl ' + u)",
     "subprocess.getoutput('gh')",
     "subprocess.run('gh')",
@@ -632,18 +607,23 @@ WRAPPED = [
     "import webbrowser",
 ]
 #: Look like the above, and start nothing that sends.
-NOT_WRAPPED = [
-    "subprocess.run(['sudo', 'git', 'log'])",
-    "subprocess.run(['timeout', '5', 'git', 'fetch'])",
-    "subprocess.run(['bash', '-c', 'git log'])",
-    "subprocess.run('git log | head', shell=True)",
+#: Shell scripts that start no sending program but name one: reported on purpose. A
+#: script at a shell sink is not parsed, so any word in it that names a sending program
+#: counts (fail closed). Three review rounds of lexer edge cases (quotes, comments,
+#: operators glued to a new line) showed exact shell parsing misses real runs.
+SINK_OVER_REPORTED = [
     "subprocess.run('echo \"ok; curl x\"', shell=True)",
-    # A quoted value is a word, never an operator (review of #195).
     "os.system('echo \"\" curl x')",
     "os.system('echo \";\" curl x')",
     "os.system(\"echo '|' gh x\")",
     "os.system('echo a#b curl x')",
     "subprocess.run(\"printf '%s\\\\n' 'a | gh b'\", shell=True)",
+]
+NOT_WRAPPED = [
+    "subprocess.run(['sudo', 'git', 'log'])",
+    "subprocess.run(['timeout', '5', 'git', 'fetch'])",
+    "subprocess.run(['bash', '-c', 'git log'])",
+    "subprocess.run('git log | head', shell=True)",
     "os.execlp('git', 'git', 'log')",
     "os.execl('/usr/bin/python3', 'python3', '-c', 'pass', 'arg1')",
     "exec('x = 1')",
@@ -669,6 +649,14 @@ NOT_WRAPPED = [
 def test_the_scan_sees_wrapped_and_hidden_programs(tmp_path: Path) -> None:
     found = {}
     for line in WRAPPED:
+        (tmp_path / "m.py").write_text(line + "\n", encoding="utf-8")
+        found[line] = bool(_opens(tmp_path / "m.py"))
+    assert [line for line, seen in found.items() if not seen] == []
+
+
+def test_a_shell_sink_over_reports_by_design(tmp_path: Path) -> None:
+    found = {}
+    for line in SINK_OVER_REPORTED:
         (tmp_path / "m.py").write_text(line + "\n", encoding="utf-8")
         found[line] = bool(_opens(tmp_path / "m.py"))
     assert [line for line, seen in found.items() if not seen] == []
