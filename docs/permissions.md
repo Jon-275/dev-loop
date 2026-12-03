@@ -86,31 +86,40 @@ A call the hook cannot judge is refused, with the reason
 - an error of the hook's own. Claude Code lets a call go on when a hook exits with
   anything but 0 or 2, so the hook always exits 0 or 2.
 
-## Register it in Claude Code
+## What `devloop sync` writes
 
-Add the hook to the project's `.claude/settings.json`. The shell line refuses every
-call when `devloop` is not on the agent's `PATH`, and `onFailure` (Claude Code 2.1.295
-and later) does the same when the hook cannot start or runs out of time:
+When `claude` is in `agents.tools`, `devloop sync` merges the section into the project's
+`.claude/settings.json`:
 
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "command -v devloop >/dev/null 2>&1 || { echo 'devloop is not on PATH: every tool call is refused' >&2; exit 2; }; exec devloop hook pre-tool",
-            "timeout": 30,
-            "onFailure": "block"
-          }
-        ]
-      }
-    ]
-  }
-}
-```
+- `permissions.allow`: `Bash(<command>)` and `Bash(<command> *)` for each allowed command,
+  so they run without a prompt;
+- `permissions.deny`: `WebFetch` and `WebSearch` when `network = false`;
+- `hooks.PreToolUse`: one group, matcher `*`, running the hook with
+  `"onFailure": "block"` (Claude Code 2.1.295 and later), so a hook that cannot start or
+  runs out of time blocks the call. The line first checks that `devloop` is on the
+  agent's `PATH` and refuses every call when it is not;
+- `sandbox`: `enabled`, `failIfUnavailable` and not `allowUnsandboxedCommands`, so Bash
+  runs in the operating system's sandbox or not at all; `autoAllowBashIfSandboxed`
+  false unless the project set it; and the protected paths in `filesystem.denyWrite`,
+  so no allowed command rewrites the rules. The sandbox asks before any network host
+  that is not in `sandbox.network.allowedDomains`, and refuses in `dontAsk` mode.
+
+It never weakens a setting the project already has:
+
+- Every key it does not manage, every hook that is not its own, and every `deny` and
+  `ask` entry stay. Claude Code applies deny, then ask, then allow, in every settings
+  file, so a project's own deny or ask rule wins over an entry devloop allows.
+- It removes an `allow` entry only when it added it: `.devloop/permissions.json` lists
+  them. A project's own entry is never listed, even one that matches.
+- A sandbox switch the project set to the weaker value (`enabled: false`, say) stops
+  the sync with an error naming it, and nothing is written. Set the stricter value or
+  remove `[agents.permissions]`.
+- Removing the section takes out its `allow` entries and its hook. Its `deny` entries
+  and the stricter sandbox switches stay: devloop never loosens a setting, even its
+  own. Remove them by hand if you mean to.
+
+It writes `.claude/settings.json`, never `.claude/settings.local.json` or your user
+settings.
 
 ## Set git to read only explicit bare repositories
 
