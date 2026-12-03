@@ -15,7 +15,7 @@ import pytest
 import yaml
 
 import devloop.init as init_module
-from devloop import council, sync
+from devloop import __version__, council, sync
 from devloop.cli import main
 from devloop.init import (
     CALLERS,
@@ -32,6 +32,7 @@ from devloop.sync import SyncError
 REPO = Path(__file__).resolve().parents[1]
 SHARED = REPO / ".github" / "workflows"
 OLD, NEW = "a" * 40, "b" * 40
+TAG = f"v{__version__}"  # the installed release, which a tag --ref must name
 GEMINI = (("gemini", "GEMINI_API_KEY"),)
 EVERY = Request(tuple(CALLERS), NEW, "main", GEMINI)
 #: dev-loop's own caller of each shared workflow, which its own tests pin and CI runs.
@@ -450,7 +451,7 @@ def test_a_template_value_left_unfilled_is_refused(
 REFUSED: list[tuple[Callable[[Path], None] | None, Request, str]] = [
     (_our_reviews, Request(("reviews",), NEW, None, GEMINI), "model-reviews.yml (already calls"),
     (None, Request(("reviews",), NEW), "name them with --reviewers"),
-    (None, Request(("reviews",), "v0.13.0", None, GEMINI), "pin it to a commit"),
+    (None, Request(("reviews",), TAG, None, GEMINI), "pin it to a commit"),
     (None, Request(("size",), NEW, None, GEMINI), "used only by the reviews caller"),
     (_foreign, Request(("council", "size"), NEW), "devloop-size.yml (not written by devloop)"),
     (_changed, Request(("council", "size"), NEW), "(changed since devloop wrote it)"),
@@ -637,15 +638,15 @@ def test_the_command_line_writes_reports_and_notes(
     assert capsys.readouterr().out.splitlines()[0] == f"create {caller_path('reviews')}"
     assert b"secrets.A_KEY }}" in (tmp_path / caller_path("reviews")).read_bytes()
     (tmp_path / caller_path("reviews")).unlink()
-    assert main(["init", "--root", root, "--callers", "council,base", "--ref", "v0.13.0"]) == 0
+    assert main(["init", "--root", root, "--callers", "council,base", "--ref", TAG]) == 0
     out = capsys.readouterr().out.splitlines()
     assert out[:2] == [f"create {caller_path('base')}", f"create {caller_path('council')}"]
-    assert out[2].startswith("note: v0.13.0 is a tag, which can be moved")
-    assert out[3].startswith("note: not checked: v0.13.0 must be a commit or tag of devloop")
+    assert out[2].startswith(f"note: {TAG} is a tag, which can be moved")
+    assert out[3].startswith(f"note: not checked: {TAG} must be a commit or tag of devloop")
     args = ["init", "--root", root, "--callers", "drift", "--default-branch", "main", "--ref", NEW]
     assert main(args) == 0
     out = capsys.readouterr().out.splitlines()
-    assert f"note: {caller_path('base')} is pinned to v0.13.0, not {NEW}, and was not written" in (
+    assert f"note: {caller_path('base')} is pinned to {TAG}, not {NEW}, and was not written" in (
         line.split(" (")[0] for line in out
     )
     assert main(args) == 0
