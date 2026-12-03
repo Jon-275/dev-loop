@@ -1,0 +1,170 @@
+"""The run ledger: what a task has spent, counted from a file only the loop writes."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from devloop.run.ledger import Ledger, LedgerError, Spent, weighted
+
+
+def _session(ledger: Ledger, task: str, tokens: int | None, progress: bool) -> int:
+    """Append one whole session; return its number."""
+    number = ledger.next_number(task)
+    ledger.append("start", task, n=number, kind="build")
+    ledger.append("end", task, n=number, ended="exited", tokens=tokens, progress=progress)
+    return number
+
+
+def _sealed(path: Path, data: bytes) -> Ledger:
+    """Write ``data`` as a ledger the loop sealed, and return a fresh reader of it."""
+    path.write_bytes(data)
+    Ledger(path)._seal_as(data, None)
+    return Ledger(path)
+
+
+def test_a_new_ledger_has_spent_nothing(tmp_path: Path) -> None:
+    ledger = Ledger(tmp_path / "run" / "ledger.jsonl")
+    assert ledger.spent("a") == Spent()
+    assert ledger.next_number("a") == 1
+
+
+def test_sessions_tokens_and_the_no_progress_streak_are_counted_per_task(
+    tmp_path: Path,
+) -> None:
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    _session(ledger, "a", 100, True)
+    _session(ledger, "b", 900, False)
+    _session(ledger, "a", 50, False)
+    _session(ledger, "a", 25, False)
+    assert ledger.spent("a") == Spent(3, 175, (), 2, "exited")
+    assert Ledger(ledger.path).spent("b") == Spent(1, 900, (), 1, "exited")
+    assert ledger.next_number("a") == 4
+
+
+def test_cache_reads_weigh_a_tenth() -> None:
+    assert weighted(input_=10, output=20, cache_read=1000, cache_write=5) == 135
+
+
+def test_a_session_with_no_end_counts_and_its_tokens_are_not_known(tmp_path: Path) -> None:
+    """The harness died after the start was on disk: the session still counts."""
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    ledger.append("start", "a", n=1, kind="build")
+    assert Ledger(ledger.path).spent("a") == Spent(1, 0, (1,), 1, "unknown")
+
+
+def test_tokens_not_reported_are_not_known_until_the_owner_accepts(tmp_path: Path) -> None:
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    _session(ledger, "a", None, True)
+    _session(ledger, "a", 10, True)
+    assert ledger.spent("a").unknown == (1,)
+    ledger.append("accept-unknown", "a", n=1)
+    assert ledger.spent("a") == Spent(2, 10, (), 0, "exited")
+
+
+def test_a_count_that_is_not_a_whole_number_is_not_known(tmp_path: Path) -> None:
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    ledger.append("start", "a", n=1, kind="build")
+    ledger.append("end", "a", n=1, ended="exited", tokens=True, progress=True)
+    assert ledger.spent("a").unknown == (1,)
+
+
+def test_a_second_end_for_one_session_makes_the_ledger_unreadable(tmp_path: Path) -> None:
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    _session(ledger, "a", 900, False)
+    ledger.append("end", "a", n=1, ended="exited", tokens=0, progress=True)
+    with pytest.raises(LedgerError, match="session 1 of a ends twice"):
+        ledger.spent("a")
+
+
+END = b'{"v": 1, "event": "end", "task": "a", "n": 1}\n'
+
+
+def test_a_write_cut_short_by_a_crash_is_undone_and_the_ledger_goes_on(tmp_path: Path) -> None:
+    path = tmp_path / "ledger.jsonl"
+    ledger = Ledger(path)
+    ledger.append("start", "a", n=1, kind="build")
+    whole = path.read_bytes()
+    ledger._seal_as(whole, END)
+    with path.open("ab") as out:
+        out.write(END[:20])
+    after = Ledger(path)
+    assert after.spent("a") == Spent(1, 0, (1,), 1, "unknown")
+    assert path.read_bytes() == whole
+    after.append("stop", None, kind="done", reason="r")
+    assert [e["event"] for e in Ledger(path).events()] == ["start", "stop"]
+
+
+def test_bytes_that_are_not_the_announced_write_are_not_a_torn_write(tmp_path: Path) -> None:
+    path = tmp_path / "ledger.jsonl"
+    ledger = Ledger(path)
+    ledger.append("start", "a", n=1, kind="build")
+    ledger._seal_as(path.read_bytes(), END + END)
+    with path.open("ab") as out:
+        out.write(b'{"v": 1, "event": "release", "task": "a"}\n')
+    with pytest.raises(LedgerError, match="not what the loop last wrote"):
+        Ledger(path).events()
+
+
+@pytest.mark.parametrize(
+    ("line", "why"),
+    [
+        (b"not json", "line 1 is not JSON"),
+        (b"[]", "line 1 is not a run event"),
+        (b'{"v": 2, "event": "start", "task": "a"}', "line 1 is not a run event"),
+        (b'{"v": 1, "event": "forged", "task": "a"}', "line 1 is not a run event"),
+        (b'{"v": 1, "event": "stop", "task": 7}', "line 1 is not a run event"),
+        (b'{"v": 1, "event": "start", "task": "a", "n": true}', "line 1 is not a run event"),
+    ],
+)
+def test_a_line_that_is_not_an_event_makes_the_ledger_unreadable(
+    line: bytes, why: str, tmp_path: Path
+) -> None:
+    """Never "no sessions": that would hand a task a new budget."""
+    with pytest.raises(LedgerError, match=why):
+        _sealed(tmp_path / "ledger.jsonl", line + b"\n").spent("a")
+
+
+def test_any_byte_the_run_did_not_write_stops_it(tmp_path: Path) -> None:
+    """A session that appends a forged end, or truncates, is caught at the next read."""
+    path = tmp_path / "ledger.jsonl"
+    ledger = Ledger(path)
+    _session(ledger, "a", 1_900_000, False)
+    with path.open("ab") as out:
+        out.write(b'{"v": 1, "event": "accept-unknown", "task": "a", "n": 2}\n')
+    for read in (ledger.check, lambda: ledger.spent("a"), lambda: ledger.append("stop", None)):
+        with pytest.raises(LedgerError, match="changed under this run"):
+            read()
+    path.write_bytes(b"")
+    with pytest.raises(LedgerError, match="changed under this run"):
+        ledger.spent("a")
+
+
+@pytest.mark.parametrize("change", ["append", "rewrite", "unseal"])
+def test_a_ledger_changed_between_runs_stops_the_next(change: str, tmp_path: Path) -> None:
+    path = tmp_path / "ledger.jsonl"
+    _session(Ledger(path), "a", 1_900_000, False)
+    if change == "append":
+        with path.open("ab") as out:
+            out.write(b'{"v": 1, "event": "accept-unknown", "task": "a", "n": 2}\n')
+    elif change == "rewrite":
+        path.write_bytes(b"")
+    else:
+        Ledger(path).seal.unlink()
+    with pytest.raises(LedgerError):
+        Ledger(path).spent("a")
+
+
+def test_a_task_waits_until_the_owner_releases_it(tmp_path: Path) -> None:
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    ledger.append("wait", "a", reason="#3 is tier 1")
+    ledger.append("wait", "b", reason="rejected")
+    assert ledger.waiting() == {"a": "#3 is tier 1", "b": "rejected"}
+    ledger.append("release", "a")
+    assert Ledger(ledger.path).waiting() == {"b": "rejected"}
+
+
+def test_an_unknown_event_is_never_written(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="unknown run event"):
+        Ledger(tmp_path / "ledger.jsonl").append("forged", "a")
