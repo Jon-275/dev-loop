@@ -91,11 +91,14 @@ REFUSED = [
     # Not on the list, or only part of an entry.
     ("git push", "not an allowed command"),
     ("git", "not an allowed command"),
+    ("gitx status", "not an allowed command"),
+    ("git statusx", "not an allowed command"),
     ("rm -rf /", "not an allowed command"),
     ("uv run python -c 1", "not an allowed command"),
     ('git "2">/dev/null status', "not an allowed command"),  # quoted 2 is a word
     # Separators: every simple command is judged.
     ("git status;rm x", "'rm x'"),
+    *[(f"{word} git status", "not an allowed command") for word in ("exec", "command", "eval")],
     ("git status|rm x", "'rm x'"),
     ("git status\nrm x", "'rm x'"),
     # The splitter's own refusals reach the hook (every form: test_hook_shell.py).
@@ -111,6 +114,7 @@ REFUSED = [
     ("git status > .git/hooks/pre-commit", "protected"),
     ("git status > DEVLOOP.TOML", "protected"),
     ("git status > .Claude/settings.json", "protected"),
+    ("git status &>>.claude/x", "protected"),
     ("git status > src/../devloop.toml", "protected"),
     ("git status > /tmp/x", "outside the project"),
     ("git status > README.md", "not in a writable path"),
