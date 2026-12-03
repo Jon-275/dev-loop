@@ -426,3 +426,41 @@ def test_a_record_left_by_a_stop_is_never_committed(tmp_path: Path) -> None:
         ["git", "-C", str(root), "check-ignore", "-q", upgrade_module.RECORD], check=False
     )
     assert ignored.returncode == 0
+
+
+def test_a_second_upgrade_cannot_run_inside_the_first(tmp_path: Path) -> None:
+    """The lock is held through the last write: an overlapping run is refused, never mixed."""
+    root = _old(tmp_path)
+    inner: list[BaseException] = []
+
+    def overlap(done: Plan, synced: list[str]) -> None:  # between the callers and the version
+        try:
+            upgrade(root, "c" * 40, dry_run=False)
+        except sync.SyncError as error:
+            inner.append(error)
+
+    run_upgrade(root, NEW, False, overlap)
+    assert inner and "another devloop sync is running" in str(inner[0])
+    assert problems(root, MINOR) == [] and diagnose(root) == []
+
+
+def test_the_record_is_ignored_before_it_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A project made by an older release, stopped at its first workflow: never committed."""
+    root = _old(tmp_path)
+    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+    (root / ".devloop/.gitignore").write_text("notes/\ntmp/\nsync.lock\n", "utf-8")
+    real = sync._write
+
+    def stopping(where: Path, rel: str, data: bytes) -> None:
+        if rel.startswith(".github/"):
+            raise KeyboardInterrupt
+        real(where, rel, data)
+
+    monkeypatch.setattr(upgrade_module, "_write", stopping)
+    with pytest.raises(KeyboardInterrupt):
+        upgrade(root, NEW, dry_run=False)
+    assert (root / upgrade_module.RECORD).is_file()
+    check = ["git", "-C", str(root), "check-ignore", "-q", upgrade_module.RECORD]
+    assert subprocess.run(check, check=False).returncode == 0

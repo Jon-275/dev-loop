@@ -55,7 +55,17 @@ from devloop.pins import (
     text_problems,
 )
 from devloop.repin import Refused, callers, config_with_version
-from devloop.sync import TEMPORARY_DIR, SyncError, _locked, _own_folder, _write, apply
+from devloop.sync import (
+    IGNORE,
+    IGNORED,
+    TEMPORARY_DIR,
+    SyncError,
+    _apply,
+    _locked,
+    _own_folder,
+    _read,
+    _write,
+)
 from devloop.sync import plan as sync_plan
 from devloop.upgrade_notes import DOCS_URL, minor, notes_text, sections
 
@@ -216,9 +226,9 @@ def upgrade(
 ) -> Plan:
     """Plan the upgrade and, unless ``dry_run``, make it; ``report`` prints it.
 
-    The workflows are written from a plan made again under sync's lock; sync then runs
-    (it takes the lock itself), ``report`` prints the steps, and ``devloop.toml`` is
-    written last, so a stop before it leaves the old version for the next run to read.
+    Everything is done under sync's lock, from a plan made again under it: the record,
+    the workflows, sync, ``report``, and ``devloop.toml`` last, so a stop before it
+    leaves the old version for the next run to read.
     """
     first = plan(root, ref)
     if dry_run:  # what sync would do now: the version is not in anything it renders
@@ -231,16 +241,17 @@ def upgrade(
         )
         return first
     _own_folder(root, TEMPORARY_DIR)
-    with _locked(root):
+    with _locked(root):  # held to the last write: an overlapping run is refused
         again = plan(root, ref)
         if again.files or again.config is not None:  # before the first write, durably
+            if _read(root, IGNORE) != IGNORED:  # the record is ignored before it exists
+                _write(root, IGNORE, IGNORED)
             record = {"old": again.old, "ref": again.ref, "from": list(again.moved_from)}
             _write(root, RECORD, json.dumps(record).encode())
         for rel in sorted(again.files):
             _write(root, rel, again.files[rel])
-    synced = apply(root, load_config(root / CONFIG_FILE))
-    report(again, [f"{c.action} {c.path}" for c in synced])
-    with _locked(root):
+        config = load_config(root / CONFIG_FILE)
+        report(again, [f"{c.action} {c.path}" for c in _apply(root, config)])
         version = config_with_version(root, again.new)
         if version is not None:
             _write(root, CONFIG_FILE, version)
