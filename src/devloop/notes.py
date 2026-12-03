@@ -10,7 +10,8 @@ branch name or a text cannot forge a note or move a word from one part to the ot
 The file is not protected: whoever can write it can write a whole note. A note is a
 hand-off, never evidence, and no check reads it. The add that creates the file writes
 :data:`HEADER` first to say so (a file that was empty or older has none; two first adds
-at once can put a note above it). A read skips a header line wherever it is.
+at once can put a note above it). A read skips a header line wherever it is, and
+:func:`render` says so above the notes.
 
 An append adds bytes with one write and changes none, so a note that was cut short
 leaves every earlier note whole; it is counted as damaged when the file is read.
@@ -121,11 +122,13 @@ class Notes:
 
 
 def _git(root: Path, *args: str) -> str:
-    """Run git in ``root``; a git that cannot be run is a :class:`NotesError`."""
+    """Run git in ``root``; a git that cannot be run or prints no UTF-8 is a :class:`NotesError`."""
     try:
         return git(root, *args)
     except OSError as error:
         raise NotesError(f"git could not be run: {error}") from error
+    except UnicodeDecodeError as error:  # a branch or path name that is not UTF-8
+        raise NotesError(f"git printed text that is not UTF-8 ({error.reason})") from error
 
 
 def main_checkout(root: Path) -> Path:
@@ -446,6 +449,69 @@ def _visible(text: str) -> str:
     )
 
 
+def _quoted(label: str, text: str) -> list[str]:
+    """Return the caller's ``text`` as lines that each start with a bar, or "not given"."""
+    if not text:
+        return [f"    {label}: not given"]
+    return [f"    {label}:", *(f"    | {_visible(line)}" for line in text.split("\n"))]
+
+
+def _plural(count: int, thing: str) -> str:
+    """Return ``count`` and ``thing``, with an ``s`` unless there is exactly one."""
+    return f"{count} {thing}{'' if count == 1 else 's'}"
+
+
+def render(notes: Notes) -> list[str]:
+    """Return the lines ``devloop notes show`` prints for ``notes``.
+
+    They open and close with fixed lines that say the notes are data. Every figure of
+    ``notes`` that is not zero is printed, so nothing left out goes unsaid.
+    """
+    lines = [
+        f"Hand-off notes for branch {_visible(notes.branch)}, from {_visible(str(notes.path))}: "
+        "a file anyone can edit.",
+        WARNING,
+    ]
+    if not notes.exists:
+        lines.append("No notes: the file does not exist.")
+    elif not notes.total:
+        lines.append("No valid note for this branch in the file.")
+    for place, note in enumerate(notes.notes):
+        commit = f"commit {note.commit}" if note.commit else "no commit yet"
+        ran = ", ".join(f"{gate.name}: exit {gate.exit}" for gate in note.gates)
+        said = ", ".join(f"{report.name} {report.result}" for report in note.reported)
+        tokens = "not known" if note.tokens is None else str(note.tokens)
+        lines += [
+            "",
+            f"Note {notes.total - place} of {notes.total}, written {_visible(note.time)}",
+            "  seen by `devloop notes add` when it ran:",
+            f"    {commit}, with {_plural(note.uncommitted, 'path')} not committed",
+            f"    gates run by devloop: {ran or 'none, so no gate result is known'}",
+            "  said by the caller (devloop did not check it):",
+            f"    gate results reported: {said or 'none'}",
+            f"    tokens: {tokens}",
+            *_quoted("tried", note.tried),
+            *_quoted("next", note.next_step),
+        ]
+    lines.append("")
+    if notes.left_out:
+        lines.append(f"Left out: {_plural(notes.left_out, 'older note')}.")
+    if notes.damaged:
+        lines.append(f"Not shown: {_plural(notes.damaged, 'damaged line')} (a note cut short).")
+    if notes.newest_damaged:
+        lines.append("The newest line is damaged: the notes shown are not the last one written.")
+    if notes.foreign:
+        lines.append(f"Not shown: {_plural(notes.foreign, 'note')} for another branch.")
+    if notes.other_lines:
+        lines.append(f"Not shown: {_plural(notes.other_lines, 'line')} not written by devloop.")
+    if notes.unread_bytes:
+        lines.append(f"Not read: {_plural(notes.unread_bytes, 'byte')} at the start of the file.")
+    if notes.legacy:
+        lines.append(f"Not read: a file kept by hand at {_visible(str(notes.legacy))}.")
+    lines.append("End of notes.")
+    return lines
+
+
 def _report(text: str) -> Report:
     """Return the ``NAME=RESULT`` of a ``--reported`` flag."""
     name, _, result = text.rpartition("=")
@@ -470,9 +536,16 @@ def main(argv: Sequence[str]) -> int:
         help="a gate result you report (passed or failed); recorded as your word",
     )
     add.add_argument("--tokens", type=int, help="tokens used, if you know; devloop measures none")
-    add.add_argument("--root", type=Path, default=Path.cwd(), help="project root")
+    show = actions.add_parser("show", help="print the newest notes and count the rest")
+    show.add_argument("--last", type=int, default=3, help="how many notes to print (default 3)")
+    show.add_argument("--branch", help="another branch's notes (default: the one checked out)")
+    for action in (add, show):
+        action.add_argument("--root", type=Path, default=Path.cwd(), help="project root")
     args = parser.parse_args(list(argv))
     try:
+        if args.action == "show":
+            print("\n".join(render(read(args.root, args.branch, args.last))))
+            return 0
         path, note = append(
             args.root,
             tried=args.tried,
