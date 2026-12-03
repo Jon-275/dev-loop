@@ -88,6 +88,18 @@ its check; the lessons page and the reviewers still get the rule.
 | `tools` | every supported tool | The coding agents in use: `claude`, `codex`, `gemini`, `antigravity`, `cursor`, `copilot`. |
 | `skills_targets` | `.claude/skills`, `.agents/skills`, `.github/skills` | Where rendered skills go; together they must serve every tool. |
 | `commit_attribution` | `false` | Set to `true` to enable attribution guidance and allow the installed commit hook to add a trailer when `DEVLOOP_AGENT` is set. |
+| `permissions` | absent | The `[agents.permissions]` table below. |
+
+### [agents.permissions]
+
+Opt-in: what a coding agent may run and write. Without this section nothing is limited.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `commands` | `[]` | The commands an agent may run. A command is allowed when its words start with one entry's words: `git status` allows `git status -s`, not `git push`. Words hold only letters, digits and `_ . / : = @ % + , -`, and an entry may not start with a word that runs other text (`sudo`, `env`, `timeout`, `xargs`, `bash`, `cd`, ...). |
+| `network` | `false` | Whether an agent may use the network. |
+| `writable` | `["."]` | The paths, relative to the project root, that an agent may write. |
+| `tools` | `[]` | Further tools, by exact name (an MCP tool, say), an agent may call. |
 
 ## [skills]
 

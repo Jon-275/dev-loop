@@ -32,6 +32,7 @@ from devloop.config.gate import (
 from devloop.config.github import FORK_APPROVAL_POLICIES, MERGE_METHODS, SKIP, GitHub, _github
 from devloop.config.labels import Labels, _prefixes
 from devloop.config.lessons import Lessons, _lessons
+from devloop.config.permissions import Permissions, _permissions
 from devloop.config.pr import PR, ExcludeBlock, _blocks
 from devloop.config.review import (
     ACCEPTED_SEVERITIES,
@@ -91,6 +92,7 @@ __all__ = [
     "GitHub",
     "Labels",
     "Lessons",
+    "Permissions",
     "Review",
     "Reviewer",
     "Skills",
@@ -181,7 +183,9 @@ def parse_config(text: str) -> Config:
     )
     labels = _table(data, "labels", {"prefixes", "wait_for", "wait_for_checks"})
     lessons = _table(data, "lessons", {"seed", "doc", "agents", "repo"})
-    agents = _table(data, "agents", {"tools", "skills_targets", "commit_attribution"})
+    agents = _table(
+        data, "agents", {"tools", "skills_targets", "commit_attribution", "permissions"}
+    )
     skills = _table(data, "skills", {"include", "project"})
     council = _table(data, "council", {"roles_dir", "max_reviewers", "require_status", "declined"})
     log = _table(data, "changelog", {"dir", "file", "sections", "code"})
@@ -236,6 +240,7 @@ def parse_config(text: str) -> Config:
                 agents.get("commit_attribution", d_ag.commit_attribution),
                 "agents.commit_attribution",
             ),
+            permissions=_permissions(agents.get("permissions")),
         ),
         skills=Skills(
             include=_strs(skills, "skills.include", "include", d_sk.include),
