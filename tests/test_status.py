@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -306,11 +307,11 @@ def test_status_writes_nothing(project: Path) -> None:
     def snapshot() -> dict[str, bytes]:
         """Return every file of the clone, the git folder and the notes included."""
         return {
-            str(path): path.read_bytes()
-            for path in sorted(project.rglob("*"))
-            if path.is_file() and "index" not in path.name
+            str(path): path.read_bytes() for path in sorted(project.rglob("*")) if path.is_file()
         }
 
+    tracked = project / ".devloop" / "tasks.json"  # a stale stat makes git status refresh
+    os.utime(tracked, (tracked.stat().st_atime, tracked.stat().st_mtime + 10))
     before = snapshot()
     run(project, offline=True)
     assert snapshot() == before
@@ -370,3 +371,23 @@ def test_a_note_with_no_commit_says_so(project: Path) -> None:
     data = {"lines": ["x"], "commit": None}
     lines = status._note_lines(status.Part(status.READ, data=data), "abc")
     assert lines[-1] == "  The note records no commit." and "None" not in "\n".join(lines)
+
+
+def test_a_long_note_text_is_cut_on_the_screen_and_counted(project: Path) -> None:
+    notes.append(project, tried="\n".join(f"step {n}" for n in range(12)), next_step="x" * 300)
+    found = run(project, offline=True)
+    lines = status.render(found)
+    assert "      | step 4" in lines and "      | step 5" not in lines
+    assert "      | (7 more lines not shown; devloop notes show prints them)" in lines
+    assert any(line.endswith("(106 more characters not shown)") for line in lines)
+    assert "    | step 11" in record(found)["parts"]["note"]["lines"]  # JSON keeps it all
+
+
+def test_a_notes_file_whose_read_tail_has_no_note_is_not_read(project: Path) -> None:
+    notes.append(project, tried="the only note")
+    path = notes.read(project).path
+    with path.open("ab") as handle:
+        handle.write(b"kept by hand\n" * (notes.READ_CAP // 13 + 10))
+    found = run(project, offline=True)
+    assert found.parts["note"].state == "not_read" and found.exit_code() == 3
+    assert "were not read: an older note may be there" in str(found.parts["note"].reason)
