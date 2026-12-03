@@ -1,0 +1,166 @@
+# The loop: `devloop run`
+
+`devloop run` works through the [task file](tasks.md) on your own machine. For each task
+it starts a coding agent, judges the work itself, opens a pull request with your `gh`
+login, waits for the reviewers, and asks you on the terminal before every merge. It goes
+on until every task is merged or a stop rule fires, and writes a note that says why. The
+decision behind it is [0017](decisions/0017-the-loop.md).
+
+It runs only on your machine, never in GitHub Actions (decisions
+[0006](decisions/0006-local-benchmark.md) and
+[0015](decisions/0015-acceptance-commands-local-and-fail-closed.md)), and only while you
+are there: sessions are not yet isolated from you, so nothing merges until you type
+`yes` (decision 0017).
+
+## What you need
+
+- A clean checkout of a clone whose `origin` is the GitHub repository, with no setting
+  that rewrites `origin`'s address, and `gh` logged in as you.
+- `.devloop/tasks.json` on the base branch (`run.base`, `main` by default).
+- `.devloop/notes/` in `.gitignore` ([hand-off notes](notes.md)).
+- For each tier-1 or tier-2 task, a design at `.devloop/designs/<id>.md` on the base
+  branch, with a line `Reviewers: role, role` that names every role
+  `devloop council plan` summons for the task's files. Without it the task is set aside
+  and starts no session.
+- Acceptance commands and `run.gates` that bring what they need, as in CI (`uv run ...`):
+  they run in a fresh checkout of the head, where nothing a session left beside its work
+  is found.
+- The agent's own login (Claude Code, `run.tool`).
+
+## What one turn does
+
+1. Fetches the base branch from `origin`. Its commit is the *trusted* commit: the task
+   file, `devloop.toml` and the role cards are read there, never from a work tree.
+2. A task with an open pull request goes first, to its review (step 6), unless it waits
+   for you.
+3. Runs the acceptance commands of the merged tasks in a fresh checkout of the trusted
+   commit, so a regression is found before anything new.
+4. Chooses the next task whose dependencies are merged (`devloop tasks`), passing over
+   the tasks that wait for you and those that depend on them.
+5. Starts one agent session in the task's own worktree, on the branch `run/<id>`, with a
+   short prompt that points at `devloop status`. When it ends, the loop itself runs the
+   acceptance command and every `run.gates` command in a fresh checkout of the head, with
+   `PYTHONSAFEPATH=1`, so `python -m pytest` never imports a module the change put at the
+   top of the tree in place of pytest's own.
+6. With a pass, it pushes that commit, opens the pull request (once), and waits for the
+   gate's status on that head, looking every `run.poll_seconds` for at most
+   `run.review_wait_minutes`. A red gate gets one review session per round: the open
+   review threads are written to a file the agent reads as data, the agent writes its
+   replies to another file, and the loop posts only replies labelled `accepted:` or
+   `rejected:` to the threads that session was given, with `@` and `#` quoted and links
+   dropped. It resolves an accepted thread unless a maintainer started it.
+7. When the gate is green, no open review thread holds a `rejected:` reply (read on
+   GitHub, so a reply posted just before a crash still counts), the tier allows it and,
+   where `council.require_status` names the tier, `Council review` has passed (both
+   statuses only from the workflow account), it asks you on the terminal. The question
+   says how many paths the change makes and lists the first 20, with any control
+   character in a name written out as text. Anything typed before the question is thrown away; only `yes`,
+   typed after it, merges. It then reads the base
+   again: if the base moved while it waited, it merges the base into the branch and
+   judges again first, so it never merges onto a base its judging did not see. It merges
+   with a merge commit, only at the head it judged.
+
+## Merge authority
+
+The loop may merge tier 2 and tier 3 changes (`run.merge_tiers`), and only with your
+typed `yes`. A change is tier 1, and the task waits for you, when:
+
+- the task is tier 1, or a file it changes is tier 1 under `[tiers]`;
+- it changes one of the loop's control files: `.devloop/`, `devloop.toml`, `.github/`,
+  `docs/decisions/`, `devloop/`;
+- it changes, anywhere and in any letter case, `AGENTS.md`, `CLAUDE.md`,
+  `.gitattributes`, `.gitmodules`, `.pre-commit-config.yaml`, a `.claude/` folder, the
+  test runner's or build's settings (`conftest.py`, `pytest.ini`, `.pytest.ini`,
+  `pytest.toml`, `.pytest.toml`, `pyproject.toml`, `setup.cfg`, `setup.py`, `tox.ini`,
+  `noxfile.py`, `.coveragerc`, `Makefile`, `GNUmakefile`, `package.json`), what Python
+  runs as it starts (`sitecustomize.py`, `usercustomize.py`, any `*.pth`), or what
+  decides the packages a command gets (`uv.lock`, `uv.toml`, `.python-version`,
+  `requirements*.txt`, `constraints*.txt`), or a `*.mk` file a Makefile includes;
+- it adds or changes any top-level Python module or package, as source, compiled
+  with no source or an extension (`tool.py`, `_pytest/__init__.py`, `tool.pyc`,
+  `tool.cpython-312-darwin.so`, `tool.pyd`): under `python -m` the top of the tree is
+  searched first;
+- it adds or changes a top-level package's `__main__.py` named like a word of the
+  acceptance command or a gate (`pytest/__main__.py` would run for `python -m pytest`);
+- it changes a submodule pointer;
+- it changes a file that was there before the task and that the acceptance command or a
+  gate names (a path, a folder, a pytest node id, an option's value, or the text of
+  `sh -c`). A test the command reaches only by discovery is not named.
+
+A change to a path outside the task's `files` is never judged: the task waits for you.
+
+A pass means the acceptance command and the gates exited 0, nothing more. Code the change
+adds can set that exit status itself (for example an `atexit` hook that calls
+`os._exit(0)` after a test failed), and no tier rule can see that. Your typed `yes` rests
+on reading the change: the question lists every path it touches.
+
+## Stop rules and waits
+
+A task that waits for you is set aside with every task that depends on it, and the
+others go on. A wait about its pull request is written to the run ledger and lasts until
+you run `devloop run --release <id>`: a tier-1 change, a `Council review` that is not
+passing, a finding rejected on GitHub, a change outside the task's files, a pull request
+closed or merged outside the loop, a conflict with the base, a merged task that fails its
+acceptance command again, a merge you did not confirm. A missing design is looked at
+again by each run.
+
+The run stops, writing the stop to the ledger and then to a note with its reason and
+every task that waits for you, when:
+
+| Stop | Exit code |
+|---|---|
+| Every task is merged. | 0 |
+| A task used its sessions (`run.sessions`) or its tokens (`run.tokens`), or its last `run.no_progress` sessions made no progress; this run started `run.run_sessions` sessions. | 1 |
+| Nothing more can be done (each task left is merged, waits for you or depends on one that does; the note lists each wait and its pull request), a pull request is ready but there is no terminal to ask on, a session's tokens are not known, or the clone's git settings or hooks changed during a session. | 3 |
+| Not judged: a read of git, GitHub, the records or the ledger failed, the ledger was changed outside the loop, the reviewers did not finish in time, the run was interrupted, or an error the loop did not expect (also raised). | 3 |
+| It could not start: in GitHub Actions, no `devloop.toml`, a checkout with changes, another `devloop run` in the clone. | 2 |
+
+The token cap counts input, output and cache-write tokens and a tenth of cache-read
+tokens, as the tool reported them. It is checked between sessions: no new session starts
+once a task has reached it, and one session can go past it. A session counts against the
+budget from just before it starts, so a harness that is killed still counts it. The
+budget is counted from the ledger, so starting the loop again does not reset it; raise
+the number in `[run]` to let a stopped task go on. A session whose tokens are not known
+stops its task: the cap cannot be judged. When you have looked,
+`devloop run --accept-unknown-tokens <id>` accepts those sessions.
+
+A session that times out, stops producing output for `run.idle_minutes` (the watchdog),
+or is killed by a signal is not judged: its process group is killed and nothing of it is
+read as a pass.
+
+## Files
+
+Kept in the clone's git folder, never committed: `devloop/run/ledger.jsonl` and its
+`ledger.jsonl.seal` (each session, wait and stop), `devloop/run/worktrees/<id>` (each
+task's worktree), `devloop/run/sessions/<id>/<n>` (each session's log, record, threads
+and replies), `devloop/run/logs` (the gates' output) and `devloop/run/judging/<id>` (the
+fresh checkout a head is judged in, removed after).
+
+## What it does not do
+
+Sessions are not isolated from you; building that is the next step (decision 0017).
+Until then:
+
+- A session runs as you, with your files, your git settings and your `gh` login. It can
+  act as you on GitHub, and a process it starts in its own session (`setsid`) outlives
+  it unseen. The loop judges in a fresh checkout, never in the session's worktree, and
+  merges only with your typed `yes`; neither is isolation.
+- The loop's own git commands run with hooks, `core.fsmonitor` and the attributes file
+  off, with no system or global settings file, and with your system and global settings
+  as they were when the run started (the files they include read once, then), kept in
+  the loop's memory and passed in the environment, so no file a session could write is
+  read in their place. A change during
+  a session to the settings files your own git reads (including `config.worktree` and
+  included files), the hooks, `info/attributes`, `info/grafts`,
+  `objects/info/alternates` or `~/.config/git/attributes` stops the run; one made
+  between runs is not seen.
+- The ledger stops the run when it holds a byte the loop did not write, during a run or
+  between runs (its seal). A session can still rewrite both the ledger and its seal, or
+  delete them, which starts every budget again.
+- The acceptance command and the gates run with your environment, as `devloop tasks
+  verify` does.
+- The tokens are what the tool printed; the agent can write its own log. The session
+  cap and the time limits are what the loop measures itself.
+- No event tells it that the reviewers are done: it polls, a bounded number of times.
+  Between its last read of the base and the merge, the base can still move; requiring
+  branches to be up to date in branch protection closes that.

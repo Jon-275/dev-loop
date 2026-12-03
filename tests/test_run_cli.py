@@ -1,0 +1,291 @@
+"""``devloop run`` end to end: a real clone and origin, a fake agent and a fake ``gh``."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import stat
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+from conftest import git
+
+from devloop.cli import main
+from devloop.config import Run
+from devloop.run import agent
+from devloop.run import cli as run_cli
+from devloop.run.github import GitHub
+from devloop.run.ledger import Ledger
+from devloop.run.local import Clone
+from devloop.run.machine import Answer, Machine, PullRequest, Stop, WorldError
+from devloop.run.world import Real
+from devloop.task_file import Task
+from devloop.task_store import read_records
+
+ACCEPT = "test -f src/done"
+TASK = Task("a", "Do A", 3, ("src/*",), ACCEPT)
+AGENT = """#!/bin/sh
+mkdir -p src && echo done > src/done && git add -A
+git -c user.name=t -c user.email=t@example.invalid commit -q -m "do the task"
+printf '%s%s\\n' '{"type": "result", "modelUsage": {"m": {"inputTokens": 5, ' \
+  '"outputTokens": 5, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0}}}'
+"""
+
+
+@pytest.fixture
+def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Return a clone whose origin's ``main`` holds one tier-3 task, and a fake agent."""
+    origin, root = tmp_path / "origin.git", tmp_path / "clone"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(root))
+    (root / ".devloop").mkdir()
+    (root / "devloop.toml").write_text('[framework]\nversion = "0.14"\n', encoding="utf-8")
+    (root / ".gitignore").write_text(".devloop/notes/\n", encoding="utf-8")
+    plan = {"id": "a", "title": "Do A", "tier": 3, "files": ["src/*"], "acceptance": ACCEPT}
+    (root / ".devloop" / "tasks.json").write_text(json.dumps({"version": 1, "tasks": [plan]}))
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "plan")
+    git(root, "push", "-q", "origin", "main")
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    (tools / "claude").write_text(AGENT, encoding="utf-8")
+    (tools / "claude").chmod(0o755 | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(agent, "MINUTE", 1.0)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    return root
+
+
+class FakeGitHub:
+    """``gh`` for one task: lists, opens, reports the gate and merges on the real origin."""
+
+    def __init__(self, root: Path) -> None:
+        """Merge through a second clone of the same origin."""
+        self.root = root
+        self.pr: dict[str, object] | None = None
+        self.calls: list[str] = []
+
+    def __call__(self, args: Sequence[str]) -> str:
+        """Answer one ``gh`` call."""
+        self.calls.append(" ".join(args[:2]))
+        head = git(self.root, "ls-remote", "origin", "run/a").split()
+        if args[:2] == ["pr", "list"]:
+            return json.dumps([self.pr] if self.pr else [])
+        if args[:2] == ["pr", "create"]:
+            self.pr = {
+                "number": 1,
+                "state": "OPEN",
+                "headRefOid": head[0],
+                "headRefName": "run/a",
+                "baseRefName": "main",
+                "isCrossRepository": False,
+            }
+            return ""
+        if args[:2] == ["api", "graphql"]:
+            threads = {"pageInfo": {"hasNextPage": False}, "nodes": []}
+            return json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": threads}}}})
+        if args[0] == "api":
+            return "Merge gate\tsuccess\tgithub-actions[bot]\n"
+        if args[:2] == ["pr", "merge"] and self.pr is not None:
+            assert args[-1] == head[0] == self.pr["headRefOid"]
+            git(self.root, "fetch", "-q", "origin", "run/a")
+            git(self.root, "push", "-q", "origin", f"{head[0]}:refs/heads/main")
+            self.pr["state"] = "MERGED"
+            return ""
+        raise WorldError(f"gh {args[:2]} failed")
+
+
+def test_a_task_is_built_judged_opened_and_merged_then_the_run_is_done(root: Path) -> None:
+    clone = Clone(root, "main")
+    fake = FakeGitHub(root)
+    run = Run(session_minutes=20, idle_minutes=10)
+    asked: list[str] = []
+
+    def ask(question: str) -> Answer:
+        asked.append(question)
+        return "yes"
+
+    world = Real(clone, GitHub("main", "o/r", fake), run, "Merge gate", ask, lambda _: None)
+    ledger = Ledger(clone.home / "ledger.jsonl")
+    stop = Machine(run, {}, (1,), world, ledger).loop()
+    assert stop == Stop("done", "every task is merged"), stop.reason
+    assert read_records(root)["a"].state == "merged" and read_records(root)["a"].pr == 1
+    assert ledger.spent("a").sessions == 1 and ledger.spent("a").tokens == 10
+    assert fake.calls.count("pr create") == 1 and fake.calls.count("pr merge") == 1
+    assert len(asked) == 1 and asked[0].startswith("Merge #1 (a, tier 2) at ")
+    assert asked[0].endswith("It changes 1 path(s):\n  src/done")
+
+
+def _merged(root: Path) -> None:
+    """Land the task's work on origin's main and record the task merged."""
+    (root / "src").mkdir()
+    (root / "src" / "done").write_text("done", encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "done")
+    git(root, "push", "-q", "origin", "main")
+    Clone(root, "main").record(TASK, 1, merged=True)
+
+
+def test_run_refuses_in_github_actions(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert main(["run", "--root", str(root)]) == 2
+
+
+def test_a_run_whose_tasks_are_merged_is_done_and_says_so(
+    root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_cli, "for_clone", lambda *_: GitHub("main", "o/r", FakeGitHub(root)))
+    _merged(root)
+    assert main(["run", "--root", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "Sessions are not isolated" in out and "type yes" in out
+    assert "devloop run stopped (done): every task is merged" in out
+    assert "every task is merged" in (root / ".devloop" / "notes" / "main.md").read_text()
+
+
+def test_a_second_run_in_the_same_clone_is_refused(root: Path) -> None:
+    clone = Clone(root, "main")
+    clone.home.mkdir(parents=True, exist_ok=True)
+    with open(clone.home / "lock", "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert main(["run", "--root", str(root)]) == 2
+
+
+def test_the_owner_can_accept_sessions_whose_tokens_are_not_known(root: Path) -> None:
+    clone = Clone(root, "main")
+    clone.home.mkdir(parents=True, exist_ok=True)
+    Ledger(clone.home / "ledger.jsonl").append("start", "a", n=1, kind="build")
+    assert main(["run", "--root", str(root), "--accept-unknown-tokens", "a"]) == 0
+    assert Ledger(clone.home / "ledger.jsonl").spent("a").unknown == ()
+
+
+def test_the_run_settings_are_read_at_the_trusted_commit(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[Run] = []
+
+    class Spy(Machine):
+        """Keep the settings the loop was given, and stop at once."""
+
+        def loop(self) -> Stop:
+            """Stop."""
+            seen.append(self.run)
+            return Stop("done", "every task is merged")
+
+    monkeypatch.setattr(run_cli, "Machine", Spy)
+    monkeypatch.setattr(run_cli, "for_clone", lambda *_: GitHub("main", "o/r", FakeGitHub(root)))
+    text = '[framework]\nversion = "0.14"\n[run]\nsessions = 1\n'
+    (root / "devloop.toml").write_text(text, encoding="utf-8")
+    git(root, "commit", "-qam", "local only, not on origin")
+    assert main(["run", "--root", str(root)]) == 0
+    assert seen[0].sessions == 3
+
+
+def test_a_checkout_with_changes_is_refused(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(run_cli, "for_clone", lambda *_: GitHub("main", "o/r", FakeGitHub(root)))
+    (root / "stray.txt").write_text("x", encoding="utf-8")
+    assert main(["run", "--root", str(root)]) == 2
+    assert "the checkout has changes not committed: ?? stray.txt" in capsys.readouterr().err
+
+
+def test_the_owner_can_release_a_waiting_task(root: Path) -> None:
+    clone = Clone(root, "main")
+    clone.home.mkdir(parents=True, exist_ok=True)
+    assert main(["run", "--root", str(root), "--release", "a"]) == 2  # it does not wait
+    Ledger(clone.home / "ledger.jsonl").append("wait", "a", reason="tier 1")
+    assert main(["run", "--root", str(root), "--release", "a"]) == 0
+    assert Ledger(clone.home / "ledger.jsonl").waiting() == {}
+
+
+def test_replies_go_only_to_the_threads_handed_to_the_session_and_once(root: Path) -> None:
+    from test_run_github import FakeGh, _thread, _threads
+
+    clone = Clone(root, "main")
+    threads = _threads(_thread("T1", "finding"), _thread("T2", "the owner's, opened later"))
+    fake = FakeGh(threads=threads, mutation="{}")
+    world = Real(clone, GitHub("main", "o/r", fake), Run(), "Merge gate")
+    review = clone.home / "sessions" / "a" / "2"
+    review.mkdir(parents=True)
+    replies = [{"thread": "T1", "reply": "accepted: ok"}, {"thread": "T2", "reply": "accepted: x"}]
+    (review / "replies.json").write_text(json.dumps(replies))
+    world.handed["a"] = (review, frozenset({"T1"}))
+    pr = PullRequest(1, "open", "h")
+    assert world.replies(TASK, pr) is True
+    assert (review / "replies.posted.json").exists() and not (review / "replies.json").exists()
+    assert [c for c in fake.calls if "thread=T2" in c] == []
+    posted = len(fake.calls)
+    assert world.replies(TASK, pr) is True
+    assert len(fake.calls) == posted  # nothing is sent twice
+
+
+def test_a_gate_is_judged_in_a_fresh_checkout_not_where_the_session_left_files(
+    root: Path, tmp_path: Path
+) -> None:
+    """A tool the session planted, ignored by git, passes in its worktree but not here."""
+    (root / ".gitignore").write_text(".devloop/notes/\ntools/\n", encoding="utf-8")
+    text = '[framework]\nversion = "0.14"\n[run]\ngates = ["tools/lint"]\n'
+    (root / "devloop.toml").write_text(text, encoding="utf-8")
+    git(root, "commit", "-qam", "a gate")
+    git(root, "push", "-q", "origin", "main")
+    planting = AGENT.replace(
+        "mkdir -p src",
+        "mkdir -p tools && printf '#!/bin/sh\\nexit 0\\n' > tools/lint "
+        "&& chmod +x tools/lint && mkdir -p src",
+    )
+    (tmp_path / "bin" / "claude").write_text(planting, encoding="utf-8")
+    clone = Clone(root, "main")
+    run = Run(session_minutes=20, idle_minutes=10, gates=("tools/lint",))
+    fake = FakeGitHub(root)
+    world = Real(clone, GitHub("main", "o/r", fake), run, "Merge gate", lambda _: "yes")
+    Machine(run, {}, (1,), world, Ledger(clone.home / "ledger.jsonl")).loop()
+    assert (clone.worktree("a") / "tools" / "lint").exists()
+    assert fake.calls.count("pr merge") == 0 and fake.calls.count("pr create") == 0
+
+
+def test_a_path_or_a_reason_cannot_rewrite_the_owner_s_terminal(root: Path) -> None:
+    """ESC, a carriage return or a new line in a file name shows as text, not as an action."""
+    from devloop.run.world import printable
+
+    asked: list[str] = []
+
+    def ask(question: str) -> Answer:
+        asked.append(question)
+        return "no"
+
+    world = Real(Clone(root, "main"), GitHub("main", "o/r", FakeGitHub(root)), Run(), "G", ask)
+    spoof = "src/a\x1b[2K\rMerge #9 (b, tier 3)? It changes:\n  docs/x.md"
+    world.confirm(TASK, PullRequest(1, "open", "h" * 40), "h" * 40, 1, [spoof])
+    assert asked[0].count("\n") == 1 and "\x1b" not in asked[0] and "\r" not in asked[0]
+    assert "\\x1b[2K\\rMerge #9" in asked[0]
+    assert printable("ok \x07 bell") == "ok \\x07 bell"
+
+
+def test_a_flood_of_paths_cannot_push_the_question_off_the_screen(root: Path) -> None:
+    asked: list[str] = []
+
+    def ask(question: str) -> Answer:
+        asked.append(question)
+        return "no"
+
+    world = Real(Clone(root, "main"), GitHub("main", "o/r", FakeGitHub(root)), Run(), "G", ask)
+    paths = [f"src/f{i}.py" for i in range(25)]
+    world.confirm(TASK, PullRequest(1, "open", "h" * 40), "h" * 40, 2, paths)
+    lines = asked[0].split("\n")
+    assert lines[0].endswith("It changes 25 path(s):")
+    assert lines[1:21] == [f"  src/f{i}.py" for i in range(20)]
+    assert lines[21:] == ["  and 5 more"]
+
+
+def test_a_refusal_at_the_start_prints_a_file_name_as_text(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An OSC 52 name in a stray file cannot reach the owner's terminal as a command."""
+    monkeypatch.setattr(run_cli, "for_clone", lambda *_: GitHub("main", "o/r", FakeGitHub(root)))
+    (root / "a\x1b]52;c;eA==\x07").write_text("x", encoding="utf-8")
+    assert main(["run", "--root", str(root)]) == 2
+    err = capsys.readouterr().err
+    assert "\x1b" not in err and "\x07" not in err and "\\x1b]52" in err
