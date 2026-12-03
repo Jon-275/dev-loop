@@ -269,3 +269,19 @@ def test_a_wheel_pin_already_at_the_new_release_is_left_alone(tmp_path: Path) ->
     text = mine.read_bytes()
     upgrade(root, NEW, dry_run=False)
     assert mine.read_bytes() == text
+
+
+def test_a_run_stopped_before_it_printed_the_steps_prints_them_next_time(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The version is written after the steps are printed, never before."""
+    root = _old(tmp_path)
+
+    def stopped(done: Plan, synced: list[str]) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run_upgrade(root, NEW, False, stopped)
+    assert load_config(root / "devloop.toml").framework.version == OLDER
+    assert main(["upgrade", "--root", str(root), "--ref", NEW]) == 3
+    assert f"## From {OLDER} to {MINOR}" in capsys.readouterr().out
