@@ -156,19 +156,40 @@ def read_tasks(root: Path) -> tuple[Part, Part]:
     (git, the file, the records) leaves both parts not read.
     """
     path = root / tf.TASKS_FILE
+    if not root.is_dir():
+        why = f"cannot read the tasks: {safe(root)} is not a folder"
+        return Part(NOT_READ, why), Part(NOT_READ, why)
     try:
         file = ts.load(root)
         uncommitted = bool(git_text(root, "status", "--porcelain", "--", tf.TASKS_FILE).strip())
     except FileNotFoundError as error:
         if error.filename == str(path):
-            why = f"no {tf.TASKS_FILE}"
-            return Part(ABSENT, why), Part(ABSENT, why)
+            return _no_task_file(root)
         why = f"cannot read the tasks: {reason_of(error)}"
         return Part(NOT_READ, why), Part(NOT_READ, why)
     except (OSError, subprocess.CalledProcessError, tf.TaskFileError, ts.StoreError) as error:
         why = f"cannot read the tasks: {reason_of(error)}"
         return Part(NOT_READ, why), Part(NOT_READ, why)
     return _task(file, uncommitted), _tasks(file)
+
+
+def _no_task_file(root: Path) -> tuple[Part, Part]:
+    """Return the two task parts when there is no task file: the records are still named.
+
+    With no task file every record has no task. They are not counted as figures (there
+    is no total to count them against) but named in the reason, so none is hidden; if
+    the records cannot be read, the tasks' part is not read.
+    """
+    why = f"no {tf.TASKS_FILE}"
+    try:
+        records = ts.read_records(root)
+    except (OSError, subprocess.CalledProcessError, ts.StoreError) as error:
+        return Part(ABSENT, why), Part(NOT_READ, f"{why}, and {reason_of(error)}")
+    if not records:
+        return Part(ABSENT, why), Part(ABSENT, f"{why}, and no task records")
+    ids = ", ".join(safe(key) for key in sorted(records))
+    held = f"{why}, so no figures; {len(records)} task record(s) have no task: {ids}"
+    return Part(ABSENT, why), Part(ABSENT, held)
 
 
 def _task(file: tr.TaskFile, uncommitted: bool) -> Part:
@@ -293,7 +314,9 @@ def _task_lines(part: Part) -> list[str]:
     elif data["kind"] == "stuck":
         waiting = data["waiting"]
         assert isinstance(waiting, dict)
-        why = "; ".join(f"{k} waits for {', '.join(v)}" for k, v in waiting.items())
+        why = "; ".join(
+            f"{safe(k)} waits for {', '.join(safe(d) for d in v)}" for k, v in waiting.items()
+        )
         lines = [f"Task: none can start: {why or 'the rest are blocked or waiting to merge'}"]
     else:
         lines = [
@@ -319,7 +342,7 @@ def _tasks_lines(part: Part) -> list[str]:
         assert isinstance(ids, list)
         if ids:
             name = "records with no task" if label == "orphans" else label
-            lines.append(f"  {name}: {', '.join(ids)}")
+            lines.append(f"  {name}: {', '.join(safe(i) for i in ids)}")
     return lines
 
 
@@ -374,7 +397,9 @@ def _note_lines(part: Part, head: object) -> list[str]:
     assert isinstance(rendered, list)
     lines = ["Hand-off note:", *(f"  {line}" if line else "" for line in rendered)]
     commit = part.data.get("commit")
-    if part.state == READ and commit != head:
+    if part.state == READ and commit is None:
+        lines.append("  The note records no commit.")
+    elif part.state == READ and commit != head:
         lines.append(f"  The note was written at commit {commit}; HEAD is now {head}.")
     return lines
 

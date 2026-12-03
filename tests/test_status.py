@@ -315,3 +315,58 @@ def test_status_writes_nothing(project: Path) -> None:
     run(project, offline=True)
     assert snapshot() == before
     assert not (ts.common_dir(project) / ts.RECORDS).exists()
+
+
+PROOF_KEY = "\x1b[2J\x1b[31mFAKE-ok‮\nInjected line"
+
+
+def write_records(root: Path, *ids: str) -> None:
+    """Write a records file holding a ``todo`` record for each id, as anyone could."""
+    path = ts.common_dir(root) / ts.RECORDS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    empty = {"state": "todo", "pr": None, "passed_at": None, "regressed": None}
+    path.write_text(json.dumps({"version": 1, "records": dict.fromkeys(ids, empty)}))
+
+
+def test_an_orphan_record_id_is_escaped(project: Path) -> None:
+    write_records(project, PROOF_KEY)
+    lines = status.render(run(project, offline=True))
+    shown = "\n".join(lines)
+    assert not set(shown) & set("\x1b‮\r")
+    assert "  records with no task: \\x1b[2J\\x1b[31mFAKE-ok\\u202e\\nInjected line" in lines
+    assert not any(line.startswith("Injected") for line in lines)
+
+
+def test_with_no_task_file_the_records_are_still_named(project: Path) -> None:
+    (project / ".devloop" / "tasks.json").unlink()
+    write_records(project, "gone", PROOF_KEY)
+    found = run(project, offline=True)
+    assert found.parts["task"].state == found.parts["tasks"].state == "absent"
+    reason = str(found.parts["tasks"].reason)
+    assert reason.startswith("no .devloop/tasks.json, so no figures; 2 task record(s) have no task")
+    assert "gone" in reason and "\x1b" not in reason and "\n" not in reason
+    write_records(project)
+    reason = str(run(project, offline=True).parts["tasks"].reason)
+    assert reason == "no .devloop/tasks.json, and no task records"
+
+
+def test_with_no_task_file_unreadable_records_are_not_read(project: Path) -> None:
+    (project / ".devloop" / "tasks.json").unlink()
+    path = ts.common_dir(project) / ts.RECORDS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("not json", encoding="utf-8")
+    found = run(project, offline=True)
+    assert found.parts["task"].state == "absent" and found.parts["tasks"].state == "not_read"
+
+
+def test_a_root_that_does_not_exist_is_not_read(tmp_path: Path) -> None:
+    found = run(tmp_path / "nowhere", offline=True)
+    assert found.parts["task"].state == found.parts["tasks"].state == "not_read"
+    assert str(found.parts["task"].reason).endswith("is not a folder")
+    assert found.exit_code() == 3
+
+
+def test_a_note_with_no_commit_says_so(project: Path) -> None:
+    data = {"lines": ["x"], "commit": None}
+    lines = status._note_lines(status.Part(status.READ, data=data), "abc")
+    assert lines[-1] == "  The note records no commit." and "None" not in "\n".join(lines)
