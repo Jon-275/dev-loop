@@ -376,11 +376,15 @@ def _script(text: str) -> list[str]:
     A script is not parsed (fail closed). Its quotes and backslashes are taken away, and
     it is split at white space and every shell operator, so each word anywhere in it is
     judged: a quoted ``"curl"``, an argument (``echo curl``), a comment, a word glued to
-    an operator. Code given to an interpreter in the script (``python -c``, ``node -e``)
-    is reported, as it cannot be read. This over-reports at a shell sink by design (see
-    :data:`SINK_OVER_REPORTED`); a real site that trips it goes in :data:`SITES`.
+    an operator, a command glued to ``env -S`` (``-Scurl``). Code given to an interpreter
+    in the script (``python -c``, ``node -e``) is reported, as it cannot be read. This
+    over-reports at a shell sink by design (see :data:`SINK_OVER_REPORTED`); a real site
+    that trips it goes in :data:`SITES`.
     """
     words = [w for w in re.split(r"[\s;&|()`{}<>$=#!]+", re.sub(r"[\"'\\]", "", text)) if w]
+    # env's -S takes the rest of its word as a command line: -Scurl, -iScurl (and
+    # --split-string=curl, already split at "=").
+    words += [m[1] for w in words if (m := re.fullmatch(r"-[A-Za-z]*S(.+)", w))]
     names = {_program_name(word) for word in words}
     found = [f"runs {program}" for program in sorted(names & SENDING_PROGRAMS)]
     interpreters = {n for n in names if re.fullmatch(r"python[0-9.]*", n) or n in OTHER_CODE}
@@ -562,6 +566,9 @@ WRAPPED = [
     "os.system('# setup\\ngh api user')",
     # Shell text the lexer misread (review of #195): now any word that names one counts.
     "os.system('\"\"curl https://x')",
+    "os.system('cd /tmp && env -Scurl https://example.com')",
+    "os.system('env -iSwget x')",
+    "os.system('env --split-string=curl x')",
     'os.system("# don\'t\\ncurl x")',
     "os.system('echo a # c;\\ncurl x')",
     "os.system('echo a # c)\\ncurl x')",
