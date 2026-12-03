@@ -9,11 +9,14 @@ Invariants (decision 0012), each attempt taken to return within the 30 s timeout
   and at most twice.
 - B4. A write that is not a commit status is sent exactly once.
 - B5. A call returns a reply GitHub sent, or raises: a spent budget makes up no answer.
+- C1. A status post that looks before it repeats (the council's) is sent again only
+  after a read that said to send it again.
 """
 
 from __future__ import annotations
 
 import random
+from collections.abc import Callable
 
 import pytest
 
@@ -67,6 +70,28 @@ class World:
         return reply
 
 
+def _looked(world: World, rng: random.Random, name: str, budget: gh.Budget) -> Callable[[], None]:
+    """Return a post of status ``name`` that reads before it repeats, and checks C1."""
+    again = [0]
+
+    def look() -> str | None:
+        """Read the head, as the council does, and say at random whether to send again."""
+        fb.request("GET", f"{API}/commits/{name}/status", "t", send=world.send, budget=budget)
+        if rng.random() < 0.5:
+            return "kept"
+        again[0] += 1
+        return None
+
+    def post() -> None:
+        """Post, then check the status was sent at most once per read that allowed it."""
+        try:
+            fb.post_status("o/r", SHA, {"id": name}, "t", send=world.send, budget=budget, look=look)
+        finally:
+            assert world.sent.get(name, 0) <= again[0] + 1  # C1
+
+    return post
+
+
 def _run(seed: int) -> None:
     """Play one random short job to its end and check where it ends."""
     rng = random.Random(seed)
@@ -74,8 +99,11 @@ def _run(seed: int) -> None:
     budget = gh.job_budget(world.clock, world.sleep)
     writes = 0
     for step in range(rng.randint(1, 25)):
-        kind = rng.choice(["read", "read", "status", "write"])
+        kind = rng.choice(["read", "read", "status", "looked", "write"])
         try:
+            if kind == "looked":
+                _looked(world, rng, f"looked-{step}", budget.work)()
+                continue
             if kind == "read":
                 url = f"{API}/pulls/{step}"
                 reply = fb.request("GET", url, "t", send=world.send, budget=budget.work)
@@ -101,7 +129,10 @@ def _run(seed: int) -> None:
     for number in range(calls):
         body = {"id": f"closing-{number}"}
         try:
-            fb.post_status("o/r", SHA, body, "t", send=world.send, budget=last.work)
+            if rng.random() < 0.5:
+                _looked(world, rng, body["id"], last.work)()
+            else:
+                fb.post_status("o/r", SHA, body, "t", send=world.send, budget=last.work)
         except fb.FeedbackError:
             pass
         assert 1 <= world.sent[f"closing-{number}"] <= gh.CLOSING_RETRIES + 1  # B3
@@ -223,3 +254,33 @@ def test_the_work_is_charged_the_whole_time_of_a_late_timeout() -> None:
 
     assert gh.retrying(late, work, lambda line: None)("GET", API, "t", None).status == 200
     assert work.used == 1 and work.spent == 45.0 + 15.0
+
+
+def test_a_status_is_not_sent_again_when_the_read_before_it_used_the_time() -> None:
+    """The read before a repeat is paid from the same budget; a repeat must still fit."""
+    world = World(0, down=0.0)
+    budget = gh.job_reads(world.clock, world.sleep)
+
+    def look() -> str | None:
+        """Stand for a read that failed in passing before it was answered."""
+        budget.spent += 80.0
+        return None
+
+    with pytest.raises(fb.FeedbackError, match="not sent again"):
+        fb.post_status("o/r", SHA, {}, "t", send=_down(world), budget=budget, look=look)
+    assert sum(world.sent.values()) == 1 and budget.spent <= gh.JOB_SECONDS
+
+
+def test_a_status_that_looks_before_it_repeats_counts_its_retry() -> None:
+    """The read before a repeat is a retry of the run, as a read's own retry is."""
+    world = World(0, down=0.0)
+    budget = gh.job_reads(world.clock, world.sleep)
+    replies = iter([gh.Reply(502, None), gh.Reply(201, {})])
+
+    def flaky(method: str, url: str, token: str, body: object) -> gh.Reply:
+        world.now += 45.0
+        return next(replies)
+
+    done = fb.post_status("o/r", SHA, {}, "t", send=flaky, budget=budget, look=lambda: None)
+    assert done == "posted" and budget.used == 1
+    assert budget.spent == 45.0 + 15.0  # the work pays it all

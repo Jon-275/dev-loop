@@ -204,8 +204,11 @@ pending, with a notice on the run: a status with no binding (posted by devloop 0
 earlier, or by hand), one posted for another pull request on the same commit, and one
 judged before the pull request's base or the tier of its files changed. Post the report
 again, after a delta check if the files changed. CI posts nothing when the head already
-says what it would post. A verdict posted while CI is running can be set back to
-pending; post it again.
+says what it would post. When GitHub loses the reply to CI's post, CI does not send it
+again blind: it waits, reads the head's status, and sends it again only when the head
+shows neither that status nor a verdict it would keep; if that read fails, the run fails
+and sends only "could not check", from the reserve, never the status again ([decision 0012](decisions/0012-github-budget.md)). A verdict
+posted while CI is running can still be set back to pending; post it again.
 
 The pull request is read once, and its files are GitHub's comparison of the two commits
 that read names (the base and the head), so a push during a run cannot put one head's
