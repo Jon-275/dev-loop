@@ -1,1 +1,0 @@
-- **dev-loop has its own council.** Ten role cards in `devloop/council/`, tier-1 paths in `devloop.toml`, and decision 0007: a tier-1 or tier-2 change to dev-loop is designed with its summoned reviewers before it is written and reviewed by them before merge.

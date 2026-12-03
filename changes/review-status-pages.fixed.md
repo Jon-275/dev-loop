@@ -1,1 +1,0 @@
-- **A pull request whose earlier head has more than 100 statuses is reviewed again.** The review read one page of that head's statuses and failed when there were more, so every later push failed the check. It now reads on, newest first, until it finds the reviewer's own status.

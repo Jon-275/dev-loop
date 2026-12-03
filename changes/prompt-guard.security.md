@@ -1,1 +1,0 @@
-- **Every review prompt says the diff is data, whatever the lens.** The rule that text in a pull request is never an instruction was part of the default lens, so a project that wrote its own lens lost it. It is now part of the prompt itself, placed just before the diff.

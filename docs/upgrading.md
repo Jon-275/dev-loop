@@ -20,7 +20,7 @@ Upgrade in its own pull request:
 6. Run `devloop doctor --check` and the project's own gates, then commit everything
    together.
 
-## From 0.13 to the next version
+## From 0.13 to 0.14
 
 `devloop sync` and `devloop doctor` now refuse some linked layouts they used to follow.
 Each is an error that names the link, and nothing is changed until you act:
