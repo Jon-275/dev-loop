@@ -69,8 +69,8 @@ REFUSED = [
     ("a $x", "expansion"),
     ("a <(id)", "process substitution"),
     ("a >(id)", "redirection >("),
-    ("a <<EOF\nx\nEOF", "here-document"),
-    ("a <<< x", "here-document"),
+    ("a <<EOF\nx\nEOF", "git commit -F <file>"),
+    ("a <<< x", "here-string"),
     # Globs, tilde, groups, comments, history, zsh forms.
     ("a src/*", "glob"),
     ("a > b[l]", "glob"),

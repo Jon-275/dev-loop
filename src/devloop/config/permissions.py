@@ -20,14 +20,18 @@ PERMISSION_KEYS = {"commands", "network", "writable", "tools"}
 _WORD = re.compile(r"[A-Za-z0-9_./:@%+,-][A-Za-z0-9_./:=@%+,-]*")
 _TOOL = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 
-#: Words that run other text (a wrapper, a shell, a builtin that changes how the rest is
-#: read). An entry may not start with one: list the command it would run instead.
+#: Words that run other text (a wrapper that runs its arguments, a shell, a builtin that
+#: changes how the rest is read). An entry may not start with one: list the command it
+#: would run instead. Interpreters and test runners (``python``, ``perl``, ``uv run``,
+#: ``make``) are allowed, and run whatever code they are given: the docs say so.
 NOT_A_COMMAND = frozenset(
     {
         ".",
         "alias",
+        "arch",
         "bash",
         "builtin",
+        "busybox",
         "caffeinate",
         "cd",
         "chroot",
@@ -42,6 +46,7 @@ NOT_A_COMMAND = frozenset(
         "fish",
         "flock",
         "hash",
+        "ionice",
         "ksh",
         "nice",
         "noglob",
@@ -61,11 +66,14 @@ NOT_A_COMMAND = frozenset(
         "stdbuf",
         "su",
         "sudo",
+        "taskset",
         "time",
         "timeout",
         "trap",
+        "unshare",
         "watch",
         "xargs",
+        "xcrun",
         "zsh",
     }
 )
@@ -126,7 +134,8 @@ def _permissions(value: object) -> Permissions | None:
     )
     tools = _strs(table, f"{where}.tools", "tools", ())
     for tool in tools:
-        if not _TOOL.fullmatch(tool) or tool in JUDGED_TOOLS:
+        judged = {t.casefold() for t in JUDGED_TOOLS}
+        if not _TOOL.fullmatch(tool) or tool.casefold() in judged:
             raise ConfigError(
                 f"{where}.tools: {tool!r} must be a tool's exact name, and not one the "
                 f"hook judges itself ({', '.join(sorted(JUDGED_TOOLS))})"

@@ -85,8 +85,13 @@ def _redirect(text: str, i: int) -> tuple[str, int]:
     for op in ("&>>", "&>", ">>", ">|", ">&", "<>", "<&", ">", "<"):
         if text.startswith(op, i):
             rest = text[i + len(op) : i + len(op) + 1]
-            if op == "<" and rest in ("<", "("):
-                raise Refused("a here-document, here-string or process substitution")
+            if op == "<" and rest == "<":
+                raise Refused(
+                    "a here-document or here-string is not judged; for a commit message "
+                    "use git commit -F <file> or git commit -m '...'"
+                )
+            if op == "<" and rest == "(":
+                raise Refused("a process substitution <( is not judged")
             if op in (">", ">>") and rest in ("!", "("):
                 raise Refused(f"the redirection {op}{rest}")
             return op, i + len(op)

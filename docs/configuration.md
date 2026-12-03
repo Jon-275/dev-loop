@@ -96,7 +96,7 @@ Opt-in: what a coding agent may run and write. Without this section nothing is l
 
 | Key | Default | Meaning |
 |---|---|---|
-| `commands` | `[]` | The commands an agent may run. A command is allowed when its words start with one entry's words: `git status` allows `git status -s`, not `git push`. Words hold only letters, digits and `_ . / : = @ % + , -`, and an entry may not start with a word that runs other text (`sudo`, `env`, `timeout`, `xargs`, `bash`, `cd`, ...). |
+| `commands` | `[]` | The commands an agent may run. A command is allowed when its words start with one entry's words: `git status` allows `git status -s`, not `git push`. Words hold only letters, digits and `_ . / : = @ % + , -`, and an entry may not start with a word that runs other text (`sudo`, `env`, `timeout`, `xargs`, `arch`, `bash`, `cd`, ...). Interpreters and test runners (`python`, `perl`, `uv run`, `make`) are allowed, and run whatever code they are given. |
 | `network` | `false` | Whether an agent may use the network. |
 | `writable` | `["."]` | The paths, relative to the project root, that an agent may write. |
 | `tools` | `[]` | Further tools, by exact name (an MCP tool, say), an agent may call. |
