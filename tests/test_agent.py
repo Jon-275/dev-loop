@@ -159,3 +159,16 @@ def test_an_unreadable_message_never_blocks_the_commit(
     env = {"DEVLOOP_AGENT": "codex/gpt-5"}
     assert agent.main(["--commit-msg", str(tmp_path / "missing")], env) == 0
     assert "no trailer added (FileNotFoundError)" in capsys.readouterr().err
+
+
+def test_a_config_that_does_not_load_says_why_and_never_blocks(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "devloop.toml").write_text('[framework]\nversion = "0.10.0"\n')
+    message = tmp_path / "message"
+    message.write_text("feat: x\n")
+    assert agent.main(["--commit-msg", str(message)], {"DEVLOOP_AGENT": "codex/gpt-5"}) == 0
+    assert "no trailer added (devloop.toml: framework.version is '0.10.0'" in (
+        capsys.readouterr().err
+    )

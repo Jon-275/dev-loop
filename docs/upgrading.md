@@ -7,7 +7,8 @@ Upgrade in its own pull request:
 2. Set `framework.version` in `devloop.toml` to its minor version: the first two
    numbers, so `"1.4"` for version 1.4.2.
    `devloop doctor` reports a problem while the two differ. A value written any other
-   way, such as `"1.4.2"`, does not load: every command refuses it.
+   way, such as `"1.4.2"`, does not load: every command that reads the settings refuses
+   it, and `devloop doctor` reports it.
 3. Point every shared workflow call at the new tag, and its `devloop` input with it.
    In the jobs that install by hash, the input is the new release's pin instead
    ([the release's wheel](security.md#the-releases-wheel)).
@@ -33,12 +34,17 @@ Upgrade in its own pull request:
 
 - **`framework.version` must be two numbers.** A `devloop.toml` whose
   `framework.version` is not written `"X.Y"` (such as `"0.14.0"`, `"v0.14"` or
-  `"latest"`) no longer loads. Before, only `devloop doctor` reported it; now every
-  command refuses it, with exit 2: `sync`, `size`, `changelog`, and in CI the review,
-  `Review labels`, merge gate, council and base jobs, whose statuses then never arrive.
-  The jobs that read the base branch's `devloop.toml` read the old value, so fix it on
-  the default branch first, while the old release is still installed, in a pull request
-  of its own, and only then move the pins. `devloop doctor` names the value it found.
+  `"latest"`) no longer loads. Before, only `devloop doctor` reported it. Now every
+  command that reads the settings refuses it with exit 2: `sync`, `size`, `changelog`,
+  `lessons`, `council`, and in CI the review, `Review labels`, merge gate, council and
+  base jobs, whose statuses then never arrive. `devloop doctor` reports it as a problem
+  (exit 1 with `--check`); the commit-msg hook adds no trailer and says why; `pr-open`
+  does not read it. The jobs that read the base branch's `devloop.toml` read the old
+  value, so fix it on the default branch first, while the old release is still
+  installed, in a pull request of its own, and only then move the pins. If the pins
+  moved first, the pull request that fixes the value gets none of those statuses: an
+  administrator merges it past the required statuses, and the next pull request is
+  judged again.
 
 ## From 0.13 to 0.14
 

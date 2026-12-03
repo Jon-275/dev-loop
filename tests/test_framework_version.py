@@ -100,8 +100,8 @@ def test_a_malformed_version_does_not_load(tmp_path: Path, version: str) -> None
     with pytest.raises(ConfigError) as refused:
         load_config(path)
     assert str(refused.value) == (
-        f"framework.version is {read!r}; write the first two numbers of a devloop version, "
-        f'such as "{MINOR}"'
+        f"devloop.toml: framework.version is {read!r}; write the first two numbers of a "
+        f'devloop version, such as "{MINOR}"'
     )
     assert diagnose(tmp_path) == [str(refused.value)]
 
@@ -112,7 +112,7 @@ def test_a_malformed_version_fails_the_check_and_is_never_healthy(
     _project(tmp_path, f"{MINOR}.0")
     assert main(["doctor", "--root", str(tmp_path), "--check"]) == 1
     out = capsys.readouterr().out
-    assert "problem: framework.version is" in out and "healthy" not in out
+    assert "problem: devloop.toml: framework.version is" in out and "healthy" not in out
     assert out.endswith("1 problem(s) found\n")
 
 
@@ -139,7 +139,7 @@ def test_a_malformed_version_cannot_write_to_the_terminal(tmp_path: Path) -> Non
 def test_a_long_malformed_version_is_cut_and_the_cut_is_counted(tmp_path: Path) -> None:
     _project(tmp_path, "9" * 500)
     assert diagnose(tmp_path) == [
-        f"framework.version is {'9' * 40!r} (the first 40 of 500 characters); "
+        f"devloop.toml: framework.version is {'9' * 40!r} (the first 40 of 500 characters); "
         f'write the first two numbers of a devloop version, such as "{MINOR}"'
     ]
 

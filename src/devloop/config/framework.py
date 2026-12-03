@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 
 from devloop import __version__
-from devloop.config.values import ConfigError
+from devloop.config.values import CONFIG_FILE, ConfigError
 
 #: ``framework.version`` as it is written: a minor version, two numbers such as ``0.13``.
 MINOR_VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
@@ -38,6 +38,6 @@ class Framework:
             shown += f" (the first {_SHOWN} of {len(self.version)} characters)"
         installed = ".".join(__version__.split(".")[:2])
         raise ConfigError(
-            f"framework.version is {shown}; write the first two numbers of a devloop "
-            f'version, such as "{installed}"'
+            f"{CONFIG_FILE}: framework.version is {shown}; write the first two numbers of a "
+            f'devloop version, such as "{installed}"'
         )

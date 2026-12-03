@@ -126,5 +126,6 @@ def main(argv: Sequence[str], env: Mapping[str, str] | None = None) -> int:
             if config.is_file() and load_config(config).agents.commit_attribution:
                 add_trailer(args.commit_msg, agent)
         except (ConfigError, OSError, UnicodeError, subprocess.SubprocessError) as error:
-            print(f"devloop agent: no trailer added ({type(error).__name__})", file=sys.stderr)
+            why = str(error) if isinstance(error, ConfigError) else type(error).__name__
+            print(f"devloop agent: no trailer added ({why})", file=sys.stderr)
     return 0  # the hook never blocks a commit
