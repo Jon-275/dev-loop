@@ -52,7 +52,30 @@ DEFAULT_TIMEOUT = 900
 MAX_TRIALS = 10
 #: The most agentic turns one task may take.
 MAX_TURNS = 50
-INSTALL = {"claude": "install Claude Code and sign in: https://code.claude.com/docs"}
+INSTALL = {name: tool.install for name, tool in session.TOOLS.items()}
+#: Where a command line names the policy file the run writes beside its log (Gemini).
+POLICY = "{policy}"
+#: Gemini's file tools allowed without asking, as Claude's Read, Edit, Write, Glob, Grep.
+GEMINI_FILE_TOOLS = (
+    "read_file",
+    "read_many_files",
+    "list_directory",
+    "glob",
+    "grep_search",
+    "replace",
+    "write_file",
+)
+#: Gemini's tools that reach the network or start another agent: denied, as for Claude.
+GEMINI_DENIED = ("web_fetch", "google_web_search", "invoke_agent")
+#: The variables Gemini CLI reads to sign in, passed when set; its cached login is in HOME.
+GEMINI_LOGIN = (
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+)
 #: Why a task is not judged when its killed agent was still there after the wait.
 STILL_RUNNING = "the agent was still running after it was killed, so its files could still change"
 
@@ -72,7 +95,40 @@ def claude_command(binary: str) -> AgentCommand:
 
 
 #: The agents the benchmark can run, by tool name: binary -> command.
-AGENTS: dict[str, Callable[[str], AgentCommand]] = {"claude": claude_command}
+def gemini_policy() -> str:
+    """Return the policy file Gemini runs under: Claude's allow rules, in Gemini's terms.
+
+    Shell commands are allowed only for the programs ``ALLOWED_TOOLS`` names; in headless
+    mode Gemini denies any other call its policy would ask about. Its network tools and
+    subagents are denied outright, above its own defaults that allow them.
+    """
+    programs = [
+        rule[len("Bash(") : -len(" *)")] for rule in ALLOWED_TOOLS if rule.startswith("Bash(")
+    ]
+    quoted = ", ".join(json.dumps(name) for name in programs)
+    return (
+        f"[[rule]]\ntoolName = {json.dumps(list(GEMINI_FILE_TOOLS))}\n"
+        'decision = "allow"\npriority = 900\n\n'
+        f'[[rule]]\ntoolName = "run_shell_command"\ncommandPrefix = [{quoted}]\n'
+        'decision = "allow"\npriority = 900\n\n'
+        f"[[rule]]\ntoolName = {json.dumps(list(GEMINI_DENIED))}\n"
+        'decision = "deny"\npriority = 950\n'
+    )
+
+
+def gemini_command(binary: str) -> AgentCommand:
+    """Return how to run Gemini CLI headless on a prompt, under the run's policy file."""
+
+    def argv(prompt: str) -> list[str]:
+        return session.gemini_argv(binary, prompt, Path(POLICY))
+
+    return argv
+
+
+AGENTS: dict[str, Callable[[str], AgentCommand]] = {
+    "claude": claude_command,
+    "gemini": gemini_command,
+}
 
 
 def run_task(
@@ -98,15 +154,21 @@ def run_task(
     work, log = folder / "work", folder / "agent.log"
     folder.mkdir(parents=True, exist_ok=True)
     base = materialize(work, tool)
+    argv = command(task.prompt)
+    if POLICY in argv:  # written for this trial, outside the agent's folder, never reused
+        policy = folder / "policy.toml"
+        with os.fdopen(os.open(policy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(gemini_policy())
+        argv = [str(policy) if part == POLICY else part for part in argv]
     request = session.Request(
         tool=tool,
-        argv=tuple(command(task.prompt)),
+        argv=tuple(argv),
         prompt=task.prompt,
         cwd=work,
         timeout=timeout,
         log=log,
         record=folder / "session.json",
-        environment=environment(),
+        environment=environment(tool),
         version_argv=tuple(version),
     )
     ended = session.launch(request)
@@ -121,8 +183,14 @@ def run_task(
     return Run(task.name, results, ended.seconds, agent_exit, log, None, trial, said)
 
 
-def environment() -> session.Environment:
-    """Return what the agent starts with: the caller's environment (docs/benchmark.md)."""
+def environment(tool: str) -> session.Environment:
+    """Return what the agent starts with (docs/benchmark.md).
+
+    Claude Code gets the caller's environment, as before. Gemini CLI gets the minimal
+    one, with only the variables it signs in with, when set, and its sandbox off.
+    """
+    if tool == "gemini":
+        return session.minimal_env(inherit=GEMINI_LOGIN, extra={"GEMINI_SANDBOX": "false"})
     return session.inherited_env()
 
 
@@ -141,7 +209,7 @@ def scorecard(
     hidden_tests: Mapping[str, str] | None = None,
 ) -> str:
     """Return the Markdown scorecard of ``runs`` out of ``planned`` (default: those that ran)."""
-    scored = card(runs, tool, planned, interrupted, hidden_tests, environment().mode)
+    scored = card(runs, tool, planned, interrupted, hidden_tests, environment(tool).mode)
     return markdown(scored)
 
 
@@ -160,7 +228,7 @@ def _save(
     Both files are written in full beside their names first, and only then take them
     (:func:`_part`), so a save that stops never damages an earlier one.
     """
-    scored = card(runs, tool, planned, interrupted, hidden_tests, environment().mode, errors)
+    scored = card(runs, tool, planned, interrupted, hidden_tests, environment(tool).mode, errors)
     parts = [
         (_part(out / "scorecard.json", json.dumps(as_json(scored), indent=2) + "\n"), "json"),
         (_part(out / "scorecard.md", markdown(scored)), "md"),

@@ -24,7 +24,9 @@ So the default `skills_targets` are `.claude/skills`, `.agents/skills` and
 - **Gemini CLI.** The settings key is nested, `context.fileName`, not the older top-level
   `contextFileName`; it may be a list. devloop adds `AGENTS.md` and keeps the other names
   (default `GEMINI.md`) and every other setting. Gemini CLI was replaced by Antigravity
-  CLI on 2026-06-18.
+  CLI on 2026-06-18. The conformance benchmark's `--tool gemini` renders
+  `.gemini/settings.json` for its fixture; that Gemini CLI loads `AGENTS.md` through it
+  has not been checked in a signed-in run.
 - **Antigravity CLI** (`agy`, tool name `antigravity`). Reads `AGENTS.md` and `GEMINI.md`
   natively in the workspace and each parent up to the repository root, so it needs no
   adapter. Workspace skills come only from `.agents/skills`: a project's `.gemini/skills`

@@ -18,6 +18,7 @@ devloop bench                       # every task, with Claude Code
 devloop bench --task fix-bug        # one task (repeat --task for more)
 devloop bench --trials 3            # each task three times (default 1, at most 10)
 devloop bench --command /path/to/claude --timeout 600   # seconds, at least 1
+devloop bench --tool gemini          # Gemini CLI instead (gemini on the PATH, signed in)
 ```
 
 Before the first session it prints how many it will start (tasks times trials).
@@ -102,6 +103,45 @@ log's first 256 MiB are read, and only up to its size when the session ended; fo
 longer log, or one cut after the session ended, the tokens are not known either. The model
 name and the version keep printable characters only, 100 at most. These three are what the tool printed. Nothing
 checks them, and the agent can write the log, so do not use them as a limit.
+
+## Gemini CLI
+
+`--tool gemini` runs `gemini -p <prompt> -o stream-json --approval-mode auto_edit
+--skip-trust --policy <trial>/policy.toml`, with the same tasks, checks and hidden tests
+as Claude Code. The command line and the events it reads were checked against
+`gemini --help` and the code of Gemini CLI 0.72.0; no run with a signed-in `gemini` has
+checked them yet. Gemini CLI was replaced by Antigravity CLI on 2026-06-18 for unpaid and
+Google One users.
+
+To run it, sign in first: run `gemini` once in a terminal and choose a login (the login
+is cached under `~/.gemini`), or export `GEMINI_API_KEY` in the shell you run the
+benchmark from. Then `devloop bench --tool gemini --trials 1`.
+
+- **Approvals.** File edits are approved (`auto_edit`). Each trial writes a policy file
+  beside its log that allows shell commands only for `git`, Python and `devloop`, as
+  Claude's allow rules do, and denies Gemini's web fetch, web search and subagents. In
+  headless mode Gemini denies every other call its policy would ask about. The policy is
+  asked of Gemini, not enforced by devloop, and your own Gemini settings and policies
+  still load. Gemini also denies a shell command that uses redirection or `$(...)`,
+  which Claude Code's rules allow, so the two are not judged under the same rules.
+- **No sandbox.** `GEMINI_SANDBOX=false`, as Claude Code has none; the record says
+  `"sandbox": "none"`.
+- **Environment.** Gemini starts with the minimal environment, plus `GEMINI_API_KEY`,
+  `GOOGLE_API_KEY`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`,
+  `GOOGLE_APPLICATION_CREDENTIALS` and `GOOGLE_GENAI_USE_VERTEXAI` when they are set: no
+  other token in your shell reaches it. The key, if you use one, is readable by the
+  commands Gemini runs.
+- **Bounds.** No turn limit is passed: the time limit is the only bound.
+- **What it reports.** The model is the one asked for, which may be an alias. Tokens come
+  from the one `result` event, summed over every model that answered, routing and utility
+  calls included: input (not cached), output and cache read. Its output leaves out its
+  thinking, and it reports no cache write, which is "not known", never 0. Its status, the
+  models used and its own total are shown apart and added to no total. A log with no
+  `result` event or more than one has no tokens. Its kinds and scores do not compare with
+  Claude Code's.
+- **Not verified.** Whether your user settings, `~/.gemini/GEMINI.md`, extensions or MCP
+  servers load in a run (no flag turns them off), and whether Gemini keeps the session
+  under `~/.gemini`.
 
 ## The fixture
 

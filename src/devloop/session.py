@@ -140,6 +140,8 @@ class Reported:
     not_known: Mapping[str, str] = field(default_factory=dict)
     #: Log lines longer than the line limit, which were not read.
     lines_skipped: int = 0
+    #: More that the tool reported, shown as it said it and added to no total.
+    details: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -286,6 +288,8 @@ class Tool:
     #: the log's lines -> the model and tokens found in them.
     report: Callable[[Iterable[bytes]], Reported]
     install: str
+    #: What the record says the tool was asked to enforce, over the default (none).
+    permissions: Mapping[str, str] = field(default_factory=dict)
 
 
 def claude_report(lines: Iterable[bytes]) -> Reported:
@@ -350,6 +354,91 @@ def _printable(text: str) -> str | None:
     return kept.strip()[:_TEXT_CHARACTERS] or None
 
 
+def gemini_argv(binary: str, prompt: str, policy: Path | None = None) -> list[str]:
+    """Return the command line that runs Gemini CLI headless on ``prompt``.
+
+    Checked against ``gemini --help`` and the code of Gemini CLI 0.72.0: ``-p`` runs
+    headless, where every call its policy would ask about is denied; ``-o stream-json``
+    prints one event per line; ``auto_edit`` approves file edits; ``--skip-trust`` trusts
+    the working folder, so its ``.gemini/settings.json`` applies. ``policy`` is a policy
+    file of allow and deny rules (the benchmark writes one); without it Gemini's own
+    defaults apply. A prompt starting with ``/`` or ``@`` is refused: Gemini reads it as a
+    command or a file to include.
+    """
+    if prompt.startswith(("/", "@")):
+        raise ValueError("a prompt for gemini cannot start with '/' or '@': it reads it as more")
+    argv = [binary, "-p", prompt, "-o", "stream-json", "--approval-mode", "auto_edit"]
+    return [*argv, "--skip-trust", *(["--policy", str(policy)] if policy else [])]
+
+
+def _gemini_tokens(models: object) -> Tokens | str:
+    """Return the sum over ``result.stats.models``, or why not: none, or a bad count."""
+    if not isinstance(models, dict) or not models:
+        return "the result line names no model's tokens"
+    totals = [0, 0, 0]
+    for usage in models.values():
+        counts = [usage.get(k) if isinstance(usage, dict) else None for k in _GEMINI_KINDS]
+        for index, count in enumerate(counts):
+            if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                return f"the result line's {_GEMINI_KINDS[index]} is missing or not a count"
+            if totals[index] + count >= _COUNT_LIMIT:
+                return "the result line has a count or a sum of 2**63 or more"
+            totals[index] += count
+    return Tokens(totals[0], totals[1], totals[2], None)
+
+
+#: The kinds Gemini reports per model in ``result.stats.models``: input not cached,
+#: output (its thinking is not in it) and cached input.
+_GEMINI_KINDS = ("input", "output_tokens", "cached")
+
+
+def gemini_report(lines: Iterable[bytes]) -> Reported:
+    """Return the model asked for and the tokens in a Gemini CLI ``stream-json`` log.
+
+    The model is the first ``init`` line's: the model asked for, maybe an alias. The
+    tokens are the one ``result`` line's ``stats.models``, summed over every model that
+    answered (routing and utility calls too): input (not cached), output and cache read.
+    Gemini reports no cache write. A log with no ``result`` line or more than one gives no
+    tokens. Its total, its status and the models used are kept apart, added to no total.
+    """
+    model: object = None
+    results: list[object] = []
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "init" and model is None:
+            model = event.get("model")
+        elif event.get("type") == "result":
+            results.append(event)
+    not_known: dict[str, str] = {}
+    model = _printable(model) if isinstance(model, str) else None
+    if model is None:
+        not_known["model"] = "the log has no init line that names a model"
+    if len(results) != 1 or not isinstance(results[0], dict):
+        not_known["tokens"] = f"the log has {len(results)} result lines, not one"
+        return Reported(model=model, not_known=not_known)
+    stats = results[0].get("stats")
+    models = stats.get("models") if isinstance(stats, dict) else None
+    tokens = _gemini_tokens(models)
+    if isinstance(tokens, str):
+        not_known["tokens"] = tokens
+        return Reported(model=model, not_known=not_known)
+    not_known["tokens.cache_write"] = "Gemini CLI reports no cache-write count"
+    total = stats.get("total_tokens") if isinstance(stats, dict) else None
+    details = {
+        "status": _printable(str(results[0].get("status"))) or "none",
+        "models used": _printable(", ".join(sorted(str(m) for m in models or {}))) or "none",
+        "total_tokens": str(total)
+        if isinstance(total, int) and not isinstance(total, bool)
+        else "not reported",
+    }
+    return Reported(model=model, tokens=tokens, not_known=not_known, details=details)
+
+
 #: The agent CLIs a session can start, by tool name. Nothing else is ever run.
 TOOLS: dict[str, Tool] = {
     "claude": Tool(
@@ -359,7 +448,19 @@ TOOLS: dict[str, Tool] = {
         version=lambda binary: [binary, "--version"],
         report=claude_report,
         install="install Claude Code and sign in: https://code.claude.com/docs",
-    )
+    ),
+    "gemini": Tool(
+        command=lambda binary, prompt, settings: gemini_argv(binary, prompt),
+        version=lambda binary: [binary, "--version"],
+        report=gemini_report,
+        install="install Gemini CLI and sign in by running gemini once: "
+        "https://geminicli.com/docs/get-started/authentication/",
+        permissions={
+            "approvals": "asked of gemini: auto_edit, and the policy file on the command "
+            "line if any; in headless mode it denies what its policy would ask about",
+            "bounds": "no turn limit on the command line: the time limit only",
+        },
+    ),
 }
 
 
@@ -564,6 +665,7 @@ def _facts(request: Request, ignored: tuple[int, ...] | None) -> dict[str, objec
             "enforced_by_devloop": "nothing",
             "effective": "not known: the command line shows what was asked of the tool; "
             "the user's, the project's and managed settings also apply",
+            **(TOOLS[request.tool].permissions if request.tool in TOOLS else {}),
         },
         "left_group": "not detectable: a process in its own session is not stopped",
     }
@@ -782,7 +884,8 @@ def _reported(
     if gap:
         not_known["tokens"] = gap
     tokens = None if gap else found.tokens
-    return Reported(version[0], found.model, tokens, not_known, reading.skipped)
+    details = {} if gap else found.details
+    return Reported(version[0], found.model, tokens, not_known, reading.skipped, details)
 
 
 def _lines(

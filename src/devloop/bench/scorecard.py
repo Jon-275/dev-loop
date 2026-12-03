@@ -22,6 +22,12 @@ Slot = tuple[str, int]
 SCHEMA = 3
 KINDS = ("input", "output", "cache_read", "cache_write")
 TRUST = "Model, CLI version and tokens are as the agent CLI reported them, not verified."
+#: What a tool's figures mean, where that differs from Claude Code's.
+TOOL_NOTES = {
+    "gemini": "Gemini's model is the one asked for (maybe an alias); its tokens count every "
+    "model that answered, routing and utility calls too; its output leaves out its "
+    "thinking, and it reports no cache write, so its kinds do not compare with another CLI's",
+}
 STOPPED = "the benchmark was stopped during this trial; it is not judged"
 #: Why a trial that did not finish has no tokens in the total.
 UNREAD = "the trial did not finish, so its session's tokens were not read"
@@ -169,7 +175,7 @@ def _versions(runs: Sequence[Run]) -> dict[str | None, list[Slot]]:
 
 
 def as_json(scored: Card) -> dict[str, object]:
-    """Return the scorecard as JSON data (schema 2)."""
+    """Return the scorecard as JSON data (schema 3)."""
     totals, ended = _tokens(scored)
     return {
         "schema": SCHEMA,
@@ -191,6 +197,7 @@ def as_json(scored: Card) -> dict[str, object]:
                 "cli_version": run.reported.cli_version,
                 "tokens": asdict(run.reported.tokens) if run.reported.tokens else None,
                 "not_known": dict(run.reported.not_known),
+                "details": dict(run.reported.details),
             }
             for run in scored.runs
         ],
@@ -259,6 +266,7 @@ def _header(scored: Card) -> list[str]:
         f"- devloop: `{__version__}`; environment: {scored.environment}; trials per task: {trials}",
         f"- Hidden tests (sha256): {digests or 'none'}",
         f"- {TRUST}",
+        *([f"- {TOOL_NOTES[scored.tool]}."] if scored.tool in TOOL_NOTES else []),
     ]
 
 
@@ -320,6 +328,14 @@ def markdown(scored: Card) -> str:
     for kind, (_, gaps) in totals.items():
         for slot, why in gaps:
             unknown.setdefault((slot, why), []).append(kind.replace("_", " "))
+    told = [run for run in scored.runs if run.reported.details]
+    if told:
+        lines += ["", "Also reported, added to no total:", ""]
+        lines += [
+            f"- {_name((r.task, r.trial))}: "
+            + "; ".join(f"{key} {value}" for key, value in r.reported.details.items())
+            for r in told
+        ]
     if unknown:
         lines += ["", f"Tokens not known ({len(unknown)}):", ""]
         lines += [f"- {_name(s)} ({', '.join(k)}): {why}" for (s, why), k in unknown.items()]
