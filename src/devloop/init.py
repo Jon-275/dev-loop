@@ -320,8 +320,10 @@ def _same_call(root: Path, rel: str, wanted: dict[str, bytes]) -> str | None:
     Only devloop's own workflow counts, not one of the same name elsewhere (a project's
     own ``./.github/workflows/base.yml``); GitHub reads an owner's and a repository's name
     whatever their case. Without a YAML reader, any mention outside a comment counts, so a
-    call written in any form (a quoted key, an anchor or alias, a block scalar, an escape)
-    is found, and a mention that is no call (a ``run:`` line) refuses too: fail closed.
+    call through a quoted key, an anchor or alias, a block scalar or an escape is found,
+    and a mention that is no call (a ``run:`` line) refuses too: fail closed. Not found: a
+    call after a quoted string that runs over several lines, one of which starts with
+    ``#`` (comments are judged one line at a time, so that line is cut there).
     """
     try:
         lines = (root / rel).read_text("utf-8").splitlines()

@@ -565,6 +565,16 @@ def test_a_lookalike_or_a_comment_is_no_call(tmp_path: Path) -> None:
     assert init_callers(root, Request(("council",), NEW)).changes
 
 
+def test_a_call_after_a_quoted_line_starting_with_a_hash_is_not_seen(tmp_path: Path) -> None:
+    """The miss ``_same_call``, the docs and the changelog name: pinned, so it stays true."""
+    text = f'jobs: {{c: {{name: "a\n  #b", uses: {CALL}}}}}\n'
+    assert _loaded(text)["jobs"]["c"]["uses"] == CALL  # GitHub reads a call
+    root = _repo(tmp_path)
+    (root / ".github/workflows").mkdir(parents=True)
+    (root / ".github/workflows/ci.yml").write_text(text, "utf-8")
+    assert init_callers(root, Request(("council",), NEW)).changes  # init does not see it
+
+
 def test_every_file_in_the_way_is_named_whatever_else_is(tmp_path: Path) -> None:
     root = _written(tmp_path / "project", Request(("base",), OLD))
     (root / caller_path("base")).write_bytes(render("base", OLD) + b"# ours now\n")
