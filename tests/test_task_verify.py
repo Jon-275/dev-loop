@@ -378,6 +378,25 @@ def assert_gone(pid: str) -> None:
     pytest.fail("the command's child outlived the command")
 
 
+def test_a_copier_that_cannot_start_leaves_nothing_open_or_running(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = world.ledger / "pid"
+
+    def refuse(thread: threading.Thread) -> None:
+        while not pid.exists():
+            time.sleep(0.01)
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    task = Task("a", "A task", 2, ("src/*",), f"sleep 60 & echo $! > {pid}.new; mv {pid}.new {pid}")
+    opened = sorted(os.listdir("/dev/fd"))
+    ran = tv.run_command(task, world.root, world.ledger / "copier.log")
+    assert ran == "its output could not be copied: can't start new thread"
+    assert sorted(os.listdir("/dev/fd")) == opened
+    assert_gone(pid.read_text().strip())
+
+
 def test_a_termination_signal_kills_the_command_and_nothing_more_is_judged(world: World) -> None:
     pid = world.ledger / "pid"
     world.plan({"a": {"acceptance": f"sleep 60 & echo $! > {pid}; kill -TERM $PPID; wait"}})
@@ -489,15 +508,15 @@ def test_a_command_that_writes_other_records_is_not_judged(world: World) -> None
     assert store.read_records(world.root) == {"b": forged} and report.exit_code == 3
 
 
+@pytest.mark.parametrize("shell", ["mkdir -p {0} && echo '{{' > {0}/{1}", "mv .git ../moved"])
 def test_records_made_unreadable_during_a_run_still_give_the_whole_report(
-    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, shell: str
 ) -> None:
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
-    records = world.root / ".git" / store.RECORDS
-    world.also("a", f"mkdir -p {records.parent} && echo '{{' > {records}")
+    world.also("a", shell.format(world.root / ".git" / "devloop", "task-records.json"))
     assert main(["tasks", "verify", "--root", str(world.root)]) == 3
     out = capsys.readouterr().out
-    assert "not judged a: the records in" in out and "cannot be read" in out
+    assert "not judged a: the records" in out and "cannot be read" in out
     assert "not judged b: not run: the records cannot be read" in out
     assert "3 task(s): 0 passed, 0 failed, 0 regressed, 3 not judged, 0 not run" in out
 
@@ -521,15 +540,14 @@ def test_a_log_is_capped_and_each_worktree_has_its_own(
     world.plan({"a": {"acceptance": "head -c 100000 /dev/zero | tr '\\0' x; exit 3"}})
     report = tv.verify(world.root, rev="HEAD", ids=["a"])
     assert causes(report) == {"a": "failed: exit 3"}  # judged, though the log was cut
-    log = (world.root / ".git" / tv.LOGS / "a.log").read_text()
+    logs = world.root / ".git" / tv.LOGS
+    log = (logs / "a.log").read_text()
     note = "\n[devloop: the log stops at 100 bytes; the rest was discarded]\n"
     assert log == "x" * 100 + note  # bounded, and the note is there once
     other = tmp_path / "main"  # a linked worktree named main has a log of its own
     git(world.root, "worktree", "add", "-q", str(other), "-b", "side")
-    assert tv.verify(other, rev="HEAD", ids=["a"]).outcomes[0].log == (
-        world.root / ".git" / tv.LOGS / "a.main.log"
-    )
-    assert (world.root / ".git" / tv.LOGS / "a.log").read_text() == log
+    assert tv.verify(other, rev="HEAD", ids=["a"]).outcomes[0].log == logs / "a.main.log"
+    assert (logs / "a.log").read_text() == log
 
 
 def test_the_whole_output_is_in_the_log_when_the_command_returns(
@@ -648,15 +666,9 @@ def test_status_runs_with_its_caches_and_shortcuts_off(
 
     monkeypatch.setattr(tv, "plain_git", recording)
     tv.tree_state(world.root)
-    status = next(args for args in seen if "status" in args)
-    for setting in (
-        "core.fsmonitor=false",
-        "core.untrackedCache=false",
-        "core.fileMode=true",
-        "core.checkStat=default",
-        "core.trustctime=true",
-    ):
-        assert setting in status
+    status = set(next(args for args in seen if "status" in args))
+    off = {"core.fsmonitor=false", "core.untrackedCache=false", "core.fileMode=true"}
+    assert off | {"core.checkStat=default", "core.trustctime=true"} <= status
 
 
 def test_a_cache_that_hides_itself_names_the_ignore_line_to_commit(world: World) -> None:
@@ -722,26 +734,20 @@ def test_a_command_that_moves_git_elsewhere_is_reported(world: World, tmp_path: 
     (tmp_path / "elsewhere").mkdir()
     world.also("a", f"git config core.worktree {tmp_path / 'elsewhere'}")
     report = causes(tv.verify(world.root, rev="HEAD"))
-    assert report["a"].startswith(
-        "not judged: the tree could not be read after it ran: git's work tree here is"
-    )
+    cause = "not judged: the tree could not be read after it ran: git's work tree here is"
+    assert report["a"].startswith(cause)
     assert report["b"] == "not judged: not run: the work tree changed while a ran"
 
 
-def test_a_fail_already_recorded_is_still_checked_against_this_history(world: World) -> None:
+def test_a_fail_is_checked_against_this_history_when_it_rests_on_a_pass(world: World) -> None:
     tree = git(world.root, "rev-parse", "HEAD^{tree}").strip()
     elsewhere = git(world.root, "commit-tree", tree, "-m", "not in this history").strip()
     record = Record("in_progress", None, PassedAt(elsewhere, "v1:x"), Regressed(world.head(), 1))
-    store.update_record(world.root, "a", Record(), record)
+    store.update_record(world.root, "a", Record(), record)  # a fail already recorded
     report = tv.verify(world.root, rev="HEAD", ids=["a"])
     assert "is not in this history" in causes(report)["a"] and report.exit_code == 3
-
-
-def test_a_fail_resting_on_no_pass_is_judged_whatever_that_pass_commit(world: World) -> None:
-    tree = git(world.root, "rev-parse", "HEAD^{tree}").strip()
-    elsewhere = git(world.root, "commit-tree", tree, "-m", "not in this history").strip()
     older = Record("passed", None, PassedAt(elsewhere, "v1:an older text"))
-    store.update_record(world.root, "a", Record(), older)
+    store.update_record(world.root, "a", record, older)  # a fail resting on no pass
     report = tv.verify(world.root, rev="HEAD", ids=["a"])
     assert causes(report)["a"] == "failed: exit 1" and report.exit_code == 1
     assert store.read_records(world.root) == {"a": older}
@@ -777,10 +783,12 @@ def test_a_link_swapped_in_after_the_lstat_is_not_followed(
     assert tv.changed_files(world.root, world.head()) == ["check.sh"]
 
 
-def test_a_worktree_git_folder_whose_name_ends_in_a_space_keeps_it(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_folder_names_that_end_in_a_space_keep_it(
+    world: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Only git's final newline is removed, as for the common folder."""
+    world.root = world.root.rename(tmp_path / "repo ")
+    assert tv.tree_state(world.root) == (world.head(), [])
     monkeypatch.setattr(tv, "plain_git", lambda root, *args: "/clone/.git/worktrees/wt \n")
     monkeypatch.setattr(tv, "common_dir", lambda root: Path("/clone/.git"))
     assert tv.log_name(tmp_path, "a") == "a.wt .log"

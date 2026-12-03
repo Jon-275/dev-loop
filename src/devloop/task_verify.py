@@ -66,12 +66,11 @@ def tree_state(root: Path) -> tuple[str, list[str]]:
 
     A path is listed when its bytes or mode differ from ``HEAD``'s (:func:`changed_files`,
     which trusts no index, attribute or filter; tagged when git's status does not see it),
-    when git's status names it (changed,
-    staged or untracked), when it is marked assume-unchanged or skip-worktree, or when it
-    is untracked and only a rule outside the commit hides it: ``.git/info/exclude``,
-    ``core.excludesFile``, or a ``.gitignore`` that is itself untracked. Files that the
-    committed ``.gitignore`` files ignore are not looked at. Replace refs and grafts are
-    ignored.
+    when git's status names it (changed, staged or untracked), when it is marked
+    assume-unchanged or skip-worktree, or when it is untracked and only a rule outside the
+    commit hides it: ``.git/info/exclude``, ``core.excludesFile``, or a ``.gitignore`` that
+    is itself untracked. Files that the committed ``.gitignore`` files ignore are not looked
+    at. Replace refs and grafts are ignored.
 
     Raises:
         subprocess.CalledProcessError: a git command failed, so the tree was not read.
@@ -79,21 +78,12 @@ def tree_state(root: Path) -> tuple[str, list[str]]:
             or ``HEAD`` holds a submodule, which is not verified.
 
     """
-    top = plain_git(root, "rev-parse", "--show-toplevel").strip()
+    top = plain_git(root, "rev-parse", "--show-toplevel").removesuffix("\n")
     if Path(top).resolve() != root.resolve():
         raise Unreadable(f"git's work tree here is {top}, not {root} (core.worktree?)")
     head = plain_git(root, "rev-parse", "--verify", "HEAD^{commit}").strip()
-    strict = [
-        part
-        for setting in (
-            "core.fsmonitor=false",
-            "core.untrackedCache=false",
-            "core.fileMode=true",
-            "core.checkStat=default",
-            "core.trustctime=true",
-        )
-        for part in ("-c", setting)
-    ]
+    settings = ("fsmonitor=false", "untrackedCache=false", "fileMode=true", "checkStat=default")
+    strict = [arg for one in (*settings, "trustctime=true") for arg in ("-c", f"core.{one}")]
     status = plain_git(
         root, *strict, "status", "--porcelain=v1", "-z", "-uall", "--ignore-submodules=none"
     )
@@ -279,9 +269,13 @@ def run_command(task: Task, root: Path, log: Path) -> Ran:
     finally:
         os.close(pipe)
     copier = threading.Thread(target=_copy, args=(source, sink, LOG_CAP), daemon=True)
-    copier.start()
     try:
+        copier.start()
         return child.wait(timeout=task.timeout)
+    except RuntimeError as error:  # only start raises it: no thread, so the run is not judged
+        for descriptor in (source, sink):
+            os.close(descriptor)
+        return f"its output could not be copied: {error}"
     except subprocess.TimeoutExpired:
         return f"timed out after {task.timeout} s"
     finally:  # kill first, then reap: also on an interruption
@@ -290,7 +284,8 @@ def run_command(task: Task, root: Path, log: Path) -> Ran:
         except (ProcessLookupError, PermissionError):
             pass
         child.wait()
-        copier.join(timeout=5)  # a child in its own session may hold the pipe open
+        if copier.ident is not None:
+            copier.join(timeout=5)  # a child in its own session may hold the pipe open
 
 
 @contextmanager
@@ -375,13 +370,12 @@ def _judge(root: Path, task: Task, head: str, run: Runner, log: Path) -> Outcome
     started = time.monotonic()
     ran = run(task, root, log)
     seconds = time.monotonic() - started
-    after = read_records(root)
+    try:
+        after = read_records(root)
+    except subprocess.CalledProcessError as error:  # the command moved or removed .git
+        raise StoreError(f"the records cannot be read after it ran: {_why(error)}") from error
     own_changed = after.get(task.id, Record()) != record
-    changed = sorted(
-        key
-        for key in set(before) | set(after)
-        if key != task.id and before.get(key) != after.get(key)
-    )
+    changed = sorted(k for k in {*before, *after} - {task.id} if before.get(k) != after.get(k))
     if changed:
         raise _OthersChanged(task.id, changed)
     try:
