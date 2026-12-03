@@ -34,6 +34,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -76,6 +77,29 @@ PROTECTED = (
 ANYWHERE = ("agents.md", "claude.md", "gemini.md", ".github/copilot-instructions.md")
 #: Inside a protected path, still writable: the hand-off notes agents are told to keep.
 UNPROTECTED = (".devloop/notes",)
+
+
+def deny_paths() -> list[str]:
+    """Return the protected paths as Claude Code's sandbox ``denyWrite`` lists them.
+
+    They are relative to the project root. ``.devloop`` is listed by its files, so the
+    hand-off notes stay writable. ``.git`` is listed whole: inside it git reads config and
+    commands from many files (``commondir``, ``modules/*/config``, ``worktrees``, ``info``,
+    ``objects/info/alternates``), and a sandboxed command that could write any of them
+    could make the owner's next ``git status`` run its code. So a sandboxed command can
+    read git but not ``git add`` or ``git commit`` (docs/permissions.md says how).
+    """
+    paths = [p for p in PROTECTED if p != ".devloop"]
+    # What sync and the task harness keep there; the task records are under .git.
+    paths += [
+        ".devloop/manifest.json",
+        ".devloop/permissions.json",
+        ".devloop/.gitignore",
+        ".devloop/tasks.json",
+        ".devloop/tmp",
+    ]
+    return [f"./{p}" for p in paths]
+
 
 #: Tools that only read, plan or hand work to a subagent (whose own calls come here too).
 READ_ONLY_TOOLS = frozenset(
@@ -197,6 +221,32 @@ def _link_steps(path: Path) -> list[Path]:
     return [*steps, current]
 
 
+def _makes_repository(real: Path, root: Path) -> str | None:
+    """Return the folder a write to ``real`` would make look like a bare repository.
+
+    Git takes a folder holding ``HEAD``, ``objects/`` and ``refs/`` for a repository and
+    reads its ``config``. The write is judged with what is already there, so no order of
+    writes gets round it: a folder with ``HEAD``, ``objects`` and ``refs``, or with
+    ``config`` and any one of them, is refused, whichever file comes last. ``config``
+    counts only as a file (on disk, or the file being written), never as a folder.
+    """
+    parts = real.relative_to(root).parts
+    for i, part in enumerate(parts):
+        name = part.casefold()
+        if name in ("objects", "refs") and i < len(parts) - 1:
+            pass  # a file under objects/ or refs/
+        elif not (name in ("head", "config") and i == len(parts) - 1):
+            continue
+        folder = root.joinpath(*parts[:i])
+        have = {n for n in ("HEAD", "objects", "refs") if (folder / n).exists()}
+        if (folder / "config").is_file():  # a config/ folder is not git's config
+            have.add("config")
+        have.add({"head": "HEAD"}.get(name, name))
+        if {"HEAD", "objects", "refs"} <= have or ("config" in have and len(have) > 1):
+            return folder.relative_to(root).as_posix() or "."
+    return None
+
+
 def _writable(path: Path, context: Context) -> None:
     """Refuse a write to ``path`` unless it is writable (see the module docstring)."""
     if str(path) == "/dev/null":
@@ -214,6 +264,12 @@ def _writable(path: Path, context: Context) -> None:
             raise Refused(f"{step} is protected: no tool call may write it, or what it links to")
     if real.is_file() and real.stat().st_nlink > 1:
         raise Refused(f"{rel} has another hard link, so where it really is cannot be judged")
+    folder = _makes_repository(real, context.root)
+    if folder is not None:
+        raise Refused(
+            f"{rel} would make {folder} look like a git repository (HEAD, objects/, refs/ "
+            "or config), whose config git reads and runs when it runs there"
+        )
     if not any(
         w == "." or rel == w or rel.startswith(w + "/") for w in context.permissions.writable
     ):
@@ -363,6 +419,42 @@ def judge(call: Mapping[str, object], root: Path, permissions: Permissions) -> N
         _writable(path if path.is_absolute() else real_cwd / path, context)
         return
     raise Refused(f"the tool {tool} is not allowed; list it in agents.permissions.tools")
+
+
+def git_warnings(root: Path, environ: Mapping[str, str] | None = None) -> list[str]:
+    """Return a warning unless git here reads only explicitly named bare repositories.
+
+    With ``safe.bareRepository`` at its default, ``all``, git takes any folder holding
+    ``HEAD``, ``objects/`` and ``refs/`` for a repository and runs what its ``config``
+    names. The hook refuses the writes that build one, but a command the agent runs is
+    not judged file by file. Only the system, global and command-line values count, as
+    for git itself. The value is only read, never set.
+    """
+    try:
+        done = subprocess.run(
+            ["git", "config", "--show-scope", "--get-all", "safe.bareRepository"],
+            cwd=root,
+            env=dict(os.environ if environ is None else environ),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return [f"git config could not be read ({exc}), so safe.bareRepository was not judged"]
+    if done.returncode not in (0, 1):  # 1: the key is not set
+        return [f"git config --get safe.bareRepository failed: {done.stderr.strip()}"]
+    # Git honours the setting only from these scopes, never from the repository's own
+    # config, which an agent could write; the last one read wins.
+    scoped = [line.split("\t", 1) for line in done.stdout.splitlines() if "\t" in line]
+    values = [v.strip() for scope, v in scoped if scope in ("system", "global", "command")]
+    value = values[-1] if values else ""
+    if value == "explicit":
+        return []
+    return [
+        f"safe.bareRepository is {value or 'not set (all)'}: git will run the config of any "
+        "folder that looks like a repository; run "
+        "git config --global safe.bareRepository explicit"
+    ]
 
 
 def pre_tool(stdin: bytes, environ: Mapping[str, str]) -> None:
