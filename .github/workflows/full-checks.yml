@@ -1,0 +1,209 @@
+# Full checks: every test, once, on a pull request's exact head merged with the default
+# branch (its test merge), shared by every project that uses devloop. The merge gate
+# starts it with workflow_dispatch on the default branch once the reviews are done
+# (docs/checks.md), so the default branch's copy of the caller decides what runs, with
+# which permissions; the pull request decides only the code under test.
+#
+# Call it from a workflow on the default branch that runs only on workflow_dispatch:
+#
+#   name: PR full checks
+#   on:
+#     workflow_dispatch:
+#       inputs: { pr: { required: true }, head: { required: true }, merge: { required: true }, tree: { required: true } }
+#   run-name: Full checks: PR ${{ inputs.pr }} at ${{ inputs.head }} tree ${{ inputs.tree }}
+#   permissions: {}
+#   concurrency: { group: full-checks-${{ inputs.pr }}, cancel-in-progress: true }
+#   jobs:
+#     full:
+#       uses: Jon-275/dev-loop/.github/workflows/full-checks.yml@<sha>
+#       permissions: { contents: read, pull-requests: read, statuses: write }
+#       with:
+#         pr: ${{ inputs.pr }}
+#         head: ${{ inputs.head }}
+#         merge: ${{ inputs.merge }}
+#         tree: ${{ inputs.tree }}
+#         run: uv sync --locked && .venv/bin/python -m pytest
+#
+# Jobs. `bind` holds a read token and no checkout: it checks the inputs are a number and
+# commit ids, and that the pull request is open, from a branch here, into the default
+# branch, still at `head`, and that `merge` is its current test merge, with tree `tree`.
+# `test` checks out `merge` and runs `run` with only `contents: read`, no secret, no
+# OIDC token and no cache. `report` holds `statuses: write` and no checkout: it posts the
+# `Full checks` status on the head, success only when `bind` and `test` both passed.
+# A cancelled run (a newer one replaces it) and a stale one post nothing. The status is
+# for people: the merge gate checks the run itself, never the status alone.
+name: Full checks
+
+on:
+  workflow_call:
+    inputs:
+      pr:
+        description: The pull request number
+        required: true
+        type: string
+      head:
+        description: The head commit to test (40 hex)
+        required: true
+        type: string
+      merge:
+        description: GitHub's test merge of the head into the default branch (40 hex)
+        required: true
+        type: string
+      tree:
+        description: The test merge's tree (40 hex)
+        required: true
+        type: string
+      run:
+        description: The shell commands that run every check, in the test merge's checkout
+        required: true
+        type: string
+      context:
+        description: The status's name
+        required: false
+        type: string
+        default: Full checks
+
+# Nothing by default: each job asks for exactly what it uses.
+permissions: {}
+
+jobs:
+  bind:
+    name: Bind the run to the pull request
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      head: ${{ steps.bind.outputs.head }}
+      merge: ${{ steps.bind.outputs.merge }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ inputs.pr }}
+      HEAD: ${{ inputs.head }}
+      MERGE: ${{ inputs.merge }}
+      TREE: ${{ inputs.tree }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Check the run is for the pull request as it is now
+        id: bind
+        run: |
+          gh_api() {  # gh api; tried again after 2 s, then 4 s, on HTTP 429, a 5xx or a lost connection
+            local try out err
+            err="$(mktemp)"
+            for try in 1 2 3; do
+              if out="$(gh api "$@" 2>"$err")"; then
+                if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+                return 0
+              fi
+              case "$(<"$err")" in
+                *"HTTP 429"* | *"HTTP 5"[0-9][0-9]* | *"error connecting to"* | *' "https://'*'": '*) ;;
+                *) break ;;
+              esac
+              if [ "$try" -lt 3 ]; then sleep "$((try * 2))"; fi
+            done
+            { printf '%s\n' "$out"; cat "$err"; } >&2
+            return 1
+          }
+          fail() { echo "::error title=Full checks::$1"; exit 1; }
+          case "$PR" in ''|*[!0-9]*) fail "pr must be a number" ;; esac
+          for value in "$HEAD" "$MERGE" "$TREE"; do
+            case "$value" in *[!0-9a-f]*|'') fail "head, merge and tree must be full commit ids" ;; esac
+            [ "${#value}" -eq 40 ] || fail "head, merge and tree must be full commit ids"
+          done
+          # The pull request as it is now: a run for a head or a test merge that has moved is
+          # stale, and posts nothing.
+          pull="$(gh_api "repos/${GITHUB_REPOSITORY}/pulls/${PR}" \
+            --jq '[.state, .head.sha, .head.repo.full_name, .merge_commit_sha, .base.ref, (.mergeable | tostring)] | @tsv')"
+          IFS=$'\t' read -r state head repo merge base mergeable <<< "$pull"
+          [ "$state" = open ] || fail "the pull request is not open"
+          [ "$repo" = "$GITHUB_REPOSITORY" ] || fail "the head is not a branch of this repository"
+          [ "$base" = "$DEFAULT_BRANCH" ] || fail "the pull request is not into the default branch"
+          [ "$head" = "$HEAD" ] || fail "stale: the head has moved since this run was started"
+          [ "$mergeable" = true ] && [ "$merge" = "$MERGE" ] \
+            || fail "stale: the test merge has moved, or is not ready, since this run was started"
+          commit="$(gh_api "repos/${GITHUB_REPOSITORY}/git/commits/${MERGE}" \
+            --jq '[.tree.sha, (.parents | length), .parents[1].sha] | @tsv')"
+          IFS=$'\t' read -r tree parents second <<< "$commit"
+          [ "$tree" = "$TREE" ] || fail "the test merge's tree is not the one named"
+          [ "$parents" = 2 ] && [ "$second" = "$HEAD" ] || fail "the test merge does not merge the head"
+          { echo "head=${HEAD}"; echo "merge=${MERGE}"; } >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Every check
+    needs: bind
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.bind.outputs.merge }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.7"
+          python-version: "3.12.14"
+          enable-cache: false
+      - name: Run every check
+        env:
+          RUN: ${{ inputs.run }}
+        run: bash -e -o pipefail -c "$RUN"
+
+  report:
+    name: Report full checks
+    needs: [bind, test]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HEAD: ${{ needs.bind.outputs.head }}
+      NEEDS: ${{ toJSON(needs) }}
+      CONTEXT: ${{ inputs.context }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Post the status on the head
+        run: |
+          gh_api() {  # gh api; tried again after 2 s, then 4 s, on HTTP 429, a 5xx or a lost connection
+            local try out err
+            err="$(mktemp)"
+            for try in 1 2 3; do
+              if out="$(gh api "$@" 2>"$err")"; then
+                if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+                return 0
+              fi
+              case "$(<"$err")" in
+                *"HTTP 429"* | *"HTTP 5"[0-9][0-9]* | *"error connecting to"* | *' "https://'*'": '*) ;;
+                *) break ;;
+              esac
+              if [ "$try" -lt 3 ]; then sleep "$((try * 2))"; fi
+            done
+            { printf '%s\n' "$out"; cat "$err"; } >&2
+            return 1
+          }
+          case "$HEAD" in
+            *[!0-9a-f]*|'') echo "::error title=Full checks::no head was verified: nothing is posted"; exit 1 ;;
+          esac
+          [ "${#HEAD}" -eq 40 ] || { echo "::error title=Full checks::no head was verified"; exit 1; }
+          if printf '%s' "$NEEDS" | jq -e 'to_entries | any(.value.result == "cancelled")' > /dev/null; then
+            echo "A job was cancelled, so a newer run replaces this one: nothing is posted."
+            exit 0
+          fi
+          # Success only when the bind job and the test job both ran and passed: a skipped, failed
+          # or missing job is a failure, never a pass.
+          if printf '%s' "$NEEDS" | jq -e '.bind.result == "success" and .test.result == "success"' \
+            > /dev/null; then
+            state=success
+            description="Passed on ${HEAD:0:12} merged with the default branch"
+          else
+            state=failure
+            failed="$(printf '%s' "$NEEDS" \
+              | jq -r '[to_entries[] | select(.value.result != "success") | "\(.key) \(.value.result)"] | join(", ")')"
+            description="$(printf 'Failed on %s: %s' "${HEAD:0:12}" "${failed:-no job ran}" | cut -c1-140)"
+          fi
+          gh_api "repos/${GITHUB_REPOSITORY}/statuses/${HEAD}" -f "state=${state}" \
+            -f "context=${CONTEXT}" -f "description=${description}" -f "target_url=${RUN_URL}"

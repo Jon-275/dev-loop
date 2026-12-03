@@ -8,8 +8,7 @@ two:
   read from the module import graph. Any doubt runs every test.
 - **Full checks**, once on the exact head when the reviews are done: every test, and
   coverage and the time budget where the project's own command measures them. This is
-  the merge evidence. (The full run and the merge gate's part in it are described when
-  they ship.)
+  the merge evidence ([the full run](#the-full-run)).
 
 Test selection never decides a merge: a wrong selection costs time, never correctness.
 
@@ -126,3 +125,28 @@ In dev-loop itself every change selects every test: `tests/conftest.py` starts `
 through `subprocess`, and every test reaches it, so every test always runs. That is the
 rule working, not a fault: the selector cannot tell that the process is `git` and not
 the project's own code.
+
+## The full run
+
+[`full-checks.yml`](https://github.com/Jon-275/dev-loop/blob/main/.github/workflows/full-checks.yml)
+runs every check once on a pull request's head merged with the default branch (GitHub's
+test merge). Call it from a workflow on the default branch that runs only on
+`workflow_dispatch` (the snippet is at the top of the file; dev-loop's own is
+`pr-full-checks.yml`). Starting it on the default branch means the default branch's copy
+of the workflow decides what runs and with which permissions; the pull request decides
+only the code under test.
+
+Its run name is `Full checks: PR <n> at <head> tree <tree>`, so a run says what it
+tested. Three jobs:
+
+| Job | Token | Checkout | Does |
+|---|---|---|---|
+| `bind` | `contents: read`, `pull-requests: read` | none | checks the inputs are a number and commit ids, and that the pull request is open, from a branch here, into the default branch, still at `head`, with `merge` its current test merge and `tree` that merge's tree |
+| `test` | `contents: read` | the test merge | runs your commands, with no secret, no OIDC token and no cache |
+| `report` | `statuses: write` | none | posts `Full checks` on the head |
+
+`Full checks` is success only when `bind` and `test` both passed. A run that a newer one
+cancelled posts nothing, and so does a stale one (the head or the test merge moved): the
+newer run reports. The status is for people. Any workflow in the repository can post a
+status of that name, so the merge gate will judge the run itself, never the status
+alone.
