@@ -11,7 +11,7 @@ import pytest
 from devloop import __version__
 from devloop.doctor import diagnose
 from devloop.init import CALLERS, Request, caller_path, init, init_callers
-from devloop.pins import NO_INPUT, TAKES_WHEEL, jobs, problems, refs
+from devloop.pins import NO_INPUT, TAKES_WHEEL, jobs, problems, refs, repinned
 
 REPO = Path(__file__).resolve().parents[1]
 MINOR = ".".join(__version__.split(".")[:2])
@@ -232,3 +232,12 @@ def test_a_tag_and_a_commit_say_to_pin_the_commit_everywhere(tmp_path: Path) -> 
         {"a.yml": _caller("pr-size.yml", A, _git(A)), "b.yml": _caller("base.yml", TAG, _git(TAG))},
     )
     assert any("pin the commit everywhere" in p for p in problems(tmp_path, MINOR))
+
+
+def test_a_moved_ref_names_its_release_or_drops_the_label() -> None:
+    line = f"    uses: Jon-275/dev-loop/.github/workflows/x.yml@{A}  # v0.13.0\n"
+    kept = "    runs-on: ubuntu  # v0.13.0\n"
+    assert repinned(line + kept, TAG) == line.replace(A, TAG).replace("v0.13.0", TAG) + kept
+    assert repinned(line + kept, B) == line.replace(A, B).replace("  # v0.13.0", "") + kept
+    archive = f"https://github.com/Jon-275/dev-loop/archive/{A}.tar.gz\n"
+    assert repinned(archive, B) == archive.replace(A, B)
