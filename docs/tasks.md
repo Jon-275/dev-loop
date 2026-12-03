@@ -88,6 +88,60 @@ passed there says nothing here. Every git command devloop runs for this ignores
 `git replace` and grafts (`.git/info/grafts`), which could otherwise swap the text or the
 history it reads.
 
+## Verify it
+
+```bash
+devloop tasks verify                          # every task
+devloop tasks verify --task parse-header      # one task (repeat --task for more)
+devloop tasks verify --tasks-from origin/main # the commands as main has them
+```
+
+It runs each task's acceptance command and records what it saw. Tasks that passed or
+merged run first, so a regression shows before anything new.
+
+- **Which text runs.** The task file is read from a commit, never from the work tree:
+  `HEAD`, or the revision `--tasks-from` names. With `--tasks-from origin/main` a branch is
+  not judged by a command it changed: a task whose text at `HEAD` differs is not judged.
+- **A clean commit.** The work tree must be clean, with no change hidden from
+  `git status`, and `HEAD` and the tree must be the same after the command as before.
+  Ignored files (`.venv`, `.env`) are not looked at.
+- **How it runs.** Under `/bin/sh`, in the project root, with no input, in its own process
+  group, which is killed at the task's `timeout`. Its output goes to
+  `<git common dir>/devloop/task-logs/<id>.log`.
+- **What the exit code means.** 0 is a pass. 1 to 125 is a fail. Anything else (126 or 127:
+  the command could not run; 128 and over: it was killed) is not judged.
+
+| Verdict | Meaning | Recorded |
+|---|---|---|
+| `passed` | Exit 0 on the clean commit. | `passed`, with the commit and the text's hash. |
+| `regressed` | The task had passed with this text, and now fails. | Back to `in_progress` (a merged task stays `merged`), with the failing commit. |
+| `failed` | A task that never passed with this text fails: unfinished work. | Nothing. |
+| `not judged` | It could not be judged; the cause is printed. | Nothing. |
+| `not run` | The task is `blocked`. | Nothing. |
+
+Not judged is never a pass and never a fail. Besides the causes above: a git command
+failed, the command timed out or was interrupted, the pass being contradicted is on
+another branch's history, or the task's record changed while the command ran.
+
+The last line counts every selected task once. The exit code is 2 when verify could not
+start (no task file at the revision, an invalid one, unreadable records, an unknown
+`--task`), else 1 when a task failed or regressed, else 3 when something was not judged or
+not run, else 0: every selected task passed.
+
+### What a pass does and does not mean
+
+A pass means the command exited 0 at that commit, on this machine, with tracked and
+unignored files as committed. It does not prove the task is done: the command runs the
+project's own code, and ignored files and the machine affect the result.
+
+An acceptance command is arbitrary shell. It runs with your environment (without `GIT_*`
+variables) and your files: **this is not a sandbox**. Run it on your own machine, on a
+plan you have read. `devloop tasks verify` refuses to run in GitHub Actions. A process
+that starts its own session escapes the kill at the timeout.
+
+To set a task aside, set its record's `state` to `blocked` in the records file by hand;
+there is no command for it yet.
+
 ## Which task is next
 
 The rule a session or a loop follows, in this order:

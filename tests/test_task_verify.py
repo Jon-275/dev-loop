@@ -1,0 +1,395 @@
+"""Tests for ``devloop tasks verify``: what it runs, what it records, and what it never does.
+
+The property test runs random sequences of verifies, commits, edits and faults in a real
+repository. Each acceptance command is a script outside the repository that appends its
+task, ``HEAD`` and exit code to a ledger, so the test knows every run that really
+happened: a record may change only as :func:`devloop.task_records.move` of one of them.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+from conftest import git
+
+from devloop import task_records as tr
+from devloop import task_store as store
+from devloop import task_verify as tv
+from devloop.cli import main
+from devloop.task_file import Task
+from devloop.task_records import PassedAt, Record, Regressed
+
+IDS = ("a", "b", "c")
+COMMIT = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q"]
+
+
+class World:
+    """A repository with three tasks whose acceptance commands write a ledger."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        """Create the repository and commit the plan; every command exits 1 at first."""
+        self.root, self.ledger = tmp_path / "repo", tmp_path / "ledger"
+        self.ledger.mkdir()
+        (self.root / ".devloop").mkdir(parents=True)
+        git(self.root, "init", "-q", "-b", "main")
+        for task_id in IDS:
+            self.exit(task_id, 1)
+            (self.ledger / f"{task_id}.sh").write_text(
+                f'echo "{task_id} $(git rev-parse HEAD) $(cat {self.ledger}/{task_id}.exit)"'
+                f" >> {self.ledger}/runs\n"
+                f"test -f {self.ledger}/{task_id}.do && sh {self.ledger}/{task_id}.do\n"
+                f"exit $(cat {self.ledger}/{task_id}.exit)\n"
+            )
+        self.plan({})
+        self.first = self.head()
+
+    def plan(self, changes: dict[str, dict[str, object]]) -> None:
+        """Commit the task file, with ``changes`` to a task's fields."""
+        tasks = [
+            {
+                "id": task_id,
+                "title": "A task",
+                "tier": 2,
+                "files": ["src/*"],
+                "acceptance": f"sh {self.ledger}/{task_id}.sh",
+                **changes.get(task_id, {}),
+            }
+            for task_id in IDS
+        ]
+        text = json.dumps({"version": 1, "tasks": tasks})
+        (self.root / ".devloop" / "tasks.json").write_text(text, encoding="utf-8")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "--allow-empty", "-m", "plan")
+
+    def exit(self, task_id: str, code: int) -> None:
+        """Make ``task_id``'s command exit ``code`` from now on."""
+        (self.ledger / f"{task_id}.exit").write_text(str(code))
+
+    def exits(self) -> dict[str, int]:
+        """Return the exit code each task's command has now."""
+        return {i: int((self.ledger / f"{i}.exit").read_text()) for i in IDS}
+
+    def also(self, task_id: str, shell: str) -> None:
+        """Make ``task_id``'s command run ``shell`` too, until :meth:`tidy`."""
+        (self.ledger / f"{task_id}.do").write_text(shell)
+
+    def tidy(self) -> None:
+        """Remove what a step left: extra shell, stray files, and a detached ``HEAD``."""
+        for extra in self.ledger.glob("*.do"):
+            extra.unlink()
+        (self.root / "stray.txt").unlink(missing_ok=True)
+        git(self.root, "checkout", "-q", "main")
+
+    def head(self) -> str:
+        """Return ``HEAD``'s full id."""
+        return git(self.root, "rev-parse", "HEAD").strip()
+
+    def runs(self) -> list[tuple[str, str, int]]:
+        """Return every run that really happened: task, ``HEAD`` then, exit code."""
+        ledger = self.ledger / "runs"
+        lines = ledger.read_text().splitlines() if ledger.exists() else []
+        return [(i, head, int(code)) for i, head, code in (line.split() for line in lines)]
+
+    def records_bytes(self) -> bytes | None:
+        """Return the records file's bytes, or None when there is none."""
+        path = self.root / ".git" / store.RECORDS
+        return path.read_bytes() if path.exists() else None
+
+    def is_ancestor(self, commit: str) -> bool:
+        """Return whether ``commit`` is in ``HEAD``'s history."""
+        done = subprocess.run(
+            ["git", "-C", str(self.root), "merge-base", "--is-ancestor", commit, "HEAD"],
+            check=False,
+        )
+        return done.returncode == 0
+
+
+def checked_verify(
+    world: World, monkeypatch: pytest.MonkeyPatch, fault: str = "", flagged: str = ""
+) -> tv.Report:
+    """Verify every task under ``fault`` and assert the invariants on what is left."""
+    head, tasks = world.head(), store.tasks_at(world.root, world.head())
+    before, before_bytes = store.read_records(world.root), world.records_bytes()
+    ran_before = len(world.runs())
+    plan = (world.root / ".devloop" / "tasks.json").read_bytes()
+    calls = 0
+
+    def interrupted(task: Task, root: Path, log: Path) -> tv.Ran:
+        """Run the first command for real, then be interrupted."""
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise KeyboardInterrupt
+        return tv.run_command(task, root, log)
+
+    def no_space(*args: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        if fault in ("replace", "fsync"):
+            patch.setattr(os, fault, no_space)
+        runner = interrupted if fault == "interrupt" else tv.run_command
+        report = tv.verify(world.root, rev="HEAD", run=runner)
+
+    after, new_runs = store.read_records(world.root), world.runs()[ran_before:]  # still valid
+    outcomes = {outcome.id: outcome for outcome in report.outcomes}
+    assert sorted(outcomes) == sorted(IDS) and len(report.outcomes) == len(IDS)
+    assert sum(report.count(verdict) for verdict in tv.VERDICTS) == len(IDS)
+    assert (world.root / ".devloop" / "tasks.json").read_bytes() == plan
+    assert not list((world.root / ".git" / "devloop").glob("*.tmp"))
+    for task in tasks:
+        was, now = before.get(task.id, Record()), after.get(task.id, Record())
+        outcome = outcomes[task.id]
+        if now == was:
+            # Nothing written: so nothing but a pass already recorded here may be reported.
+            assert outcome.verdict != "regressed"
+            if outcome.verdict == "passed":
+                assert was.passed_at == PassedAt(head, tr.definition_hash(task))
+            continue
+        # Something written: only as the move of a run that really happened, cleanly.
+        assert fault not in ("dirty", "replace", "fsync") and task.id != flagged, (fault, outcome)
+        code = next(code for i, at, code in new_runs if i == task.id and at == head)
+        assert 0 <= code <= 125
+        event = tr.Passed(head) if code == 0 else tr.Failed(head, code)
+        assert now == tr.move(task, was, event)
+        assert outcome.verdict == ("passed" if code == 0 else "regressed")
+        assert code == 0 or (was.passed_at and world.is_ancestor(was.passed_at.commit))
+    if after == before:
+        assert world.records_bytes() == before_bytes
+    failed = report.count("failed") + report.count("regressed")
+    assert report.exit_code == (1 if failed else 0 if report.count("passed") == len(IDS) else 3)
+    if not fault:  # liveness: a clean, unfaulted run is recorded
+        for task_id, code in world.exits().items():
+            now = after.get(task_id, Record())
+            if code == 0:
+                assert outcomes[task_id].verdict == "passed" and now.regressed is None
+                assert now.passed_at is not None and now.passed_at.commit == head
+            elif code > 125:
+                assert outcomes[task_id].verdict == "not judged"
+            else:
+                assert outcomes[task_id].verdict in ("failed", "regressed")
+        assert git(world.root, "status", "--porcelain", "-uall") == ""
+    return report
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_after_any_sequence_no_state_was_invented(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int
+) -> None:
+    rng, world = random.Random(seed), World(tmp_path)
+    steps = ["verify", "verify", "exit", "exit", "commit", "edit", "dirty", "dirties", "commits"]
+    steps += ["old", "replace", "fsync", "interrupt"]
+    for _ in range(10):
+        step, task_id = rng.choice(steps), rng.choice(IDS)
+        if step == "exit":
+            world.exit(task_id, rng.choice([0, 0, 0, 1, 2, 127, 130]))
+        elif step == "commit":
+            git(world.root, "commit", "-q", "--allow-empty", "-m", "work")
+        elif step == "edit":
+            world.plan({task_id: {"title": f"Edited {rng.random()}"}})
+        elif step == "verify":
+            checked_verify(world, monkeypatch)
+        elif step == "dirty":
+            (world.root / "stray.txt").write_text("x")
+            ran = len(world.runs())
+            report = checked_verify(world, monkeypatch, "dirty")
+            assert report.count("not judged") == len(IDS) and len(world.runs()) == ran
+        elif step == "dirties":
+            world.also(task_id, "touch stray.txt")
+            checked_verify(world, monkeypatch, "command", task_id)
+        elif step == "commits":
+            world.also(task_id, f"git {' '.join(COMMIT)} --allow-empty -m moved")
+            checked_verify(world, monkeypatch, "command", task_id)
+        elif step == "old":
+            git(world.root, "checkout", "-q", "--detach", world.first)
+            checked_verify(world, monkeypatch, "old")
+        else:
+            checked_verify(world, monkeypatch, step)
+        world.tidy()
+    for task_id in IDS:  # and at the end, a clean verify of passing commands passes them all
+        world.exit(task_id, 0)
+    assert checked_verify(world, monkeypatch).exit_code == 0
+    file = store.load(world.root, "HEAD")
+    assert [file.standing(task_id) for task_id in IDS] == ["passed"] * 3
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> World:
+    """Return a fresh repository with its three failing tasks."""
+    return World(tmp_path)
+
+
+def causes(report: tv.Report) -> dict[str, str]:
+    """Return each task's verdict and cause, as one text."""
+    return {outcome.id: f"{outcome.verdict}: {outcome.cause}" for outcome in report.outcomes}
+
+
+def test_a_regression_runs_first_and_is_told_from_unfinished_work(world: World) -> None:
+    world.exit("c", 0)
+    assert causes(tv.verify(world.root, rev="HEAD", ids=["c"])) == {"c": "passed: "}
+    passed_at = store.read_records(world.root)["c"].passed_at
+    git(world.root, "commit", "-q", "--allow-empty", "-m", "work")
+    world.exit("c", 3)
+    report = tv.verify(world.root, rev="HEAD")
+    assert [outcome.id for outcome in report.outcomes] == ["c", "a", "b"]
+    unfinished = "failed: exit 1"
+    assert causes(report) == {"c": "regressed: exit 3", "a": unfinished, "b": unfinished}
+    assert (
+        report.lines()[-1] == "3 task(s): 0 passed, 2 failed, 1 regressed, 0 not judged, 0 not run"
+    )
+    assert report.exit_code == 1
+    record = Record("in_progress", None, passed_at, Regressed(world.head(), 3))
+    assert store.read_records(world.root) == {"c": record}
+    with pytest.raises(tr.UnknownTask):
+        tv.verify(world.root, rev="HEAD", ids=["C"])
+
+
+def test_hidden_changes_and_a_failed_git_read_are_not_judged(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.exit("a", 0)
+    (world.root / "kept.txt").write_text("x")
+    git(world.root, "add", "-A")
+    git(world.root, *COMMIT, "-m", "a file")
+    git(world.root, "update-index", "--assume-unchanged", "kept.txt")
+    (world.root / "kept.txt").write_text("changed, and hidden from git status")
+    report = tv.verify(world.root, rev="HEAD")
+    assert "kept.txt (hidden)" in causes(report)["a"] and report.exit_code == 3
+    git(world.root, "update-index", "--no-assume-unchanged", "kept.txt")
+    git(world.root, "checkout", "-q", "--", "kept.txt")
+
+    def broken(root: Path) -> tuple[str, list[str]]:
+        raise subprocess.CalledProcessError(128, "git", stderr="fatal: index.lock exists")
+
+    monkeypatch.setattr(tv, "tree_state", broken)
+    report = tv.verify(world.root, rev="HEAD")
+    assert "index.lock" in causes(report)["a"] and report.count("not judged") == 3
+    assert store.read_records(world.root) == {} and world.runs() == []
+
+
+def test_a_branch_is_not_judged_by_a_command_it_changed(world: World) -> None:
+    world.plan({"a": {"acceptance": "true"}})
+    report = tv.verify(world.root, rev=world.first)
+    assert "differs from the one at" in causes(report)["a"]
+    assert causes(report)["b"] == "failed: exit 1" and store.read_records(world.root) == {}
+    assert [run[0] for run in world.runs()] == ["b", "c"]  # the trusted text ran, not `true`
+
+
+def test_a_fail_where_the_pass_never_happened_is_not_a_regression(world: World) -> None:
+    git(world.root, "commit", "-q", "--allow-empty", "-m", "work")
+    world.exit("a", 0)
+    tv.verify(world.root, rev="HEAD", ids=["a"])
+    before = world.records_bytes()
+    git(world.root, "checkout", "-q", "--detach", world.first)
+    world.exit("a", 1)
+    report = tv.verify(world.root, rev="HEAD", ids=["a"])
+    assert "is not in this history" in causes(report)["a"] and report.exit_code == 3
+    assert world.records_bytes() == before
+
+
+def test_a_blocked_task_is_not_run_and_a_record_changed_meanwhile_is_kept(world: World) -> None:
+    store.update_record(world.root, "a", Record(), Record("blocked"))
+    world.exit("b", 0)
+
+    def meanwhile(task: Task, root: Path, log: Path) -> tv.Ran:
+        """Block the task from elsewhere while its command runs."""
+        store.update_record(root, task.id, Record(), Record("blocked"))
+        return tv.run_command(task, root, log)
+
+    report = tv.verify(world.root, rev="HEAD", ids=["a", "b"], run=meanwhile)
+    assert causes(report) == {
+        "a": "not run: blocked",
+        "b": "not judged: its record changed while the command ran",
+    }
+    assert store.read_records(world.root)["b"] == Record("blocked") and report.exit_code == 3
+
+
+def test_the_command_runs_without_git_variables_and_its_group_dies_at_the_timeout(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = world.ledger / "pid"
+    world.plan(
+        {
+            "a": {"acceptance": f"sleep 60 & echo $! > {pid}; wait", "timeout": 1},
+            "b": {"acceptance": 'test -z "$GIT_PROBE" && test "$KEPT" = yes && ! read line'},
+            "c": {"acceptance": "/nonexistent/tool"},
+        }
+    )
+    monkeypatch.setenv("GIT_PROBE", "1")
+    monkeypatch.setenv("KEPT", "yes")
+    reader, writer = os.pipe()
+    os.write(writer, b"a line the command must not be able to read\n")
+    mine = os.dup(0)
+    os.dup2(reader, 0)
+    started = time.monotonic()
+    try:
+        report = tv.verify(world.root, rev="HEAD")
+        assert time.monotonic() - started < 30  # not held until `sleep 60` ends by itself
+    finally:
+        os.dup2(mine, 0)
+        for descriptor in (reader, writer, mine):
+            os.close(descriptor)
+    assert causes(report) == {
+        "a": "not judged: timed out after 1 s",
+        "b": "passed: ",
+        "c": "not judged: exit 127: the command could not run or was killed",
+    }
+    assert "nonexistent" in (world.root / ".git" / tv.LOGS / "c.log").read_text()
+    assert_gone(pid.read_text().strip())
+
+
+def assert_gone(pid: str) -> None:
+    """Fail unless the process ``pid`` is dead (or a zombie its parent has yet to reap)."""
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:  # the kill was sent; the kernel reaps in its own time
+        gone = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, check=False)
+        if gone.returncode or gone.stdout.strip().startswith(b"Z"):
+            return
+    pytest.fail("the command's child outlived the command")
+
+
+def test_a_termination_signal_kills_the_command_and_nothing_more_is_judged(world: World) -> None:
+    pid = world.ledger / "pid"
+    world.plan({"a": {"acceptance": f"sleep 60 & echo $! > {pid}; kill -TERM $PPID; wait"}})
+    world.exit("b", 0)
+    report = tv.verify(world.root, rev="HEAD")
+    assert causes(report) == {
+        "a": "not judged: interrupted",
+        "b": "not judged: not run: interrupted",
+        "c": "not judged: not run: interrupted",
+    }
+    assert store.read_records(world.root) == {} and report.exit_code == 3
+    assert_gone(pid.read_text().strip())
+
+
+def test_the_command_line(
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arguments = ["tasks", "verify", "--root", str(world.root)]
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    assert main([*arguments, "--task", "a"]) == 1
+    world.exit("a", 0)
+    store.update_record(world.root, "gone", Record(), Record("blocked"))
+    assert main([*arguments, "--task", "a"]) == 0
+    out = capsys.readouterr().out
+    assert "(this branch's own text)" in out and "not a sandbox" in out
+    assert "passed     a" in out and "1 task(s): 1 passed, 0 failed" in out
+    assert "1 record(s) for ids no task has, kept: gone" in out
+    world.exit("b", 127)
+    world.exit("c", 0)
+    assert main(arguments) == 3
+    assert "not judged b: exit 127" in capsys.readouterr().out
+    assert main([*arguments, "--task", "nope"]) == 2
+    assert "no task has the id 'nope'" in capsys.readouterr().err
+    assert main([*arguments, "--tasks-from", "nowhere"]) == 2
+    assert "is not a commit here" in capsys.readouterr().err
+    ran = len(world.runs())
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert main(arguments) == 2
+    assert "not in GitHub Actions" in capsys.readouterr().err and len(world.runs()) == ran
