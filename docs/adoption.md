@@ -103,6 +103,8 @@ without `--callers`.
   and so does another workflow that already calls the same workflow of
   `Jon-275/dev-loop` (one of that name elsewhere does not count), which would run every
   check twice, or a workflow file that is a link or not UTF-8, which init does not read.
+  Init reads no YAML, so a mention of that workflow's reference outside a comment (on a
+  `run:` or `name:` line, for example) refuses the run too: move the mention or remove it.
   The error names every such file and nothing is written. To change a caller, edit it and keep it out
   of later runs, or move it aside, run init, and make the edit again. Keep these files
   out of a YAML formatter: a reformatted file no longer verifies. A caller of the
