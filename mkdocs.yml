@@ -44,3 +44,4 @@ nav:
       - Task records outside the task file: decisions/0014-task-records-outside-the-task-file.md
       - Acceptance commands run locally, fail closed: decisions/0015-acceptance-commands-local-and-fail-closed.md
       - What init --callers refuses: decisions/0016-init-callers-refusals.md
+      - Agent permissions: decisions/0018-agent-permissions.md

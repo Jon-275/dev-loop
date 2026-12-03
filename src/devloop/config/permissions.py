@@ -106,8 +106,9 @@ def _command(entry: str) -> tuple[str, ...]:
             f"agents.permissions.commands: {entry!r} must be words of letters, digits and "
             "_ . / : = @ % + , - separated by single spaces, with no other shell character"
         )
-    # By its last part too: /usr/bin/env and ./env are env.
-    if PurePosixPath(words[0]).name in NOT_A_COMMAND or words[0].startswith("-"):
+    # As written, by its last part (/usr/bin/env is env) and tidied (./. is .).
+    first = PurePosixPath(words[0])
+    if {words[0], first.name, str(first)} & NOT_A_COMMAND or words[0].startswith("-"):
         raise ConfigError(
             f"agents.permissions.commands: {entry!r} starts with {words[0]!r}, which runs "
             "other text; list the command it would run instead"
