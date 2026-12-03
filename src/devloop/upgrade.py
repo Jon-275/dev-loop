@@ -33,6 +33,7 @@ States and invariants:
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from collections.abc import Callable, Sequence
@@ -44,6 +45,7 @@ from devloop import __version__
 from devloop.config import CONFIG_FILE, ConfigError, load_config
 from devloop.init import (
     Request,
+    _folders,
     _resolve,
 )
 from devloop.pins import (
@@ -146,6 +148,27 @@ def _old(current: str, moving: set[str], new: str, notes: list[str]) -> str | No
     return f"{lowest[0]}.{lowest[1]}"
 
 
+#: What a run that has started writing records: the old release, so a run after a stop
+#: still knows it when the workflows that named it have already moved. Removed at the end.
+RECORD = ".devloop/upgrade.json"
+
+
+def _recorded(root: Path, old: str | None, notes: list[str]) -> str | None:
+    """Return the old release, lowered to what a stopped run recorded; ``None`` if unknown."""
+    path = root / RECORD
+    if not path.exists() and not path.is_symlink():
+        return old
+    try:
+        found = json.loads(path.read_bytes()).get("old")
+    except (OSError, ValueError, AttributeError):
+        found = ""
+    if found is None or not isinstance(found, str) or not re.fullmatch(r"\d+\.\d+", found):
+        notes.append(f"{RECORD}, left by a stopped run, does not name an old release")
+        return None
+    notes.append(f"{RECORD}, left by a stopped run, names the old release {found}")
+    return None if old is None else min(old, found, key=_minor)
+
+
 def plan(root: Path, ref: str | None) -> Plan:
     """Return everything an upgrade of ``root`` to the installed devloop would write.
 
@@ -172,7 +195,10 @@ def plan(root: Path, ref: str | None) -> Plan:
             f"the callers are pinned to {target}, the commit devloop {__version__} was "
             "installed from; whether that is the release or a later commit is not checked"
         )
+    if why := _folders(root):
+        raise Refused(f"{why}: upgrade writes no workflow through it. Nothing was written")
     sync_plan(root, config)  # a layout sync refuses is refused before anything is written
+    _own_folder(root, RECORD)
     texts, unread = read_workflows(root)
     if unread:
         raise Refused("; ".join(unread) + ". Nothing was written")
@@ -195,7 +221,7 @@ def plan(root: Path, ref: str | None) -> Plan:
     left = text_problems({**texts, **{r: d.decode("utf-8") for r, d in files.items()}}, new)
     if left:
         raise Refused(f"moved, the workflows would still differ: {'; '.join(left)}")
-    old = _old(current, moving, new, notes)
+    old = _recorded(root, _old(current, moving, new, notes), notes)
     found: list[str] = []
     not_judged: list[str] = []
     if old is None:
@@ -231,6 +257,8 @@ def upgrade(
     _own_folder(root, TEMPORARY_DIR)
     with _locked(root):
         again = plan(root, ref)
+        if again.files or again.config is not None:  # before the first write, durably
+            _write(root, RECORD, json.dumps({"old": again.old, "ref": again.ref}).encode())
         for rel in sorted(again.files):
             _write(root, rel, again.files[rel])
     synced = apply(root, load_config(root / CONFIG_FILE))
@@ -239,6 +267,7 @@ def upgrade(
         version = config_with_version(root, again.new)
         if version is not None:
             _write(root, CONFIG_FILE, version)
+        (root / RECORD).unlink(missing_ok=True)  # the last step: the steps were printed
         temporary = root / TEMPORARY_DIR
         if temporary.is_dir() and not any(temporary.iterdir()):
             temporary.rmdir()

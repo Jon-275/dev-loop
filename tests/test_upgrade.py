@@ -300,3 +300,74 @@ def test_a_tag_newer_than_a_tag_target_is_a_downgrade_even_below_the_install(
     with pytest.raises(Refused, match="downgrade"):
         upgrade(root, f"v{MINOR}.0", dry_run=False)
     assert _tree(root) == before
+
+
+def test_a_bumped_version_keeps_its_steps_across_a_stop_at_any_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Only the moving tag knew the old release: a record of it outlives a stop."""
+
+    def bumped(where: Path) -> Path:
+        root = _old(where, version=MINOR)
+        for name in CALLERS:
+            (root / caller_path(name)).unlink()
+        (root / ".github/workflows/mine.yml").write_text(_mine(f"v{OLDER}.0"), "utf-8")
+        return root
+
+    real: Callable[[Path, str, bytes], None] = sync._write
+    writes: list[str] = []
+    fail_at = [-1]
+
+    def stopping(where: Path, rel: str, data: bytes) -> None:
+        if len(writes) == fail_at[0]:
+            raise KeyboardInterrupt
+        writes.append(rel)
+        real(where, rel, data)
+
+    monkeypatch.setattr(upgrade_module, "_write", stopping)
+    monkeypatch.setattr(sync, "_write", stopping)
+    clean = bumped(tmp_path / "clean")
+    writes.clear()
+    expected = _upgraded(clean)
+    total = len(writes)
+    assert total >= 2  # the record, then the workflow
+    for number in range(total):
+        root = bumped(tmp_path / f"stopped-{number}")
+        writes.clear()
+        fail_at[0] = number
+        with pytest.raises(KeyboardInterrupt):
+            upgrade(root, NEW, dry_run=False)
+        fail_at[0] = -1
+        capsys.readouterr()
+        assert main(["upgrade", "--root", str(root), "--ref", NEW]) == 3, number
+        assert f"## From {OLDER} to {MINOR}" in capsys.readouterr().out, number
+        assert _tree(root) == expected, number
+
+    def stopped(done: Plan, synced: list[str]) -> None:  # after every write but the last
+        raise KeyboardInterrupt
+
+    root = bumped(tmp_path / "stopped-in-report")
+    with pytest.raises(KeyboardInterrupt):
+        run_upgrade(root, NEW, False, stopped)
+    capsys.readouterr()
+    assert main(["upgrade", "--root", str(root), "--ref", NEW]) == 3
+    assert f"## From {OLDER} to {MINOR}" in capsys.readouterr().out
+    assert _tree(root) == expected and not (root / ".devloop/upgrade.json").exists()
+
+
+def test_a_workflows_folder_reached_through_a_link_is_refused(tmp_path: Path) -> None:
+    root = _old(tmp_path / "project")
+    outside = tmp_path / "outside"
+    (root / ".github").rename(outside)
+    (root / ".github").symlink_to(outside)
+    before = _tree(outside)
+    with pytest.raises(Refused, match="upgrade writes no workflow through it"):
+        upgrade(root, NEW, dry_run=False)
+    assert _tree(outside) == before
+
+
+def test_a_record_that_names_no_release_leaves_the_steps_not_judged(tmp_path: Path) -> None:
+    root = _old(tmp_path)
+    (root / ".devloop/upgrade.json").write_text('{"old": "latest"}', "utf-8")
+    done = upgrade(root, NEW, dry_run=True)
+    assert done.old is None and done.not_judged

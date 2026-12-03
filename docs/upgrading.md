@@ -67,8 +67,11 @@ It refuses, before it writes anything and naming each file:
 - a layout `devloop sync` refuses.
 
 It reads nothing from the network and sends nothing. A run that stops part-way is
-finished by running the same command again, which prints the steps again: the version
-is written only after them. It does not install devloop, commit, or update a wheel pin:
+finished by running the same command again, which prints the steps again: before its
+first write it records the old release in `.devloop/upgrade.json`, which the next run
+reads, and the version is written, and the record removed, only after the steps were
+printed. A workflow folder reached through a link (`.github` or `.github/workflows`) is
+refused before anything is written. It does not install devloop, commit, or update a wheel pin:
 copy the pin from the release's notes.
 
 ## From 0.14 to the next version
