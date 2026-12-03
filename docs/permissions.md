@@ -53,8 +53,9 @@ protected paths are:
   `.devloop/notes/`), `.mcp.json`, `.gemini/`, `.codex/`, `.agents/`, `.cursor/`,
   `.github/workflows/`, `.github/hooks/`, `.github/skills/`;
 - files that run code later, outside any sandbox: `.git/` (its config and hooks),
-  `.pre-commit-config.yaml`, `.husky/`, `.envrc` (direnv), `.vscode/` and `.idea/`
-  (tasks that run when the folder is opened).
+  `.gitattributes` (its filters name commands git runs), `.pre-commit-config.yaml`,
+  `.husky/`, `.envrc` (direnv), `.vscode/` and `.idea/` (tasks that run when the
+  folder is opened).
 
 A bare command (`git`, not `.venv/bin/ruff`) found on `PATH` inside the project is
 refused, since the agent could have written it. The hook looks it up on its own `PATH`,
