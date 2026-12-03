@@ -172,3 +172,20 @@ def test_a_config_that_does_not_load_says_why_and_never_blocks(
     assert "no trailer added (devloop.toml: framework.version is '0.10.0'" in (
         capsys.readouterr().err
     )
+
+
+def test_a_config_error_cannot_write_control_characters_to_the_terminal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A quoted section name may hold any escape; the hook prints it escaped, on one line."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "devloop.toml").write_text(
+        '[framework]\nversion = "0.10"\n["a\\u001b[2J\\u202e\\n::error::x"]\nx = 1\n'
+    )
+    message = tmp_path / "message"
+    message.write_text("feat: x\n")
+    assert agent.main(["--commit-msg", str(message)], {"DEVLOOP_AGENT": "codex/gpt-5"}) == 0
+    err = capsys.readouterr().err
+    line = err.rstrip("\n")
+    assert "\n" not in line and line.isprintable()
+    assert "\\x1b[2J" in line and "\\u202e" in line and "\\n::error::" in line

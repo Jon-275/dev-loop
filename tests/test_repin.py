@@ -175,3 +175,26 @@ def test_a_crlf_workflow_keeps_every_byte_but_its_refs(tmp_path: Path) -> None:
     mine.write_bytes(original)
     upgrade(root, NEW, dry_run=False)
     assert mine.read_bytes() == original.replace(OLD.encode(), NEW.encode())
+
+
+def test_a_sealed_crlf_caller_keeps_its_line_endings(tmp_path: Path) -> None:
+    """At its ref already, nothing changes; moved, only the lines with a ref change."""
+    root = _old(tmp_path)
+    path = root / caller_path("size")
+    crlf = path.read_bytes().replace(b"\n", b"\r\n")
+    path.write_bytes(crlf)
+    assert caller_path("size") not in upgrade(root, OLD, dry_run=True).files
+    upgrade(root, NEW, dry_run=False)
+    moved = path.read_bytes()
+    assert b"\r\n" in moved and b"\n" not in moved.replace(b"\r\n", b"")
+    assert moved.split(b"\r\n")[1:] == crlf.replace(OLD.encode(), NEW.encode()).split(b"\r\n")[1:]
+
+
+def test_a_framework_table_only_inside_a_string_is_refused(tmp_path: Path) -> None:
+    """No real [framework] table: refused, never a KeyError or a TypeError."""
+    root = _old(tmp_path)
+    (root / "devloop.toml").write_text(
+        f'framework = "x"\nnote = """\n[framework]\nversion = "{OLDER}"\n"""\n', "utf-8"
+    )
+    with pytest.raises(Refused):
+        config_with_version(root, MINOR)

@@ -112,6 +112,8 @@ def callers(texts: dict[str, str], ref: str, version: str, notes: list[str]) -> 
         name, branch, keys = sealed
         try:
             wanted = render(name, ref, branch, keys)
+            if data.split(b"\n", 1)[0].endswith(b"\r"):  # the caller's own line endings
+                wanted = wanted.replace(b"\n", b"\r\n")
         except InitError as error:
             refused[rel] = f"the new templates cannot render it from its seal: {error}"
             continue
@@ -163,6 +165,13 @@ def config_with_version(root: Path, new: str) -> bytes | None:
     lines[found[0]] = f"{match[1]}{match[2]}{new}{match[2]}{match[4]}{ending}"
     result = "".join(lines)
     before, after = tomllib.loads(text), tomllib.loads(result)
+    for read in (before, after):
+        framework = read.get("framework")
+        if not isinstance(framework, dict) or not isinstance(framework.get("version"), str):
+            raise Refused(
+                f"{CONFIG_FILE}: the line changed is not framework.version in a [framework] "
+                f'table; set it to "{new}" by hand. Nothing was written'
+            )
     before["framework"]["version"] = new
     if before != after:
         raise Refused(f"{CONFIG_FILE}: the version could not be changed alone; nothing was written")
