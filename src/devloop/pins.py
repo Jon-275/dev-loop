@@ -1,0 +1,223 @@
+"""The one pin: every place a project names dev-loop agrees with the ref its workflows call.
+
+A project names dev-loop three times: the ref of each shared workflow it calls
+(``uses: Jon-275/dev-loop/.github/workflows/X.yml@<ref>``), the ``devloop`` input that
+installs devloop in each of those jobs, and ``framework.version`` in ``devloop.toml``.
+The ref is the source of truth: it is the code GitHub runs, and the only one of the three
+that can name a commit. The others are derived from it and checked here exactly:
+
+- every ref of dev-loop the workflows name is one and the same commit or release tag;
+- each calling job's ``devloop`` input is ``git+https://github.com/Jon-275/dev-loop@<ref>``
+  at that same ref, or, in a job that calls ``review.yml`` or ``settings-check.yml`` and
+  only there, a release's wheel pin (decision 0013);
+- when the ref is a tag ``vA.B.C``, ``framework.version`` is ``A.B`` and a wheel pin is
+  ``A.B.C``; a wheel pin's first two numbers are ``framework.version`` whatever the ref.
+
+Offline, which release a commit is cannot be told. The drift caller closes that: it
+installs devloop from the input, which is held to the ref here, and runs doctor, which
+compares the installed version with ``framework.version``.
+
+No YAML parser is used (devloop has no dependencies). What this module cannot read is a
+problem that names the file, never skipped: a workflow that is a link or not UTF-8, a
+calling job it cannot find, or an input written in a form it does not read.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+#: Where the shared workflows come from. GitHub reads an owner's and a name's any case.
+SOURCE = "Jon-275/dev-loop"
+WORKFLOWS = ".github/workflows"
+COMMIT = r"[0-9a-f]{40}"
+_NUMBER = r"(?:0|[1-9][0-9]*)"
+TAG = rf"v{_NUMBER}\.{_NUMBER}\.{_NUMBER}"
+_OWN = rf"(?i:{re.escape(SOURCE)})"
+#: Ref text runs to a space, a quote, a comma, a bracket or a brace: any ref, a branch too.
+_ANY_REF = r"[^\s\"',{}\[\]]*"
+_CALL = re.compile(rf"{_OWN}/\.github/workflows/([A-Za-z0-9._-]+)@({_ANY_REF})")
+_GIT = re.compile(rf"git\+https://github\.com/{_OWN}(?:\.git)?@({_ANY_REF})")
+_INSTALL = re.compile(
+    rf"(?:dev-loop(?:\[[a-z0-9,-]+\])? ?@ ?)?git\+https://github\.com/{_OWN}(?:\.git)?@({_ANY_REF})"
+)
+_WHEEL = re.compile(rf"dev-loop==({_NUMBER}\.{_NUMBER}\.{_NUMBER}) --hash=sha256:[0-9a-f]{{64}}")
+#: The shared workflows that take the wheel pin (decision 0013); the others fail on it.
+TAKES_WHEEL = frozenset({"review.yml", "settings-check.yml"})
+#: The shared workflows with no ``devloop`` input: they install nothing.
+NO_INPUT = frozenset({"unapprove.yml"})
+_COMMENT = re.compile(r"(?:^|\s)#.*")
+_JOB = re.compile(r"( +)([A-Za-z0-9_-]+):\s*$")
+_INPUT = re.compile(r"(?<![\w-])devloop:[ \t]*(.*)")
+
+
+@dataclass(frozen=True)
+class Job:
+    """One job of a workflow that calls a shared workflow of dev-loop."""
+
+    name: str
+    workflow: str
+    ref: str
+    #: The ``devloop`` input as written, or ``None`` when the job gives none.
+    install: str | None
+
+
+def uncommented(text: str) -> str:
+    """Return ``text`` with every YAML comment removed, line by line."""
+    return "\n".join(_COMMENT.sub("", line).rstrip() for line in text.splitlines())
+
+
+def refs(text: str) -> set[str]:
+    """Return every ref of dev-loop a workflow's text names, outside comments.
+
+    Both a shared workflow's ref and a git install's ref count, a branch or an empty
+    ref too: whatever follows the ``@``.
+    """
+    plain = uncommented(text)
+    return {m[2] for m in _CALL.finditer(plain)} | {m[1] for m in _GIT.finditer(plain)}
+
+
+def is_pin(ref: str) -> bool:
+    """Return whether ``ref`` is a commit or a release tag, the only refs a caller may pin."""
+    return re.fullmatch(rf"{COMMIT}|{TAG}", ref) is not None
+
+
+def _value(raw: str) -> str | None:
+    """Return a ``devloop`` input's value as written in block or flow style, or ``None``.
+
+    ``None`` is a value this module does not read: a block scalar, an anchor or alias,
+    an expression, or an unclosed quote.
+    """
+    raw = raw.strip()
+    if raw[:1] in ('"', "'"):
+        end = raw.find(raw[0], 1)
+        value = raw[1:end] if end > 0 else None
+    else:
+        value = re.split(r"[,}]", raw, maxsplit=1)[0].strip()
+    if not value or value[0] in "|>&*!" or "${{" in value:
+        return None
+    return value
+
+
+def jobs(text: str) -> list[Job] | str:
+    """Return the jobs of a workflow that call dev-loop's shared workflows, or why not.
+
+    A job is a key one level under the top-level ``jobs:``. Every call of a shared
+    workflow must sit in such a job, once, and every ``devloop`` input of the job must be
+    one value this module reads; otherwise the reason is returned.
+    """
+    lines = uncommented(text).splitlines()
+    calls = len(_CALL.findall("\n".join(lines)))
+    if not calls:
+        return []
+    try:
+        start = lines.index("jobs:") + 1
+    except ValueError:
+        return "it has no top-level `jobs:` line this check reads"
+    found: list[Job] = []
+    blocks: list[tuple[str, list[str]]] = []
+    indent = None
+    for line in lines[start:]:
+        if not line.strip():
+            continue
+        if not line.startswith(" "):
+            break
+        head = _JOB.fullmatch(line)
+        width = len(line) - len(line.lstrip(" "))
+        if indent is None:
+            indent = width
+        if head and width == indent:
+            blocks.append((head[2], []))
+        elif blocks and width > indent:
+            blocks[-1][1].append(line)
+        else:
+            return "its jobs are not written one key per line under `jobs:`"
+    for name, body in blocks:
+        text_of = "\n".join(body)
+        called = _CALL.findall(text_of)
+        if not called:
+            continue
+        if len(called) > 1:
+            return f"job {name!r} calls {len(called)} shared workflows"
+        inputs = [_value(m[1]) for m in _INPUT.finditer(text_of)]
+        if len(inputs) > 1 or None in inputs:
+            return f"job {name!r} has a `devloop` input this check does not read"
+        found.append(Job(name, called[0][0], called[0][1], inputs[0] if inputs else None))
+    if len(found) != calls:
+        return "a call of a shared workflow is not inside a job this check reads"
+    return found
+
+
+def _job_problems(rel: str, job: Job, version: str) -> list[str]:
+    """Return what is wrong with one calling job's install, against its own ref."""
+    where = f"{rel!r} job {job.name!r}"
+    if job.install is None:
+        if job.workflow in NO_INPUT:
+            return []
+        return [f"{where}: calls {job.workflow} with no `devloop` input"]
+    git = _INSTALL.fullmatch(job.install)
+    if git is not None:
+        if git[1] == job.ref:
+            return []
+        return [f"{where}: installs devloop at {git[1]!r} but calls {job.ref!r}; use one ref"]
+    wheel = _WHEEL.fullmatch(job.install)
+    if wheel is None:
+        return [
+            f"{where}: the `devloop` input {job.install[:80]!r} is not "
+            f'"git+https://github.com/{SOURCE}@{job.ref}" or a release\'s wheel pin'
+        ]
+    if job.workflow not in TAKES_WHEEL:
+        return [f"{where}: {job.workflow} does not take the wheel pin (decision 0013)"]
+    found = wheel[1]
+    if re.fullmatch(TAG, job.ref) and found != job.ref[1:]:
+        return [f"{where}: the wheel pin is {found} but the job calls {job.ref}"]
+    if ".".join(found.split(".")[:2]) != version:
+        return [f"{where}: the wheel pin is {found} but framework.version is {version}"]
+    return []
+
+
+def problems(root: Path, version: str) -> list[str]:
+    """Return every disagreement between the project's dev-loop pins; empty when they agree.
+
+    ``version`` is ``framework.version``. A project that calls no shared workflow of
+    dev-loop has nothing to compare.
+    """
+    folder = root / WORKFLOWS
+    if folder.is_symlink() or not folder.is_dir():
+        return [f"{WORKFLOWS} is a link, not read for devloop pins"] if folder.is_symlink() else []
+    found: list[str] = []
+    named: dict[str, set[str]] = {}
+    for path in sorted(folder.glob("*.y*ml")):
+        rel = path.relative_to(root).as_posix()
+        if path.is_symlink() or not path.is_file():
+            found.append(f"{rel!r} is a link or not a file, not read for devloop pins")
+            continue
+        try:
+            text = path.read_text("utf-8")
+        except UnicodeDecodeError:
+            found.append(f"{rel!r} is not UTF-8 text, not read for devloop pins")
+            continue
+        if here := refs(text):
+            named[rel] = here
+        calling = jobs(text)
+        if isinstance(calling, str):
+            found.append(f"{rel!r} calls dev-loop's shared workflows but {calling}")
+            continue
+        for job in calling:
+            found += _job_problems(rel, job, version)
+    every = set().union(*named.values()) if named else set()
+    for ref in sorted(every):
+        if not is_pin(ref):
+            files = ", ".join(repr(rel) for rel, r in sorted(named.items()) if ref in r)
+            found.append(f"{files} pin dev-loop to {ref!r}: pin a commit or a release tag")
+    if len(every) > 1:
+        each = "; ".join(f"{rel!r}: {', '.join(sorted(r))}" for rel, r in sorted(named.items()))
+        found.append(f"the workflows name {len(every)} refs of dev-loop, not one: {each}")
+    for ref in sorted(every):
+        if re.fullmatch(TAG, ref) and ".".join(ref[1:].split(".")[:2]) != version:
+            found.append(
+                f"the workflows call dev-loop {ref} but framework.version is {version}; "
+                "they name one release"
+            )
+    return found

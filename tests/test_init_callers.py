@@ -27,6 +27,7 @@ from devloop.init import (
     render,
     reviewers,
 )
+from devloop.pins import refs as pin_refs
 from devloop.sync import SyncError
 
 REPO = Path(__file__).resolve().parents[1]
@@ -97,7 +98,7 @@ def test_no_rendering_is_a_caller_doctor_warns_about(tmp_path: Path) -> None:
 @pytest.mark.parametrize("name", CALLERS)
 def test_a_rendering_grants_and_passes_exactly_what_the_shared_workflow_asks(name: str) -> None:
     text = render(name, NEW, "main", GEMINI).decode()
-    assert set(init_module._PINS.findall(text)) == {NEW} and "__" not in text  # one ref
+    assert pin_refs(text) == {NEW} and "__" not in text  # one ref
     flow = _loaded(text)
     assert flow["permissions"] == {"contents": "read"}
     called = [job["uses"].split("/")[-1] for job in flow["jobs"].values()]

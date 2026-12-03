@@ -1,0 +1,206 @@
+"""The one pin: doctor holds every dev-loop ref and install of a project to one release."""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+import pytest
+
+from devloop import __version__
+from devloop.doctor import diagnose
+from devloop.init import CALLERS, Request, caller_path, init, init_callers
+from devloop.pins import NO_INPUT, TAKES_WHEEL, jobs, problems, refs
+
+REPO = Path(__file__).resolve().parents[1]
+MINOR = ".".join(__version__.split(".")[:2])
+TAG = f"v{__version__}"
+A, B = "a" * 40, "b" * 40
+PIN = f"dev-loop=={__version__} --hash=sha256:{'c' * 64}"
+
+
+def _caller(workflow: str, ref: str, install: str | None, job: str = "check") -> str:
+    """Return a hand-written caller of one shared workflow, in block style."""
+    lines = [
+        "name: x",
+        "on: [pull_request]",
+        "jobs:",
+        f"  {job}:",
+        f"    uses: Jon-275/dev-loop/.github/workflows/{workflow}@{ref}",
+    ]
+    if install is not None:
+        lines += ["    with:", f'      devloop: "{install}"']
+    return "\n".join(lines) + "\n"
+
+
+def _project(root: Path, files: dict[str, str], version: str = MINOR) -> Path:
+    folder = root / ".github" / "workflows"
+    folder.mkdir(parents=True)
+    for name, text in files.items():
+        (folder / name).write_text(text, "utf-8")
+    return root
+
+
+def _git(ref: str) -> str:
+    return f"git+https://github.com/Jon-275/dev-loop@{ref}"
+
+
+@pytest.mark.parametrize("ref", [A, TAG])
+def test_every_caller_init_writes_agrees_with_itself(tmp_path: Path, ref: str) -> None:
+    """Callers init renders are healthy under the check, for a commit and for a tag."""
+    (tmp_path / ".git").mkdir()
+    names = tuple(n for n in CALLERS if n != "reviews" or ref == A)
+    keys = (("gemini", "GEMINI_API_KEY"),) if ref == A else ()
+    init_callers(tmp_path, Request(names, ref, "main", keys))
+    assert all((tmp_path / caller_path(n)).is_file() for n in names)
+    assert problems(tmp_path, MINOR) == []
+    assert diagnose(tmp_path) == []
+
+
+def test_dev_loops_own_workflows_name_no_remote_pin() -> None:
+    """dev-loop calls its workflows locally with ``devloop: '.'``: nothing to compare."""
+    assert problems(REPO, MINOR) == []
+
+
+def test_no_workflows_folder_has_nothing_to_compare(tmp_path: Path) -> None:
+    assert problems(tmp_path, MINOR) == []
+
+
+def test_two_files_at_two_refs_are_named(tmp_path: Path) -> None:
+    _project(
+        tmp_path,
+        {"a.yml": _caller("pr-size.yml", A, _git(A)), "b.yml": _caller("metrics.yml", B, _git(B))},
+    )
+    (found,) = problems(tmp_path, MINOR)
+    assert "2 refs" in found and "a.yml" in found and "b.yml" in found
+
+
+def test_a_tag_and_a_commit_are_two_refs(tmp_path: Path) -> None:
+    """Offline, a commit and a tag cannot be told to be one release: never assumed."""
+    _project(
+        tmp_path,
+        {"a.yml": _caller("pr-size.yml", A, _git(A)), "b.yml": _caller("base.yml", TAG, _git(TAG))},
+    )
+    assert any("2 refs" in p for p in problems(tmp_path, MINOR))
+
+
+def test_an_install_at_another_ref_than_its_call(tmp_path: Path) -> None:
+    _project(tmp_path, {"a.yml": _caller("pr-size.yml", A, _git(B))})
+    found = problems(tmp_path, MINOR)
+    assert any("installs devloop at" in p and "'check'" in p for p in found)
+
+
+@pytest.mark.parametrize("ref", ["main", "v1.2", "", "A" * 40])
+def test_a_branch_or_other_ref_is_not_a_pin(tmp_path: Path, ref: str) -> None:
+    _project(tmp_path, {"a.yml": _caller("pr-size.yml", ref, _git(ref))})
+    assert any("pin a commit or a release tag" in p for p in problems(tmp_path, MINOR))
+
+
+@pytest.mark.parametrize(
+    "install",
+    [".", "dev-loop", "dev-loop>=0.14", _git(A).replace("Jon-275", "someone"), "${{ vars.X }}"],
+)
+def test_an_install_that_is_not_the_ref_is_named(tmp_path: Path, install: str) -> None:
+    _project(tmp_path, {"a.yml": _caller("pr-size.yml", A, install)})
+    found = problems(tmp_path, MINOR)
+    assert found and all("a.yml" in p for p in found)
+
+
+def test_a_missing_install_is_named_except_where_none_is_taken(tmp_path: Path) -> None:
+    _project(
+        tmp_path,
+        {"a.yml": _caller("pr-size.yml", A, None), "b.yml": _caller("unapprove.yml", A, None)},
+    )
+    (found,) = problems(tmp_path, MINOR)
+    assert "no `devloop` input" in found and "a.yml" in found
+    assert NO_INPUT == {"unapprove.yml"}
+
+
+@pytest.mark.parametrize("workflow", sorted(TAKES_WHEEL))
+def test_the_wheel_pin_is_taken_where_decision_0013_allows_it(
+    tmp_path: Path, workflow: str
+) -> None:
+    _project(tmp_path, {"a.yml": _caller(workflow, A, PIN)})
+    assert problems(tmp_path, MINOR) == []
+
+
+def test_the_wheel_pin_elsewhere_is_named(tmp_path: Path) -> None:
+    """Any other shared workflow would ask a package index for an unregistered name."""
+    _project(tmp_path, {"a.yml": _caller("base.yml", A, PIN)})
+    assert any("decision 0013" in p for p in problems(tmp_path, MINOR))
+
+
+def test_a_wheel_pin_of_another_release_than_the_tag(tmp_path: Path) -> None:
+    other = PIN.replace(__version__, f"{MINOR}.99")
+    _project(tmp_path, {"a.yml": _caller("review.yml", TAG, other)})
+    assert any(f"the wheel pin is {MINOR}.99" in p for p in problems(tmp_path, MINOR))
+
+
+def test_a_wheel_pin_of_another_minor_than_framework_version(tmp_path: Path) -> None:
+    _project(tmp_path, {"a.yml": _caller("review.yml", A, PIN)})
+    assert any("framework.version is 9.9" in p for p in problems(tmp_path, "9.9"))
+
+
+def test_a_tag_of_another_minor_than_framework_version(tmp_path: Path) -> None:
+    _project(tmp_path, {"a.yml": _caller("pr-size.yml", TAG, _git(TAG))})
+    assert problems(tmp_path, MINOR) == []
+    assert any("framework.version is 9.9" in p for p in problems(tmp_path, "9.9"))
+
+
+def test_flow_style_and_another_case_of_the_owner_are_read(tmp_path: Path) -> None:
+    text = (
+        "on: push\njobs:\n  x:\n    uses: jon-275/Dev-Loop/.github/workflows/pr-size.yml@"
+        f"{A}\n    with: {{ devloop: {_git(B)} }}  # a comment @{A}\n"
+    )
+    _project(tmp_path, {"a.yml": text})
+    found = problems(tmp_path, MINOR)
+    assert any("installs devloop at" in p for p in found)
+    assert refs(text) == {A, B}
+
+
+def test_a_comment_names_no_pin() -> None:
+    assert refs(f"# uses: Jon-275/dev-loop/.github/workflows/x.yml@main\n{'a: b'}\n") == set()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"jobs: {{x: {{uses: Jon-275/dev-loop/.github/workflows/a.yml@{A}}}}}\n",
+        f"jobs:\n  x:\n    uses: Jon-275/dev-loop/.github/workflows/a.yml@{A}\n"
+        "    with:\n      devloop: >-\n        git+https://x\n",
+        f"jobs:\n  x:\n    uses: Jon-275/dev-loop/.github/workflows/a.yml@{A}\n"
+        f"    uses: Jon-275/dev-loop/.github/workflows/b.yml@{A}\n",
+    ],
+)
+def test_what_the_check_cannot_read_is_a_reason(text: str) -> None:
+    assert isinstance(jobs(text), str)
+
+
+def test_a_workflow_it_cannot_read_is_named(tmp_path: Path) -> None:
+    _project(
+        tmp_path,
+        {"a.yml": f"jobs: {{x: {{uses: Jon-275/dev-loop/.github/workflows/a.yml@{A}}}}}\n"},
+    )
+    (tmp_path / ".github/workflows/b.yml").write_bytes(b"\xff\xfe")
+    os.symlink(tmp_path / "elsewhere.yml", tmp_path / ".github/workflows/c.yml")
+    found = problems(tmp_path, MINOR)
+    assert len(found) == 3
+    for name in ("a.yml", "b.yml", "c.yml"):
+        assert any(name in p for p in found)
+
+
+def test_doctor_reports_the_pins(tmp_path: Path) -> None:
+    init(tmp_path)
+    _project(tmp_path, {"a.yml": _caller("pr-size.yml", A, _git(B))})
+    assert any("installs devloop at" in p for p in diagnose(tmp_path))
+
+
+def test_init_names_a_caller_it_did_not_write_at_a_branch(tmp_path: Path) -> None:
+    """Init's note about other callers sees any ref, a branch too, through the one reader."""
+    (tmp_path / ".git").mkdir()
+    folder = tmp_path / ".github" / "workflows"
+    folder.mkdir(parents=True)
+    (folder / "devloop-metrics.yml").write_text(_caller("metrics.yml", "main", _git("main")))
+    outcome = init_callers(tmp_path, Request(("size",), A))
+    assert any(re.search(r"devloop-metrics\.yml is pinned to main", n) for n in outcome.notes)
