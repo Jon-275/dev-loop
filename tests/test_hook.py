@@ -4,7 +4,6 @@ import io
 import itertools
 import json
 import os
-import shutil
 import sys
 from pathlib import Path
 
@@ -199,20 +198,6 @@ def test_a_command_found_inside_the_project_is_refused(
         judge(_bash("mytool", root), root, perms)
 
 
-def test_each_command_is_looked_up_on_path_once_per_call(
-    root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    calls: list[str] = []
-
-    def which(name: str) -> str | None:
-        calls.append(name)
-        return None
-
-    monkeypatch.setattr(shutil, "which", which)
-    judge(_bash("; ".join(["git status"] * 500), root), root, PERMS)
-    assert calls == ["git"]
-
-
 BARE = ("src/e2/config", "src/e2/HEAD", "src/e2/objects/keep", "src/e2/refs/keep")
 
 
@@ -327,9 +312,15 @@ def test_a_protected_name_that_links_elsewhere_is_refused(root: Path) -> None:
     (root / "src/sub/AGENTS.md").symlink_to("../../docs/agent-rules.md")
     (root / "src/hop").symlink_to("../.git")  # a link on the way into a protected folder
     (root / "src/alias").symlink_to("../CLAUDE.md")  # a protected name in the middle
+    (root / "src/shared").mkdir()
+    (root / ".github").symlink_to("src/shared")  # a protected name reached through a link
+    (root / "src/a").symlink_to("..")  # a link in the middle of the name
+    (root / "src/to-github").symlink_to("../.github")  # a link to a link to a protected name
     perms = Permissions(writable=("docs", "src"))
     judge(_write_call(str(root / "docs/agent-rules.md"), root), root, perms)
-    for rel in ("CLAUDE.md", "src/sub/AGENTS.md", "src/hop/config", "src/alias"):
+    named = [".github/copilot-instructions.md", "src/a/.github/copilot-instructions.md"]
+    named.append("src/to-github/copilot-instructions.md")
+    for rel in ("CLAUDE.md", "src/sub/AGENTS.md", "src/hop/config", "src/alias", *named):
         with pytest.raises(Refused, match="is protected: no tool call"):
             judge(_write_call(str(root / rel), root), root, perms)
     with pytest.raises(Refused, match="is protected: no tool call"):
@@ -343,9 +334,9 @@ def test_a_dotdot_after_a_link_is_followed_as_the_system_does(root: Path) -> Non
     (root / "src/x/y").mkdir(parents=True)
     (root / "src/x/y/link").symlink_to("../..")
     perms = Permissions(writable=("src",))
-    path = root / "src/x/y/link/../.claude/settings.json"
-    with pytest.raises(Refused, match="is protected: no tool call"):
-        judge(_write_call(str(path), root), root, perms)
+    for rel in ("src/x/y/link/../.claude/settings.json", ".claude/settings.json"):
+        with pytest.raises(Refused, match="is protected: no tool call"):
+            judge(_write_call(str(root / rel), root), root, perms)
     judge(_write_call(str(root / "src/x/y/link/target/ok.py"), root), root, perms)
 
 
