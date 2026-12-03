@@ -257,7 +257,7 @@ def read_workflows(root: Path) -> tuple[dict[str, str], list[str]]:
             unread.append(f"{rel!r} is a link or not a file, not read for devloop pins")
             continue
         try:
-            texts[rel] = path.read_text("utf-8")
+            texts[rel] = path.read_bytes().decode("utf-8")  # line endings kept
         except UnicodeDecodeError:
             unread.append(f"{rel!r} is not UTF-8 text, not read for devloop pins")
     return texts, unread

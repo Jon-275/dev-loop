@@ -165,3 +165,13 @@ def test_a_caller_the_new_templates_do_not_have_refuses(tmp_path: Path) -> None:
     (root / caller_path("gone")).write_text(f"{seal}{_digest(seal, body)}\n{body}", "utf-8")
     with pytest.raises(Refused, match="cannot render it from its seal"):
         upgrade(root, NEW, dry_run=True)
+
+
+def test_a_crlf_workflow_keeps_every_byte_but_its_refs(tmp_path: Path) -> None:
+    """Line endings are bytes too: only the lines that hold a ref change."""
+    root = _old(tmp_path)
+    mine = root / ".github/workflows/mine.yml"
+    original = _mine(OLD).replace("\n", "\r\n").encode("utf-8")
+    mine.write_bytes(original)
+    upgrade(root, NEW, dry_run=False)
+    assert mine.read_bytes() == original.replace(OLD.encode(), NEW.encode())
