@@ -204,3 +204,31 @@ def test_init_names_a_caller_it_did_not_write_at_a_branch(tmp_path: Path) -> Non
     (folder / "devloop-metrics.yml").write_text(_caller("metrics.yml", "main", _git("main")))
     outcome = init_callers(tmp_path, Request(("size",), A))
     assert any(re.search(r"devloop-metrics\.yml is pinned to main", n) for n in outcome.notes)
+
+
+def test_a_hash_inside_a_quoted_string_is_not_a_comment(tmp_path: Path) -> None:
+    """A `#` after a quote may be inside a string: the line is read whole, never cut."""
+    line = f'      - run: echo "lint #1" && uv tool install {_git("main")}'
+    assert refs(line) == {"main"}
+    _project(tmp_path, {"a.yml": _caller("pr-size.yml", A, _git(A)) + line + "\n"})
+    assert any("'main'" in p for p in problems(tmp_path, MINOR))
+
+
+@pytest.mark.parametrize(
+    "install",
+    [
+        "git+ssh://git@github.com/Jon-275/dev-loop@{}",
+        "https://github.com/Jon-275/dev-loop/archive/{}.tar.gz",
+        "https://github.com/Jon-275/dev-loop/archive/refs/heads/{}.zip",
+    ],
+)
+def test_an_ssh_or_archive_install_is_compared_too(install: str) -> None:
+    assert refs(f"run: uv tool install {install.format('main')}") == {"main"}
+
+
+def test_a_tag_and_a_commit_say_to_pin_the_commit_everywhere(tmp_path: Path) -> None:
+    _project(
+        tmp_path,
+        {"a.yml": _caller("pr-size.yml", A, _git(A)), "b.yml": _caller("base.yml", TAG, _git(TAG))},
+    )
+    assert any("pin the commit everywhere" in p for p in problems(tmp_path, MINOR))

@@ -39,6 +39,11 @@ _OWN = rf"(?i:{re.escape(SOURCE)})"
 _ANY_REF = r"[^\s\"',{}\[\]]*"
 _CALL = re.compile(rf"{_OWN}/\.github/workflows/([A-Za-z0-9._-]+)@({_ANY_REF})")
 _GIT = re.compile(rf"git\+https://github\.com/{_OWN}(?:\.git)?@({_ANY_REF})")
+#: A git install over ssh, and a source archive: their refs count as the others do.
+_SSH = re.compile(rf"git\+ssh://git@github\.com/{_OWN}(?:\.git)?@({_ANY_REF})")
+_ARCHIVE = re.compile(
+    rf"github\.com/{_OWN}/archive/(?:refs/(?:heads|tags)/)?({_ANY_REF}?)\.(?:tar\.gz|zip)\b"
+)
 _INSTALL = re.compile(
     rf"(?:dev-loop(?:\[[a-z0-9,-]+\])? ?@ ?)?git\+https://github\.com/{_OWN}(?:\.git)?@({_ANY_REF})"
 )
@@ -47,7 +52,7 @@ _WHEEL = re.compile(rf"dev-loop==({_NUMBER}\.{_NUMBER}\.{_NUMBER}) --hash=sha256
 TAKES_WHEEL = frozenset({"review.yml", "settings-check.yml"})
 #: The shared workflows with no ``devloop`` input: they install nothing.
 NO_INPUT = frozenset({"unapprove.yml"})
-_COMMENT = re.compile(r"(?:^|\s)#.*")
+_COMMENT = re.compile(r"(?:^|[ \t])#")
 _JOB = re.compile(r"( +)([A-Za-z0-9_-]+):\s*$")
 _INPUT = re.compile(r"(?<![\w-])devloop:[ \t]*(.*)")
 
@@ -63,19 +68,35 @@ class Job:
     install: str | None
 
 
+def _uncommented(line: str) -> str:
+    """Return ``line`` without its YAML comment: a ``#`` at its start or after a space.
+
+    A ``#`` with a quote before it may be inside a string, so that line is kept whole:
+    keeping a comment can only show more refs, never hide one.
+    """
+    comment = _COMMENT.search(line)
+    if comment is None or re.search(r"[\"']", line[: comment.start()]):
+        return line.rstrip()
+    return line[: comment.start()].rstrip()
+
+
 def uncommented(text: str) -> str:
     """Return ``text`` with every YAML comment removed, line by line."""
-    return "\n".join(_COMMENT.sub("", line).rstrip() for line in text.splitlines())
+    return "\n".join(_uncommented(line) for line in text.splitlines())
 
 
 def refs(text: str) -> set[str]:
     """Return every ref of dev-loop a workflow's text names, outside comments.
 
-    Both a shared workflow's ref and a git install's ref count, a branch or an empty
-    ref too: whatever follows the ``@``.
+    A shared workflow's ref, a git install's (over https or ssh) and a source archive's
+    count, a branch or an empty ref too. A release's wheel download URL is not read: the
+    ``devloop`` input's wheel pin is compared instead.
     """
     plain = uncommented(text)
-    return {m[2] for m in _CALL.finditer(plain)} | {m[1] for m in _GIT.finditer(plain)}
+    found = {m[2] for m in _CALL.finditer(plain)}
+    for pattern in (_GIT, _SSH, _ARCHIVE):
+        found |= {m[1] for m in pattern.finditer(plain)}
+    return found
 
 
 def is_pin(ref: str) -> bool:
@@ -213,7 +234,11 @@ def problems(root: Path, version: str) -> list[str]:
             found.append(f"{files} pin dev-loop to {ref!r}: pin a commit or a release tag")
     if len(every) > 1:
         each = "; ".join(f"{rel!r}: {', '.join(sorted(r))}" for rel, r in sorted(named.items()))
-        found.append(f"the workflows name {len(every)} refs of dev-loop, not one: {each}")
+        both = any(re.fullmatch(COMMIT, r) for r in every) and any(
+            re.fullmatch(TAG, r) for r in every
+        )
+        advice = "; pin the commit everywhere" if both else ""
+        found.append(f"the workflows name {len(every)} refs of dev-loop, not one: {each}{advice}")
     for ref in sorted(every):
         if re.fullmatch(TAG, ref) and ".".join(ref[1:].split(".")[:2]) != version:
             found.append(

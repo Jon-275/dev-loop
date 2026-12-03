@@ -118,7 +118,9 @@ without `--callers`.
   pin `A.B.C`, matches `framework.version = "A.B"`. Doctor does not contact GitHub, so it
   cannot tell which release a commit is: the drift caller checks that, since it installs
   devloop from the input and doctor compares the installed version with
-  `framework.version`. A commit and a tag of the same release are two refs: pin one. A
+  `framework.version`. A commit and a tag of the same release are two refs: pin the
+  commit everywhere. Refs in a `git+ssh://` install or a source archive URL count too; a
+  release's wheel download URL in a step of your own is not compared. A
   workflow doctor cannot read for this (a link, not UTF-8, jobs not written one key per
   line, an input written as a block, an anchor or an expression) is named as a problem.
 - **Stopped part-way.** Each file takes its place in one step. Run the same command
