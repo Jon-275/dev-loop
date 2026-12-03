@@ -128,64 +128,113 @@ def is_pin(ref: str) -> bool:
 
 
 #: A quoted scalar at the start of a value: double (with backslash escapes) or single
-#: (where ``''`` is a quote), followed by the end of the value or a flow separator.
+#: (where ``''`` is a quote), and what follows its closing quote.
 _QUOTED = re.compile(r"""(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')(.*)""")
-#: What may follow a quoted value's closing quote: the end, or a comment after a space;
-#: inside a flow mapping, a separator too.
+#: What may follow a quoted value's closing quote: the end, or a comment after a space.
 _AFTER = re.compile(r"[ \t]*|[ \t]+#.*")
-_AFTER_IN_FLOW = re.compile(r"[ \t]*[,}].*|[ \t]*|[ \t]+#.*")
 
 
-def _value(raw: str, flow: bool) -> str | None:
+def _value(raw: str) -> str | None:
     """Return a ``devloop`` input's value as YAML reads it, or ``None``.
 
     The closing quote is found on the text as written, so an escaped quote (a
     backslash-escaped one, ``x22``, or ``''`` in single quotes) never ends the value;
     then only the value's own escapes are decoded. A comment may follow the closing
-    quote. ``,`` and ``}`` end a value only in a flow mapping (``flow``); in a block
-    mapping the whole value is the value. ``None`` is a value this module does not read:
-    a block scalar, an anchor or alias, an expression, an unclosed quote, or other text
-    after the closing quote.
+    quote; a plain value is the whole value. ``None`` is a value this module does not
+    read: a block scalar, an anchor or alias, an expression, an unclosed quote, or other
+    text after the closing quote.
     """
     raw = raw.strip()
     if raw[:1] in ('"', "'"):
         quoted = _QUOTED.match(raw)
-        after = _AFTER_IN_FLOW if flow else _AFTER
-        if quoted is None or not after.fullmatch(quoted[3]):
+        if quoted is None or not _AFTER.fullmatch(quoted[3]):
             return None
         double, single = quoted[1], quoted[2]
         value = _decoded(double) if double is not None else single.replace("''", "'")
-    elif flow:
-        value = re.split(r"[,}]", raw, maxsplit=1)[0].strip()  # a plain scalar: no escapes
     else:
-        value = raw
+        value = raw  # a plain scalar: no escapes
     if not value or value[0] in "|>&*!" or "${{" in value:
         return None
     return value
 
 
-def _in_flow(text: str) -> bool:
-    """Return whether the end of ``text`` is inside a flow mapping, over any lines.
+#: A job's ``with:`` line, and a ``key: value`` line or flow pair inside it.
+_WITH = re.compile(r"( *)with:[ \t]*(.*)")
+_KEY = re.compile(r"[ \t]*([A-Za-z0-9_-]+):(?:[ \t]+(.*)|[ \t]*)")
+_PAIR = re.compile(
+    r"""[ \t\n]*([A-Za-z0-9_-]+):[ \t]*("(?:[^"\\\n]|\\.)*"|'(?:[^'\n]|'')*'|[^,}\n]*)"""
+)
+#: Why a job's ``devloop`` input is not read: never a guess, never a silent pass.
+UNREAD = "its `devloop` input could not be read; write it as `devloop: <value>`"
 
-    Braces count outside quoted strings only; a double-quoted string's escapes are
-    skipped, and ``''`` in a single-quoted one is a quote. Comments are already gone.
+
+def _flow_pairs(text: str) -> list[tuple[str, str]] | None:
+    """Return the ``key: value`` pairs of a flow mapping ``{...}``, or ``None``.
+
+    A quote is structural only where a value begins, and a trailing comma before the
+    closing brace is allowed; any other form (a comment, a nested collection, text after
+    the ``}``) is ``None``.
     """
-    depth, quote, index = 0, "", 0
-    while index < len(text):
-        char = text[index]
-        if quote == '"' and char == "\\":
-            index += 1
-        elif quote and char == quote:
-            if quote == "'" and text[index + 1 : index + 2] == "'":
-                index += 1
-            else:
-                quote = ""
-        elif not quote and char in "\"'":
-            quote = char
-        elif not quote and char in "{}":
-            depth = max(depth + (1 if char == "{" else -1), 0)
-        index += 1
-    return depth > 0
+    if not text.startswith("{"):
+        return None
+    pairs: list[tuple[str, str]] = []
+    at = 1
+    while True:
+        if closing := re.compile(r"[ \t\n]*}").match(text, at):  # after a trailing comma
+            return pairs if pairs and not text[closing.end() :].strip() else None
+        pair = _PAIR.match(text, at)
+        if pair is None:
+            return None
+        pairs.append((pair[1], pair[2].strip()))
+        end = re.compile(r"[ \t\n]*([,}])").match(text, pair.end())
+        if end is None:
+            return None
+        at = end.end()
+        if end[1] == "}":
+            return pairs if not text[at:].strip() else None
+
+
+def _input_of(body: list[str]) -> tuple[bool, str | None]:
+    """Return a job's ``devloop`` input as written in its ``with:``: (given, value).
+
+    Read only in two forms: a block mapping of ``key: value`` lines, or a flow mapping
+    whose ``{`` is the first character of ``with:``'s value, through lines of nothing
+    but ``key: value`` pairs to its ``}``. A value that is ``None`` while given is one not
+    read: any other form of ``with:``, a value that is itself a collection or a block
+    scalar, a mix of forms, or ``devloop:`` outside the one ``with:``.
+    """
+    heads = [(n, m) for n, line in enumerate(body) if (m := _WITH.fullmatch(line))]
+    if len(heads) != 1:
+        return bool(heads) or any(_INPUT.search(line) for line in body), None
+    number, head = heads[0]
+    indent, rest = len(head[1]), head[2].strip()
+    if rest.startswith("{"):
+        text, after = rest, number + 1
+        while _flow_pairs(text) is None and after < len(body):
+            text, after = text + "\n" + body[after], after + 1
+        pairs = _flow_pairs(text)
+        tail = [line for line in body[after:] if line.strip()]
+        if pairs is None or (tail and len(tail[0]) - len(tail[0].lstrip(" ")) > indent):
+            return True, None
+        values = [_value(raw) for key, raw in pairs if key == "devloop"]
+    elif not rest:
+        values = []
+        for line in body[number + 1 :]:
+            if not line.strip():
+                continue
+            if len(line) - len(line.lstrip(" ")) <= indent:
+                break
+            pair = _KEY.fullmatch(line)
+            raw = (pair[2] or "").strip() if pair else ""
+            if pair is None or not raw or raw[0] in "{[|>&*!":
+                return True, None
+            if pair[1] == "devloop":
+                values.append(_value(raw))
+    else:
+        return True, None
+    if len(values) > 1:
+        return True, None
+    return bool(values), values[0] if values else None
 
 
 def jobs(text: str) -> list[Job] | str:
@@ -226,16 +275,15 @@ def jobs(text: str) -> list[Job] | str:
         else:
             return "its jobs are not written one key per line under `jobs:`"
     for name, body in blocks:
-        text_of = "\n".join(body)
         called = _CALL.findall("\n".join(_decoded(line) for line in body))
         if not called:
             continue
         if len(called) > 1:
             return f"job {name!r} calls {len(called)} shared workflows"
-        inputs = [_value(m[1], _in_flow(text_of[: m.start()])) for m in _INPUT.finditer(text_of)]
-        if len(inputs) > 1 or None in inputs:
-            return f"job {name!r} has a `devloop` input this check does not read"
-        found.append(Job(name, called[0][0], called[0][1], inputs[0] if inputs else None))
+        given, install = _input_of(body)
+        if given and install is None:
+            return f"job {name!r}: {UNREAD}"
+        found.append(Job(name, called[0][0], called[0][1], install))
     if len(found) != calls:
         return "a call of a shared workflow is not inside a job this check reads"
     return found
