@@ -16,7 +16,7 @@ from test_status import HOSTILE, TOKEN, FakeGitHub, project, record, runs_writin
 from test_status import run as run_local
 
 from devloop import notes, status, status_github
-from devloop.github_client import Budget, Reply, Unavailable
+from devloop.github_client import STATUS_TIMEOUT, Budget, Reply, Unavailable
 
 __all__ = ["project"]  # the fixture, used by name
 HEAD = "b" * 40
@@ -367,7 +367,7 @@ def test_status_uses_its_own_budget_and_sender_not_the_jobs() -> None:
     src = status.Sources(Path("."), {})
     budget = src.budget
     assert (budget.retries, budget.seconds) == (hc.STATUS_RETRIES, hc.STATUS_SECONDS) == (1, 45.0)
-    assert budget.timeout == hc.STATUS_TIMEOUT == 15.0 and src.send is hc.status_http
+    assert budget.timeout == hc.STATUS_TIMEOUT == 14.0 and src.send is hc.status_http
 
 
 def test_status_http_sends_with_status_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -385,7 +385,11 @@ def test_status_http_sends_with_status_timeout(monkeypatch: pytest.MonkeyPatch) 
     assert seen == [hc.STATUS_TIMEOUT]
 
 
-@pytest.mark.parametrize("took", [0.05, 0.5, 15.0])
+@pytest.mark.parametrize(
+    "took",
+    [0.05, 0.5, STATUS_TIMEOUT, STATUS_TIMEOUT + 0.05],  # a real timeout ends a little late
+    ids=["fast", "slow", "timeout", "past-timeout"],
+)
 def test_with_github_down_status_retries_once_and_gives_up_within_45_s(
     project: Path, took: float
 ) -> None:

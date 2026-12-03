@@ -87,11 +87,13 @@ code: status reports, it does not gate. Whether a pull request may merge is the
   was looked up.
 - Every read shares one budget for GitHub's failures, status's own: 1 retry and
   45 seconds ([decision 0012](decisions/0012-github-budget.md)). Each socket operation
-  of a status read times out after 15 seconds (other commands wait 30), so a failed
-  attempt, the 15-second wait and the one retry fit in the 45 seconds together. With no
-  network, the pull request is tried, tried once more after 15 seconds, and then marked
-  not read (within 45 seconds when each attempt ends at its timeout), and threads and
-  checks are not asked. A request that
+  of a status read times out after 14 seconds (other commands wait 30). The one retry is
+  made after a 15-second wait when the first attempt failed within 16 seconds: a
+  connection refused at once, or one that timed out, which ends a little after its 14
+  seconds. With no network, the pull request is tried, tried once more, and then marked
+  not read: after about 43 seconds when both attempts time out, sooner when they fail at
+  once. Threads and checks are then not asked. An attempt that makes several socket
+  operations can take longer than 14 seconds; past 16 it is not retried. A request that
   succeeds slowly, or a connection that trickles past its timeout, is not bounded
   (decision 0012, Scope). Status says on standard error when it starts reading GitHub.
   `--offline` asks nothing.

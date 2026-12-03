@@ -55,8 +55,9 @@ CLOSING_SECONDS = 75.0
 STATUS_RETRIES = 1
 STATUS_SECONDS = 45.0
 #: Status's limit on each socket operation of an attempt: so an attempt, the 15 s wait
-#: and the one retry fit in ``STATUS_SECONDS`` together (decision 0012, How to apply).
-STATUS_TIMEOUT = 15.0
+#: and the one retry fit in ``STATUS_SECONDS`` together, with 2 s for an attempt that runs
+#: past its timeout, as a real one does (decision 0012, How to apply).
+STATUS_TIMEOUT = 14.0
 _NEXT = re.compile(r'<([^>]+)>;\s*rel="next"')
 
 
