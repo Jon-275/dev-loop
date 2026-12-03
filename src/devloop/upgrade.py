@@ -154,7 +154,11 @@ RECORD = ".devloop/upgrade.json"
 
 
 def _recorded(root: Path, old: str | None, notes: list[str]) -> str | None:
-    """Return the old release, lowered to what a stopped run recorded; ``None`` if unknown."""
+    """Return the old release a stopped run recorded, unless the pins prove an older one.
+
+    ``old`` is what the pins say now, ``None`` when a commit hides it: the record then
+    gives the old release. A record that names none leaves it unknown.
+    """
     path = root / RECORD
     if not path.exists() and not path.is_symlink():
         return old
@@ -166,7 +170,8 @@ def _recorded(root: Path, old: str | None, notes: list[str]) -> str | None:
         notes.append(f"{RECORD}, left by a stopped run, does not name an old release")
         return None
     notes.append(f"{RECORD}, left by a stopped run, names the old release {found}")
-    return None if old is None else min(old, found, key=_minor)
+    # The record wins: callers that moved since may be commits, which hide nothing older.
+    return found if old is None else min(old, found, key=_minor)
 
 
 def plan(root: Path, ref: str | None) -> Plan:

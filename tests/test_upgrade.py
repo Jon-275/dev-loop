@@ -27,7 +27,7 @@ from devloop import __version__, sync
 from devloop.cli import main
 from devloop.config import load_config
 from devloop.doctor import diagnose
-from devloop.init import Request, caller_path, init_callers
+from devloop.init import Request, caller_path, init_callers, render
 from devloop.pins import problems
 from devloop.repin import Refused
 from devloop.upgrade import Plan, plan, sections
@@ -371,3 +371,45 @@ def test_a_record_that_names_no_release_leaves_the_steps_not_judged(tmp_path: Pa
     (root / ".devloop/upgrade.json").write_text('{"old": "latest"}', "utf-8")
     done = upgrade(root, NEW, dry_run=True)
     assert done.old is None and done.not_judged
+
+
+def test_a_record_wins_over_commits_that_hide_the_old_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A tag and a commit caller, the version already new, a stop between the two."""
+
+    def mixed(where: Path) -> Path:
+        root = _old(where, version=MINOR)
+        for name in CALLERS:
+            (root / caller_path(name)).unlink()
+        (root / caller_path("base")).write_bytes(render("base", f"v{OLDER}.0"))
+        (root / caller_path("size")).write_bytes(render("size", OLD))
+        return root
+
+    real: Callable[[Path, str, bytes], None] = sync._write
+    writes: list[str] = []
+    fail_at = [-1]
+
+    def stopping(where: Path, rel: str, data: bytes) -> None:
+        if len(writes) == fail_at[0]:
+            raise KeyboardInterrupt
+        writes.append(rel)
+        real(where, rel, data)
+
+    monkeypatch.setattr(upgrade_module, "_write", stopping)
+    monkeypatch.setattr(sync, "_write", stopping)
+    clean = mixed(tmp_path / "clean")
+    writes.clear()
+    expected = _upgraded(clean)
+    assert writes[:3] == [".devloop/upgrade.json", caller_path("base"), caller_path("size")]
+    for number in range(len(writes)):
+        root = mixed(tmp_path / f"stopped-{number}")
+        writes.clear()
+        fail_at[0] = number
+        with pytest.raises(KeyboardInterrupt):
+            upgrade(root, NEW, dry_run=False)
+        fail_at[0] = -1
+        capsys.readouterr()
+        assert main(["upgrade", "--root", str(root), "--ref", NEW]) == 3, number
+        assert f"## From {OLDER} to {MINOR}" in capsys.readouterr().out, number
+        assert _tree(root) == expected, number
