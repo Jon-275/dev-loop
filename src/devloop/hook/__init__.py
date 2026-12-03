@@ -79,6 +79,22 @@ ANYWHERE = ("agents.md", "claude.md", "gemini.md", ".github/copilot-instructions
 #: Inside a protected path, still writable: the hand-off notes agents are told to keep.
 UNPROTECTED = (".devloop/notes",)
 
+
+def deny_paths() -> list[str]:
+    """Return the protected paths as Claude Code's sandbox ``denyWrite`` lists them.
+
+    They are relative to the project root. ``.devloop`` is listed by its files, so the
+    hand-off notes stay writable. ``.git`` is listed whole: inside it git reads config and
+    commands from many files (``commondir``, ``modules/*/config``, ``worktrees``, ``info``,
+    ``objects/info/alternates``), and a sandboxed command that could write any of them
+    could make the owner's next ``git status`` run its code. So a sandboxed command can
+    read git but not ``git add`` or ``git commit`` (docs/permissions.md says how).
+    """
+    paths = [p for p in PROTECTED if p != ".devloop"]
+    paths += [".devloop/manifest.json", ".devloop/permissions.json", ".devloop/.gitignore"]
+    return [f"./{p}" for p in paths]
+
+
 #: Tools that only read, plan or hand work to a subagent (whose own calls come here too).
 READ_ONLY_TOOLS = frozenset(
     {

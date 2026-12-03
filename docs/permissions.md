@@ -95,7 +95,7 @@ and later) does the same when the hook cannot start or runs out of time:
         "hooks": [
           {
             "type": "command",
-            "command": "command -v devloop >/dev/null 2>&1 || { echo 'devloop is not on PATH' >&2; exit 2; }; exec devloop hook pre-tool",
+            "command": "command -v devloop >/dev/null 2>&1 || { echo 'devloop is not on PATH: every tool call is refused' >&2; exit 2; }; exec devloop hook pre-tool",
             "timeout": 30,
             "onFailure": "block"
           }
