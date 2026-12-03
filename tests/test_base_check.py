@@ -14,7 +14,7 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 from budgets import quiet
@@ -37,6 +37,34 @@ def test_devloop_s_own_texts_fit_beside_the_record() -> None:
 
 #: The events on which some check that depends on the base runs: not taken from the code.
 RUNS_A_CHECK = ("opened", "synchronize", "reopened", "ready_for_review", "labeled", "unlabeled")
+
+
+class Branches(dict[str, str]):
+    """A world's branches: every move is also written to GitHub's activity log, as GitHub would."""
+
+    def __init__(self, world: World) -> None:
+        """Start with no branch, logging into ``world``."""
+        super().__init__()
+        self.world = world
+
+    def __setitem__(self, name: str, sha: str) -> None:
+        """Move (or make) branch ``name`` to ``sha``: a creation, a push or a force-push."""
+        old = self.get(name)
+        if old != sha:
+            kind = (
+                "branch_creation"
+                if old is None
+                else "push"
+                if old in self.world.before(sha)
+                else "force_push"
+            )
+            self.world.log.append((name, kind, old or NONE, sha))
+        super().__setitem__(name, sha)
+
+    def __delitem__(self, name: str) -> None:
+        """Delete branch ``name``."""
+        self.world.log.append((name, "branch_deletion", self[name], NONE))
+        super().__delitem__(name)
 
 
 @dataclass
@@ -68,6 +96,16 @@ class World:
     fail: str = ""
     head_repo: str | None = "o/r"
     shared: int = 0
+    #: GitHub's activity log, oldest first: (branch, type, before, after).
+    log: list[tuple[str, str, str, str]] = field(default_factory=list)
+    #: Moves the log does not show yet (it lags), by index in ``log``.
+    unlisted: set[int] = field(default_factory=set)
+    #: How many times the activity log was read.
+    logs_read: int = 0
+
+    def __post_init__(self) -> None:
+        """Log every move of a branch, however a test makes it."""
+        self.branches = Branches(self)
 
     def commit(self, onto: str | None, *also: str, **files: str) -> str:
         """Add a commit on ``onto`` (a root with None; a merge with ``also``) and return it."""
@@ -117,6 +155,8 @@ class World:
         if url.endswith(("/pulls/7", "/pulls/8")):
             at = {"sha": self.base_sha, "ref": self.base, "repo": {"full_name": "o/r"}}
             return Reply(200, {**pull(self.head, self.head_repo), "base": at})
+        if "/activity?" in url:
+            return self.activity(url)
         if "/branches-where-head" in url:
             return Reply(200, [{"name": "b"}] * self.shared)
         if "/branches/" in url:
@@ -136,6 +176,27 @@ class World:
         if "/statuses" in url:
             return Reply(200, self.statuses.get(url.split("/commits/")[1].split("/")[0], []))
         raise AssertionError(url)
+
+    def activity(self, url: str) -> Reply:
+        """Answer a read of the activity log: newest first, two to a page, with a cursor."""
+        self.logs_read += 1
+        query = parse_qs(urlsplit(url).query)
+        assert set(query) <= {"ref", "per_page", "after"}, url  # never a filter of types
+        ref = query["ref"][0]
+        found = [
+            {
+                "id": n,
+                "ref": f"refs/heads/{name}",
+                "activity_type": kind,
+                "before": was,
+                "after": now,
+            }
+            for n, (name, kind, was, now) in enumerate(self.log)
+            if f"refs/heads/{name}" == ref and n not in self.unlisted
+        ][::-1]
+        start = int(query.get("after", ["0"])[0])
+        more = f"{url.split('&after=')[0]}&after={start + 2}" if start + 2 < len(found) else None
+        return Reply(200, found[start : start + 2], more)
 
     def said(self) -> tuple[str, str]:
         """Return the state and text of the newest Base check on the head ("" when none)."""
@@ -812,16 +873,53 @@ def test_a_base_moved_back_or_aside_fails_until_the_branch_is_updated() -> None:
     assert world.said() == ("success", write(bc.CONTAINED, Record(7, world.branches["main"])))
 
 
-def test_a_late_job_whose_base_branch_is_gone_cannot_pass() -> None:
+def _gone(grown: bool = False, lives: int = 1, forced: bool = False) -> World:
+    """Have a label's job wait on branch side, then side leaves: merged into main and deleted.
+
+    ``grown``: side grows after the label's checks ran (the tests merged into the older
+    tip). ``lives``: side was deleted and made again before that. ``forced``: side was
+    force-pushed before the label.
+    """
     world = _start()
+    for _ in range(lives - 1):
+        world.branches["side"] = world.commit(world.base_sha, **{"early.py": "1"})
+        del world.branches["side"]
     world.branches["side"] = world.commit(world.base_sha, **{"side.py": "1"})
+    if forced:
+        world.branches["side"] = world.commit(world.base_sha, **{"side.py": "2"})
     world.base, world.base_sha = "side", world.branches["side"]
     queued = world.checks("labeled")  # its job waits
+    if grown:
+        world.grow("side", **{"later.py": "1"})
     world.retarget("main")
+    world.grow("main", queued[2])  # main contains the tip the label's tests merged into
     del world.branches["side"]
-    world.grow("main", queued[2])  # main even contains what GitHub recorded for the event
     world.run(*queued)
-    assert world.said() == ("failure", write(MIXED, Record(7, NONE)))
+    return world
+
+
+def test_a_late_job_whose_base_branch_is_gone_stands_for_the_branch_s_last_tip() -> None:
+    """GitHub's log shows the tip side had when deleted, and main contains it: no push."""
+    world = _gone()
+    assert world.sound(world.branches["main"]) == ""
+    assert world.said() == ("success", write(bc.CONTAINED, Record(7, world.branches["main"])))
+
+
+@pytest.mark.parametrize(
+    ("grown", "lives", "forced", "text"),
+    [
+        (True, 1, False, bc.MOVED),  # the last tip is not in main: never read as the label's
+        (False, 2, False, MIXED),  # an earlier life of the name: not proven, nothing contains it
+        (False, 1, True, MIXED),  # a force-push in its life: not proven
+    ],
+)
+def test_a_late_job_whose_gone_branch_the_log_does_not_prove_cannot_pass(
+    grown: bool, lives: int, forced: bool, text: str
+) -> None:
+    world = _gone(grown, lives, forced)
+    state, said = world.said()
+    found = read(said)
+    assert state == "failure" and found is not None and found[0] == text
 
 
 def test_a_base_branch_that_cannot_be_read_is_a_failure_and_the_event_is_kept() -> None:
@@ -892,6 +990,163 @@ def test_a_branch_name_is_one_encoded_path_segment() -> None:
         Api("t", "o/r", send=other, budget=quiet()).tip("renamed")
 
 
+def _stack() -> World:
+    """Return #7 opened on branch parent (a stacked pull request), its first job waiting."""
+    world = World()
+    world.grow("main", **{"app.py": "1"})
+    world.branches["parent"] = world.commit(world.branches["main"], **{"parent.py": "1"})
+    world.base, world.base_sha = "parent", world.branches["parent"]
+    world.head = world.commit(world.branches["parent"], **{"app.py": "mine"})
+    world.events.append(world.checks("opened"))
+    return world
+
+
+def _merged(world: World, squash: bool = False) -> None:
+    """Merge parent into main, delete it, and move #7 to main (GitHub sends edited)."""
+    tip = world.branches["parent"]
+    if squash:
+        world.grow("main", **{"parent.py": world.trees[tip]["parent.py"]})
+    else:
+        world.grow("main", tip)
+    del world.branches["parent"]
+    world.base, world.base_sha = "main", world.branches["main"]
+    world.events.append(world.checks("edited"))
+
+
+def test_a_stacked_child_whose_parent_merged_while_its_job_waited_passes() -> None:
+    """Seen on #165: the opened job ran after the parent was merged and deleted."""
+    world = _stack()
+    _merged(world)
+    for queued in list(world.events):
+        world.run(*queued)
+    assert world.said() == ("success", write(bc.CONTAINED, Record(7, world.branches["main"])))
+    squashed = _stack()
+    _merged(squashed, squash=True)  # main does not contain the parent's tip: a push is owed
+    for queued in list(squashed.events):
+        squashed.run(*queued)
+    assert squashed.said() == ("failure", write(bc.MOVED, Record(7, squashed.events[0][2])))
+
+
+@pytest.mark.parametrize("why", ["lags", "fails"])
+def test_a_log_that_lags_or_cannot_be_read_keeps_the_event_until_its_job_runs_again(
+    why: str,
+) -> None:
+    world = _stack()
+    opened = world.events[0]
+    _merged(world)
+    if why == "lags":
+        world.unlisted = {len(world.log) - 1}  # the deletion is not in the log yet
+    else:
+        world.fail = "/activity"
+    with pytest.raises(fb.FeedbackError):
+        world.run(*opened)
+    mark = Record(7, digest(opened[2], "parent"), "at")
+    assert world.said() == ("failure", write(bc.UNSETTLED, mark))
+    world.run(*world.events[1])  # the edited job cannot name that event: no record yet
+    assert world.said() == ("pending", bc.NO_RECORD)
+    world.unlisted, world.fail = set(), ""
+    world.run(*opened)  # the job run again
+    assert world.said() == ("success", write(bc.CONTAINED, Record(7, world.branches["main"])))
+
+
+def _lived(pushes: int = 2) -> tuple[World, list[str]]:
+    """Return a world in which branch side was made, pushed to and deleted, and its tips."""
+    world = _start()
+    tips = [world.commit(world.base_sha, **{"s.py": "0"})]
+    world.branches["side"] = tips[0]
+    for n in range(pushes):
+        tips.append(world.grow("side", **{"s.py": str(n + 1)}))
+    del world.branches["side"]
+    return world, tips
+
+
+def _last(world: World, base: str, name: str = "side") -> str | None:
+    """Return what the base check reads as branch ``name``'s last tip."""
+    return Api("t", "o/r", send=world, budget=quiet()).last_tip(name, base)
+
+
+def test_the_last_tip_is_read_only_from_one_life_that_only_moved_forward() -> None:
+    world, tips = _lived()
+    assert _last(world, tips[0]) == _last(world, tips[1]) == tips[-1]
+    assert _last(world, world.base_sha) is None  # the event's base was never a tip of it
+    first = world.log.index(("side", "push", tips[0], tips[1]))
+    shuffled = list(world.log)
+    shuffled[first], shuffled[first + 1] = shuffled[first + 1], shuffled[first]
+    world.log = shuffled  # entries of one moment come in either order
+    assert _last(world, tips[0]) == tips[-1]
+    gap, tips = _lived()
+    gap.log = [move for move in gap.log if move[1] != "push" or move[2] != tips[0]]
+    assert _last(gap, tips[0]) is None  # a move missing from the log: nothing proven
+    old, tips = _lived()
+    old.log = [move for move in old.log if move[1] != "branch_creation" or move[0] != "side"]
+    assert _last(old, tips[0]) is None  # its creation is older than the log
+    twice, tips = _lived()
+    made = twice.log.index(("side", "branch_creation", NONE, tips[0]))
+    twice.log.insert(made, twice.log[made])  # made twice, the deletion between not listed
+    assert _last(twice, tips[0]) is None
+    forced, tips = _lived()
+    forced.log = [(n, "force_push" if k == "push" else k, b, a) for n, k, b, a in forced.log]
+    assert _last(forced, tips[0]) is None  # a force-push, even to a commit further on
+    odd, tips = _lived()
+    odd.log = [(n, "branch_rename" if k == "push" else k, b, a) for n, k, b, a in odd.log]
+    assert _last(odd, tips[0]) is None  # a move devloop does not know
+
+
+def test_a_push_the_log_calls_forward_that_is_not_is_never_taken() -> None:
+    world, tips = _lived(1)
+    aside = world.commit(world.base_sha, **{"s.py": "aside"})
+    world.log = [
+        (n, k, b, aside if a == tips[1] else a) if n == "side" else (n, k, b, a)
+        for n, k, b, a in world.log
+    ]
+    world.log = [
+        (n, k, aside if b == tips[1] else b, a) if n == "side" else (n, k, b, a)
+        for n, k, b, a in world.log
+    ]
+    assert _last(world, tips[0]) is None  # "push" to a commit that lacks the first tip
+
+
+def test_the_log_is_read_to_its_end_and_a_log_too_long_proves_nothing() -> None:
+    world, tips = _lived(16)  # 18 entries: nine pages of two, the creation on the last
+    assert _last(world, tips[0]) == tips[-1]
+    long, more = _lived(19)  # 21 entries: more pages than devloop reads
+    assert _last(long, more[0]) is None
+
+
+def test_another_branch_s_log_or_a_reply_out_of_shape_is_a_failed_read() -> None:
+    world, tips = _lived()
+
+    def other(method: str, url: str, token: str, body: object) -> Reply:
+        reply = world(method, url, token, body)
+        if "/activity?" in url and isinstance(reply.data, list):
+            return Reply(200, [{**one, "ref": "refs/heads/q"} for one in reply.data])
+        return reply
+
+    with pytest.raises(fb.FeedbackError, match="cannot be read"):
+        Api("t", "o/r", send=other, budget=quiet()).last_tip("side", tips[0])
+
+    def shapeless(method: str, url: str, token: str, body: object) -> Reply:
+        return (
+            Reply(200, {"message": "no"})
+            if "/activity?" in url
+            else world(method, url, token, body)
+        )
+
+    with pytest.raises(fb.FeedbackError, match="cannot be read"):
+        Api("t", "o/r", send=shapeless, budget=quiet()).last_tip("side", tips[0])
+    with pytest.raises(fb.FeedbackError, match="not show the base branch deleted"):
+        _last(world, tips[0], "never-made")
+
+
+def test_a_branch_name_is_one_encoded_query_value() -> None:
+    world, tips = _lived()
+    name = "p&ref=refs/heads/side"
+    world.branches[name] = world.commit(world.base_sha, **{"p.py": "1"})
+    mine = world.branches[name]
+    del world.branches[name]
+    assert _last(world, mine, name) == mine
+
+
 @dataclass
 class Tally:
     """What a run of histories found."""
@@ -921,7 +1176,7 @@ def histories(seeds: range, rewinds: bool = False) -> Tally:
         world.branches["old"] = world.parents[world.base_sha][0]  # main, one commit ago
         world.branches["x"] = world.branches["main"]  # equal to main: the attack's branch
         for _ in range(rng.randrange(1, 16)):
-            act = rng.randrange(12 if rewinds else 10)
+            act = rng.randrange(13 if rewinds else 10)
             names = sorted(world.branches)
             world.reads = 0
             if act == 0:
@@ -978,6 +1233,17 @@ def histories(seeds: range, rewinds: bool = False) -> Tally:
                 name = rng.choice(names)
                 if name != world.base:
                     del world.branches[name]
+            elif act == 12:  # a branch a job waits on is deleted: once, after a force-push,
+                gone = sorted(open_ & set(world.branches) - {world.base})  # or in two lives
+                if gone:
+                    name, how = rng.choice(gone), rng.randrange(3)
+                    if how == 1:
+                        back = world.parents[world.branches[name]]
+                        world.branches[name] = world.commit(back[0] if back else None, f="1")
+                    del world.branches[name]
+                    if how == 2:
+                        world.branches[name] = world.commit(world.base_sha, f="2")
+                        del world.branches[name]
             state, said = world.said()
             found = read(said)
             tally.texts.add(found[0] if found else said)
@@ -1010,7 +1276,111 @@ def test_a_rewritten_or_deleted_base_makes_no_pass_once_its_events_are_settled()
     """The same with force-pushes and deletions of base branches.
 
     A branch is not force-pushed here while a job of an event on it waits or has failed:
-    that is the case the status does not cover (docs/base-check.md).
+    that is the case the status does not cover (docs/base-check.md). It may be deleted
+    then, after a force-push or in two lives: the log of a gone branch proves nothing then.
     """
     tally = histories(range(1600), rewinds=True)
     assert tally.broken == [], (len(tally.broken), tally.broken[:5])
+
+
+@dataclass
+class Stacks(Tally):
+    """What a run of stacked histories found."""
+
+    gone: int = 0  # histories in which a job read the parent as gone
+    oracle: int = 0  # histories held to an exact end: merged with a merge commit, nothing after
+
+
+def _unsound(world: World, seed: int) -> str:
+    """Return why the status on #7 is a false pass, or an empty string."""
+    state, said = world.said()
+    found = read(said)
+    if state != "success":
+        return ""
+    if found is None or found[1].pr != 7 or found[1].kind != "tip":
+        return f"{seed}: a pass with no record"
+    if found[1].tip not in (world.base_sha, world.seen):
+        return f"{seed}: the record is not a base the pull request has"
+    return f"{seed}: {world.sound(found[1].tip)}" if world.sound(found[1].tip) else ""
+
+
+def stacked(seeds: range) -> Stacks:
+    """Run random histories of #7 stacked on branch parent, which is merged and deleted.
+
+    Pushes to #7 and to parent, labels, "Update branch", jobs late and failing (the
+    activity log too); then parent is merged into main with a merge commit or a squash,
+    maybe pushed to afterwards (with a label's job waiting on it), deleted while jobs
+    wait, and #7 moved to main. At the end every job runs, failed ones again.
+    """
+    tally = Stacks()
+    for seed in seeds:
+        rng = random.Random(seed)
+        world = _stack()
+        late, failed = [world.events[0]], []
+        steps = rng.randrange(2, 14)
+        merge_at, squash, after = rng.randrange(steps), rng.random() < 0.3, False
+        for step in range(steps):
+            if step == merge_at:
+                tip = world.branches["parent"]
+                if squash:
+                    world.grow("main", **{f: v for f, v in world.trees[tip].items()})
+                else:
+                    world.grow("main", tip)
+                if rng.random() < 0.3:  # a push after the merge, a label's tests on it
+                    after = True
+                    world.grow("parent", **{"parent.py": "late"})
+                    if rng.random() < 0.5:
+                        world.events.append(world.checks("labeled"))
+                        late.append(world.events[-1])
+                del world.branches["parent"]
+                world.base, world.base_sha = "main", world.branches["main"]
+                world.events.append(world.checks("edited"))
+                late.append(world.events[-1])
+                continue
+            act = rng.randrange(7)
+            if act == 0:
+                world.push(**{rng.choice(["app.py", "parent.py", "x.py"]): rng.choice("123")})
+            elif act == 1:
+                world.event(rng.choice(bc.EVENTS))
+            elif act == 2:
+                world.grow(world.base, **{rng.choice(["app.py", "x.py", "parent.py"]): "9"})
+            elif act == 3:
+                world.events.append(world.checks(rng.choice(bc.EVENTS)))
+                late.append(world.events[-1])
+            elif act == 4 and late:
+                world.run(*late.pop(0))
+            elif act == 5:
+                world.fail = rng.choice(["/compare/", "/branches/", "/activity", "/commits/"])
+                try:
+                    world.event(rng.choice(bc.EVENTS))
+                except fb.FeedbackError:
+                    failed.append(world.events[-1])
+                world.fail = ""
+            elif act == 6:
+                world.update()
+            if not late and _unsound(world, seed):
+                tally.broken.append(_unsound(world, seed))
+        for queued in late + failed:
+            world.run(*queued)
+        world.event("edited")
+        tally.gone += world.logs_read > 0
+        if _unsound(world, seed):
+            tally.broken.append(_unsound(world, seed))
+        tally.passes += world.said()[0] == "success"
+        if not squash and not after:
+            tally.oracle += 1
+            end = ("success", write(bc.CONTAINED, Record(7, world.branches["main"])))
+            if world.said() != end:
+                tally.broken.append(f"{seed}: a false failure: {world.said()}")
+    return tally
+
+
+def test_a_stacked_parent_merged_and_deleted_while_jobs_wait_never_makes_a_false_pass() -> None:
+    """No pass a base does not stand for; and the false failure of #165 is gone.
+
+    Every history merged with a merge commit and not pushed to afterwards ends in a
+    success at main's tip once every job has run.
+    """
+    tally = stacked(range(800))
+    assert tally.broken == [], (len(tally.broken), tally.broken[:5])
+    assert tally.gone > 600 and tally.oracle > 300 and tally.passes > tally.oracle

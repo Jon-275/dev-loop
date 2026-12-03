@@ -29,8 +29,13 @@ was judged against. :func:`judge` is told the event that started it:
 - Where a base cannot be settled yet (there is no record, or a read failed), it is kept
   as a mark on the commit and a later run settles it. When the event's branch itself
   could not be read, the mark names a digest of the event's base commit and branch
-  (:func:`devloop.base_record.digest`), and only a run that knows both settles it. A
-  branch that is gone is a base nothing contains.
+  (:func:`devloop.base_record.digest`), and only a run that knows both settles it.
+- An event's branch that is gone (a stacked pull request's parent, merged and deleted
+  while the event's job waited) stands for the tip it had when it was deleted, when
+  GitHub's activity log shows one life of it that only moved forward
+  (:meth:`devloop.base_record.Api.last_tip`); otherwise it is a base nothing contains.
+  A failed read of the log, or a log that does not show the deletion yet, fails the run
+  and leaves the mark, which only a re-run of that job (or a new head) then settles.
 - The event counts only for the head it names: a late run for an earlier head leaves
   its marks on that head and adds nothing to this one.
 - On every event the status is then judged against the tip of the pull request's base
@@ -174,9 +179,19 @@ def judge(
             tips[name] = api.tip(name)
         return tips[name]
 
+    lasts: dict[str, str | None] = {}
+
     def ran() -> list[str]:
-        """Return the commits this event's checks ran against (NONE: a branch that is gone)."""
+        """Return the commits this event's checks ran against.
+
+        For a branch that is gone, its last tip when GitHub's log proves it
+        (:meth:`devloop.base_record.Api.last_tip`), else NONE: a base nothing contains.
+        """
         end = tip_of(ref)
+        if end is None:
+            if ref not in lasts:  # never the pull request's own base: that is read live
+                lasts[ref] = api.last_tip(ref, base)
+            end = lasts[ref]
         return [base, NONE if end is None else end]
 
     def remember(sha: str, known: tuple[Record, ...] = (), *, last: bool = False) -> None:

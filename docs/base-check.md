@@ -31,7 +31,7 @@ check then runs again.
 | failure | the new base changed files this pull request changes: update the branch | update the branch |
 | failure | too many files to compare the old base with the new: update the branch | update the branch |
 | failure | checks ran against bases that cannot stand for one another: update the branch | update the branch, or push: only a new head clears it |
-| failure | could not settle a base this head's checks ran against: re-run the job | re-run the job of the event that failed (after a later event that runs a check, the status links to that event's run instead), or push. The next event settles it by itself when the failed event was not a push and, for an `at` mark, the pull request still has the same base commit and branch |
+| failure | could not settle a base this head's checks ran against: re-run the job | re-run the job of the event that failed (also when the activity log of a deleted base branch could not be read) (after a later event that runs a check, the status links to that event's run instead), or push. The next event settles it by itself when the failed event was not a push and, for an `at` mark, the pull request still has the same base commit and branch |
 | failure | Base check could not check this head; see the run | re-run the job |
 | pending | no record of the base this head's checks ran against: push to it | push; expected on a pull request that was open before the workflow existed, and after a push whose run failed or was cancelled (re-running that run also clears it) |
 
@@ -66,6 +66,29 @@ two commits its checks ran against (the recorded base commit and the base branch
 tip), and the record moves forward to them when it can. If checks
 on one head ran against bases that cannot stand for one another, only a new head clears
 it.
+
+### A base branch deleted while a job waits
+
+A stacked pull request's base is its parent's branch. When the parent is merged, GitHub
+deletes that branch and moves the child to the parent's base. A job of the child's that
+was still waiting then finds its event's base branch gone. It reads GitHub's activity
+log of that branch and uses the tip the branch had when it was deleted, but only when the
+log shows one life of the branch that only moved forward: one creation, one deletion, no
+force-push, every move following the one before it, the event's base commit one of its
+tips, and the last tip containing every other. The tests ran on a merge into one of
+those tips, so the last tip contains it. After a merge commit the new base contains that
+tip and the child passes with no push; after a squash it does not, and the child needs
+a push, as on any change of base.
+
+When the log does not show that (the name had an earlier life, a force-push, a gap, a
+creation older than the log, more than 30 tips or 1,000 moves), the branch is a base nothing
+contains: "cannot stand for one another", which only a new head clears. A failure, never
+a pass. When the log cannot be read, or does not show the deletion yet, the run fails
+with "could not settle", and only a re-run of that job, or a push, clears it.
+
+This trusts GitHub's activity log to list every move of the branch. It matters mostly
+while the status only reports: a project that requires it forbids deletions (see "Before
+you require it"), which also stops GitHub's automatic deletion of merged head branches.
 
 A title or body edit changes none of this: when nothing else changed, the run posts
 nothing.
