@@ -316,30 +316,62 @@ def test_a_comment_after_the_closing_quote_is_allowed(tmp_path: Path, comment: s
 @pytest.mark.parametrize("value", [f"{_git(A)},junk", f"{_git(A)}}}x", f'"{_git(A)}",x'])
 def test_a_comma_or_brace_ends_a_value_only_in_a_flow_mapping(tmp_path: Path, value: str) -> None:
     """In a block mapping the whole value is what uv installs, so it is compared whole."""
-    text = (
-        "on: push\njobs:\n  x:\n"
-        f"    uses: Jon-275/dev-loop/.github/workflows/pr-size.yml@{A}\n"
-        f"    with:\n      devloop: {value}\n"
-    )
-    _project(tmp_path, {"a.yml": text})
+    _project(tmp_path, {"a.yml": _job(f"    with:\n      devloop: {value}\n")})
     assert any("job 'x'" in p for p in problems(tmp_path, MINOR))
-    flow = (
-        "on: push\njobs:\n  x:\n"
-        f"    uses: Jon-275/dev-loop/.github/workflows/pr-size.yml@{A}\n"
-        f"    with: {{ devloop: {_git(A)}, other: 1 }}\n"
-    )
-    (tmp_path / ".github/workflows/a.yml").write_text(flow)
-    assert problems(tmp_path, MINOR) == []
 
 
-def test_a_flow_mapping_over_several_lines_is_still_a_flow_mapping(tmp_path: Path) -> None:
-    text = (
+def _job(with_part: str, before: str = "") -> str:
+    return (
         "on: push\njobs:\n  x:\n"
+        f"{before}"
         f"    uses: Jon-275/dev-loop/.github/workflows/pr-size.yml@{A}\n"
-        f'    with: {{\n      devloop: "{_git(A)}",\n      other: 1\n    }}\n'
+        f"{with_part}"
     )
+
+
+UNREAD = "write it as `devloop: <value>`"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # an apostrophe in plain text before a flow mapping over lines
+        _job(
+            f'    with: {{\n      devloop: "{_git(A)}",\n    }}\n', "    name: Check team's pins\n"
+        ),
+        # a comment holding a quote and a brace, after a quoted value in a block mapping
+        _job(f'    with:\n      devloop: "{_git(A)}" # it\'s {{ fine\n'),
+        # a plain scalar with an apostrophe or a brace beside it
+        _job(f"    with:\n      label: Bob's job\n      note: a{{b\n      devloop: {_git(A)}\n"),
+        # a comment in a flow mapping over lines, which YAML drops
+        _job(f"    with: {{\n      devloop: {_git(A)}, # note\n    }}\n"),
+        # a comma inside a quoted value of a flow mapping
+        _job(f'    with: {{ devloop: "{_git(A)}", other: "a, b}}" }}\n'),
+    ],
+)
+def test_with_inputs_this_check_reads_with_certainty(tmp_path: Path, text: str) -> None:
     _project(tmp_path, {"a.yml": text})
     assert problems(tmp_path, MINOR) == []
-    block = text.replace("    with: {\n", "    with:\n").replace("\n    }\n", "\n")
-    (tmp_path / ".github/workflows/a.yml").write_text(block)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _job("    with: |\n      devloop: x\n"),  # a block scalar
+        # a comment after a quote in a flow mapping: kept as text, so not read
+        _job(f'    with: {{\n      devloop: "{_git(A)}", # it\'s\n    }}\n'),
+        _job(f"    with: {{ devloop: {_git(A)}\n"),  # never closed
+        _job(f"    with:\n      x: {{ a: 1,\n      devloop: {_git(A)} }}\n"),  # a mix of forms
+        _job(f"    with: &w\n      devloop: {_git(A)}\n"),  # an anchor
+    ],
+)
+def test_with_inputs_written_otherwise_are_a_named_problem(tmp_path: Path, text: str) -> None:
+    _project(tmp_path, {"a.yml": text})
+    found = problems(tmp_path, MINOR)
+    assert any(UNREAD in p for p in found), found
+
+
+def test_a_brace_in_plain_text_never_makes_a_block_mapping_a_flow_one(tmp_path: Path) -> None:
+    text = _job(f"    with:\n      label: a{{b\n      devloop: {_git(A)},junk\n")
+    _project(tmp_path, {"a.yml": text})
     assert any("job 'x'" in p for p in problems(tmp_path, MINOR))
