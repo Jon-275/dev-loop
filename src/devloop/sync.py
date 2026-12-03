@@ -42,8 +42,9 @@ IGNORE = ".devloop/.gitignore"
 TEMPORARY_DIR = ".devloop/tmp"
 #: Held while a sync changes the project, so two syncs never run over each other.
 LOCK = ".devloop/sync.lock"
-#: ``IGNORE``'s lines: the hand-off notes, and devloop's own working files.
-IGNORED = b"notes/\ntmp/\nsync.lock\n"
+#: ``IGNORE``'s lines: the hand-off notes, and devloop's own working files, the record
+#: a stopped ``devloop upgrade`` leaves (``devloop.upgrade.RECORD``) included.
+IGNORED = b"notes/\ntmp/\nsync.lock\nupgrade.json\n"
 CLAUDE_FILE = "CLAUDE.md"
 CLAUDE_IMPORT = "@AGENTS.md"
 GEMINI_SETTINGS = ".gemini/settings.json"

@@ -68,8 +68,8 @@ It refuses, before it writes anything and naming each file:
 
 It reads nothing from the network and sends nothing. A run that stops part-way is
 finished by running the same command again, which prints the steps again: before its
-first write it records the old release in `.devloop/upgrade.json`, which the next run
-reads, and the version is written, and the record removed, only after the steps were
+first write it records the old release in `.devloop/upgrade.json` (ignored by git),
+which the next run reads if it is a record of the same upgrade, and the version is written, and the record removed, only after the steps were
 printed. A workflow folder reached through a link (`.github` or `.github/workflows`) is
 refused before anything is written. It does not install devloop, commit, or update a wheel pin:
 copy the pin from the release's notes.
@@ -100,6 +100,9 @@ copy the pin from the release's notes.
   moved first, the pull request that fixes the value gets none of those statuses: an
   administrator merges it past the required statuses, and the next pull request is
   judged again.
+
+- **`.devloop/.gitignore` gains `upgrade.json`** on the next `devloop sync`, so the record
+  a stopped `devloop upgrade` leaves is never committed. Nothing to do but sync.
 
 ## From 0.13 to 0.14
 

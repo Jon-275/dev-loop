@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -432,3 +433,15 @@ def test_pins_that_prove_an_older_release_than_the_record_win(tmp_path: Path) ->
     (root / ".github/workflows/mine.yml").write_text(_mine(f"v{older}.0"), "utf-8")
     _record(root, old=OLDER, ref=NEW, **{"from": [f"v{older}.0"]})
     assert upgrade(root, NEW, dry_run=True).old == older
+
+
+def test_a_record_left_by_a_stop_is_never_committed(tmp_path: Path) -> None:
+    """Sync's .devloop/.gitignore names the record, so git ignores it."""
+    root = _old(tmp_path)
+    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+    record = root / upgrade_module.RECORD
+    record.write_text("{}", "utf-8")
+    ignored = subprocess.run(
+        ["git", "-C", str(root), "check-ignore", "-q", upgrade_module.RECORD], check=False
+    )
+    assert ignored.returncode == 0
