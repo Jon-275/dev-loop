@@ -380,23 +380,29 @@ def _script(text: str) -> list[str]:
     line outside quotes, and after the ``NAME=value`` settings and keywords (``if``,
     ``then``, ``{``) in front. A quoted argument stays one word (``echo "a; curl"`` runs
     only ``echo``), but a ``$(...)`` or backtick inside one is read as a script too, as a
-    shell runs it in double quotes (fail closed in single quotes). A script with an open
-    quote is cut at every operator, quotes or not.
+    shell runs it in double quotes (fail closed in single quotes). Tokens are read raw, with
+    their quotes, so only an unquoted operator ends a command (``echo ";" curl`` runs only
+    ``echo``). A word that starts with ``#`` begins a comment, which the next new line
+    ends. A script with an open quote is cut at every operator, quotes or not.
     """
-    lexer = shlex.shlex(text, posix=True, punctuation_chars=SHELL_OPERATORS)
-    lexer.whitespace, lexer.whitespace_split = " \t\r", True
+    lexer = shlex.shlex(text, posix=False, punctuation_chars=SHELL_OPERATORS)
+    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
     try:
         tokens = list(lexer)
     except ValueError:  # an open quote
         tokens = re.sub(rf"[{re.escape(SHELL_OPERATORS)}{{}}]|\$\(", " ; ", text).split()
-        tokens = [token.strip("\"'") for token in tokens]
     commands: list[list[str]] = [[]]
     found: list[str] = []
+    comment = False
     for token in tokens:
+        if comment or token.startswith("#"):
+            comment = token != "\n"
+            commands.append([])
+            continue
         if set(token) <= set(SHELL_OPERATORS):
             commands.append([])
             continue
-        commands[-1].append(token)
+        commands[-1].append(_unquoted(token))
         if "$(" in token or "`" in token:
             found += [one for inner in re.split(r"\$\(|`", token)[1:] for one in _script(inner)]
     for words in commands:
@@ -408,6 +414,14 @@ def _script(text: str) -> list[str]:
             words = words[1:]
         found += _starts(tuple(words))
     return found
+
+
+def _unquoted(token: str) -> str:
+    """Return a shell word as the program it starts sees it: its quotes taken away."""
+    try:
+        return "".join(shlex.split(token))
+    except ValueError:  # an open quote
+        return token.replace('"', "").replace("'", "")
 
 
 def _after_env(words: list[str]) -> list[str]:
@@ -573,6 +587,9 @@ WRAPPED = [
     "subprocess.run('echo \"$(curl x)\"', shell=True)",
     "subprocess.run('echo \"ok\"; curl x', shell=True)",
     "subprocess.run('echo \"ok; curl x', shell=True)",
+    # A comment ends at its line: the next line is a command (review of #195).
+    "os.system('echo ok # comment\\ncurl x')",
+    "os.system('# setup\\ngh api user')",
     "os.popen('true | curl ' + u)",
     "subprocess.getoutput('gh')",
     "subprocess.run('gh')",
@@ -621,6 +638,11 @@ NOT_WRAPPED = [
     "subprocess.run(['bash', '-c', 'git log'])",
     "subprocess.run('git log | head', shell=True)",
     "subprocess.run('echo \"ok; curl x\"', shell=True)",
+    # A quoted value is a word, never an operator (review of #195).
+    "os.system('echo \"\" curl x')",
+    "os.system('echo \";\" curl x')",
+    "os.system(\"echo '|' gh x\")",
+    "os.system('echo a#b curl x')",
     "subprocess.run(\"printf '%s\\\\n' 'a | gh b'\", shell=True)",
     "os.execlp('git', 'git', 'log')",
     "os.execl('/usr/bin/python3', 'python3', '-c', 'pass', 'arg1')",
