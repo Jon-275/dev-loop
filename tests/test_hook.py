@@ -1,0 +1,329 @@
+"""Tests for ``devloop hook pre-tool``: the allowlist, the shell forms and failing closed."""
+
+import io
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+from devloop import hook
+from devloop.config import Permissions
+from devloop.hook import judge
+from devloop.hook.shell import Refused
+
+COMMANDS = (("git", "status"), ("git", "diff"), ("uv", "run", "pytest"), (".venv/bin/ruff",))
+PERMS = Permissions(commands=COMMANDS, writable=("src",))
+TOML = """[framework]
+version = "0.14"
+
+[agents.permissions]
+commands = ["git status", "git diff", "uv run pytest", ".venv/bin/ruff"]
+writable = ["src"]
+"""
+
+
+def project(tmp_path: Path) -> Path:
+    """Return a project with a devloop.toml, a src folder and a git folder."""
+    base = Path(os.path.realpath(tmp_path))
+    (base / "devloop.toml").write_text(TOML, encoding="utf-8")
+    (base / "src").mkdir()
+    (base / ".git/hooks").mkdir(parents=True)
+    (base / "README.md").write_text("x\n", encoding="utf-8")
+    return base
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    """Return a project (:func:`project`)."""
+    return project(tmp_path)
+
+
+def _bash(command: str, root: Path, cwd: Path | None = None) -> dict[str, object]:
+    """Return a Bash hook call."""
+    return {
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": str(cwd or root),
+    }
+
+
+ALLOWED = [
+    "git status",
+    "git status -s",
+    "git status 2>&1",
+    "git status >/dev/null",
+    '"git" status',
+    "git 'status'",
+    "timeout 5 git status",
+    "timeout --preserve-status 1.5s git status",
+    "nohup git status",
+    "env git diff",
+    "time -p git status",
+    "nice -n 5 git status",
+    "bash -c 'git status'",
+    "sh -c 'git status && git diff'",
+    "git status > src/out.txt",
+    "git status >> src/out.txt",
+    "git status &> src/out.txt",
+    "git status && git diff",
+    "git status\ngit diff",
+    "git status \\\n -s",
+    "cd src && git status",
+    "uv run pytest -q tests/x.py",
+    ".venv/bin/ruff check .",
+    "git status < README.md",
+    "git diff -- 'src/*.py'",
+    "git diff HEAD^ --stat=a,b",
+    "git status 2>&-",
+]
+
+
+@pytest.mark.parametrize("command", ALLOWED)
+def test_allowed_commands_pass(command: str, root: Path) -> None:
+    judge(_bash(command, root), root, PERMS)
+
+
+REFUSED = [
+    # Not on the list, or only part of an entry.
+    ("git push", "not an allowed command"),
+    ("git", "not an allowed command"),
+    ("gitx status", "not an allowed command"),
+    ("rm -rf /", "not an allowed command"),
+    ("uv run python -c 1", "not an allowed command"),
+    ('git "2">/dev/null status', "not an allowed command"),  # quoted 2 is a word
+    # Separators: every simple command is judged.
+    ("git status;rm x", "'rm x'"),
+    ("git status&rm x", "'rm x'"),
+    ("git status&&rm x", "'rm x'"),
+    ("git status||rm x", "'rm x'"),
+    ("git status|rm x", "'rm x'"),
+    ("git status|&rm x", "'rm x'"),
+    ("git status\nrm x", "'rm x'"),
+    # The splitter's own refusals reach the hook (every form: test_hook_shell.py).
+    ("git status $(id)", "expansion"),
+    ("git status > devloop.tom[l]", "glob"),
+    # Redirections into protected or unwritable places.
+    ("git status >|devloop.toml", "protected"),
+    ("git status 1<>devloop.toml", "protected"),
+    ("git status &>.claude/x", "protected"),
+    ("git status &>>.claude/x", "protected"),
+    ("git status >&devloop.toml", "protected"),
+    ("git status > .devloop/r", "protected"),
+    ("git status > .git/config", "protected"),
+    ("git status > .git/hooks/pre-commit", "protected"),
+    ("git status > DEVLOOP.TOML", "protected"),
+    ("git status > .Claude/settings.json", "protected"),
+    ("git status > src/../devloop.toml", "protected"),
+    ("git status > /tmp/x", "outside the project"),
+    ("git status > README.md", "not in a writable path"),
+    ("> devloop.toml", "protected"),
+    ("cd src && git status > out.txt", "follows a cd"),
+    # Variables and wrappers.
+    ("PATH=. git status", "variable set before"),
+    ("GIT_PAGER=sh git status", "variable set before"),
+    ("A+=1 git status", "variable set before"),
+    ("env -S git status", "env with options"),
+    ("env X=1 git status", "env with options"),
+    ("env", "env with no command"),
+    ("sudo git status", "not an allowed command"),
+    ("xargs git status", "not an allowed command"),
+    ("exec git status", "not an allowed command"),
+    ("command git status", "not an allowed command"),
+    ("source x", "not an allowed command"),
+    (". x", "not an allowed command"),
+    ("eval git status", "not an allowed command"),
+    ("timeout git status", "duration"),
+    ("timeout -s KILL 5 git status", "duration"),
+    ("nice -5 git status", "nice -5"),
+    ("nohup", "with no command"),
+    # Shells inside shells.
+    ("nohup bash -lc 'git status'", "only bash -c"),
+    ("bash -c 'git status; rm x'", "'rm x'"),
+    ("bash x.sh", "only bash -c"),
+    ("sh -c", "only sh -c"),
+    ("bash", "not an allowed command"),
+    (
+        'bash -c "bash -c \\"bash -c \'bash -c id\'\\""',
+        "deeper than",
+    ),
+    # Paths to executables.
+    ("cd /tmp && .venv/bin/ruff check", "is a path"),
+    # A shell started after a cd starts in the cd's folder.
+    ("cd .claude && bash -c 'git status > settings.json'", "follows a cd"),
+    ("cd .git && bash -c 'git status > config'", "follows a cd"),
+    ("cd .git/hooks && sh -c 'git status > pre-commit'", "follows a cd"),
+    ("cd .claude; zsh -c 'git status >> settings.local.json'", "follows a cd"),
+    ("cd src && bash -c '.venv/bin/ruff check'", "is a path"),
+    ("cd src && bash -c \"bash -c 'git status > x'\"", "follows a cd"),
+    ("git status > .pre-commit-config.yaml", "protected"),
+    ("git status > AGENTS.md", "protected"),
+    ("./.venv/bin/ruff", "not an allowed command"),
+]
+
+
+@pytest.mark.parametrize(("command", "reason"), REFUSED)
+def test_refused_commands_say_why(command: str, reason: str, root: Path) -> None:
+    with pytest.raises(Refused, match=None) as caught:
+        judge(_bash(command, root), root, PERMS)
+    assert reason in str(caught.value), str(caught.value)
+
+
+def test_a_path_executable_is_refused_from_another_folder(root: Path) -> None:
+    with pytest.raises(Refused, match="outside the project root"):
+        judge(_bash(".venv/bin/ruff check", root, root / "src"), root, PERMS)
+
+
+def test_a_shell_folder_outside_the_project_is_refused(root: Path, tmp_path: Path) -> None:
+    with pytest.raises(Refused, match="outside the project"):
+        judge(_bash("git status", root, Path("/")), root, PERMS)
+
+
+def test_a_relative_target_is_read_from_the_shells_folder(root: Path) -> None:
+    judge(_bash("git status > out.txt", root, root / "src"), root, PERMS)
+    with pytest.raises(Refused, match="not in a writable path"):
+        judge(_bash("git status > out.txt", root), root, PERMS)
+
+
+def test_a_command_found_inside_the_project_is_refused(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = root / "bin" / "mytool"
+    tool.parent.mkdir()
+    tool.write_text("#!/bin/sh\n", encoding="utf-8")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tool.parent))
+    perms = Permissions(commands=(("mytool",),))
+    with pytest.raises(Refused, match="inside the project"):
+        judge(_bash("mytool", root), root, perms)
+
+
+def test_each_command_is_looked_up_on_path_once_per_call(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    def which(name: str) -> str | None:
+        calls.append(name)
+        return None
+
+    monkeypatch.setattr(shutil, "which", which)
+    judge(_bash("; ".join(["git status"] * 500), root), root, PERMS)
+    assert calls == ["git"]
+
+
+def _write_call(path: str, root: Path, tool: str = "Write") -> dict[str, object]:
+    """Return a file tool call."""
+    key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+    return {"tool_name": tool, "tool_input": {key: path}, "cwd": str(root)}
+
+
+@pytest.mark.parametrize("tool", ["Write", "Edit", "MultiEdit", "NotebookEdit"])
+def test_file_tools_may_write_inside_a_writable_path(tool: str, root: Path) -> None:
+    judge(_write_call(str(root / "src/a.py"), root, tool), root, PERMS)
+    judge(_write_call("src/new/b.py", root, tool), root, PERMS)
+
+
+@pytest.mark.parametrize(
+    ("rel", "reason"),
+    [
+        ("devloop.toml", "protected"),
+        ("DEVLOOP.toml", "protected"),
+        (".git/config", "protected"),
+        (".git/hooks/pre-push", "protected"),
+        (".claude/settings.local.json", "protected"),
+        (".Claude/settings.json", "protected"),
+        (".devloop/manifest.json", "protected"),
+        (".mcp.json", "protected"),
+        (".github/workflows/ci.yml", "protected"),
+        (".pre-commit-config.yaml", "protected"),
+        (".envrc", "protected"),
+        (".vscode/tasks.json", "protected"),
+        (".husky/pre-commit", "protected"),
+        (".idea/workspace.xml", "protected"),
+        ("CLAUDE.md", "protected"),
+        ("AGENTS.md", "protected"),
+        ("GEMINI.md", "protected"),
+        (".github/skills/x/SKILL.md", "protected"),
+        ("README.md", "not in a writable path"),
+        ("srcx/a.py", "not in a writable path"),
+        ("../outside.py", "outside the project"),
+    ],
+)
+def test_file_tools_may_not_write_elsewhere(rel: str, reason: str, root: Path) -> None:
+    with pytest.raises(Refused, match=reason):
+        judge(_write_call(str(root / rel), root), root, PERMS)
+
+
+def test_a_link_into_a_protected_file_is_refused(root: Path) -> None:
+    (root / "src/link").symlink_to(root / "devloop.toml")
+    (root / "src/folder").symlink_to(root / ".git")
+    for rel in ("src/link", "src/folder/config"):
+        with pytest.raises(Refused, match="protected"):
+            judge(_write_call(str(root / rel), root), root, PERMS)
+    with pytest.raises(Refused, match="protected"):
+        judge(_bash("git status > src/link", root), root, PERMS)
+
+
+def test_a_second_hard_link_is_refused(root: Path) -> None:
+    os.link(root / "devloop.toml", root / "src/hard")
+    with pytest.raises(Refused, match="hard link"):
+        judge(_write_call(str(root / "src/hard"), root), root, PERMS)
+
+
+def test_hand_off_notes_stay_writable_where_the_rest_of_devloop_is_not(root: Path) -> None:
+    perms = Permissions(writable=(".",))
+    judge(_write_call(str(root / ".devloop/notes/feat-x.md"), root), root, perms)
+    with pytest.raises(Refused, match="protected"):
+        judge(_write_call(str(root / ".devloop/notesx"), root), root, perms)
+
+
+@pytest.mark.parametrize(
+    ("call", "reason"),
+    [
+        ({"tool_name": "mcp__x__write_file", "tool_input": {}, "cwd": "ROOT"}, "not allowed"),
+        ({"tool_name": "Monitor", "tool_input": {}, "cwd": "ROOT"}, "not allowed"),
+        ({"tool_name": "WebFetch", "tool_input": {}}, "network"),
+        ({"tool_name": "WebSearch", "tool_input": {}}, "network"),
+        ({"tool_input": {}}, "names no tool"),
+        ({"tool_name": "Bash", "cwd": "/"}, "has no input"),
+        ({"tool_name": "Bash", "tool_input": {}, "cwd": "/"}, "outside the project"),
+        ({"tool_name": "Bash", "tool_input": {"command": "git status"}}, "absolute cwd"),
+        ({"tool_name": "Bash", "tool_input": {"command": 1}, "cwd": "."}, "absolute cwd"),
+        ({"tool_name": "Write", "tool_input": {}, "cwd": "ROOT"}, "names no file"),
+        ({"tool_name": "Bash", "tool_input": {}, "cwd": "ROOT"}, "has no command"),
+    ],
+)
+def test_calls_the_hook_cannot_judge_are_refused(
+    call: dict[str, object], reason: str, root: Path
+) -> None:
+    if call.get("cwd") == "ROOT":
+        call = {**call, "cwd": str(root)}
+    with pytest.raises(Refused, match=reason):
+        judge(call, root, PERMS)
+
+
+def test_read_only_listed_and_network_tools_pass(root: Path) -> None:
+    judge({"tool_name": "Read"}, root, PERMS)
+    judge({"tool_name": "mcp__docs__search"}, root, Permissions(tools=("mcp__docs__search",)))
+    judge({"tool_name": "WebFetch"}, root, Permissions(network=True))
+
+
+def test_any_failure_of_the_hook_exits_2(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def boom(*_args: object) -> None:
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(hook, "judge", boom)
+    stdin = io.TextIOWrapper(io.BytesIO(json.dumps(_bash("git status", root)).encode()))
+    monkeypatch.setattr(sys, "stdin", stdin)
+    assert hook.main(["pre-tool"], {"CLAUDE_PROJECT_DIR": str(root)}) == 2
+    assert "could not judge" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [[], ["post-tool"], ["pre-tool", "--root", "/"]])
+def test_other_arguments_exit_2(argv: list[str]) -> None:
+    assert hook.main(argv, {}) == 2

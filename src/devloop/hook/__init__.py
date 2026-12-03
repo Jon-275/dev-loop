@@ -1,4 +1,352 @@
-"""``devloop hook``: what an agent's tool calls are judged by (``[agents.permissions]``).
+"""``devloop hook pre-tool``: refuse a tool call that ``[agents.permissions]`` does not allow.
 
-:mod:`devloop.hook.shell` splits shell text into the simple commands it runs.
+Claude Code runs it before every tool call (a ``PreToolUse`` command hook) with the call
+as JSON on stdin. It only ever refuses: a call it accepts gets no output and exit 0, so
+Claude Code's own rules and prompts still decide it, and the hook can never grant more
+than the settings do. A refusal is exit 2 with the reason on stderr, which blocks the
+call whatever any other hook or rule says.
+
+It fails closed (decision 0003): a call it cannot judge is refused, with the reason.
+That covers input it cannot read, a project with no permissions, shell text outside the
+small subset it understands, and any error of its own: Claude Code treats any exit
+other than 0 and 2 as "carry on", so the hook never exits with one.
+
+What it judges:
+
+- ``Bash``: every simple command the text runs must start with an allowed command's
+  words, and every file it redirects output to must be writable.
+- ``Edit``, ``Write``, ``MultiEdit``, ``NotebookEdit``: the file must be writable.
+- ``WebFetch``, ``WebSearch``: only when ``network`` is true.
+- A short list of tools that only read or plan, and the tools the project lists in
+  ``tools``, pass. Every other tool is refused, MCP tools included.
+
+Writable means inside one of the ``writable`` paths, or ``/dev/null``, and never a
+protected path (:data:`PROTECTED`), however it is spelt: links are followed, case is
+folded, and a file with a second hard link is refused.
+
+The project root is ``CLAUDE_PROJECT_DIR``, which Claude Code fixes when the session
+starts. The rules are never read from where the agent stands.
 """
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from devloop.config import CONFIG_FILE, Permissions, load_config
+from devloop.hook.shell import Refused, Simple, parse
+
+#: Paths no tool call may write, whatever ``writable`` says: the agent's own rules and
+#: hooks, every tool's settings, and git's folder (its config and hooks run code later,
+#: outside any sandbox). Compared case-folded, from the project root.
+PROTECTED = (
+    CONFIG_FILE,
+    # The agent's instructions and every tool's settings, hooks and skills.
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    ".claude",
+    ".devloop",
+    ".mcp.json",
+    ".gemini",
+    ".codex",
+    ".agents",
+    ".cursor",
+    ".github/workflows",
+    ".github/hooks",
+    ".github/skills",
+    ".github/copilot-instructions.md",
+    # Files that run code later, outside any sandbox: git's config and hooks, commit
+    # hooks, direnv, and editor tasks that run when a folder is opened.
+    ".git",
+    ".pre-commit-config.yaml",
+    ".husky",
+    ".envrc",
+    ".vscode",
+    ".idea",
+)
+#: Inside a protected path, still writable: the hand-off notes agents are told to keep.
+UNPROTECTED = (".devloop/notes",)
+
+#: Tools that only read, plan or hand work to a subagent (whose own calls come here too).
+READ_ONLY_TOOLS = frozenset(
+    {
+        "Read",
+        "Glob",
+        "Grep",
+        "LS",
+        "NotebookRead",
+        "TodoWrite",
+        "Task",
+        "Agent",
+        "AskUserQuestion",
+        "ExitPlanMode",
+    }
+)
+NETWORK_TOOLS = frozenset({"WebFetch", "WebSearch"})
+#: The file tools and the key that holds the file each one writes.
+FILE_TOOLS = {
+    "Edit": "file_path",
+    "Write": "file_path",
+    "MultiEdit": "file_path",
+    "NotebookEdit": "notebook_path",
+}
+SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
+#: Reserved words: a command starting with one is not a simple command.
+RESERVED = frozenset(
+    {
+        "if",
+        "then",
+        "else",
+        "elif",
+        "fi",
+        "for",
+        "while",
+        "until",
+        "do",
+        "done",
+        "case",
+        "esac",
+        "function",
+        "select",
+        "coproc",
+        "in",
+        "[[",
+        "]]",
+        "repeat",
+        "foreach",
+    }
+)
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+_DURATION = re.compile(r"\d+(\.\d+)?[smhd]?")
+_MAX_DEPTH = 3
+
+
+@dataclass(frozen=True)
+class Context:
+    """What a judgement needs: the project root, the shell's folder and the rules."""
+
+    root: Path
+    cwd: Path
+    permissions: Permissions
+    #: Where each bare command was found on ``PATH``, looked up once per call.
+    found: dict[str, str | None] = field(default_factory=dict)
+
+    def which(self, name: str) -> str | None:
+        """Return where ``name`` is on the hook's ``PATH``, looking it up only once."""
+        if name not in self.found:
+            self.found[name] = shutil.which(name)
+        return self.found[name]
+
+
+def _protected(rel: str) -> bool:
+    """Return whether the project path ``rel`` is protected, compared case-folded."""
+    folded = rel.casefold()
+
+    def under(base: str) -> bool:
+        """Return whether ``folded`` is ``base`` or inside it."""
+        base = base.casefold()
+        return folded == base or folded.startswith(base + "/")
+
+    return any(under(p) for p in PROTECTED) and not any(under(u) for u in UNPROTECTED)
+
+
+def _writable(path: Path, context: Context) -> None:
+    """Refuse a write to ``path`` unless it is writable (see the module docstring)."""
+    if str(path) == "/dev/null":
+        return
+    real = Path(os.path.realpath(path))
+    if not real.is_relative_to(context.root):
+        raise Refused(f"{path} is outside the project")
+    rel = real.relative_to(context.root).as_posix()
+    if _protected(rel):
+        raise Refused(f"{rel} is protected: no tool call may write it")
+    if real.is_file() and real.stat().st_nlink > 1:
+        raise Refused(f"{rel} has another hard link, so where it really is cannot be judged")
+    if not any(
+        w == "." or rel == w or rel.startswith(w + "/") for w in context.permissions.writable
+    ):
+        raise Refused(
+            f"{rel} is not in a writable path ({', '.join(context.permissions.writable)})"
+        )
+
+
+def _unwrap(words: list[str]) -> list[str]:
+    """Remove the wrappers that only run the rest (``timeout 5``, ``nohup``) and return it.
+
+    A wrapper with an option the hook does not know is refused.
+    """
+    while words:
+        name, rest = words[0], words[1:]
+        if name == "nohup":
+            words = rest
+        elif name == "time":
+            words = rest[1:] if rest[:1] == ["-p"] else rest
+        elif name == "env":
+            if rest and (rest[0].startswith("-") or _ASSIGNMENT.match(rest[0])):
+                raise Refused("env with options or variables is not judged")
+            words = rest
+        elif name == "nice":
+            if rest[:1] == ["-n"] and len(rest) > 1 and rest[1].lstrip("-").isdigit():
+                rest = rest[2:]
+            elif rest[:1] and rest[0].startswith("-"):
+                raise Refused(f"nice {rest[0]} is not judged")
+            words = rest
+        elif name == "timeout":
+            while rest and rest[0] in ("--preserve-status", "--foreground", "-v", "--verbose"):
+                rest = rest[1:]
+            if not rest or not _DURATION.fullmatch(rest[0]):
+                raise Refused("timeout with an option or duration the hook does not know")
+            words = rest[1:]
+        else:
+            return words
+        if not words:
+            raise Refused(f"{name} with no command to run")
+    return words
+
+
+def _judge_simple(simple: Simple, context: Context, depth: int, moved: bool) -> bool:
+    """Refuse ``simple`` unless it is allowed; return whether it changes folder."""
+    for op, target in simple.redirects:
+        if op in ("<&", ">&") and (target.isdigit() or target == "-"):
+            continue  # a descriptor copied or closed, not a file
+        if op == "<":
+            continue  # read from a file
+        path = Path(target)
+        if not path.is_absolute() and moved:
+            raise Refused(f"the redirection to {target} follows a cd, so its folder is not known")
+        _writable(path if path.is_absolute() else context.cwd / path, context)
+    if not simple.words:
+        return False
+    if _ASSIGNMENT.match(simple.words[0]):
+        raise Refused(f"a variable set before the command ({simple.words[0]}) is not judged")
+    words = _unwrap(list(simple.words))
+    name = words[0]
+    if name in RESERVED:
+        raise Refused(f"the shell keyword {name!r} is not judged")
+    if name in ("cd", "pushd", "popd"):
+        return True
+    if name in SHELLS and len(words) > 1:
+        if words[1] != "-c" or len(words) < 3:
+            raise Refused(f"{name} {words[1]} is not judged; only {name} -c 'command'")
+        if depth >= _MAX_DEPTH:
+            raise Refused(f"shells inside shells deeper than {_MAX_DEPTH}")
+        _judge(words[2], context, depth + 1, moved)  # it starts where the cd left it
+        return False
+    if "/" in name:
+        if moved or context.cwd != context.root:
+            raise Refused(f"{name} is a path, run from outside the project root")
+    else:
+        found = context.which(name)
+        if found is not None and Path(os.path.realpath(found)).is_relative_to(context.root):
+            raise Refused(f"{name} is {found}, inside the project, where it can be rewritten")
+    for allowed in context.permissions.commands:
+        if tuple(words[: len(allowed)]) == allowed:
+            return False
+    raise Refused(f"{' '.join(words)!r} is not an allowed command (agents.permissions.commands)")
+
+
+def _judge(text: str, context: Context, depth: int = 0, moved: bool = False) -> None:
+    """Refuse the shell ``text`` unless every simple command in it is allowed.
+
+    ``moved`` says a ``cd`` ran before the text (a shell started after one), so its
+    relative paths are refused from the start.
+    """
+    commands = parse(text)
+    for simple, _separator in commands:
+        moved = _judge_simple(simple, context, depth, moved) or moved
+
+
+def judge(call: Mapping[str, object], root: Path, permissions: Permissions) -> None:
+    """Refuse the tool ``call`` (the hook's input) unless the permissions allow it.
+
+    Raises:
+        Refused: the call is not allowed, or it cannot be judged.
+
+    """
+    tool = call.get("tool_name")
+    if not isinstance(tool, str) or not tool:
+        raise Refused("the hook input names no tool")
+    if tool in READ_ONLY_TOOLS or tool in permissions.tools:
+        return
+    if tool in NETWORK_TOOLS:
+        if not permissions.network:
+            raise Refused(f"{tool} needs the network, and agents.permissions.network is false")
+        return
+    tool_input = call.get("tool_input")
+    if not isinstance(tool_input, dict):
+        raise Refused(f"the {tool} call has no input")
+    cwd = call.get("cwd")
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+        raise Refused("the hook input has no absolute cwd")
+    real_cwd = Path(os.path.realpath(cwd))
+    if not real_cwd.is_relative_to(root):
+        raise Refused(f"the shell's folder {cwd} is outside the project")
+    context = Context(root=root, cwd=real_cwd, permissions=permissions)
+    if tool == "Bash":
+        command = tool_input.get("command")
+        if not isinstance(command, str):
+            raise Refused("the Bash call has no command")
+        _judge(command, context)
+        return
+    if tool in FILE_TOOLS:
+        target = tool_input.get(FILE_TOOLS[tool])
+        if not isinstance(target, str) or not target:
+            raise Refused(f"the {tool} call names no file")
+        path = Path(target)
+        _writable(path if path.is_absolute() else real_cwd / path, context)
+        return
+    raise Refused(f"the tool {tool} is not allowed; list it in agents.permissions.tools")
+
+
+def pre_tool(stdin: bytes, environ: Mapping[str, str]) -> None:
+    """Judge one ``PreToolUse`` call: its JSON on ``stdin``, the root from ``environ``.
+
+    Raises:
+        Refused: the call is not allowed, or it cannot be judged.
+
+    """
+    project = environ.get("CLAUDE_PROJECT_DIR", "")
+    if not project or not Path(project).is_absolute():
+        raise Refused("CLAUDE_PROJECT_DIR is not set to the project's folder")
+    root = Path(os.path.realpath(project))
+    try:
+        call = json.loads(stdin.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise Refused(f"the hook input is not JSON: {exc}") from exc
+    if not isinstance(call, dict):
+        raise Refused("the hook input is not a JSON object")
+    permissions = load_config(root / CONFIG_FILE).agents.permissions
+    if permissions is None:
+        raise Refused(f"{CONFIG_FILE} has no [agents.permissions] section")
+    judge(call, root, permissions)
+
+
+def main(argv: Sequence[str], environ: Mapping[str, str] | None = None) -> int:
+    """Run ``devloop hook pre-tool``: 0 when the call may go on, 2 when it is refused.
+
+    Every failure of the hook is a refusal: any exit other than 0 and 2 would let the
+    call go on.
+    """
+    if list(argv) != ["pre-tool"]:
+        print("usage: devloop hook pre-tool  (a Claude Code PreToolUse hook)", file=sys.stderr)
+        return 2
+    try:
+        try:
+            stdin = sys.stdin.read().encode("utf-8")
+        except UnicodeError as exc:  # read strictly, or with surrogates the encode refuses
+            raise Refused(f"the hook input is not UTF-8 text: {exc}") from exc
+        pre_tool(stdin, os.environ if environ is None else environ)
+    except Refused as refused:
+        print(f"devloop hook: refused: {refused}", file=sys.stderr)
+        return 2
+    except BaseException as exc:  # noqa: BLE001 - any failure refuses; exit 1 would allow
+        print(f"devloop hook: refused, the hook could not judge the call: {exc!r}", file=sys.stderr)
+        return 2
+    return 0
