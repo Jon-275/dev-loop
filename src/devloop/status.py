@@ -257,12 +257,10 @@ def read_note(root: Path, head: object) -> Part:
 
 
 def read_github(src: Sources, branch: Part) -> tuple[Part, Part, Part]:
-    """Read the branch's pull request, its review threads and its head's checks.
+    """Read the branch's pull request, its review threads and its head's checks."""
+    from devloop import status_github
 
-    Not built yet: each of the three is not read, and says so.
-    """
-    why = "GitHub is not read by this version of devloop status"
-    return Part(NOT_READ, why), Part(NOT_READ, why), Part(NOT_READ, why)
+    return status_github.read_github(src, branch)
 
 
 def collect(src: Sources) -> Status:
@@ -360,10 +358,16 @@ _LINES: Mapping[str, Callable[[Part], list[str]]] = {
     "task": _task_lines,
     "tasks": _tasks_lines,
 }
+#: The parts GitHub answers (:mod:`devloop.status_github`).
+GITHUB_PARTS = ("pull_request", "threads", "checks")
 
 
 def _lines_of(name: str) -> Callable[[Part], list[str]]:
     """Return the function that prints part ``name`` once it was read."""
+    if name in GITHUB_PARTS:
+        from devloop import status_github
+
+        return status_github.LINES[name]
     return _LINES[name]
 
 
