@@ -150,28 +150,33 @@ def _save(
     planned: Sequence[Slot],
     interrupted: Sequence[Slot] = (),
     hidden_tests: Mapping[str, str] | None = None,
+    errors: Mapping[Slot, str] | None = None,
 ) -> None:
     """Write the scorecard as Markdown and JSON next to the runs.
 
-    Both name the planned trials that were stopped or not run yet. Each file is replaced
-    in one step (:func:`_replace`), so a save that stops never damages an earlier one.
+    Both name the planned trials that were stopped, ended in an error or not run yet.
+    Both files are written in full beside their names first, and only then take them
+    (:func:`_part`), so a save that stops never damages an earlier one.
     """
-    scored = card(runs, tool, planned, interrupted, hidden_tests, environment().mode)
-    _replace(out / "scorecard.json", json.dumps(as_json(scored), indent=2) + "\n")
-    _replace(out / "scorecard.md", markdown(scored))
+    scored = card(runs, tool, planned, interrupted, hidden_tests, environment().mode, errors)
+    parts = [
+        (_part(out / "scorecard.json", json.dumps(as_json(scored), indent=2) + "\n"), "json"),
+        (_part(out / "scorecard.md", markdown(scored)), "md"),
+    ]
+    for temporary, suffix in parts:
+        os.replace(temporary, out / f"scorecard.{suffix}")
 
 
-def _replace(path: Path, text: str) -> None:
-    """Replace ``path`` with ``text`` in one step.
+def _part(path: Path, text: str) -> Path:
+    """Write ``text`` to a new file beside ``path`` and return it.
 
-    The scorecard is saved again after each task. Written in place, a save that was
-    stopped or failed would leave the earlier tasks' scorecard empty or cut short; so
-    the text goes to a file beside it, which then takes its name.
+    Written in place, a save that was stopped or failed would leave the earlier trials'
+    scorecard empty or cut short.
     """
     temporary = path.with_name(f"{path.name}.part")
     temporary.unlink(missing_ok=True)  # an earlier save's, or a link: never written through
     temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, path)
+    return temporary
 
 
 def main(argv: Sequence[str]) -> int:
@@ -239,11 +244,19 @@ def main(argv: Sequence[str]) -> int:
                 trial,
                 tests=tests[name],
             )
-        except BaseException:  # stopped: save what finished, name this trial, then stop
+        except (KeyboardInterrupt, InterruptedError):  # save what finished, name this trial
             _save(runs, args.tool, out, planned, [(name, trial)], digests)
             raise
+        except Exception as error:  # not a stop: saved with the error, then raised
+            why = " ".join(f"{type(error).__name__}: {error}".split())[:300].replace("`", "'")
+            _save(runs, args.tool, out, planned, (), digests, {(name, trial): why})
+            raise
         runs.append(run)
-        _save(runs, args.tool, out, planned, (), digests)  # a stopped run keeps its results
+        try:  # after each trial, so a stopped run keeps its results
+            _save(runs, args.tool, out, planned, (), digests)
+        except BaseException:  # stopped during the save: save once more, then stop
+            _save(runs, args.tool, out, planned, (), digests)
+            raise
     print(scorecard(runs, args.tool, planned, (), digests), end="")
     print(f"Runs, agent logs and the scorecard: {out}")
     if not all(r.passed for run in runs for r in run.results):

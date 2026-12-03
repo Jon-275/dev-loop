@@ -248,7 +248,10 @@ def test_the_scorecard_is_saved_after_each_task_so_a_stopped_run_keeps_its_resul
     assert saved["interrupted"] == [{"task": "guarded-field", "trial": 1}]
     assert saved["not_run"] == []
     report = (out / "scorecard.md").read_text(encoding="utf-8")
-    assert "Incomplete: 1 of 2 trials not run or stopped: guarded-field trial 1." in report
+    assert (
+        "Incomplete: 1 of 2 trials not run, stopped or ended in an error: guarded-field trial 1."
+        in report
+    )
     assert "checks passed in 1 of 2 trials." in report
     assert "| guarded-field | 1 | stopped | stopped |" in report
 

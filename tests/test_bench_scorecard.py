@@ -64,9 +64,10 @@ def test_trials_not_judged_stopped_and_not_run_count_against_the_ones_asked() ->
     counts = scorecard.Counts(asked=4, passed=1, not_judged=1, interrupted=1, not_run=1)
     assert scorecard.as_json(scored)["per_task"] == {"fix-bug": dataclasses.asdict(counts)}
     report = scorecard.markdown(scored)
-    assert "| fix-bug | 1 of 4 | 0 | 1 | 1 | 1 |" in report
+    assert "| fix-bug | 1 of 4 | 0 | 1 | 1 | 0 | 1 |" in report
     assert (
-        "Incomplete: 2 of 4 trials not run or stopped: fix-bug trial 3, fix-bug trial 4." in report
+        "Incomplete: 2 of 4 trials not run, stopped or ended in an error: "
+        "fix-bug trial 3, fix-bug trial 4." in report
     )
 
 
@@ -136,7 +137,7 @@ def test_bench_refuses_fewer_than_one_trial(
     assert not out.exists()
 
 
-OUTCOMES = ("pass", "fail", "not judged", "stopped")
+OUTCOMES = ("pass", "fail", "not judged", "stopped", "error")
 
 
 @pytest.mark.parametrize("outcomes", list(itertools.product(OUTCOMES, repeat=4)))
@@ -145,7 +146,7 @@ def test_the_saved_scorecard_is_always_the_scorecard_of_the_trials_that_finished
 ) -> None:
     """Two tasks, two trials, any ending each: what is saved is exactly what happened.
 
-    Every planned trial is in exactly one of the runs, the stopped or the not run; the
+    Every planned trial is in exactly one of the runs, the stopped, the errors or the not run; the
     per-task counts add up from the rows; the exit says the worst of what was judged.
     """
     names = ["fix-bug", "guarded-field"]
@@ -166,6 +167,8 @@ def test_the_saved_scorecard_is_always_the_scorecard_of_the_trials_that_finished
         ending = endings[(task.name, trial)]
         if ending == "stopped":
             raise KeyboardInterrupt
+        if ending == "error":
+            raise OSError(28, "No space left on device")
         if ending == "not judged":
             return _run(task.name, trial, [], not_judged="still running")
         return _run(task.name, trial, PASS if ending == "pass" else FAIL)
@@ -174,11 +177,11 @@ def test_the_saved_scorecard_is_always_the_scorecard_of_the_trials_that_finished
     out = tmp_path / "out"
     argv = ["bench", "--command", sys.executable, "--trials", "2", "--out", str(out)]
     argv += [arg for name in names for arg in ("--task", name)]
-    first_stop = next((i for i, o in enumerate(outcomes) if o == "stopped"), None)
+    first_stop = next((i for i, o in enumerate(outcomes) if o in ("stopped", "error")), None)
     if first_stop is None:
         code = main(argv)
     else:
-        with pytest.raises(KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt if outcomes[first_stop] == "stopped" else OSError):
             main(argv)
     done = planned[: first_stop if first_stop is not None else len(planned)]
     saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
@@ -190,7 +193,11 @@ def test_the_saved_scorecard_is_always_the_scorecard_of_the_trials_that_finished
 
     assert [slot(row) for row in saved["runs"]] == done
     stopped = [planned[first_stop]] if first_stop is not None else []
-    assert [slot(row) for row in saved["interrupted"]] == stopped
+    kind = "errors"
+    if first_stop is not None and outcomes[first_stop] == "stopped":
+        kind = "interrupted"
+    assert [slot(row) for row in saved[kind]] == stopped
+    assert saved["interrupted" if kind == "errors" else "errors"] == []
     assert [slot(row) for row in saved["not_run"]] == planned[len(done) + len(stopped) :]
     states = {"pass": "passed", "fail": "failed", "not judged": "not_judged"}
     for name in names:
@@ -206,3 +213,81 @@ def test_the_saved_scorecard_is_always_the_scorecard_of_the_trials_that_finished
     if first_stop is None:
         ran = [endings[s] for s in done]
         assert code == (1 if "fail" in ran else 3 if "not judged" in ran else 0)
+
+
+@pytest.mark.parametrize("stop_at", [3, 4])
+def test_a_stop_during_a_save_leaves_a_true_scorecard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop_at: int
+) -> None:
+    """Stopped while the second trial's scorecard is written, the saved one names that trial."""
+    monkeypatch.setattr(
+        runner,
+        "run_task",
+        lambda task, tool, command, out, timeout, version, trial, **k: _run(task.name, trial, PASS),
+    )
+    real, calls = runner._part, [0]
+
+    def flaky(path: Path, text: str) -> Path:
+        calls[0] += 1
+        if calls[0] == stop_at:
+            raise KeyboardInterrupt
+        return real(path, text)
+
+    monkeypatch.setattr(runner, "_part", flaky)
+    out = tmp_path / "out"
+    with pytest.raises(KeyboardInterrupt):
+        main(
+            [
+                "bench",
+                "--command",
+                sys.executable,
+                "--task",
+                "fix-bug",
+                "--trials",
+                "2",
+                "--out",
+                str(out),
+            ]
+        )
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert [row["trial"] for row in saved["runs"]] == [1, 2] and saved["not_run"] == []
+    assert "Incomplete" not in (out / "scorecard.md").read_text(encoding="utf-8")
+
+
+def test_an_error_in_a_trial_is_saved_as_an_error_not_a_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full disk is not the maintainer stopping the run: it is named, with its message."""
+
+    def full(*args: object, **kwargs: object) -> scorecard.Run:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(runner, "run_task", full)
+    out = tmp_path / "out"
+    with pytest.raises(OSError, match="No space left"):
+        main(["bench", "--command", sys.executable, "--task", "fix-bug", "--out", str(out)])
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert saved["interrupted"] == []
+    assert saved["errors"] == [
+        {"task": "fix-bug", "trial": 1, "error": "OSError: [Errno 28] No space left on device"}
+    ]
+    report = (out / "scorecard.md").read_text(encoding="utf-8")
+    assert "- fix-bug trial 1: `OSError: [Errno 28] No space left on device`" in report
+    assert "| fix-bug | 0 of 1 | 0 | 0 | 0 | 1 | 0 |" in report
+
+
+def test_a_stopped_trial_s_tokens_are_named_as_not_read() -> None:
+    """Its session spent tokens too: the token line counts it and says why it is left out."""
+    said = session.Reported(tokens=session.Tokens(10, 10, 0, 0))
+    scored = scorecard.card(
+        [_run("fix-bug", 1, PASS, reported=said)],
+        "claude",
+        scorecard.plan(["fix-bug"], 2),
+        [("fix-bug", 2)],
+    )
+    report = scorecard.markdown(scored)
+    assert "Tokens over the 1 of 2 trials that reported them: input 10" in report
+    assert f"- fix-bug trial 2: {scorecard.UNREAD}" in report
+    total = scorecard.as_json(scored)["tokens_total"]
+    assert isinstance(total, dict) and total["trials_counted"] == 1
+    assert total["left_out"] == [{"task": "fix-bug", "trial": 2, "reason": scorecard.UNREAD}]
