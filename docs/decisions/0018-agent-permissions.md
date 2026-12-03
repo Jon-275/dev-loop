@@ -7,9 +7,8 @@ Status: accepted, 2026-12-03.
 On 3 December 2026 the owner answered three questions about `[agents.permissions]` and
 `devloop hook pre-tool`:
 
-1. Asked whether `commands` may list code runners (interpreters and test runners, such
-   as `uv run pytest`, which run code the agent wrote): "Allow, warn in docs
-   (Recommended)".
+1. Asked whether `commands` may list code runners (`uv run pytest` runs code the agent
+   wrote): "Allow, warn in docs (Recommended)".
 2. Asked whether the sandbox's `denyWrite` should keep `.git` denied whole, so that
    `git add` and `git commit` cannot run inside the sandbox: "Accept (Recommended)".
 3. Asked whether to keep refusing unknown and MCP tools unless listed, keeping devloop's
