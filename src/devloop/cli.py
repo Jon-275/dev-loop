@@ -361,8 +361,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             _report(apply(root, config))
             if config.agents.permissions is not None:  # what would get round them
                 from devloop.hook import git_warnings
+                from devloop.hook.claude import project_warnings
 
-                for warning in git_warnings(root):
+                for warning in [*git_warnings(root), *project_warnings(root, config)]:
                     print(f"warning: {warning}")
         elif args.command == "size":
             return _size(args, root)

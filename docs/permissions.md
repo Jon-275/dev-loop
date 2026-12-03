@@ -101,25 +101,35 @@ When `claude` is in `agents.tools`, `devloop sync` merges the section into the p
 - `sandbox`: `enabled`, `failIfUnavailable` and not `allowUnsandboxedCommands`, so Bash
   runs in the operating system's sandbox or not at all; `autoAllowBashIfSandboxed`
   false unless the project set it; and the protected paths in `filesystem.denyWrite`,
-  so no allowed command rewrites the rules. The sandbox asks before any network host
+  so no allowed command rewrites the rules. For `.git` only `.git/hooks` and
+  `.git/config` are listed, since `git add` and `git commit` write the rest. The sandbox asks before any network host
   that is not in `sandbox.network.allowedDomains`, and refuses in `dontAsk` mode.
 
 It never weakens a setting the project already has:
 
-- Every key it does not manage, every hook that is not its own, and every `deny` and
-  `ask` entry stay. Claude Code applies deny, then ask, then allow, in every settings
+- Every key it does not manage, every hook entry whose command is not exactly devloop's
+  line (even one in the same group, or one that mentions the hook), and every `deny`
+  and `ask` entry stay. Claude Code applies deny, then ask, then allow, in every settings
   file, so a project's own deny or ask rule wins over an entry devloop allows.
 - It removes an `allow` entry only when it added it: `.devloop/permissions.json` lists
-  them. A project's own entry is never listed, even one that matches.
+  them. A project's own entry that was there first is never listed, even one that
+  matches; one you add by hand after devloop added the same entry cannot be told
+  apart, and goes with it.
+- A sandbox switch that is not `true` or `false` (`1`, `"true"`) stops the sync too.
 - A sandbox switch the project set to the weaker value (`enabled: false`, say) stops
   the sync with an error naming it, and nothing is written. Set the stricter value or
   remove `[agents.permissions]`.
-- Removing the section takes out its `allow` entries and its hook. Its `deny` entries
-  and the stricter sandbox switches stay: devloop never loosens a setting, even its
-  own. Remove them by hand if you mean to.
+- Removing the section takes out its `allow` entries and its hook. What stays, because
+  devloop never loosens a setting, even its own: the `deny` entries (`WebFetch`,
+  `WebSearch`), the sandbox switches (`enabled`, `failIfUnavailable`,
+  `allowUnsandboxedCommands`, `autoAllowBashIfSandboxed`) and the `denyWrite` paths.
+  Remove them by hand if you mean to.
 
 It writes `.claude/settings.json`, never `.claude/settings.local.json` or your user
-settings.
+settings. A rewritten file keeps its indent and its non-ASCII text. After writing,
+`devloop sync` warns about what turns the enforcement off in either project file:
+`disableAllHooks: true`, commands in `sandbox.excludedCommands` (they run outside the
+sandbox), and a weaker sandbox switch in `settings.local.json`.
 
 ## Set git to read only explicit bare repositories
 

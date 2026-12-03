@@ -10,8 +10,9 @@ from typing import Any
 
 import pytest
 
+from devloop.cli import main
 from devloop.config import Agents, Config, Permissions
-from devloop.hook.claude import HOOK_COMMAND, HOOK_MARK, deny_paths, render
+from devloop.hook.claude import HOOK_COMMAND, HOOK_GROUP, deny_paths, render, warnings
 from devloop.sync import SyncError, apply, plan
 
 SETTINGS = ".claude/settings.json"
@@ -62,7 +63,7 @@ def test_permissions_render_rules_hook_and_sandbox(tmp_path: Path) -> None:
     assert sandbox["allowUnsandboxedCommands"] is False
     assert sandbox["autoAllowBashIfSandboxed"] is False
     assert "./devloop.toml" in sandbox["filesystem"]["denyWrite"]
-    assert "./.git" in sandbox["filesystem"]["denyWrite"]
+    assert "./.git/hooks" in sandbox["filesystem"]["denyWrite"]
     assert (
         json.loads((tmp_path / RECORD).read_text(encoding="utf-8"))["allow"]
         == (data["permissions"]["allow"])
@@ -177,19 +178,99 @@ def test_settings_that_need_nothing_keep_their_bytes(tmp_path: Path) -> None:
     assert path.read_bytes() == text
 
 
-def test_a_changed_devloop_hook_is_replaced_not_duplicated(tmp_path: Path) -> None:
-    old = {"matcher": "Bash", "hooks": [{"type": "command", "command": f"x; {HOOK_MARK}"}]}
-    _write(tmp_path, {"hooks": {"PreToolUse": [old]}})
-    apply(tmp_path, _config(PERMS))
+MINE = {"type": "command", "command": HOOK_COMMAND}
+AUDIT = {"type": "command", "command": "./audit.sh"}
+GUARD = {"type": "command", "command": "echo 'see devloop hook pre-tool docs'; ./guard.sh"}
+
+
+@pytest.mark.parametrize("permissions", [PERMS, None])
+def test_only_devloops_own_hook_entry_is_taken_out(
+    permissions: Permissions | None, tmp_path: Path
+) -> None:
+    """A project's hook beside devloop's, or one that only mentions it, is kept."""
+    _write(
+        tmp_path,
+        {
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": "Bash", "hooks": [MINE, AUDIT]},
+                    {"matcher": "Write", "hooks": [GUARD]},
+                    {"matcher": "*", "hooks": [MINE]},
+                ]
+            }
+        },
+    )
+    (tmp_path / ".devloop").mkdir()
+    (tmp_path / RECORD).write_text('{"allow": []}', encoding="utf-8")
+    apply(tmp_path, _config(permissions))
     groups = _settings(tmp_path)["hooks"]["PreToolUse"]
-    assert len(groups) == 1 and groups[0]["hooks"][0]["command"] == HOOK_COMMAND
+    expected = [
+        {"matcher": "Bash", "hooks": [AUDIT]},
+        {"matcher": "Write", "hooks": [GUARD]},
+    ]
+    assert groups == expected + ([HOOK_GROUP] if permissions else [])
+
+
+def test_devloops_group_stays_where_it_is(tmp_path: Path) -> None:
+    apply(tmp_path, _config(PERMS))
+    data = _settings(tmp_path)
+    data["hooks"]["PreToolUse"].append({"matcher": "Edit", "hooks": [AUDIT]})
+    _write(tmp_path, data)
+    assert plan(tmp_path, _config(PERMS)) == []
+
+
+def test_a_rewrite_keeps_the_files_indent_and_text(tmp_path: Path) -> None:
+    path = tmp_path / SETTINGS
+    path.parent.mkdir()
+    path.write_text('{\n    "note": "h\u00e9llo \u2192"\n}\n', encoding="utf-8")
+    apply(tmp_path, _config(PERMS))
+    text = path.read_text(encoding="utf-8")
+    assert '\n    "note": "h\u00e9llo \u2192",\n' in text
+    assert '\n        "allow": [' in text
+
+
+@pytest.mark.parametrize(
+    ("key", "value"), [("enabled", 1), ("allowUnsandboxedCommands", 0), ("enabled", "true")]
+)
+def test_a_switch_that_is_not_a_boolean_stops_the_sync(
+    key: str, value: object, tmp_path: Path
+) -> None:
+    text = _write(tmp_path, {"sandbox": {key: value}})
+    with pytest.raises(SyncError, match=f"sandbox.{key}"):
+        apply(tmp_path, _config(PERMS))
+    assert (tmp_path / SETTINGS).read_bytes() == text
+
+
+def test_settings_that_turn_enforcement_off_are_named() -> None:
+    shared = json.dumps({"disableAllHooks": True, "sandbox": {"excludedCommands": ["git *"]}})
+    local = json.dumps({"sandbox": {"enabled": False}, "disableAllHooks": False})
+    found = warnings(shared.encode(), local.encode())
+    assert len(found) == 3, found
+    assert "disableAllHooks" in found[0] and "['git *']" in found[1]
+    assert "settings.local.json sets sandbox.enabled to false" in found[2]
+    assert warnings(None, b"{not json") == [
+        ".claude/settings.local.json is not valid JSON, so its effect on the hook was not judged"
+    ]
+    assert warnings(json.dumps({"sandbox": {"enabled": True}}).encode(), None) == []
+
+
+def test_sync_prints_the_warnings(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "devloop.toml").write_text(
+        '[framework]\nversion = "0.14"\n\n[agents.permissions]\ncommands = ["git status"]\n',
+        encoding="utf-8",
+    )
+    _write(tmp_path, {"disableAllHooks": True})
+    assert main(["sync", "--root", str(tmp_path)]) == 0
+    assert "warning: .claude/settings.json sets disableAllHooks" in capsys.readouterr().out
 
 
 def test_the_sandbox_protects_the_files_that_hold_the_rules() -> None:
     paths = deny_paths()
-    for path in ("./devloop.toml", "./.claude", "./.git", "./.devloop/permissions.json"):
+    for path in ("./devloop.toml", "./.claude", "./.git/hooks", "./.git/config", "./AGENTS.md"):
         assert path in paths
+    assert "./.devloop/permissions.json" in paths and "./.pre-commit-config.yaml" in paths
     assert "./.devloop" not in paths  # the hand-off notes stay writable
+    assert "./.git" not in paths  # git add and git commit write .git
 
 
 def test_the_hook_line_refuses_when_devloop_is_not_on_path(tmp_path: Path) -> None:
@@ -223,7 +304,10 @@ def _random_settings(rng: random.Random) -> dict[str, Any]:
     rules = {k: rng.sample(ENTRIES, rng.randint(0, 3)) for k in ("allow", "deny", "ask")}
     data["permissions"] = {k: v for k, v in rules.items() if rng.random() < 0.7}
     if rng.random() < 0.5:
-        data["hooks"] = {"PreToolUse": [{"matcher": "Edit", "hooks": [{"command": "own"}]}]}
+        own: list[object] = [{"command": "own"}, GUARD]
+        if rng.random() < 0.5:
+            own.insert(rng.randint(0, 2), MINE)
+        data["hooks"] = {"PreToolUse": [{"matcher": "Edit", "hooks": own}]}
     if rng.random() < 0.5:
         data["sandbox"] = {"enabled": True, "autoAllowBashIfSandboxed": rng.random() < 0.5}
     return data
@@ -260,8 +344,12 @@ def test_any_sequence_of_syncs_never_weakens_the_projects_settings() -> None:
             assert set(rules.get("allow", [])) <= own | rendered
             kept = {e for e in own if not e.startswith("Bash(") or e not in forged}
             assert kept <= set(rules.get("allow", []))
+            entries = [e for g in data.get("hooks", {}).get("PreToolUse", []) for e in g["hooks"]]
             for group in user.get("hooks", {}).get("PreToolUse", []):
-                assert group in data["hooks"]["PreToolUse"]
+                for entry in group["hooks"]:
+                    assert entry == MINE or entry in entries
+            mine = [e for e in entries if e.get("command") == HOOK_COMMAND]
+            assert mine == ([HOOK_GROUP["hooks"][0]] if permissions else [])
             sandbox = data.get("sandbox", {})
             for key, value in user.get("sandbox", {}).items():
                 assert sandbox[key] == value

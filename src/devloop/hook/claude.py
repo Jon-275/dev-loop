@@ -18,19 +18,24 @@ A setting the project already has is never weakened:
   it no longer renders; a record that lists more can only remove ``Bash(...)`` entries,
   which makes the settings stricter, never looser;
 - a sandbox switch set to the weaker value is an error, and nothing is written;
-- every other key, and every hook that is not devloop's, is kept as it is.
+- every other key, and every hook entry that is not exactly devloop's, is kept as it
+  is, in its group; the file keeps its indent and its non-ASCII text.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
-from devloop.config import Permissions
+from devloop.config import Config, Permissions
 from devloop.hook import PROTECTED
 
 SETTINGS = ".claude/settings.json"
+#: The personal settings Claude Code reads over :data:`SETTINGS`; devloop only reads it.
+LOCAL_SETTINGS = ".claude/settings.local.json"
 #: The ``allow`` entries devloop added, so it removes only its own.
 RECORD = ".devloop/permissions.json"
 #: The hook line. It refuses every call when ``devloop`` is not on the agent's ``PATH``,
@@ -40,8 +45,9 @@ HOOK_COMMAND = (
     "{ echo 'devloop is not on PATH: every tool call is refused' >&2; exit 2; }; "
     "exec devloop hook pre-tool"
 )
-#: What marks a hook as devloop's, whatever version of :data:`HOOK_COMMAND` wrote it.
-HOOK_MARK = "devloop hook pre-tool"
+#: The hook lines devloop writes or once wrote. Only a hook entry whose command is exactly
+#: one of them is devloop's; an entry that merely mentions the hook is the project's.
+HOOK_COMMANDS = frozenset({HOOK_COMMAND})
 HOOK_GROUP: dict[str, Any] = {
     "matcher": "*",
     "hooks": [{"type": "command", "command": HOOK_COMMAND, "timeout": 30, "onFailure": "block"}],
@@ -71,12 +77,37 @@ def _list(parent: dict[str, Any], key: str, where: str) -> list[Any]:
     return value
 
 
-def _ours(group: object) -> bool:
-    """Return whether a ``PreToolUse`` group runs devloop's hook."""
-    hooks = group.get("hooks") if isinstance(group, dict) else None
-    return isinstance(hooks, list) and any(
-        isinstance(h, dict) and HOOK_MARK in str(h.get("command", "")) for h in hooks
-    )
+def _ours(entry: object) -> bool:
+    """Return whether a hook entry is devloop's: its command is exactly devloop's line."""
+    return isinstance(entry, dict) and entry.get("command") in HOOK_COMMANDS
+
+
+def _hooks(groups: list[Any], install: bool) -> bool:
+    """Take devloop's hook entries out of ``groups``, then add its own group if ``install``.
+
+    A project's entries are kept, in their groups, even beside devloop's; a group is
+    removed only when devloop's entries were all it held. Devloop's own group, when it is
+    already there as written, stays where it is. Return whether an entry was taken out.
+    """
+    took, kept = False, []
+    have = False
+    for group in groups:
+        if install and not have and group == HOOK_GROUP:
+            kept.append(group)
+            have = True
+            continue
+        entries = group.get("hooks") if isinstance(group, dict) else None
+        if isinstance(entries, list) and any(_ours(e) for e in entries):
+            took = True
+            rest = [e for e in entries if not _ours(e)]
+            if not rest:
+                continue
+            group = {**group, "hooks": rest}
+        kept.append(group)
+    if install and not have:
+        kept.append(json.loads(json.dumps(HOOK_GROUP)))
+    groups[:] = kept
+    return took
 
 
 def allow_entries(permissions: Permissions) -> list[str]:
@@ -91,10 +122,14 @@ def allow_entries(permissions: Permissions) -> list[str]:
 def deny_paths() -> list[str]:
     """Return the sandbox's ``denyWrite`` paths: the protected ones, from the project root.
 
-    ``.devloop`` is listed by its files, so the hand-off notes stay writable.
+    ``.devloop`` is listed by its files, so the hand-off notes stay writable, and
+    ``.git`` by its hooks and config, so git can still add and commit.
     """
-    paths = [p for p in PROTECTED if p != ".devloop"]
+    paths = [p for p in PROTECTED if p not in (".devloop", ".git")]
     paths += [".devloop/manifest.json", ".devloop/permissions.json", ".devloop/.gitignore"]
+    # git itself writes .git (its index, objects and refs) for git add and git commit;
+    # only the files that run code later are closed.
+    paths += [".git/hooks", ".git/config"]
     return [f"./{p}" for p in paths]
 
 
@@ -102,7 +137,7 @@ def _sandbox(data: dict[str, Any]) -> None:
     """Set the sandbox's switches to their stricter values; refuse a weaker one."""
     sandbox = _object(data, "sandbox", "sandbox")
     for key, strict in STRICT.items():
-        if key in sandbox and sandbox[key] != strict:
+        if key in sandbox and sandbox[key] is not strict:  # 1 and 0 are not true and false
             raise SettingsError(
                 f"{SETTINGS}: sandbox.{key} is {json.dumps(sandbox[key])}; devloop would set "
                 f"{json.dumps(strict)} and never weakens a setting, so it stops here. Set it to "
@@ -156,10 +191,8 @@ def render(
         deny = _list(rules, "deny", "permissions.deny")
         deny += [e for e in NETWORK_DENY if e not in deny]
     groups = _list(_object(data, "hooks", "hooks"), "PreToolUse", "hooks.PreToolUse")
-    took["PreToolUse"] = any(_ours(g) for g in groups)
-    groups[:] = [g for g in groups if not _ours(g)]
+    took["PreToolUse"] = _hooks(groups, install=permissions is not None)
     if permissions is not None:
-        groups.append(json.loads(json.dumps(HOOK_GROUP)))
         _sandbox(data)
     # A key devloop made, or emptied of its own entries, goes when it is left empty.
     gone: set[str] = set()
@@ -174,7 +207,51 @@ def render(
             gone.add(key)
     if current is not None and data == before:
         return current, added
-    return (json.dumps(data, indent=2) + "\n").encode(), added
+    return _dump(data, current), added
+
+
+def _dump(data: object, current: bytes | None) -> bytes:
+    """Return ``data`` as JSON in the file's own indent, keeping non-ASCII as it is."""
+    indent: str | int = 2
+    found = re.search(r"\n([ \t]+)\S", current.decode("utf-8")) if current else None
+    if found:
+        indent = found.group(1)
+    return (json.dumps(data, indent=indent, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def warnings(current: bytes | None, local: bytes | None) -> list[str]:
+    """Return what, in the project's settings, turns the rendered enforcement off.
+
+    ``current`` is ``.claude/settings.json`` and ``local`` is
+    ``.claude/settings.local.json``, which devloop never writes but Claude Code reads
+    over it. A file that cannot be read is named too: nothing is judged from it.
+    """
+    found = []
+    for name, content in ((SETTINGS, current), (LOCAL_SETTINGS, local)):
+        if content is None:
+            continue
+        try:
+            data = json.loads(content)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            found.append(f"{name} is not valid JSON, so its effect on the hook was not judged")
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get("disableAllHooks") is True:
+            found.append(f"{name} sets disableAllHooks: devloop hook pre-tool never runs")
+        sandbox = data.get("sandbox")
+        if not isinstance(sandbox, dict):
+            continue
+        excluded = sandbox.get("excludedCommands")
+        if excluded:
+            found.append(
+                f"{name} runs these outside the sandbox, where denyWrite and the network "
+                f"rules do not hold: {excluded}"
+            )
+        for key, strict in STRICT.items():
+            if name == LOCAL_SETTINGS and key in sandbox and sandbox[key] is not strict:
+                found.append(f"{name} sets sandbox.{key} to {json.dumps(sandbox[key])}")
+    return found
 
 
 def read_record(content: bytes | None) -> list[str]:
@@ -198,3 +275,16 @@ def read_record(content: bytes | None) -> list[str]:
 def write_record(entries: list[str]) -> bytes:
     """Return the record file listing the ``allow`` entries devloop added."""
     return (json.dumps({"allow": entries}, indent=2) + "\n").encode()
+
+
+def project_warnings(root: Path, config: Config) -> list[str]:
+    """Return :func:`warnings` for the project at ``root``, when it renders permissions."""
+    if "claude" not in config.agents.tools or config.agents.permissions is None:
+        return []
+
+    def read(rel: str) -> bytes | None:
+        """Return the file's bytes, or ``None`` when it is not there."""
+        path = root / rel
+        return path.read_bytes() if path.is_file() else None
+
+    return warnings(read(SETTINGS), read(LOCAL_SETTINGS))
