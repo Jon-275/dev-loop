@@ -87,8 +87,9 @@ def _redirect(text: str, i: int) -> tuple[str, int]:
             rest = text[i + len(op) : i + len(op) + 1]
             if op == "<" and rest == "<":
                 raise Refused(
-                    "a here-document or here-string is not judged; for a commit message "
-                    "use git commit -F <file> or git commit -m '...'"
+                    "a here-document or here-string is not judged; for a commit message, "
+                    "commit it yourself, or use git commit -F <file> or -m '...' where git "
+                    "may write (see sandbox.excludedCommands)"
                 )
             if op == "<" and rest == "(":
                 raise Refused("a process substitution <( is not judged")
