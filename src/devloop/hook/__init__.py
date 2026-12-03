@@ -72,6 +72,10 @@ PROTECTED = (
     ".vscode",
     ".idea",
 )
+#: Protected at any depth, by their last parts, case-folded: tools read the instruction
+#: files in subfolders too. A ``.git`` part anywhere is protected as well: a nested
+#: repository's config, or a ``.git`` gitdir file, runs code when git runs there.
+ANYWHERE = ("agents.md", "claude.md", "gemini.md", ".github/copilot-instructions.md")
 #: Inside a protected path, still writable: the hand-off notes agents are told to keep.
 UNPROTECTED = (".devloop/notes",)
 
@@ -155,6 +159,9 @@ def _protected(rel: str) -> bool:
         base = base.casefold()
         return folded == base or folded.startswith(base + "/")
 
+    parts = folded.split("/")
+    if ".git" in parts or folded.endswith(tuple(f"/{n}" for n in ANYWHERE)):
+        return True  # a nested repository, a gitdir file, or a folder's own instructions
     return any(under(p) for p in PROTECTED) and not any(under(u) for u in UNPROTECTED)
 
 

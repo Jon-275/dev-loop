@@ -160,6 +160,8 @@ REFUSED = [
     ("cd src && bash -c \"bash -c 'git status > x'\"", "follows a cd"),
     ("git status > .pre-commit-config.yaml", "protected"),
     ("git status > AGENTS.md", "protected"),
+    ("git status > src/sub/.git/config", "protected"),
+    ("git status > src/CLAUDE.md", "protected"),
     ("./.venv/bin/ruff", "not an allowed command"),
 ]
 
@@ -224,6 +226,8 @@ def _write_call(path: str, root: Path, tool: str = "Write") -> dict[str, object]
 def test_file_tools_may_write_inside_a_writable_path(tool: str, root: Path) -> None:
     judge(_write_call(str(root / "src/a.py"), root, tool), root, PERMS)
     judge(_write_call("src/new/b.py", root, tool), root, PERMS)
+    for near in ("src/.gitignore", "src/.github/x.md", "src/notclaude.md", "src/agents.md.bak"):
+        judge(_write_call(near, root, tool), root, PERMS)
 
 
 @pytest.mark.parametrize(
@@ -240,6 +244,13 @@ def test_file_tools_may_write_inside_a_writable_path(tool: str, root: Path) -> N
         (".github/workflows/ci.yml", "protected"),
         (".pre-commit-config.yaml", "protected"),
         (".gitattributes", "protected"),
+        ("src/sub/.git/config", "protected"),
+        ("docs/.git", "protected"),
+        ("src/.GIT/config", "protected"),
+        ("src/CLAUDE.md", "protected"),
+        ("src/deep/agents.md", "protected"),
+        ("pkg/GEMINI.md", "protected"),
+        ("pkg/.github/copilot-instructions.md", "protected"),
         ("src/../.GITATTRIBUTES", "protected"),
         (".envrc", "protected"),
         (".vscode/tasks.json", "protected"),
