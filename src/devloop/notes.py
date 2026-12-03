@@ -449,6 +449,9 @@ def _visible(text: str) -> str:
     )
 
 
+visible = _visible  # the one escaper for text from outside, shared with ``devloop status``
+
+
 def _quoted(label: str, text: str) -> list[str]:
     """Return the caller's ``text`` as lines that each start with a bar, or "not given"."""
     if not text:
