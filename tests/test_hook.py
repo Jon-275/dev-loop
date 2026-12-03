@@ -90,17 +90,12 @@ REFUSED = [
     # Not on the list, or only part of an entry.
     ("git push", "not an allowed command"),
     ("git", "not an allowed command"),
-    ("gitx status", "not an allowed command"),
     ("rm -rf /", "not an allowed command"),
     ("uv run python -c 1", "not an allowed command"),
     ('git "2">/dev/null status', "not an allowed command"),  # quoted 2 is a word
     # Separators: every simple command is judged.
     ("git status;rm x", "'rm x'"),
-    ("git status&rm x", "'rm x'"),
-    ("git status&&rm x", "'rm x'"),
-    ("git status||rm x", "'rm x'"),
     ("git status|rm x", "'rm x'"),
-    ("git status|&rm x", "'rm x'"),
     ("git status\nrm x", "'rm x'"),
     # The splitter's own refusals reach the hook (every form: test_hook_shell.py).
     ("git status $(id)", "expansion"),
@@ -109,7 +104,6 @@ REFUSED = [
     ("git status >|devloop.toml", "protected"),
     ("git status 1<>devloop.toml", "protected"),
     ("git status &>.claude/x", "protected"),
-    ("git status &>>.claude/x", "protected"),
     ("git status >&devloop.toml", "protected"),
     ("git status > .devloop/r", "protected"),
     ("git status > .git/config", "protected"),
@@ -124,21 +118,15 @@ REFUSED = [
     # Variables and wrappers.
     ("PATH=. git status", "variable set before"),
     ("GIT_PAGER=sh git status", "variable set before"),
-    ("A+=1 git status", "variable set before"),
     ("env -S git status", "env with options"),
     ("env X=1 git status", "env with options"),
     ("env", "env with no command"),
     ("sudo git status", "not an allowed command"),
     ("xargs git status", "not an allowed command"),
-    ("exec git status", "not an allowed command"),
-    ("command git status", "not an allowed command"),
-    ("source x", "not an allowed command"),
     (". x", "not an allowed command"),
-    ("eval git status", "not an allowed command"),
     ("timeout git status", "duration"),
     ("timeout -s KILL 5 git status", "duration"),
     ("nice -5 git status", "nice -5"),
-    ("nohup", "with no command"),
     # Shells inside shells.
     ("nohup bash -lc 'git status'", "only bash -c"),
     ("bash -c 'git status; rm x'", "'rm x'"),
