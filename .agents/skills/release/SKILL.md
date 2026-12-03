@@ -23,7 +23,7 @@ prior site active until the new downloads have been verified.
    Move the new entries under a `## <version> - <date>` heading and leave the empty
    `[Unreleased]` headings in place. When this project is devloop itself, rename the
    heading `## From A.B to the next version` in `docs/upgrading.md` to
-   `## From A.B to C.D`, the new minor version: `devloop upgrade` prints the steps under it.
+   `## From A.B to C.D`, the new minor version, so an upgrade prints the steps under it.
 5. **Run every gate**, including `devloop doctor --check`, then open the PR with
    `pr-workflow` and wait for its checks. When this project is devloop itself, also run
    `devloop bench` locally and put its scorecard in the PR description.
