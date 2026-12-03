@@ -330,3 +330,16 @@ def test_a_comma_or_brace_ends_a_value_only_in_a_flow_mapping(tmp_path: Path, va
     )
     (tmp_path / ".github/workflows/a.yml").write_text(flow)
     assert problems(tmp_path, MINOR) == []
+
+
+def test_a_flow_mapping_over_several_lines_is_still_a_flow_mapping(tmp_path: Path) -> None:
+    text = (
+        "on: push\njobs:\n  x:\n"
+        f"    uses: Jon-275/dev-loop/.github/workflows/pr-size.yml@{A}\n"
+        f'    with: {{\n      devloop: "{_git(A)}",\n      other: 1\n    }}\n'
+    )
+    _project(tmp_path, {"a.yml": text})
+    assert problems(tmp_path, MINOR) == []
+    block = text.replace("    with: {\n", "    with:\n").replace("\n    }\n", "\n")
+    (tmp_path / ".github/workflows/a.yml").write_text(block)
+    assert any("job 'x'" in p for p in problems(tmp_path, MINOR))
