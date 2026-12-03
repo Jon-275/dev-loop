@@ -81,6 +81,8 @@ class Plan:
     sections: list[str] = field(default_factory=list)
     #: Why the steps are not judged (an unknown old release, a heading not placed).
     not_judged: list[str] = field(default_factory=list)
+    #: The refs this upgrade moves from, a stopped run's included: what its record names.
+    moved_from: tuple[str, ...] = ()
 
 
 def _minor(version: str) -> tuple[int, int]:
@@ -153,25 +155,38 @@ def _old(current: str, moving: set[str], new: str, notes: list[str]) -> str | No
 RECORD = ".devloop/upgrade.json"
 
 
-def _recorded(root: Path, old: str | None, notes: list[str]) -> str | None:
-    """Return the old release a stopped run recorded, unless the pins prove an older one.
+def _recorded(
+    root: Path, old: str | None, target: str, named: set[str], notes: list[str]
+) -> tuple[str | None, set[str]]:
+    """Return the old release a stopped run of this upgrade recorded, and the refs it moved.
 
-    ``old`` is what the pins say now, ``None`` when a commit hides it: the record then
-    gives the old release. A record that names none leaves it unknown.
+    ``old`` is what the pins say now, ``None`` when a commit hides it, and ``named`` every
+    ref the workflows name now. The record is trusted only when it is this run's: its
+    target is ``target``, and the workflows name nothing but the refs it moved from and
+    the target. Then it gives the old release unless the pins prove an older one. Any
+    other record is stale or unreadable, and the old release is not known.
     """
     path = root / RECORD
     if not path.exists() and not path.is_symlink():
-        return old
+        return old, set()
     try:
-        found = json.loads(path.read_bytes()).get("old")
+        record = json.loads(path.read_bytes())
+        found, ref, moved = record.get("old"), record.get("ref"), record.get("from")
     except (OSError, ValueError, AttributeError):
-        found = ""
-    if found is None or not isinstance(found, str) or not re.fullmatch(r"\d+\.\d+", found):
-        notes.append(f"{RECORD}, left by a stopped run, does not name an old release")
-        return None
+        found = ref = moved = None
+    if (
+        not isinstance(found, str)
+        or not re.fullmatch(r"\d+\.\d+", found)
+        or ref != target
+        or not isinstance(moved, list)
+        or not all(isinstance(r, str) for r in moved)
+        or not named <= set(moved) | {target}
+    ):
+        notes.append(f"{RECORD} is not a record of this upgrade to {target}: not used")
+        return None, set()
     notes.append(f"{RECORD}, left by a stopped run, names the old release {found}")
-    # The record wins: callers that moved since may be commits, which hide nothing older.
-    return found if old is None else min(old, found, key=_minor)
+    # The record wins over commits, which hide the old release; a tag older than it wins.
+    return (found if old is None else min(old, found, key=_minor)), set(moved)
 
 
 def plan(root: Path, ref: str | None) -> Plan:
@@ -207,7 +222,8 @@ def plan(root: Path, ref: str | None) -> Plan:
     texts, unread = read_workflows(root)
     if unread:
         raise Refused("; ".join(unread) + ". Nothing was written")
-    moving = set().union(*(refs(text) for text in texts.values())) - {target}
+    every: set[str] = set().union(*(refs(text) for text in texts.values()))
+    moving = every - {target}
     ahead = [
         r
         for r in moving
@@ -226,7 +242,8 @@ def plan(root: Path, ref: str | None) -> Plan:
     left = text_problems({**texts, **{r: d.decode("utf-8") for r, d in files.items()}}, new)
     if left:
         raise Refused(f"moved, the workflows would still differ: {'; '.join(left)}")
-    old = _recorded(root, _old(current, moving, new, notes), notes)
+    named = moving | ({target} if target in every else set())
+    old, moved = _recorded(root, _old(current, moving, new, notes), target, named, notes)
     found: list[str] = []
     not_judged: list[str] = []
     if old is None:
@@ -237,7 +254,10 @@ def plan(root: Path, ref: str | None) -> Plan:
     elif old != new:
         found, unplaced = sections(_notes_text(), old, new)
         not_judged += [f"the heading {h!r} names no version upgrade can place" for h in unplaced]
-    return Plan(target, old, new, files, config_with_version(root, new), notes, found, not_judged)
+    edited = config_with_version(root, new)
+    return Plan(
+        target, old, new, files, edited, notes, found, not_judged, tuple(sorted(moved | moving))
+    )
 
 
 def upgrade(
@@ -263,7 +283,8 @@ def upgrade(
     with _locked(root):
         again = plan(root, ref)
         if again.files or again.config is not None:  # before the first write, durably
-            _write(root, RECORD, json.dumps({"old": again.old, "ref": again.ref}).encode())
+            record = {"old": again.old, "ref": again.ref, "from": list(again.moved_from)}
+            _write(root, RECORD, json.dumps(record).encode())
         for rel in sorted(again.files):
             _write(root, rel, again.files[rel])
     synced = apply(root, load_config(root / CONFIG_FILE))

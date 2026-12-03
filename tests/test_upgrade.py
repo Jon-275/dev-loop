@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -393,3 +394,41 @@ def test_a_record_wins_over_commits_that_hide_the_old_release(
 
     done = _steps_survive_every_stop(tmp_path, monkeypatch, capsys, mixed)
     assert done[:3] == [".devloop/upgrade.json", caller_path("base"), caller_path("size")]
+
+
+def _record(root: Path, **fields: object) -> None:
+    (root / ".devloop/upgrade.json").write_text(json.dumps(fields), "utf-8")
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"old": MINOR, "ref": NEW, "from": ["c" * 40]},  # moved from refs no longer named
+        {"old": MINOR, "ref": "d" * 40, "from": [OLD]},  # another run's target
+        {"old": MINOR, "ref": NEW},  # names no refs it moved from
+    ],
+)
+def test_a_stale_record_never_turns_not_judged_into_done(
+    tmp_path: Path, fields: dict[str, object]
+) -> None:
+    """Version set by hand, callers at an old commit: only a record of this run counts."""
+    root = _old(tmp_path, version=MINOR)
+    _record(root, **fields)
+    done = upgrade(root, NEW, dry_run=True)
+    assert done.old is None and done.not_judged and not done.sections
+
+
+def test_a_record_of_this_run_gives_the_old_release(tmp_path: Path) -> None:
+    root = _old(tmp_path, version=MINOR)
+    _record(root, old=OLDER, ref=NEW, **{"from": [OLD]})
+    assert upgrade(root, NEW, dry_run=True).old == OLDER
+
+
+def test_pins_that_prove_an_older_release_than_the_record_win(tmp_path: Path) -> None:
+    root = _old(tmp_path, version=MINOR)
+    for name in CALLERS:
+        (root / caller_path(name)).unlink()
+    older = f"{MAJOR}.{NUMBER - 2}" if NUMBER >= 2 else "0.0"
+    (root / ".github/workflows/mine.yml").write_text(_mine(f"v{older}.0"), "utf-8")
+    _record(root, old=OLDER, ref=NEW, **{"from": [f"v{older}.0"]})
+    assert upgrade(root, NEW, dry_run=True).old == older
