@@ -32,8 +32,7 @@ This departs from the plan's first wording for item 13, which put state in `task
 ## Scope
 
 Task state for `devloop tasks` and the loop that reads it. It does not decide where
-acceptance commands may run: refusing to run them in GitHub Actions is current
-behaviour, not an owner decision, and is open.
+acceptance commands may run: that is decision 0015.
 
 ## Date and source
 

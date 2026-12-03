@@ -104,40 +104,80 @@ merged run first, so a regression shows before anything new.
   not judged by a command it changed: a task whose text at `HEAD` differs is not judged.
 - **A clean commit.** The work tree must be clean, with no change hidden from
   `git status`, and `HEAD` and the tree must be the same after the command as before.
-  Ignored files (`.venv`, `.env`) are not looked at.
+  Every tracked file is read and hashed as git would store it, and compared with `HEAD`
+  byte for byte and mode for mode, without the index, `.gitattributes` or any filter:
+  so a stale index or a clean filter cannot make a change look committed. The cost is
+  reading every tracked file in full, before and after each command: on a large tree,
+  about as long as reading it twice per task.
+  It follows that a file git converts when it checks it out (line endings set by
+  `.gitattributes` or `core.autocrlf`, a Git LFS file, any smudge filter) reads as
+  changed, and nothing is judged: verify refuses what it cannot read as committed rather
+  than trust a conversion. A repository whose committed `.gitattributes` converts files
+  on checkout is therefore never judged; the owner decided to keep it so
+  ([decision 0015](decisions/0015-acceptance-commands-local-and-fail-closed.md)). Such a
+  file is reported with its cause: "bytes differ from HEAD: converted on checkout by
+  .gitattributes (eol, LFS, filter), or a stale index". A tracked path reached through a
+  symbolic link to a folder reads as changed too.
+  Submodules are not verified: if `HEAD` holds one, nothing is judged ("submodules are
+  not verified"), since a submodule's own index or filter could hide a change in it.
+  Files ignored by the committed `.gitignore` files (`.venv`, `.env`) are not looked at.
+  An untracked file that only a local rule hides (`.git/info/exclude`,
+  `core.excludesFile`, or a `.gitignore` that is not committed) counts as a change. A
+  tool that writes its cache with a `.gitignore` of its own holding `*` (pytest, mypy,
+  ruff and uv do) leaves such a file: commit a line for that cache to the project's
+  `.gitignore` (`.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`), as the message says.
+  File modes are compared even when `core.fileMode` is false: on a file system without
+  them, every executable file reads as changed, and nothing is judged. If git's work tree
+  is not the project root (`core.worktree` set to another folder, or a bare clone),
+  nothing is judged. `git replace` and grafts are ignored.
 - **How it runs.** Under `/bin/sh`, in the project root, with no input, in its own process
   group, which is killed at the task's `timeout`. Its output goes to
-  `<git common dir>/devloop/task-logs/<id>.log`.
+  `<git common dir>/devloop/task-logs/<id>.log` in the main worktree, and
+  `<id>.<worktree>.log` in a linked worktree (`<worktree>` is its name), so verifies in two
+  worktrees keep their own logs; two at once in one worktree share them. A log keeps the first 8 MiB of output and a line saying it
+  stops there; the rest is read and thrown away, and the exit code is still judged. If the log cannot be written,
+  the output is still read and thrown away, so the command never stalls on it.
 - **What the exit code means.** 0 is a pass. 1 to 125 is a fail. Anything else (126 or 127:
   the command could not run; 128 and over: it was killed) is not judged.
 
 | Verdict | Meaning | Recorded |
 |---|---|---|
 | `passed` | Exit 0 on the clean commit. | `passed`, with the commit and the text's hash. |
-| `regressed` | The task had passed with this text, and now fails. | Back to `in_progress` (a merged task stays `merged`), with the failing commit. |
+| `regressed` | The task had passed with this text, or is merged and had passed with any text, and now fails. | Back to `in_progress` (a merged task stays `merged`), with the failing commit. |
 | `failed` | A task that never passed with this text fails: unfinished work. | Nothing. |
 | `not judged` | It could not be judged; the cause is printed. | Nothing. |
 | `not run` | The task is `blocked`. | Nothing. |
 
 Not judged is never a pass and never a fail. Besides the causes above: a git command
 failed, the command timed out or was interrupted, the pass being contradicted is on
-another branch's history, or the task's record changed while the command ran.
+another branch's history, the task's record changed while the command ran (the command
+itself may have written it), or another task's record did. The command is the project's code, and it can write the records file
+as well as you can. So verify reads every record before and after each run: if a record
+of another task changed, the run is not judged, the ids are named, the rest are not run,
+and the changed records are kept as they are (verify cannot tell a forged record from a
+real one). If the records cannot be read after a run, that task is not judged and the
+rest are not run; the report is still printed, every task in it once.
 
 The last line counts every selected task once. The exit code is 2 when verify could not
-start (no task file at the revision, an invalid one, unreadable records, an unknown
-`--task`), else 1 when a task failed or regressed, else 3 when something was not judged or
+start (no task file at the revision, an invalid one, records unreadable before the first
+run, an unknown `--task`), else 1 when a task failed or regressed, else 3 when something was not judged or
 not run, else 0: every selected task passed.
 
 ### What a pass does and does not mean
 
 A pass means the command exited 0 at that commit, on this machine, with tracked and
 unignored files as committed. It does not prove the task is done: the command runs the
-project's own code, and ignored files and the machine affect the result.
+project's own code, and ignored files and the machine affect the result. The records are
+as trustworthy as the clone.
 
 An acceptance command is arbitrary shell. It runs with your environment (without `GIT_*`
 variables) and your files: **this is not a sandbox**. Run it on your own machine, on a
-plan you have read. `devloop tasks verify` refuses to run in GitHub Actions. A process
-that starts its own session escapes the kill at the timeout.
+plan you have read. A process that starts its own session escapes the kill at the
+timeout.
+
+`devloop tasks verify` refuses to run in GitHub Actions (exit 2): acceptance commands run
+on your own machine only, as the owner decided
+([decision 0015](decisions/0015-acceptance-commands-local-and-fail-closed.md)).
 
 To set a task aside, set its record's `state` to `blocked` in the records file by hand;
 there is no command for it yet.

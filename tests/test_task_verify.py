@@ -12,6 +12,7 @@ import json
 import os
 import random
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -131,11 +132,34 @@ def checked_verify(
     def no_space(*args: object) -> None:
         raise OSError(28, "No space left on device")
 
+    records = world.root / ".git" / store.RECORDS
+    meddled = {"corrupt": b"{", "forge": b"?"}.get(fault, b"")
+
+    def meddling(task: Task, root: Path, log: Path) -> tv.Ran:
+        """Run the command, which also corrupts the records or forges another task's."""
+        nonlocal meddled
+        if fault == "forge":
+            other = next(i for i in IDS if i != task.id)
+            forged = Record("passed", None, PassedAt(head, "v1:forged"))
+            meddled = store.dump_records({**before, other: forged}).encode()
+        records.parent.mkdir(exist_ok=True)
+        records.write_bytes(meddled)
+        return tv.run_command(task, root, log)
+
     with monkeypatch.context() as patch:
         if fault in ("replace", "fsync"):
             patch.setattr(os, fault, no_space)
-        runner = interrupted if fault == "interrupt" else tv.run_command
-        report = tv.verify(world.root, rev="HEAD", run=runner)
+        runner = {"interrupt": interrupted, "corrupt": meddling, "forge": meddling}
+        report = tv.verify(world.root, rev="HEAD", run=runner.get(fault, tv.run_command))
+    if meddled:  # nothing was judged, and verify wrote nothing over what the command left
+        assert world.records_bytes() == meddled
+        assert report.count("not judged") == len(IDS) and report.exit_code == 3
+        cause = "cannot be read" if fault == "corrupt" else "changed while it ran, and were kept"
+        assert cause in report.outcomes[0].cause, report.outcomes[0]
+        assert all("not run: " in outcome.cause for outcome in report.outcomes[1:])
+        records.unlink()
+        if before_bytes is not None:
+            records.write_bytes(before_bytes)
 
     after, new_runs = store.read_records(world.root), world.runs()[ran_before:]  # still valid
     outcomes = {outcome.id: outcome for outcome in report.outcomes}
@@ -184,7 +208,7 @@ def test_after_any_sequence_no_state_was_invented(
 ) -> None:
     rng, world = random.Random(seed), World(tmp_path)
     steps = ["verify", "verify", "exit", "exit", "commit", "edit", "dirty", "dirties", "commits"]
-    steps += ["old", "replace", "fsync", "interrupt"]
+    steps += ["old", "replace", "fsync", "interrupt", "corrupt", "forge"]
     for _ in range(10):
         step, task_id = rng.choice(steps), rng.choice(IDS)
         if step == "exit":
@@ -354,6 +378,25 @@ def assert_gone(pid: str) -> None:
     pytest.fail("the command's child outlived the command")
 
 
+def test_a_copier_that_cannot_start_leaves_nothing_open_or_running(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = world.ledger / "pid"
+
+    def refuse(thread: threading.Thread) -> None:
+        while not pid.exists():
+            time.sleep(0.01)
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    task = Task("a", "A task", 2, ("src/*",), f"sleep 60 & echo $! > {pid}.new; mv {pid}.new {pid}")
+    opened = sorted(os.listdir("/dev/fd"))
+    ran = tv.run_command(task, world.root, world.ledger / "copier.log")
+    assert ran == "its output could not be copied: can't start new thread"
+    assert sorted(os.listdir("/dev/fd")) == opened
+    assert_gone(pid.read_text().strip())
+
+
 def test_a_termination_signal_kills_the_command_and_nothing_more_is_judged(world: World) -> None:
     pid = world.ledger / "pid"
     world.plan({"a": {"acceptance": f"sleep 60 & echo $! > {pid}; kill -TERM $PPID; wait"}})
@@ -393,3 +436,359 @@ def test_the_command_line(
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     assert main(arguments) == 2
     assert "not in GitHub Actions" in capsys.readouterr().err and len(world.runs()) == ran
+
+
+def test_local_git_state_cannot_hide_a_change(world: World, tmp_path: Path) -> None:
+    world.exit("a", 0)
+    (world.root / ".gitignore").write_text("*.pyc\n")
+    (world.root / "tool.sh").write_text("exit 0\n")
+    git(world.root, "add", "-A")
+    git(world.root, *COMMIT, "-m", "files")
+    exclude = world.root / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+
+    def hidden() -> str:
+        """Return the cause verify gives for task a, then undo nothing."""
+        return causes(tv.verify(world.root, rev="HEAD", ids=["a"]))["a"]
+
+    exclude.write_text("helper.py\n")  # a rule outside the commit hides a new file
+    (world.root / "helper.py").write_text("x")
+    assert "helper.py (excluded locally)" in hidden()
+    exclude.write_text("")
+    elsewhere = tmp_path / "excludes"
+    elsewhere.write_text("helper.py\n")
+    git(world.root, "config", "core.excludesFile", str(elsewhere))
+    assert "helper.py (excluded locally)" in hidden()
+    git(world.root, "config", "--unset", "core.excludesFile")
+    (world.root / "helper.py").unlink()
+    (world.root / "sub").mkdir()  # an untracked .gitignore that hides itself and its folder
+    (world.root / "sub" / ".gitignore").write_text("*\n")
+    (world.root / "sub" / "helper.py").write_text("x")
+    assert "sub/.gitignore (an untracked .gitignore;" in hidden()
+    (world.root / "sub" / ".gitignore").unlink()
+    (world.root / "sub" / "helper.py").unlink()
+    git(world.root, "config", "core.fileMode", "false")  # a mode change git would not show
+    (world.root / "tool.sh").chmod(0o755)
+    assert "tool.sh" in hidden()
+    (world.root / "tool.sh").chmod(0o644)
+    assert world.runs() == [] and store.read_records(world.root) == {}
+    assert hidden() == "passed: "
+
+
+def test_a_replaced_head_cannot_make_a_changed_tree_look_clean(world: World) -> None:
+    world.exit("a", 0)
+    (world.root / "src.txt").write_text("committed")
+    git(world.root, "add", "-A")
+    git(world.root, *COMMIT, "-m", "committed")
+    real = world.head()
+    (world.root / "src.txt").write_text("changed, and never committed")
+    git(world.root, "add", "-A")
+    git(world.root, *COMMIT, "-m", "the change")
+    changed = world.head()
+    git(world.root, "reset", "-q", "--soft", real)
+    git(world.root, "replace", real, changed)  # git status now compares against the change
+    git(world.root, "reset", "-q")
+    assert git(world.root, "status", "--porcelain") == ""
+    assert "src.txt" in causes(tv.verify(world.root, rev="HEAD", ids=["a"]))["a"]
+    assert store.read_records(world.root) == {}
+
+
+def test_a_command_that_writes_other_records_is_not_judged(world: World) -> None:
+    world.exit("a", 0)
+    forged = Record("passed", None, PassedAt(world.head(), "v1:forged"))
+    text = store.dump_records({"b": forged})
+    records = world.root / ".git" / store.RECORDS
+    world.also("a", f"mkdir -p {records.parent} && printf '%s' '{text}' > {records}")
+    report = tv.verify(world.root, rev="HEAD")
+    assert causes(report) == {
+        "a": "not judged: the record(s) of b changed while it ran, and were kept",
+        "b": "not judged: not run: other records changed while a ran",
+        "c": "not judged: not run: other records changed while a ran",
+    }
+    assert store.read_records(world.root) == {"b": forged} and report.exit_code == 3
+
+
+@pytest.mark.parametrize("shell", ["mkdir -p {0} && echo '{{' > {0}/{1}", "mv .git ../moved"])
+def test_records_made_unreadable_during_a_run_still_give_the_whole_report(
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, shell: str
+) -> None:
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    world.also("a", shell.format(world.root / ".git" / "devloop", "task-records.json"))
+    assert main(["tasks", "verify", "--root", str(world.root)]) == 3
+    out = capsys.readouterr().out
+    assert "not judged a: the records" in out and "cannot be read" in out
+    assert "not judged b: not run: the records cannot be read" in out
+    assert "3 task(s): 0 passed, 0 failed, 0 regressed, 3 not judged, 0 not run" in out
+
+
+def test_a_nul_in_a_command_is_refused_never_a_crash(
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    task = Task("a", "A task", 2, ("src/*",), "true\0rm -rf x")
+    log = world.ledger / "nul.log"
+    assert "could not start" in str(tv.run_command(task, world.root, log))
+    world.plan({"a": {"acceptance": "true\0rm -rf x"}})
+    assert main(["tasks", "verify", "--root", str(world.root)]) == 2
+    assert "with no NUL" in capsys.readouterr().err
+
+
+def test_a_log_is_capped_and_each_worktree_has_its_own(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tv, "LOG_CAP", 100)
+    world.plan({"a": {"acceptance": "head -c 100000 /dev/zero | tr '\\0' x; exit 3"}})
+    report = tv.verify(world.root, rev="HEAD", ids=["a"])
+    assert causes(report) == {"a": "failed: exit 3"}  # judged, though the log was cut
+    logs = world.root / ".git" / tv.LOGS
+    log = (logs / "a.log").read_text()
+    note = "\n[devloop: the log stops at 100 bytes; the rest was discarded]\n"
+    assert log == "x" * 100 + note  # bounded, and the note is there once
+    other = tmp_path / "main"  # a linked worktree named main has a log of its own
+    git(world.root, "worktree", "add", "-q", str(other), "-b", "side")
+    assert tv.verify(other, rev="HEAD", ids=["a"]).outcomes[0].log == logs / "a.main.log"
+    assert (logs / "a.log").read_text() == log
+
+
+def test_the_whole_output_is_in_the_log_when_the_command_returns(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copy = tv._copy
+
+    def slow(source: int, sink: int, cap: int) -> None:
+        """Copy as verify does, but only after the command has ended."""
+        time.sleep(0.5)
+        copy(source, sink, cap)
+
+    monkeypatch.setattr(tv, "_copy", slow)
+    task = Task("a", "A task", 2, ("src/*",), "head -c 60000 /dev/zero | tr '\\0' y")
+    log = world.ledger / "full.log"
+    assert tv.run_command(task, world.root, log) == 0
+    assert log.read_bytes() == b"y" * 60000
+
+
+def test_a_log_that_cannot_be_written_never_stalls_the_command(tmp_path: Path) -> None:
+    source, pipe = os.pipe()
+    readonly = tmp_path / "readonly.log"
+    readonly.write_text("")
+    sink = os.open(readonly, os.O_RDONLY)  # every write to it fails
+    sent: list[int] = []
+
+    def produce() -> None:
+        """Write far more than a pipe holds, as a chatty command does."""
+        with open(pipe, "wb") as out:
+            for _ in range(64):
+                sent.append(out.write(b"z" * 65536))
+
+    producer = threading.Thread(target=produce, daemon=True)
+    producer.start()
+    tv._copy(source, sink, 1 << 30)
+    producer.join(timeout=10)
+    assert sum(sent) == 64 * 65536 and readonly.read_text() == ""
+
+
+def test_a_command_that_rewrites_its_own_record_is_not_judged(world: World) -> None:
+    forged = Record("passed", None, PassedAt(world.head(), "v1:forged"))
+    records = world.root / ".git" / store.RECORDS
+    text = store.dump_records({"a": forged})
+    world.also("a", f"mkdir -p {records.parent} && printf '%s' '{text}' > {records}")
+    report = tv.verify(world.root, rev="HEAD", ids=["a"])
+    assert causes(report) == {"a": "not judged: its record changed while the command ran"}
+    assert report.exit_code == 3 and store.read_records(world.root) == {"a": forged}
+
+
+def test_a_clean_filter_or_a_stale_index_cannot_hide_a_change(world: World) -> None:
+    world.exit("a", 0)
+    (world.root / "check.sh").write_text("exit 1\n")
+    git(world.root, "add", "-A")
+    git(world.root, *COMMIT, "-m", "check")
+    attributes = world.root / ".git" / "info" / "attributes"
+    attributes.parent.mkdir(exist_ok=True)
+    attributes.write_text("check.sh filter=hide\n")
+    git(world.root, "config", "filter.hide.clean", "git show HEAD:check.sh")
+    (world.root / "check.sh").write_text("exit 0\n")
+    os.utime(world.root / "check.sh", (1e9, 1e9))  # older than the index: not racily clean
+    assert git(world.root, "status", "--porcelain") == ""  # git itself is fooled
+    assert "check.sh" in causes(tv.verify(world.root, rev="HEAD", ids=["a"]))["a"]
+    attributes.unlink()  # every trace of the filter gone; the index's stat cache remains
+    git(world.root, "config", "--remove-section", "filter.hide")
+    assert git(world.root, "status", "--porcelain") == ""
+    assert "check.sh" in causes(tv.verify(world.root, rev="HEAD", ids=["a"]))["a"]
+    assert world.runs() == [] and store.read_records(world.root) == {}
+
+
+def test_a_folder_link_or_a_converted_file_reads_as_changed(world: World, tmp_path: Path) -> None:
+    world.exit("a", 0)
+    (world.root / "lib").mkdir()
+    (world.root / "lib" / "code.py").write_text("x = 1\n")
+    (world.root / "link").symlink_to("lib/code.py")
+    git(world.root, "add", "-A")
+    git(world.root, *COMMIT, "-m", "lib")
+    assert tv.tree_state(world.root)[1] == []  # a committed symbolic link is clean
+    copy = tmp_path / "copy"
+    (world.root / "lib").rename(copy)
+    (world.root / "lib").symlink_to(copy)  # the same bytes, reached through a link
+    assert "lib/code.py" in tv.changed_files(world.root, world.head())
+    (world.root / "lib").unlink()
+    copy.rename(world.root / "lib")
+    (world.root / ".gitattributes").write_text("*.py text eol=crlf\n")
+    git(world.root, "add", "-A")
+    git(world.root, *COMMIT, "-m", "crlf")
+    (world.root / "lib" / "code.py").unlink()
+    git(world.root, "checkout", "--", "lib/code.py")  # git writes it with CRLF
+    assert git(world.root, "status", "--porcelain") == ""
+    assert tv.tree_state(world.root)[1] == [f"lib/code.py ({tv.RAW_ONLY})"]  # fail-closed
+
+
+def test_git_working_on_another_folder_is_not_judged(world: World, tmp_path: Path) -> None:
+    world.exit("a", 0)
+    clean = tmp_path / "clean"
+    git(world.root, "worktree", "add", "-q", "--detach", str(clean))
+    (world.root / "stray.txt").write_text("a change git would see")
+    git(world.root, "config", "core.worktree", str(clean))
+    assert git(world.root, "status", "--porcelain") == ""  # git reads the clean copy
+    cause = causes(tv.verify(world.root, rev="HEAD", ids=["a"]))["a"]
+    assert "not judged" in cause and f"is {clean.resolve()}" in cause
+    git(world.root, "config", "core.bare", "true")
+    git(world.root, "config", "--unset", "core.worktree")
+    assert "not judged" in causes(tv.verify(world.root, rev="HEAD", ids=["a"]))["a"]
+    assert world.runs() == [] and store.read_records(world.root) == {}
+
+
+def test_status_runs_with_its_caches_and_shortcuts_off(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[str, ...]] = []
+
+    def recording(root: Path, *args: str) -> str:
+        seen.append(args)
+        return store.plain_git(root, *args)
+
+    monkeypatch.setattr(tv, "plain_git", recording)
+    tv.tree_state(world.root)
+    status = set(next(args for args in seen if "status" in args))
+    off = {"core.fsmonitor=false", "core.untrackedCache=false", "core.fileMode=true"}
+    assert off | {"core.checkStat=default", "core.trustctime=true"} <= status
+
+
+def test_a_cache_that_hides_itself_names_the_ignore_line_to_commit(world: World) -> None:
+    world.exit("a", 0)
+    (world.root / ".pytest_cache").mkdir()
+    (world.root / ".pytest_cache" / ".gitignore").write_text("*\n")
+    cause = causes(tv.verify(world.root, rev="HEAD", ids=["a"]))["a"]
+    assert "commit a line '.pytest_cache/' to .gitignore" in cause
+    (world.root / ".gitignore").write_text("*\n")  # one at the top hides itself
+    cause = causes(tv.verify(world.root, rev="HEAD", ids=["a"]))["a"]
+    assert ".gitignore (an untracked .gitignore: commit it or remove it)" in cause
+    (world.root / ".gitignore").write_text(".pytest_cache/\n")
+    git(world.root, "add", ".gitignore")
+    git(world.root, *COMMIT, "-m", "ignore the cache")
+    assert causes(tv.verify(world.root, rev="HEAD", ids=["a"]))["a"] == "passed: "
+
+
+def test_a_submodule_is_not_judged(world: World, tmp_path: Path) -> None:
+    world.exit("a", 0)
+    sub = tmp_path / "sub"
+    git(sub.parent, "init", "-q", str(sub))
+    (sub / "s.sh").write_text("exit 1\n")
+    git(sub, "add", "-A")
+    git(sub, *COMMIT, "-m", "sub")
+    git(world.root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "sub")
+    git(world.root, *COMMIT, "-m", "a submodule")
+    cause = causes(tv.verify(world.root, rev="HEAD", ids=["a"]))["a"]
+    assert cause.endswith("cannot be judged: submodules are not verified (1 path(s): sub)")
+    assert world.runs() == [] and store.read_records(world.root) == {}
+
+
+def test_the_raw_compare_reads_modes_skips_fifos_and_hashes_sha256(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "repo"
+    git(tmp_path, "init", "-q", "--object-format=sha256", str(root))
+    (root / "empty").write_text("")
+    (root / "tool.sh").write_text("exit 0\n")
+    git(root, "add", "-A")
+    git(root, *COMMIT, "-m", "files")
+    head = git(root, "rev-parse", "HEAD").strip()
+    other = tmp_path / "other"  # GIT_* in the environment never points git elsewhere
+    git(tmp_path, "init", "-q", str(other))
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "no-index"))
+    assert tv.tree_state(root) == (head, [])
+    (root / "tool.sh").chmod(0o755)  # the same bytes, another mode
+    assert tv.changed_files(root, head) == ["tool.sh"]
+    (root / "tool.sh").chmod(0o644)
+    (root / "empty").unlink()
+    os.mkfifo(root / "empty")  # read, it would block; hashed, it would match the empty blob
+    found: list[list[str]] = []
+    reader = threading.Thread(target=lambda: found.append(tv.changed_files(root, head)))
+    reader.start()
+    reader.join(timeout=10)
+    if reader.is_alive():
+        os.close(os.open(root / "empty", os.O_WRONLY | os.O_NONBLOCK))  # let it end
+        pytest.fail("reading a FIFO blocked")
+    assert found == [["empty"]]
+
+
+def test_a_command_that_moves_git_elsewhere_is_reported(world: World, tmp_path: Path) -> None:
+    (tmp_path / "elsewhere").mkdir()
+    world.also("a", f"git config core.worktree {tmp_path / 'elsewhere'}")
+    report = causes(tv.verify(world.root, rev="HEAD"))
+    cause = "not judged: the tree could not be read after it ran: git's work tree here is"
+    assert report["a"].startswith(cause)
+    assert report["b"] == "not judged: not run: the work tree changed while a ran"
+
+
+def test_a_fail_is_checked_against_this_history_when_it_rests_on_a_pass(world: World) -> None:
+    tree = git(world.root, "rev-parse", "HEAD^{tree}").strip()
+    elsewhere = git(world.root, "commit-tree", tree, "-m", "not in this history").strip()
+    record = Record("in_progress", None, PassedAt(elsewhere, "v1:x"), Regressed(world.head(), 1))
+    store.update_record(world.root, "a", Record(), record)  # a fail already recorded
+    report = tv.verify(world.root, rev="HEAD", ids=["a"])
+    assert "is not in this history" in causes(report)["a"] and report.exit_code == 3
+    older = Record("passed", None, PassedAt(elsewhere, "v1:an older text"))
+    store.update_record(world.root, "a", record, older)  # a fail resting on no pass
+    report = tv.verify(world.root, rev="HEAD", ids=["a"])
+    assert causes(report)["a"] == "failed: exit 1" and report.exit_code == 1
+    assert store.read_records(world.root) == {"a": older}
+
+
+def test_status_paths_are_read_whole_and_carry_no_raw_only_tag(world: World) -> None:
+    (world.root / "check.sh").write_text("exit 0\n")
+    (world.root / "kept.sh").write_text("exit 0\n")
+    git(world.root, "add", "-A")
+    git(world.root, *COMMIT, "-m", "scripts")
+    git(world.root, "mv", "check.sh", "renamed-check.sh")
+    (world.root / "kept.sh").write_text("exit 1\n")
+    assert tv.tree_state(world.root)[1] == ["check.sh", "kept.sh", "renamed-check.sh"]
+
+
+def test_a_link_swapped_in_after_the_lstat_is_not_followed(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file, outside = world.root / "check.sh", tmp_path / "same.sh"
+    file.write_text("exit 0\n")
+    git(world.root, "add", "-A")
+    git(world.root, *COMMIT, "-m", "check")
+    outside.write_text("exit 0\n")
+    file.unlink()
+    file.symlink_to(outside)  # the same bytes, reached through a link
+    real = os.lstat
+
+    def before_the_swap(path: str | Path) -> os.stat_result:
+        """Report the link as the regular file it was when the lstat ran."""
+        return real(outside if Path(path) == file else path)
+
+    monkeypatch.setattr(os, "lstat", before_the_swap)
+    assert tv.changed_files(world.root, world.head()) == ["check.sh"]
+
+
+def test_folder_names_that_end_in_a_space_keep_it(
+    world: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only git's final newline is removed, as for the common folder."""
+    world.root = world.root.rename(tmp_path / "repo ")
+    assert tv.tree_state(world.root) == (world.head(), [])
+    monkeypatch.setattr(tv, "plain_git", lambda root, *args: "/clone/.git/worktrees/wt \n")
+    monkeypatch.setattr(tv, "common_dir", lambda root: Path("/clone/.git"))
+    assert tv.log_name(tmp_path, "a") == "a.wt .log"
