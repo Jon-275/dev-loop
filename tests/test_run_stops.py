@@ -1,0 +1,428 @@
+"""Each stop rule and each wait of ``devloop run``, one example each, with no chance in it."""
+
+from __future__ import annotations
+
+import random
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+from run_fakes import CONFIG, TIERS, FakePR, FakeWorld
+
+from devloop.config import Run
+from devloop.run import machine
+from devloop.run.ledger import Ledger
+from devloop.run.machine import (
+    Answer,
+    Checks,
+    Ended,
+    Machine,
+    PullRequest,
+    SessionOutcome,
+    Status,
+    Stop,
+    WorldError,
+)
+from devloop.task_file import Task
+from devloop.task_records import PassedAt, Record, Regressed
+
+
+@dataclass
+class Scripted(FakeWorld):
+    """The fake world with no chance in it: every outcome is set by the test."""
+
+    ended: Ended = "exited"
+    tokens: int | None = 100
+    commits_work: bool = True
+    good: bool = True
+    gate: Status = "success"
+    council: Status = "success"
+    answer: Answer = "yes"
+    conflicts: bool = False
+    rejects: bool = False
+    paths: tuple[str, ...] = ("src/app.py",)
+    #: Calls after which the base moves once (by name), and calls that raise.
+    move_base_after: str = ""
+    raises: dict[str, BaseException] = field(default_factory=dict)
+
+    def _tick(self, name: str) -> None:
+        """Count the call; raise or move the base when the test says so."""
+        self.calls += 1
+        assert self.calls < 5000, "the loop did not end"
+        if name in self.raises:
+            raise self.raises.pop(name)
+        if name == self.move_base_after:
+            self.move_base_after = ""
+            self.base = self._commit([self.base], False, ("README.md",))
+
+    def fingerprint(self) -> str:
+        """Return the settings' fingerprint; the test may change it."""
+        return f"settings {self.settings}"
+
+    def session(self, task: Task, kind: str, number: int, pr: int | None) -> SessionOutcome:
+        """End as the test says, with a commit when it says so."""
+        self._tick("session")
+        self.log.append(("session", self.run_id, task.id, kind))
+        if self.commits_work:
+            head = self.branches.get(task.id, self.base)
+            self.branches[task.id] = self._commit([head], self.good, self.paths)
+        self.log.append(("ended", self.run_id, task.id, self.ended))
+        return SessionOutcome(self.ended, self.tokens)
+
+    def judge(self, task: Task, trusted: str, head: str) -> bool | None:
+        """Judge by the commit's own flag."""
+        self.log.append(("judge", self.run_id, task.id, head, self.commits[head].good))
+        return self.commits[head].good
+
+    def catch_up(self, task: Task, trusted: str) -> str | None:
+        """Merge the base into the branch, keeping its verdict; or conflict."""
+        if self.conflicts:
+            return None
+        head = self.branches[task.id]
+        self.branches[task.id] = self._commit([head, trusted], self.commits[head].good, ())
+        self.log.append(("caught up", self.run_id, task.id))
+        return self.branches[task.id]
+
+    def open_pr(self, task: Task, head: str) -> None:
+        """Open it, with no fault."""
+        self.prs[len(self.prs) + 1] = FakePR(task.id, head)
+
+    def checks(self, pr: PullRequest, head: str) -> Checks:
+        """Return the statuses the test set."""
+        self._tick("checks")
+        self.log.append(("checks", self.run_id, pr.number, head))
+        return Checks(self.gate, self.council)
+
+    def replies(self, task: Task, pr: PullRequest) -> bool:
+        """Reject a finding when the test says so, posting it to the fake GitHub."""
+        if self.rejects:
+            self.rejected_prs.add(pr.number)
+        return not self.rejects
+
+    def confirm(
+        self, task: Task, pr: PullRequest, head: str, tier: int, paths: Sequence[str]
+    ) -> Answer:
+        """Answer as the test says."""
+        self.log.append(("confirm", self.run_id, task.id, head, self.answer))
+        return self.answer
+
+    def merge(self, pr: PullRequest, head: str) -> None:
+        """Merge, with no fault."""
+        assert self.base in self.commits[head].ancestors, "merged onto a base never judged"
+        self.prs[pr.number].state, self.prs[pr.number].merged_by = "merged", "loop"
+        self.log.append(("merged", self.run_id, self.prs[pr.number].task, head, self.base))
+        self.base = self._commit([self.base, head], False, ())
+
+
+def _task(task_id: str = "a", tier: int = 2, depends: tuple[str, ...] = ()) -> Task:
+    """Return one task over ``src/``."""
+    return Task(task_id, "T", tier, ("src/*",), "make check", depends)
+
+
+def _world(*tasks: Task) -> Scripted:
+    """Return a scripted world with these tasks (one tier-2 task by default), each designed."""
+    tasks = tasks or (_task(),)
+    world = Scripted(random.Random(0), tasks, frozenset(t.id for t in tasks))
+    world.crashes = False
+    return world
+
+
+def _run(world: Scripted, tmp: Path, run: Run = CONFIG, council: tuple[int, ...] = (1,)) -> Stop:
+    """Run the loop once on ``world``, with the ledger in ``tmp``."""
+    world.run_id += 1
+    return Machine(run, TIERS, council, world, Ledger(tmp / "ledger.jsonl")).loop()
+
+
+def _count(world: Scripted, kind: str) -> int:
+    """Return how many log entries are of ``kind``."""
+    return sum(1 for entry in world.log if entry[0] == kind)
+
+
+def test_a_task_that_passes_is_merged_once_the_owner_types_yes(tmp_path: Path) -> None:
+    world = _world()
+    assert _run(world, tmp_path) == Stop("done", "every task is merged")
+    assert world.records["a"].state == "merged" and _count(world, "merged") == 1
+
+
+def test_a_task_stops_at_its_session_cap_and_a_new_run_does_not_reset_it(
+    tmp_path: Path,
+) -> None:
+    world = _world()
+    world.good = False
+    assert _run(world, tmp_path).reason == "a used its 3 sessions"
+    assert _run(world, tmp_path).reason == "a used its 3 sessions"
+    assert _count(world, "session") == 3
+
+
+def test_a_task_stops_at_its_token_cap(tmp_path: Path) -> None:
+    world = _world()
+    world.good, world.tokens = False, 400
+    assert _run(world, tmp_path) == Stop("budget", "a used 800 of 600 tokens", "a")
+
+
+def test_tokens_not_known_stop_the_task_until_the_owner_accepts_them(tmp_path: Path) -> None:
+    world = _world()
+    world.good, world.tokens = False, None
+    stop = _run(world, tmp_path)
+    assert (
+        stop.reason
+        == "the tokens of a's session(s) 1 are not known: its token cap cannot be judged"
+    )
+    Ledger(tmp_path / "ledger.jsonl").append("accept-unknown", "a", n=1)
+    world.tokens = 10
+    assert _run(world, tmp_path).reason == "a used its 3 sessions"
+
+
+def test_two_sessions_with_no_progress_stop_the_task(tmp_path: Path) -> None:
+    world = _world()
+    world.commits_work = False
+    assert _run(world, tmp_path) == Stop("budget", "a's last 2 sessions made no progress", "a")
+
+
+def test_the_run_stops_at_its_own_session_cap(tmp_path: Path) -> None:
+    world = _world(*(_task(i) for i in "abc"))
+    world.good = False
+    stop = _run(world, tmp_path, Run(sessions=3, run_sessions=2))
+    assert stop.reason == "this run started its 2 sessions" and _count(world, "session") == 2
+
+
+@pytest.mark.parametrize("ended", ["timed_out", "stalled", "signalled"])
+def test_a_session_that_did_not_exit_is_never_judged(ended: Ended, tmp_path: Path) -> None:
+    world = _world()
+    world.ended = ended
+    assert _run(world, tmp_path).kind == "budget"
+    assert _count(world, "judge") == 0 and not world.prs
+
+
+@pytest.mark.parametrize(
+    ("ended", "reason"),
+    [("interrupted", "interrupted"), ("not_started", "the agent for a could not be started")],
+)
+def test_a_harness_stop_ends_the_run(ended: Ended, reason: str, tmp_path: Path) -> None:
+    world = _world()
+    world.ended = ended
+    assert _run(world, tmp_path) == Stop("not_judged", reason, "a")
+
+
+def test_a_tier_1_task_waits_alone_and_is_not_judged_again_next_run(tmp_path: Path) -> None:
+    world = _world(_task("a", 1), _task("b", 2, ("a",)), _task("c", 3))
+    stop = _run(world, tmp_path)
+    assert (
+        stop.reason
+        == "nothing more can be done: a waits for you: #1 is tier 1: you merge it; b waits for a"
+    )
+    assert world.records["c"].state == "merged" and world.prs[1].state == "open"
+    judged = _count(world, "judge")
+    assert _run(world, tmp_path).reason == stop.reason
+    assert _count(world, "judge") == judged
+
+
+def test_a_task_without_its_design_is_set_aside_and_starts_no_session(tmp_path: Path) -> None:
+    world = _world(_task("a"), _task("c", 3))
+    world.designs = frozenset()
+    stop = _run(world, tmp_path)
+    assert stop.reason == (
+        "nothing more can be done: a waits for you: it needs a design naming its reviewers: "
+        "no design file"
+    )
+    assert [e[2] for e in world.log if e[0] == "session"] == ["c"]
+
+
+def test_a_change_needing_the_council_waits_for_it(tmp_path: Path) -> None:
+    world = _world()
+    world.council = "pending"
+    stop = _run(world, tmp_path, council=(2,))
+    assert "#1 needs a passing Council review (it is pending)" in stop.reason
+    assert world.prs[1].state == "open"
+
+
+def test_the_wait_for_reviewers_is_bounded(tmp_path: Path) -> None:
+    world = _world()
+    world.gate = "pending"
+    stop = _run(world, tmp_path)
+    assert stop.reason == "the reviewers of #1 did not finish within 3 minutes"
+    assert _count(world, "checks") == 3 and [e[2] for e in world.log if e[0] == "wait"] == [60, 60]
+
+
+def test_a_red_gate_starts_a_review_session(tmp_path: Path) -> None:
+    world = _world()
+    world.gate = "failure"
+    assert _run(world, tmp_path).reason == "a used its 3 sessions"
+    assert [e[3] for e in world.log if e[0] == "session"] == ["build", "review", "review"]
+
+
+def test_a_rejected_finding_waits_for_the_owner_across_runs(tmp_path: Path) -> None:
+    world = _world()
+    world.gate, world.rejects = "failure", True
+    _run(world, tmp_path, Run(sessions=2))
+    world.gate, world.rejects = "success", False
+    stop = _run(world, tmp_path)
+    assert "a waits for you: the agent rejected a finding on #1" in stop.reason
+    assert _count(world, "merged") == 0
+    world.rejected_prs.clear()  # the owner settled the thread on GitHub
+    Ledger(tmp_path / "ledger.jsonl").append("release", "a")
+    assert _run(world, tmp_path).kind == "done"
+
+
+def test_a_change_outside_the_task_s_files_is_set_aside_and_never_judged(tmp_path: Path) -> None:
+    world = _world()
+    world.paths = ("src/app.py", "lib/other.py")
+    stop = _run(world, tmp_path)
+    assert "a waits for you: " in stop.reason and "outside its files: lib/other.py" in stop.reason
+    assert _count(world, "judge") == 0 and not world.prs
+
+
+def test_a_pull_request_merged_outside_the_loop_waits_until_released(tmp_path: Path) -> None:
+    world = _world()
+    world.answer = "no terminal"
+    _run(world, tmp_path)
+    world.prs[1].state, world.prs[1].merged_by = "merged", "owner"
+    world.answer = "yes"
+    assert "#1 was merged outside this loop" in _run(world, tmp_path).reason
+    assert world.records["a"].state != "merged"
+    Ledger(tmp_path / "ledger.jsonl").append("release", "a")
+    assert _run(world, tmp_path).kind == "done" and world.records["a"].state == "merged"
+
+
+def test_a_closed_pull_request_waits_for_the_owner(tmp_path: Path) -> None:
+    world = _world()
+    world.answer = "no terminal"
+    _run(world, tmp_path)
+    world.prs[1].state = "closed"
+    assert "a waits for you: #1 was closed" in _run(world, tmp_path).reason
+
+
+def test_without_a_terminal_nothing_merges_and_a_no_sets_the_task_aside(tmp_path: Path) -> None:
+    world = _world()
+    world.answer = "no terminal"
+    stop = _run(world, tmp_path)
+    assert stop == Stop(
+        "owner", "#1 is ready to merge, and a run with no terminal never merges", "a"
+    )
+    world.answer = "no"
+    assert "you did not confirm the merge of #1" in _run(world, tmp_path).reason
+    assert _count(world, "merged") == 0
+
+
+def test_a_base_that_moves_while_the_loop_waits_is_caught_up_before_any_merge(
+    tmp_path: Path,
+) -> None:
+    world = _world()
+    world.move_base_after = "checks"
+    assert _run(world, tmp_path).kind == "done"
+    assert _count(world, "caught up") == 1 and _count(world, "merged") == 1
+
+
+def test_a_change_to_the_clone_s_git_settings_stops_the_run(tmp_path: Path) -> None:
+    @dataclass
+    class Hooking(Scripted):
+        """A session that sets a hook."""
+
+        def session(self, task: Task, kind: str, number: int, pr: int | None) -> SessionOutcome:
+            """Change the settings during the session."""
+            self.settings += 1
+            return super().session(task, kind, number, pr)
+
+    world = Hooking(random.Random(0), (_task(),), frozenset({"a"}))
+    stop = _run(world, tmp_path)
+    assert stop.reason == "the clone's git configuration or hooks changed during the session"
+    assert _count(world, "session") == 1 and _count(world, "judge") == 0
+
+
+def test_a_ledger_forged_during_a_session_stops_the_run(tmp_path: Path) -> None:
+    @dataclass
+    class Forging(Scripted):
+        """A session that appends a release to the ledger."""
+
+        def session(self, task: Task, kind: str, number: int, pr: int | None) -> SessionOutcome:
+            """Forge an event during the session."""
+            with (tmp_path / "ledger.jsonl").open("ab") as out:
+                out.write(b'{"v": 1, "event": "accept-unknown", "task": "a", "n": 1}\n')
+            return super().session(task, kind, number, pr)
+
+    world = Forging(random.Random(0), (_task(),), frozenset({"a"}))
+    stop = _run(world, tmp_path)
+    assert stop.kind == "not_judged" and "changed under this run" in stop.reason
+    assert "changed under this run" in stop.ledger_error
+
+
+def test_a_merged_task_that_regressed_waits_for_the_owner(tmp_path: Path) -> None:
+    world = _world()
+    at = "a" * 40
+    world.records["a"] = Record("merged", 1, PassedAt(at, "v1:x"), Regressed(at, 1))
+    stop = _run(world, tmp_path)
+    assert "a waits for you: it fails its acceptance command after it merged" in stop.reason
+    assert _count(world, "session") == 0
+
+
+def test_every_stop_is_in_the_ledger_and_in_a_note(tmp_path: Path) -> None:
+    world = _world()
+    world.good = False
+    stop = _run(world, tmp_path)
+    events = Ledger(tmp_path / "ledger.jsonl").events()
+    assert [e["reason"] for e in events if e["event"] == "stop"] == [stop.reason]
+    assert [e for e in world.log if e[0] == "note"] == [("note", 1, "a", stop.reason)]
+
+
+def test_any_other_error_still_writes_its_stop_and_note_and_is_raised(tmp_path: Path) -> None:
+    world = _world()
+    world.raises["checks"] = ValueError("a bug")
+    with pytest.raises(ValueError, match="a bug"):
+        _run(world, tmp_path)
+    assert [e[3] for e in world.log if e[0] == "note"] == ["not judged: ValueError: a bug"]
+
+
+def test_a_world_error_is_not_judged(tmp_path: Path) -> None:
+    world = _world()
+    world.raises["checks"] = WorldError("gh failed")
+    assert _run(world, tmp_path) == Stop("not_judged", "not judged: gh failed")
+
+
+def test_a_loop_that_decides_nothing_is_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(machine, "MAX_TURNS", 5)
+    monkeypatch.setattr(Machine, "_turn", lambda self: None)
+    assert _run(_world(), tmp_path).reason == "no stop rule fired in 5 turns: a loop bug"
+
+
+def test_a_head_this_run_did_not_judge_is_never_merged(tmp_path: Path) -> None:
+    world = _world()
+    world.prs[1] = FakePR("a", "c0")
+    run = Machine(CONFIG, TIERS, (1,), world, Ledger(tmp_path / "l.jsonl"))
+    stop = run._merge(world.tasks_[0], PullRequest(1, "open", "c0"), "c0", 2)
+    assert stop == Stop("not_judged", "c0 was not judged by this run", "a")
+    assert world.prs[1].state == "open"
+
+
+def test_a_branch_that_conflicts_with_the_base_waits_for_the_owner(tmp_path: Path) -> None:
+    world = _world()
+    world.move_base_after, world.conflicts = "checks", True
+    stop = _run(world, tmp_path)
+    assert "a waits for you: its branch conflicts with the base" in stop.reason
+    world.conflicts = False  # a later run does not try again until the owner releases it
+    assert "a waits for you: its branch conflicts with the base" in _run(world, tmp_path).reason
+    assert Ledger(tmp_path / "ledger.jsonl").waiting() == {
+        "a": "its branch conflicts with the base"
+    }
+    assert _count(world, "merged") == 0
+
+
+def test_a_rejection_posted_before_a_crash_still_stops_the_merge(tmp_path: Path) -> None:
+    """The wait is read back from GitHub, not only written after the reply was posted."""
+    world = _world()
+    world.answer = "no terminal"
+    _run(world, tmp_path)
+    world.rejected_prs.add(1)  # posted; then the harness died before writing the wait
+    world.answer = "yes"
+    assert "a waits for you: a finding on #1 was rejected" in _run(world, tmp_path).reason
+    assert _count(world, "merged") == 0
+
+
+def test_every_stop_lists_the_tasks_that_wait(tmp_path: Path) -> None:
+    """A stop for another reason still names what waits for the owner (answer 6)."""
+    world = _world(_task("a", 1), _task("c", 3))
+    stop = _run(world, tmp_path, Run(sessions=3, run_sessions=1))
+    assert stop.reason == "this run started its 1 sessions"
+    assert stop.waiting == ("a: #1 is tier 1: you merge it",)
