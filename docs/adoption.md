@@ -132,6 +132,9 @@ without `--callers`.
   release's wheel download URL in a step of your own is not compared. A
   workflow doctor cannot read for this (a link, not UTF-8, jobs not written one key per
   line, an input written as a block, an anchor or an expression) is named as a problem.
+  Doctor reads a job's `with:` in two forms only: `key: value` lines, or a `{ ... }`
+  that starts right after `with:` (it may span lines of `key: value` pairs); any other
+  form says to write the input as `devloop: <value>`.
 - **Stopped part-way.** Each file takes its place in one step. Run the same command
   again and it finishes; a second run changes nothing.
 - **What it does not do.** It creates no secret, label or branch protection, and adds no
