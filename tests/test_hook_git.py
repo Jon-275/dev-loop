@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,19 @@ def test_any_other_value_is_named_with_the_fix(
 ) -> None:
     (found,) = git_warnings(tmp_path, _env(tmp_path, value))
     assert shown in found and "git config --global safe.bareRepository explicit" in found
+
+
+def test_a_repositorys_own_value_does_not_count(tmp_path: Path) -> None:
+    """Git ignores safe.bareRepository in a repository's config, and so does the warning."""
+    env = _env(tmp_path, None)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True)
+    subprocess.run(
+        ["git", "config", "safe.bareRepository", "explicit"], cwd=tmp_path, env=env, check=True
+    )
+    (found,) = git_warnings(tmp_path, env)
+    assert "not set (all)" in found
+    command = {**env, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.bareRepository"}
+    assert git_warnings(tmp_path, {**command, "GIT_CONFIG_VALUE_0": "explicit"}) == []
 
 
 def test_git_that_cannot_run_is_not_judged(tmp_path: Path) -> None:

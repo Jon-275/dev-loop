@@ -368,11 +368,12 @@ def git_warnings(root: Path, environ: Mapping[str, str] | None = None) -> list[s
     With ``safe.bareRepository`` at its default, ``all``, git takes any folder holding
     ``HEAD``, ``objects/`` and ``refs/`` for a repository and runs what its ``config``
     names. The hook refuses the writes that build one, but a command the agent runs is
-    not judged file by file. The value is only read, never set.
+    not judged file by file. Only the system, global and command-line values count, as
+    for git itself. The value is only read, never set.
     """
     try:
         done = subprocess.run(
-            ["git", "config", "--get", "safe.bareRepository"],
+            ["git", "config", "--show-scope", "--get-all", "safe.bareRepository"],
             cwd=root,
             env=dict(os.environ if environ is None else environ),
             capture_output=True,
@@ -381,9 +382,13 @@ def git_warnings(root: Path, environ: Mapping[str, str] | None = None) -> list[s
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return [f"git config could not be read ({exc}), so safe.bareRepository was not judged"]
-    value = done.stdout.strip()
     if done.returncode not in (0, 1):  # 1: the key is not set
         return [f"git config --get safe.bareRepository failed: {done.stderr.strip()}"]
+    # Git honours the setting only from these scopes, never from the repository's own
+    # config, which an agent could write; the last one read wins.
+    scoped = [line.split("\t", 1) for line in done.stdout.splitlines() if "\t" in line]
+    values = [v.strip() for scope, v in scoped if scope in ("system", "global", "command")]
+    value = values[-1] if values else ""
     if value == "explicit":
         return []
     return [

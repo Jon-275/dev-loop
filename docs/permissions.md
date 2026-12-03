@@ -116,19 +116,33 @@ and later) does the same when the hook cannot start or runs out of time:
 
 Git takes any folder holding `HEAD`, `objects/` and `refs/` for a bare repository and
 runs what its `config` names (a pager, `core.fsmonitor`) when git runs there. The hook
-refuses the writes that build such a folder, but an allowed program can still make one.
-Git's own fix closes it for every command:
+refuses a write of `HEAD`, of a `config` file, or of a file under `objects/` or `refs/`
+when, with what the folder already holds, it would then hold `HEAD`, `objects` and
+`refs`, or a `config` file and any one of them. A `config/` folder does not count. An
+allowed program can still build such a folder, so git's own fix is the one that closes
+it for every command:
 
 ```bash
 git config --global safe.bareRepository explicit
 ```
 
-With `[agents.permissions]` set, `devloop sync` warns when the value git reads in the
-project is not `explicit`. It only reads the value; it never sets it.
+With `[agents.permissions]` set, `devloop sync` warns when the value is not `explicit`
+in your system or global config or on the command line, the only places git reads it
+from; a value in the repository's own config does not count. It only reads the value;
+it never sets it.
 
 ## What it does not do
 
 The hook limits what the agent types, not what runs. Know its limits:
+
+- **An allowed program can make a repository whose config git runs later.** `mkdir`,
+  `cp`, `mv`, `git init` or `git clone`, or a runner such as `pytest` running the
+  agent's code, can build a nested `.git` folder or a bare repository with its own
+  `config`, and git runs that config later in that folder: for you, your shell prompt
+  or your editor. The hook judges tool calls, not what programs do, and the sandbox
+  cannot list every folder. `safe.bareRepository explicit` closes the bare half; only
+  running each session in its own isolated copy of the project closes the nested
+  `.git` half. Until then, use the hook while you watch the session, not unattended.
 
 - **An allowed command can run code the agent wrote.** `uv run pytest` runs the
   agent's `conftest.py`; `make` runs its `Makefile`. The allowlist is not a code
