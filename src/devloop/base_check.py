@@ -29,8 +29,14 @@ was judged against. :func:`judge` is told the event that started it:
 - Where a base cannot be settled yet (there is no record, or a read failed), it is kept
   as a mark on the commit and a later run settles it. When the event's branch itself
   could not be read, the mark names a digest of the event's base commit and branch
-  (:func:`devloop.base_record.digest`), and only a run that knows both settles it. A
-  branch that is gone is a base nothing contains.
+  (:func:`devloop.base_record.digest`), and only a run that knows both settles it.
+- An event's branch that is gone (a stacked pull request's parent, merged and deleted
+  while the event's job waited) stands for the tip it had when it was deleted, when
+  GitHub's activity log shows one life of it that only moved forward
+  (:meth:`devloop.base_record.Api.last_tip`); otherwise it is a base nothing contains.
+  A failed read of the log, or a log that does not show the deletion yet, fails the run
+  and leaves a mark with a digest of its own (``digest(..., gone=True)``), which only a
+  run of that event settles, from the log: never from a branch of that name made again.
 - The event counts only for the head it names: a late run for an earlier head leaves
   its marks on that head and adds nothing to this one.
 - On every event the status is then judged against the tip of the pull request's base
@@ -174,9 +180,30 @@ def judge(
             tips[name] = api.tip(name)
         return tips[name]
 
+    lasts: dict[str, str | None | fb.FeedbackError] = {}  # a failed read too: read once a run
+    logged = False  # a run of this event read its branch as gone: ask only the log
+
     def ran() -> list[str]:
-        """Return the commits this event's checks ran against (NONE: a branch that is gone)."""
-        end = tip_of(ref)
+        """Return the commits this event's checks ran against.
+
+        For a branch that is gone, its last tip when GitHub's log proves it
+        (:meth:`devloop.base_record.Api.last_tip`), else NONE: a base nothing contains.
+        Once a run of this event read the branch as gone (``logged``), only the log
+        answers: a branch of that name made again since is another branch.
+        """
+        end = None if logged else tip_of(ref)
+        if end is None:
+            # Only for what this event's checks ran against, even when the pull request's
+            # own base is this branch: the base it is judged at is never taken from the log.
+            if ref not in lasts:
+                try:
+                    lasts[ref] = api.last_tip(ref, base)
+                except fb.FeedbackError as error:
+                    lasts[ref] = error
+            found = lasts[ref]
+            if isinstance(found, fb.FeedbackError):
+                raise found
+            end = found
         return [base, NONE if end is None else end]
 
     def remember(sha: str, known: tuple[Record, ...] = (), *, last: bool = False) -> None:
@@ -187,7 +214,7 @@ def judge(
         try:
             new = [Record(number, fact, "ran") for fact in dict.fromkeys(ran())]
         except fb.FeedbackError:  # the tip is not known: a later run that knows the branch reads it
-            new = [Record(number, digest(base, ref), "at")]
+            new = [Record(number, digest(base, ref, gone=ref in lasts), "at")]
         for one in new:
             if one not in known:
                 (api.closing() if last else api).post(
@@ -232,6 +259,8 @@ def judge(
                 facts.append(left.tip)
             elif own and left.tip == digest(base, ref):
                 continue  # this event's own, from a run that failed: settled below
+            elif own and left.tip == digest(base, ref, gone=True):
+                logged = True  # this event's own, read as gone: settled below from the log
             elif left.tip == digest(now, here):  # an event at the base as it still is
                 facts += [now, live]
             else:

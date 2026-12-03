@@ -30,6 +30,7 @@ from devloop.config import (
     GitHub,
     Labels,
     Lessons,
+    Permissions,
     Review,
     Reviewer,
     Skills,
@@ -70,6 +71,7 @@ PUBLIC_NAMES = {
     "GitHub",
     "Labels",
     "Lessons",
+    "Permissions",
     "Review",
     "Reviewer",
     "Skills",
@@ -147,6 +149,7 @@ DEFAULTS = Config(
             "python-package",
             "release",
             "review-locally",
+            "session-start",
             "split-stack",
             "stateful-change",
             "testing-and-ci",
@@ -279,6 +282,10 @@ tools = ["codex", "claude"]
 skills_targets = [".agents/./skills"]
 commit_attribution = true
 
+[agents.permissions]
+commands = ["git status"]
+writable = ["src/./x"]
+
 [skills]
 include = []
 project = "team/skills"
@@ -370,7 +377,10 @@ EVERY_KEY_READ = Config(
         seed="team/seed.json", doc="docs/lessons.md", agents="docs/AGENTS.md", repo="octo/app"
     ),
     agents=Agents(
-        tools=("codex", "claude"), skills_targets=(".agents/skills",), commit_attribution=True
+        tools=("codex", "claude"),
+        skills_targets=(".agents/skills",),
+        commit_attribution=True,
+        permissions=Permissions(commands=(("git", "status"),), writable=("src/x",)),
     ),
     skills=Skills(include=(), project="team/skills"),
     council=Council(

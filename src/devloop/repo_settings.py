@@ -18,14 +18,15 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from collections.abc import Collection, Mapping
+from dataclasses import astuple, dataclass, replace
 from pathlib import Path
 
 from devloop.config import CONFIG_FILE, SKIP, ConfigError, GitHub, load_config
 from devloop.github import REPOSITORY
 from devloop.github_client import Budget, Http, http, job_reads
 from devloop.repo_admins import admins
+from devloop.repo_policy import SETTING, judge, workflows
 from devloop.repo_read import (
     Facts,
     Reader,
@@ -59,6 +60,8 @@ class Line:
     expected: object = None
     found: object = None
     reason: str = ""
+    #: Reported, but when not judged it does not count in the exit code (``--informational``).
+    informational: bool = False
 
     def text(self) -> str:
         """Return the line as the report prints it."""
@@ -68,7 +71,8 @@ class Line:
             return head
         if self.status == NOT_JUDGED:
             found = "" if self.found is None else f"; found {json.dumps(self.found)}"
-            return f"{head}: {self.reason}{found}"
+            aside = " [informational: not counted in the exit code]" if self.informational else ""
+            return f"{head}: {self.reason}{found}{aside}"
         if self.status == OK:
             return f"{head}: {json.dumps(self.found)}{note}"
         if self.expected is None:
@@ -250,9 +254,14 @@ def check(github: GitHub, facts: Facts) -> list[Line]:
     ]
 
 
+def _counted(line: Line) -> bool:
+    """Return whether a line counts in the exit code: all do but an informational unknown."""
+    return not (line.informational and line.status == NOT_JUDGED)
+
+
 def exit_code(lines: list[Line]) -> int:
-    """Return 1 when a setting differs, 3 when one was not judged, else 0."""
-    statuses = {line.status for line in lines}
+    """Return 1 when a setting differs, 3 when one counted was not judged, else 0."""
+    statuses = {line.status for line in lines if _counted(line)}
     return 1 if DIFFERS in statuses else 3 if NOT_JUDGED in statuses else 0
 
 
@@ -263,10 +272,14 @@ def main(
     env: Mapping[str, str],
     send: Http = http,
     budget: Budget | None = None,
+    informational: Collection[str] = frozenset(),
 ) -> int:
     """Print the report for ``repo``; 2 when the command cannot start.
 
-    Every read shares one budget (a short job's, when ``budget`` is not given).
+    Every read shares one budget (a short job's, when ``budget`` is not given). A line
+    named in ``informational`` is reported as ever, but when it is not judged it does
+    not count in the exit code: settings-check names the Actions policy line, which its
+    token can never read.
     """
     try:
         github = load_config(root / CONFIG_FILE).github
@@ -280,7 +293,13 @@ def main(
     if not token or not REPOSITORY.fullmatch(repo):
         print("devloop doctor: GITHUB_TOKEN and --repo owner/name are required", file=sys.stderr)
         return 2
-    lines = check(github, read(Reader(token, send, budget or job_reads()), repo))
+    reader = Reader(token, send, budget or job_reads())
+    facts = read(reader, repo)
+    policy = judge(reader, repo, facts.repo, workflows(root))
+    lines = [
+        replace(line, informational=line.setting in informational)
+        for line in [*check(github, facts), Line(SETTING, *astuple(policy))]
+    ]
     if as_json:
         records = [
             {
@@ -289,6 +308,7 @@ def main(
                 "expected": line.expected,
                 "found": line.found,
                 "reason": line.reason,
+                "informational": line.informational,
             }
             for line in lines
         ]
@@ -296,9 +316,11 @@ def main(
     else:
         counts = {s: sum(line.status == s for line in lines) for s in (OK, DIFFERS, NOT_JUDGED)}
         skipped = sum(line.status == SKIPPED for line in lines)
+        aside = sum(not _counted(line) for line in lines)
         print("\n".join(line.text() for line in lines))
         print(
             f"{repo}: {counts[OK]} ok, {counts[DIFFERS]} differ, "
             f"{counts[NOT_JUDGED]} not judged, {skipped} skipped"
+            + (f", of which {aside} informational" if aside else "")
         )
     return exit_code(lines)
