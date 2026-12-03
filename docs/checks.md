@@ -1,0 +1,95 @@
+# Quick and full checks
+
+A push to a pull request does not need every test to tell its author something useful,
+but a merge needs every test to have passed on exactly what merges. devloop splits the
+two:
+
+- **Quick checks**, on every push: static checks, and the tests the change can reach,
+  read from the module import graph. Any doubt runs every test.
+- **Full checks**, once on the exact head when the reviews are done: every test, with
+  coverage and the time budget. This is the merge evidence. (The full run and the merge
+  gate's part in it are described when they ship.)
+
+Test selection never decides a merge: a wrong selection costs time, never correctness.
+
+## Turning selection on
+
+Add `[checks]` to `devloop.toml` ([configuration](configuration.md#checks)):
+
+```toml
+[checks]
+sources = ["src"]        # the folders that hold your packages
+test_paths = ["tests"]   # where the tests import helpers from (pytest's pythonpath)
+```
+
+Without the table, `devloop changes` answers as before: documents only, or everything.
+
+Before you rely on it, run `devloop ci-time` ([cost model](cost.md#waiting-or-running)).
+If most of your CI job time is spent waiting for a runner, selection saves little:
+fewer, larger jobs save more.
+
+## What `devloop changes` says
+
+`devloop changes --event "$GITHUB_EVENT_NAME" --config-from HEAD^1` on the pull
+request's merge ref writes these outputs:
+
+| Output | Meaning |
+|---|---|
+| `scope` | `docs`, `selected` or `full` |
+| `reason` | why, in one line |
+| `selected_count`, `total_count` | test files selected, of all test files |
+| `code` | `false` only for `docs` (as before) |
+| `doc_tests` | for `docs`: the tests that read documents (as before) |
+
+`--selection FILE` writes the selected test files, one per line. The job summary lists
+every selected file (with why, for those that always run) and every deselected file.
+A partial run says "Coverage and the time budget: not judged (partial run: N of M test
+files)", and gives no figure.
+
+Run it in the job that runs the tests, and run everything unless the scope is exactly
+`selected`:
+
+```yaml
+- id: scope
+  run: devloop changes --event "$GITHUB_EVENT_NAME" --config-from HEAD^1 --selection "$RUNNER_TEMP/selected.txt"
+- if: ${{ steps.scope.outputs.scope == 'selected' }}
+  run: python -m pytest --no-cov $(cat "$RUNNER_TEMP/selected.txt")
+- if: ${{ steps.scope.outputs.scope != 'selected' }}
+  run: python -m pytest
+```
+
+Locally, `devloop changes --local --base origin/main` prints the same scope for your
+working tree (new files included) and the pytest line to run. It uses your working
+tree's `devloop.toml`, so it is a preview; CI uses the base's.
+
+## How a test is selected
+
+A test file runs when it changed, or when its imports reach a changed module, directly
+or through other modules (a module's parent packages count: importing `a.b` runs
+`a/__init__.py`). Every `import` counts, inside a function or under `TYPE_CHECKING` too.
+
+A test file **always runs**, named with the reason, when it, or anything it imports from
+the test folders, starts a process (`subprocess`, `runpy`, `os.system`, `sys.executable`
+and the like), imports by name (`import_module`, `__import__`, loading a file as a
+module), reads files beside it (`__file__`), or uses `pytester`; or when its imports
+reach a source module that starts Python or imports by name. The import graph cannot see
+what such a test reaches, so it is never pruned. `checks.always` adds test files of your
+own.
+
+When a document changes beside code, the tests that read documents run too.
+
+## Any doubt runs everything
+
+The scope is `full`, with the reason, when:
+
+- the event is not a pull request, the head is not a merge ref, or git fails;
+- the rules are not the base's (a base with no `devloop.toml`);
+- a module is added, removed or renamed;
+- a control file changes: `devloop.toml`, anything under `.github/`, any `conftest.py`,
+  `pyproject.toml`, `setup.py`, `setup.cfg`, a `*.ini` the tools read, a lock file,
+  requirements or constraints, or a path in `checks.full`;
+- a path is not a document, a test file or a module the graph knows (data files,
+  templates, scripts);
+- a file cannot be read or parsed, or a module is in two places;
+- a changed module is imported by no test: it may be reached another way;
+- nothing would be selected, or everything would.

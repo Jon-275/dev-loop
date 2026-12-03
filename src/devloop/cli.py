@@ -46,7 +46,7 @@ def _parser() -> argparse.ArgumentParser:
         ("size", "report a pull request's size (or, with --base, a branch's) against pr.max_lines"),
         ("verify", "run every local gate the way CI does, one result line each (not tasks verify)"),
         ("changelog", "check changelog fragments, or build them into the changelog"),
-        ("changes", "in CI, say whether a pull request changes only documentation"),
+        ("changes", "say which tests a push runs: documents only, a selection, or all"),
         ("pr-open", "refuse a push to a branch whose PR already merged or closed"),
         ("main-health", "on a push to main, open or close the workflow's 'main is red' issue"),
         ("review", "review a pull request with a model and post each finding as a thread"),
@@ -97,6 +97,10 @@ def _parser() -> argparse.ArgumentParser:
             sub.add_argument("--config-from", metavar="REV", help=CONFIG_FROM_HELP)
         if name == "size":
             sub.add_argument("--base", help="measure this branch locally from where it left BASE")
+        if name == "changes":
+            sub.add_argument("--local", action="store_true", help="preview the working tree")
+            sub.add_argument("--base", help="with --local: compare with where it left BASE")
+            sub.add_argument("--selection", type=Path, help="write the selected test files here")
         if name == "lessons":
             notes = os.environ.get("REVIEW_NOTES_DIR") or None
             sub.add_argument("--notes", type=Path, default=notes, help="council notes folder")
@@ -189,9 +193,9 @@ def _rules(root: Path, rev: str | None) -> Config:
     return config
 
 
-def _write_changes(code: bool, tests: Sequence[str]) -> None:
-    """Write ``code`` and ``doc_tests`` to the GitHub Actions output, or print them."""
-    lines = [f"code={'true' if code else 'false'}", f"doc_tests={' '.join(tests)}"]
+def _write_changes(values: Mapping[str, str]) -> None:
+    """Write the ``changes`` outputs to the GitHub Actions output, or print them."""
+    lines = [f"{key}={value}" for key, value in values.items()]
     target = os.environ.get("GITHUB_OUTPUT")
     if target:
         with open(target, "a", encoding="utf-8") as handle:
@@ -201,28 +205,49 @@ def _write_changes(code: bool, tests: Sequence[str]) -> None:
 
 
 def _changes(args: argparse.Namespace, root: Path) -> int:
-    """Write ``code`` and ``doc_tests`` for GitHub Actions; 0 unless the rules are unreadable.
+    """Write the scope of a push for GitHub Actions; 0 unless the rules are unreadable.
 
     On a pull request, ``--config-from`` reads the rules from the base. If they cannot
-    be read the answer is "code changed" and the exit code is 2: never docs-only.
+    be read the answer is "code changed" and the exit code is 2: never docs-only, never
+    a selection. ``--local --base REV`` prints the working tree's scope as a preview.
     """
-    on_pr = args.event == "pull_request"  # no other event is ever docs-only
+    from devloop import scope as push_scope
+
+    if args.local:
+        if args.base is None:
+            print("devloop changes: --local needs --base REV", file=sys.stderr)
+            return 2
+        found = push_scope.local(root, args.base, load_config(root / CONFIG_FILE))
+        print(push_scope.summary(found), end="")
+        if found.kind == "selected":
+            print("Run: python -m pytest " + " ".join(found.selected))
+        return 0
+    on_pr = args.event == "pull_request"  # no other event is ever docs-only or selected
+    from_base = on_pr and args.config_from is not None
     try:
-        config = _rules(root, args.config_from if on_pr else None)
+        if from_base:
+            config, note = base_config(root, args.config_from)
+            if note:
+                print(note)
+                from_base = False
+        else:
+            config = load_config(root / CONFIG_FILE)
     except ConfigError:
-        if on_pr and args.config_from is not None:
-            _write_changes(True, [])
+        if from_base:
+            _write_changes({"code": "true", "doc_tests": "", "scope": "full"})
         raise
-    docs = config.docs
-    skills = (config.skills.project, *config.agents.skills_targets)
-    code, files = changes.decide(args.event, root, docs, skills)
-    tests = [] if code else changes.doc_tests(root, docs)
-    if code:
-        print("Code changed (or the change could not be read): every check runs.")
-    else:
-        print(f"Only documentation changed ({len(files)} files): {', '.join(files)}")
+    found = push_scope.for_pull_request(args.event, root, config, from_base)
+    tests = changes.doc_tests(root, config.docs) if found.kind == "docs" else []
+    print(push_scope.summary(found), end="")
+    if found.kind == "docs":
         print(f"The {len(tests)} test files that read documents still run.")
-    _write_changes(code, tests)
+    if args.selection is not None:
+        args.selection.write_text("".join(f"{p}\n" for p in found.selected), encoding="utf-8")
+    summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_file:
+        with open(summary_file, "a", encoding="utf-8") as handle:
+            handle.write(push_scope.summary(found))
+    _write_changes(push_scope.outputs(found, tests))
     return 0
 
 
