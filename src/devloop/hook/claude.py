@@ -27,17 +27,12 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
-from pathlib import Path
 from typing import Any
 
-from devloop.config import Config, Permissions
+from devloop.config import Permissions
 from devloop.hook import deny_paths
+from devloop.hook.settings import SETTINGS, STRICT
 
-SETTINGS = ".claude/settings.json"
-#: The personal settings Claude Code reads over :data:`SETTINGS`; devloop only reads it.
-LOCAL_SETTINGS = ".claude/settings.local.json"
-#: The user's own settings, read only for :func:`warnings`.
-USER_SETTINGS = "~/.claude/settings.json"
 #: The ``allow`` entries devloop added, so it removes only its own.
 RECORD = ".devloop/permissions.json"
 #: The hook line. It refuses every call when ``devloop`` is not on the agent's ``PATH``,
@@ -62,8 +57,6 @@ HOOK_GROUP: dict[str, Any] = {
     "matcher": "*",
     "hooks": [{"type": "command", "command": HOOK_COMMAND, "timeout": 30, "onFailure": "block"}],
 }
-#: The sandbox switches devloop sets, each to its stricter value.
-STRICT = {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False}
 NETWORK_DENY = ("WebFetch", "WebSearch")
 
 
@@ -215,41 +208,6 @@ def _dump(data: object, current: bytes | None) -> bytes:
     return (json.dumps(data, indent=indent, ensure_ascii=False) + "\n").encode("utf-8")
 
 
-def warnings(current: bytes | None, local: bytes | None, user: bytes | None = None) -> list[str]:
-    """Return what, in the settings Claude Code reads, turns the rendered enforcement off.
-
-    ``current`` is ``.claude/settings.json``; ``local`` is ``.claude/settings.local.json``
-    and ``user`` is ``~/.claude/settings.json``, which devloop never writes but Claude
-    Code reads too. A file that cannot be read is named: nothing is judged from it.
-    """
-    found = []
-    for name, content in ((SETTINGS, current), (LOCAL_SETTINGS, local), (USER_SETTINGS, user)):
-        if content is None:
-            continue
-        try:
-            data = json.loads(content)
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            found.append(f"{name} is not valid JSON, so its effect on the hook was not judged")
-            continue
-        if not isinstance(data, dict):
-            continue
-        if data.get("disableAllHooks") is True:
-            found.append(f"{name} sets disableAllHooks: devloop hook pre-tool never runs")
-        sandbox = data.get("sandbox")
-        if not isinstance(sandbox, dict):
-            continue
-        excluded = sandbox.get("excludedCommands")
-        if excluded:
-            found.append(
-                f"{name} runs these outside the sandbox, where denyWrite and the network "
-                f"rules do not hold: {excluded}"
-            )
-        for key, strict in STRICT.items():
-            if name == LOCAL_SETTINGS and key in sandbox and sandbox[key] is not strict:
-                found.append(f"{name} sets sandbox.{key} to {json.dumps(sandbox[key])}")
-    return found
-
-
 def read_record(content: bytes | None) -> list[str]:
     """Return the ``allow`` entries the record lists; an unreadable record is an error.
 
@@ -271,22 +229,3 @@ def read_record(content: bytes | None) -> list[str]:
 def write_record(entries: list[str]) -> bytes:
     """Return the record file listing the ``allow`` entries devloop added."""
     return (json.dumps({"allow": entries}, indent=2) + "\n").encode()
-
-
-def project_warnings(root: Path, config: Config, home: Path | None = None) -> list[str]:
-    """Return :func:`warnings` for the project at ``root``, when it renders permissions.
-
-    The user's settings are read from ``home`` (the user's home folder by default).
-    """
-    if "claude" not in config.agents.tools or config.agents.permissions is None:
-        return []
-
-    def read(rel: str) -> bytes | None:
-        """Return the file's bytes, or ``None`` when it is not there."""
-        path = root / rel
-        return path.read_bytes() if path.is_file() else None
-
-    user = (home or Path.home()) / USER_SETTINGS.removeprefix("~/")
-    return warnings(
-        read(SETTINGS), read(LOCAL_SETTINGS), user.read_bytes() if user.is_file() else None
-    )

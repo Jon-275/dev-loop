@@ -31,6 +31,7 @@ from typing import Literal
 from devloop.agents_md import AGENTS_FILE, BlockError, apply_blocks, render_template
 from devloop.config import Config
 from devloop.hook import claude as claude_settings
+from devloop.hook.settings import SETTINGS
 from devloop.skills import Skill, SkillError, framework_skills, is_junk, load_skills
 
 MANIFEST = ".devloop/manifest.json"
@@ -49,7 +50,7 @@ CLAUDE_FILE = "CLAUDE.md"
 CLAUDE_IMPORT = "@AGENTS.md"
 GEMINI_SETTINGS = ".gemini/settings.json"
 #: Claude Code's project settings, where ``[agents.permissions]`` is rendered.
-CLAUDE_SETTINGS = claude_settings.SETTINGS
+CLAUDE_SETTINGS = SETTINGS
 #: The files a tool reads its instructions from. A project may keep one as a link.
 ADAPTERS = (AGENTS_FILE, CLAUDE_FILE, GEMINI_SETTINGS, CLAUDE_SETTINGS)
 
