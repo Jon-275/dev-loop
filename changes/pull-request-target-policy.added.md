@@ -7,3 +7,7 @@
   comment (so the next `devloop init --callers` updates the `base`, `council` and
   `reviews` callers it wrote), and the 0.13 to 0.14 upgrade note names every caller on the event
   ([GitHub settings](docs/github-settings.md#check-the-settings)).
+  The settings-check workflow passes `--informational pull_request_target_allowed`, as
+  its token can never read the policies: there the line is reported but its "not
+  judged" does not count, while `devloop doctor --repo` run locally still exits 3 for it.
+  `--json` records gain `informational`.

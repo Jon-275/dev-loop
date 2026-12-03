@@ -45,6 +45,7 @@ differently on purpose. The command only reads: every call is a GET.
 ```bash
 GITHUB_TOKEN=... devloop doctor --repo OWNER/NAME          # one line per setting
 GITHUB_TOKEN=... devloop doctor --repo OWNER/NAME --json   # the same, as records
+GITHUB_TOKEN=... devloop doctor --repo OWNER/NAME --informational pull_request_target_allowed
 ```
 
 Each line is one of:
@@ -74,11 +75,15 @@ the event. It has no key in `[github]`.
 
 GitHub answers the Actions policies only to a token with Administration **write** (a
 fine-grained token or a GitHub App); the workflow's own token cannot be given it. So in
-the weekly workflow this line is `not judged` unless its `token` has that permission,
-and the reason says so. Run `devloop doctor --repo` locally, as an administrator, to
-judge it.
+the weekly workflow the line is `not judged`, and the workflow passes
+`--informational pull_request_target_allowed`: the line is still reported, marked
+informational, but that "not judged" does not count in the exit code, so alone it
+neither fails the run nor keeps the issue open. A `differs` on it still counts. Run
+`devloop doctor --repo OWNER/NAME` locally, as an administrator, to judge it; there
+"not judged" exits 3 as for any other line.
 
-The exit code is 1 when a setting differs, 3 when none differs but one was not judged,
+The exit code is 1 when a setting differs, 3 when none differs but one was not judged
+(an informational line excepted),
 and 0 only when every setting was judged ok. "Not judged" is never "healthy". Exit code 2
 means the command could not start: no token, or a `devloop.toml` that is not valid.
 

@@ -332,6 +332,7 @@ def test_json_prints_the_same_lines_as_records(
         "expected": ["Merge gate", "check"],
         "found": ["Merge gate", "check"],
         "reason": "",
+        "informational": False,
     }
     reporting = next(r for r in records if r["setting"] == "private_vulnerability_reporting")
     assert reporting["status"] == "not judged" and reporting["reason"].startswith("HTTP 404")

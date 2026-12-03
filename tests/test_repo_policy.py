@@ -11,6 +11,7 @@ from budgets import work
 from repo_helpers import Fake, R, baseline, refused
 
 from devloop import repo_settings as rs
+from devloop.cli import main as cli
 from devloop.repo_policy import EVENT as EVENT_NAME
 from devloop.repo_policy import SETTING, Verdict, judge, workflows
 from devloop.repo_read import Read, Reader
@@ -214,3 +215,63 @@ def test_the_event_named_only_in_an_expression_starts_nothing(tmp_path: Path) ->
     )
     (folder / "inline.yml").write_text("'on': [push, pull_request_target]\njobs: {}\n")
     assert workflows(tmp_path) == [".github/workflows/inline.yml"]
+
+
+def _unreadable_policies(tmp_path: Path) -> tuple[dict[str, Any], dict[str, str]]:
+    """Return a clean repository whose policies the token may not read, and its environment."""
+    (tmp_path / "devloop.toml").write_text(CONFIG, encoding="utf-8")
+    _workflow(tmp_path, "review-trusted.yml", "pull_request_target")
+    answers = {**baseline(), LIST: refused(403, "Resource not accessible by integration")}
+    answers[R] = {**answers[R], "visibility": "public"}
+    return answers, {"GITHUB_TOKEN": "t0ken"}
+
+
+def test_locally_a_policy_line_not_judged_exits_3(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answers, env = _unreadable_policies(tmp_path)
+    assert rs.main(tmp_path, "acme/widgets", False, env, Fake(answers), work()) == 3
+    assert f"not judged {SETTING}" in capsys.readouterr().out
+
+
+def test_in_ci_the_informational_line_is_reported_and_does_not_count(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answers, env = _unreadable_policies(tmp_path)
+    code = rs.main(
+        tmp_path, "acme/widgets", False, env, Fake(answers), work(), informational={SETTING}
+    )
+    out = capsys.readouterr().out
+    assert code == 0
+    assert f"not judged {SETTING}" in out and "informational" in out
+    assert out.splitlines()[-1].endswith("of which 1 informational")
+
+
+def test_an_informational_line_that_differs_still_fails(tmp_path: Path) -> None:
+    """Only "not judged" is set aside: a workflow no policy allows still fails the check."""
+    answers, env = _unreadable_policies(tmp_path)
+    answers.update(_answers())
+    code = rs.main(
+        tmp_path, "acme/widgets", False, env, Fake(answers), work(), informational={SETTING}
+    )
+    assert code == 1
+
+
+def test_the_command_line_takes_the_informational_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[frozenset[str]] = []
+
+    def fake(
+        root: Path, repo: str, as_json: bool, env: object, *, informational: frozenset[str]
+    ) -> int:
+        seen.append(informational)
+        return 0
+
+    monkeypatch.setattr(rs, "main", fake)
+    args = ["doctor", "--root", str(tmp_path), "--repo", "acme/widgets"]
+    assert cli(args + ["--informational", SETTING]) == 0
+    assert cli(args) == 0
+    assert seen == [frozenset({SETTING}), frozenset()]
+    with pytest.raises(SystemExit):
+        cli(args + ["--informational", "allow_force_pushes"])

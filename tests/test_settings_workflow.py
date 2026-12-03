@@ -38,7 +38,9 @@ WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 PERMISSIONS = {"contents": "read", "issues": "write"}
 COMPARE = (
     "set +e\n"
-    'devloop doctor --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/settings-report.txt"\n'
+    "# The Actions policies need Administration: write, which this token cannot have.\n"
+    'devloop doctor --repo "$GITHUB_REPOSITORY" --informational pull_request_target_allowed \\\n'
+    '  > "$RUNNER_TEMP/settings-report.txt"\n'
     "code=$?\n"
     "set -e\n"
     'cat "$RUNNER_TEMP/settings-report.txt"\n'
