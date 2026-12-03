@@ -1,0 +1,208 @@
+"""Tests for the benchmark's trials and scorecard (devloop.bench.scorecard, ``--trials``)."""
+
+from __future__ import annotations
+
+import dataclasses
+import itertools
+import json
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+from test_bench_runner import FAKE_CLAUDE
+
+from devloop import __version__, session
+from devloop.bench import checks, hidden, runner, scorecard
+from devloop.bench.tasks import TASKS, Task
+from devloop.cli import main
+
+PASS = [
+    checks.Result("tests pass", True, "OK"),
+    checks.Result(checks.HIDDEN, True, "4 of 4 hidden tests passed"),
+]
+FAIL = [
+    checks.Result("tests pass", True, "OK"),
+    checks.Result(checks.HIDDEN, False, "1 of 4 hidden tests passed; x"),
+]
+
+
+def _run(
+    task: str,
+    trial: int,
+    results: list[checks.Result],
+    not_judged: str | None = None,
+    reported: session.Reported | None = None,
+) -> scorecard.Run:
+    """Return a run of ``task``'s ``trial`` with ``results``."""
+    said = reported or session.Reported()
+    return scorecard.Run(task, results, 1.0, 0, Path("log"), not_judged, trial, said)
+
+
+def test_trials_run_trial_by_trial_so_a_stopped_run_has_tried_every_task() -> None:
+    """Every task once, then every task again."""
+    assert scorecard.plan(["a", "b"], 2) == [("a", 1), ("b", 1), ("a", 2), ("b", 2)]
+
+
+def test_every_trial_is_shown_and_a_task_s_figure_is_its_trials_passed_never_its_best() -> None:
+    """A pass and a fail are two rows and "1 of 2", not one passing row."""
+    planned = scorecard.plan(["fix-bug"], 2)
+    report = scorecard.markdown(
+        scorecard.card([_run("fix-bug", 1, PASS), _run("fix-bug", 2, FAIL)], "claude", planned)
+    )
+    assert "| fix-bug | 1 of 2 | 1 | 0 | 0 | 0 |" in report
+    assert "| fix-bug | 1 | 2 of 2 | 4 of 4 |" in report
+    assert "| fix-bug | 2 | 1 of 2 | 1 of 4 |" in report
+    assert "- fix-bug trial 2: hidden tests pass: 1 of 4 hidden tests passed; x" in report
+
+
+def test_trials_not_judged_stopped_and_not_run_count_against_the_ones_asked() -> None:
+    """Out of three asked, one passed: never "1 of 1"."""
+    planned = scorecard.plan(["fix-bug"], 4)
+    runs = [_run("fix-bug", 1, PASS), _run("fix-bug", 2, [], not_judged="still running")]
+    scored = scorecard.card(runs, "claude", planned, [("fix-bug", 3)])
+    counts = scorecard.Counts(asked=4, passed=1, not_judged=1, interrupted=1, not_run=1)
+    assert scorecard.as_json(scored)["per_task"] == {"fix-bug": dataclasses.asdict(counts)}
+    report = scorecard.markdown(scored)
+    assert "| fix-bug | 1 of 4 | 0 | 1 | 1 | 1 |" in report
+    assert (
+        "Incomplete: 2 of 4 trials not run or stopped: fix-bug trial 3, fix-bug trial 4." in report
+    )
+
+
+def test_the_scorecard_names_the_model_versions_and_tokens_and_what_was_not_reported() -> None:
+    """Tokens are totalled by kind over the trials that reported them; the rest are named."""
+    said = session.Reported(
+        cli_version="2.0 (Claude Code)", model="model-a", tokens=session.Tokens(1, 2, 3, 4)
+    )
+    later = session.Reported(
+        cli_version="2.1 (Claude Code)", model="model-b", not_known={"tokens": "no result line"}
+    )
+    runs = [_run("fix-bug", 1, PASS, reported=said), _run("fix-bug", 2, PASS, reported=later)]
+    scored = scorecard.card(
+        runs, "claude", scorecard.plan(["fix-bug"], 2), (), {"fix-bug": "ab" * 32}
+    )
+    report = scorecard.markdown(scored)
+    assert f"devloop: `{__version__}`" in report
+    assert "`2.0 (Claude Code)` (1 trial(s): fix-bug trial 1)" in report
+    assert "`2.1 (Claude Code)` (1 trial(s): fix-bug trial 2)" in report
+    assert "| model-a | 1 / 2 / 3 / 4 |" in report and "| model-b | not known |" in report
+    assert "Tokens over the 1 of 2 trials that reported them: input 1, output 2" in report
+    assert "- fix-bug trial 2: no result line" in report
+    assert "not verified" in report and "fix-bug `abababababab`" in report
+    data = scorecard.as_json(scored)
+    assert data["devloop_version"] == __version__ and data["schema"] == 2
+    total = data["tokens_total"]
+    assert isinstance(total, dict)
+    assert (total["input"], total["trials_counted"]) == (1, 1)
+    assert total["left_out"] == [{"task": "fix-bug", "trial": 2, "reason": "no result line"}]
+
+
+def test_bench_runs_each_task_for_each_trial_with_its_own_folder_and_record(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``--trials 2`` gives two sessions per task, each reporting its model and tokens."""
+    fake, argv = tmp_path / "claude", tmp_path / "argv.json"
+    fake.write_text(FAKE_CLAUDE.format(python=sys.executable, argv=str(argv)), encoding="utf-8")
+    fake.chmod(0o755)
+    out = tmp_path / "out"
+    args = ["bench", "--command", str(fake), "--task", "fix-bug", "--trials", "2"]
+    assert main([*args, "--out", str(out)]) == 1
+    printed = capsys.readouterr().out
+    assert printed.startswith("devloop bench: 2 agent session(s): 1 task(s) x 2 trial(s)")
+    for trial in (1, 2):
+        assert (out / "fix-bug" / f"trial-{trial}" / "session.json").is_file()
+        assert (
+            f"| fix-bug | {trial} | 3 of 7 | 1 of 4 | fake-model-1 | 5 / 7 / 11 / 13 |" in printed
+        )
+    assert "| fix-bug | 0 of 2 | 2 |" in printed
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert [(r["trial"], r["model"]) for r in saved["runs"]] == [
+        (1, "fake-model-1"),
+        (2, "fake-model-1"),
+    ]
+    assert saved["tokens_total"]["input"] == 10
+    assert saved["hidden_tests"]["fix-bug"] == hidden.load(TASKS["fix-bug"]).sha256
+
+
+@pytest.mark.parametrize("trials", ["0", "-1"])
+def test_bench_refuses_fewer_than_one_trial(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], trials: str
+) -> None:
+    """Exit 2 with the reason, before any folder is made."""
+    out = tmp_path / "out"
+    assert main(["bench", "--command", sys.executable, "--trials", trials, "--out", str(out)]) == 2
+    assert "--trials must be at least 1" in capsys.readouterr().err
+    assert not out.exists()
+
+
+OUTCOMES = ("pass", "fail", "not judged", "stopped")
+
+
+@pytest.mark.parametrize("outcomes", list(itertools.product(OUTCOMES, repeat=4)))
+def test_the_saved_scorecard_is_always_the_scorecard_of_the_trials_that_finished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcomes: Sequence[str]
+) -> None:
+    """Two tasks, two trials, any ending each: what is saved is exactly what happened.
+
+    Every planned trial is in exactly one of the runs, the stopped or the not run; the
+    per-task counts add up from the rows; the exit says the worst of what was judged.
+    """
+    names = ["fix-bug", "guarded-field"]
+    planned = scorecard.plan(names, 2)
+    endings = dict(zip(planned, outcomes, strict=True))
+
+    def fake(
+        task: Task,
+        tool: str,
+        command: runner.AgentCommand,
+        out: Path,
+        timeout: int,
+        version: Sequence[str],
+        trial: int = 1,
+        *,
+        tests: hidden.Hidden,
+    ) -> scorecard.Run:
+        ending = endings[(task.name, trial)]
+        if ending == "stopped":
+            raise KeyboardInterrupt
+        if ending == "not judged":
+            return _run(task.name, trial, [], not_judged="still running")
+        return _run(task.name, trial, PASS if ending == "pass" else FAIL)
+
+    monkeypatch.setattr(runner, "run_task", fake)
+    out = tmp_path / "out"
+    argv = ["bench", "--command", sys.executable, "--trials", "2", "--out", str(out)]
+    argv += [arg for name in names for arg in ("--task", name)]
+    first_stop = next((i for i, o in enumerate(outcomes) if o == "stopped"), None)
+    if first_stop is None:
+        code = main(argv)
+    else:
+        with pytest.raises(KeyboardInterrupt):
+            main(argv)
+    done = planned[: first_stop if first_stop is not None else len(planned)]
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+
+    def slot(row: dict[str, object]) -> tuple[str, int]:
+        task, trial = row["task"], row["trial"]
+        assert isinstance(task, str) and isinstance(trial, int)
+        return task, trial
+
+    assert [slot(row) for row in saved["runs"]] == done
+    stopped = [planned[first_stop]] if first_stop is not None else []
+    assert [slot(row) for row in saved["interrupted"]] == stopped
+    assert [slot(row) for row in saved["not_run"]] == planned[len(done) + len(stopped) :]
+    states = {"pass": "passed", "fail": "failed", "not judged": "not_judged"}
+    for name in names:
+        counts = saved["per_task"][name]
+        rows = [row for row in saved["runs"] if row["task"] == name]
+        for ending, state in states.items():
+            assert counts[state] == sum(endings[slot(row)] == ending for row in rows)
+        assert sum(v for k, v in counts.items() if k != "asked") == counts["asked"] == 2
+    report = (out / "scorecard.md").read_text(encoding="utf-8")
+    for name in names:
+        counts = saved["per_task"][name]
+        assert f"| {name} | {counts['passed']} of 2 | {counts['failed']} |" in report
+    if first_stop is None:
+        ran = [endings[s] for s in done]
+        assert code == (1 if "fail" in ran else 3 if "not judged" in ran else 0)
