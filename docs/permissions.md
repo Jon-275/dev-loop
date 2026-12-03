@@ -112,12 +112,9 @@ and later) does the same when the hook cannot start or runs out of time:
 }
 ```
 
-With `[agents.permissions]` set, `devloop sync` warns about what turns the hook off in
-the settings Claude Code reads: `disableAllHooks: true` in `.claude/settings.json`,
-`.claude/settings.local.json` or your user settings (`~/.claude/settings.json`), commands
-in `sandbox.excludedCommands` (they run outside the sandbox), and a weaker sandbox
-switch in `settings.local.json`. It only reads these files; one it cannot read is named
-as not checked.
+`devloop sync` warns when a settings file turns the hook off (`disableAllHooks`, also in
+`~/.claude/settings.json`), runs `sandbox.excludedCommands` outside the sandbox, or
+weakens a sandbox switch in `settings.local.json`; it only reads them.
 
 ## Set git to read only explicit bare repositories
 

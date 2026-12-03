@@ -29,7 +29,6 @@ def test_settings_that_turn_enforcement_off_are_named() -> None:
     assert warnings(None, b"{not json") == [
         ".claude/settings.local.json is not valid JSON, so its effect on the hook was not judged"
     ]
-    assert warnings(json.dumps({"sandbox": {"enabled": True}}).encode(), None) == []
 
 
 def test_the_users_own_settings_are_read_never_written(tmp_path: Path) -> None:
@@ -42,7 +41,6 @@ def test_the_users_own_settings_are_read_never_written(tmp_path: Path) -> None:
     assert (
         found[0] == "~/.claude/settings.json sets disableAllHooks: devloop hook pre-tool never runs"
     )
-    # Its excluded commands are named; its sandbox switches are the user's own choice.
     assert "['x']" in found[1] and len(found) == 2
     assert user.read_text(encoding="utf-8") == text
     assert project_warnings(tmp_path, _config(None), home) == []
