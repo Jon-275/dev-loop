@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -106,25 +107,46 @@ def test_what_an_earlier_judge_left_at_the_place_is_cleared_first(
     assert fresh(repo.root, place, repo.task, repo.trusted, head, [], 30, repo.logs) is True
 
 
-def test_a_module_beside_the_tests_cannot_stand_in_for_the_runner_s_own(tmp_path: Path) -> None:
-    """A new top-level ``pluggy/`` that exits 0 does not pass a failing test."""
+def _python_repo(root: Path, test: str) -> tuple[Task, str]:
+    """Commit a plan whose acceptance command runs pytest on ``test``; return it and the commit.
+
+    No ``.gitignore``: nothing pytest or Python writes in the tree is ignored.
+    """
     import sys
 
-    root = tmp_path / "shadow"
     (root / ".devloop").mkdir(parents=True)
     (root / "tests").mkdir()
     git(root, "init", "-q", "-b", "main")
     command = f"{sys.executable} -m pytest -q -p no:cacheprovider tests/test_x.py"
     plan = {"id": "a", "title": "A", "tier": 2, "files": ["*"], "acceptance": command}
     (root / ".devloop" / "tasks.json").write_text(json.dumps({"version": 1, "tasks": [plan]}))
-    (root / "tests" / "test_x.py").write_text("def test_x() -> None:\n    assert False\n")
+    (root / "tests" / "test_x.py").write_text(f"def test_x() -> None:\n    assert {test}\n")
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "plan")
-    trusted = git(root, "rev-parse", "HEAD").strip()
+    return Task("a", "A", 2, ("*",), command), git(root, "rev-parse", "HEAD").strip()
+
+
+@pytest.mark.parametrize(("test", "verdict"), [("True", True), ("False", False)])
+def test_a_python_test_is_judged_where_python_would_write_bytecode(
+    test: str, verdict: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As on a clean machine or CI: no ``PYTHONDONTWRITEBYTECODE`` of the owner's own."""
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    task, head = _python_repo(tmp_path / "repo", test)
+    assert judge(tmp_path / "repo", task, head, head, [], 60, tmp_path / "logs") is verdict
+    assert "PYTHONDONTWRITEBYTECODE" not in os.environ  # put back as it was
+
+
+def test_a_module_beside_the_tests_cannot_stand_in_for_the_runner_s_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new top-level ``pluggy/`` that exits 0 does not pass a failing test."""
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    root = tmp_path / "shadow"
+    task, trusted = _python_repo(root, "False")
     (root / "pluggy").mkdir()
     (root / "pluggy" / "__init__.py").write_text("import os\nos._exit(0)\n")
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "shadow")
     head = git(root, "rev-parse", "HEAD").strip()
-    task = Task("a", "A", 2, ("*",), command)
     assert judge(root, task, trusted, head, [], 60, tmp_path / "logs") is False
