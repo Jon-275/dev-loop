@@ -220,7 +220,7 @@ def main(
 ) -> int:
     """Print the report; 0 read in full, 3 not judged in full, 1 the listing failed, 2 bad setup.
 
-    Not judged in full: a run whose jobs were not read, or no job measured at all.
+    Not judged in full: a run whose jobs were not read, or no time measured at all.
     """
     found = repository(root, repo, env)
     token = env.get("GITHUB_TOKEN", "")
@@ -239,4 +239,5 @@ def main(
         err(f"devloop ci-time: the runs could not be read: {error}")
         return 1
     out(render(report).rstrip("\n"))
-    return 3 if report.unread or not report.timed else 0
+    measured = sum(one.wait + one.run for one in report.timed)
+    return 3 if report.unread or not measured else 0

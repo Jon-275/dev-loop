@@ -146,3 +146,9 @@ def test_the_90th_percentile_is_the_nearest_rank() -> None:
     assert _p90([float(n) for n in range(1, 11)]) == 9.0
     assert _p90([float(n) for n in range(1, 21)]) == 18.0
     assert _p90([float(n) for n in range(10, 0, -1)]) == 9.0  # order does not matter
+
+
+def test_jobs_that_all_measured_zero_time_are_not_judged() -> None:
+    zero = Reply(200, {"total_count": 1, "jobs": [_job("check", _at(0), _at(0), _at(0))]})
+    code, out, _ = _run(FakeGitHub({1: zero}))
+    assert code == 3 and "no time measured" in out[0]
