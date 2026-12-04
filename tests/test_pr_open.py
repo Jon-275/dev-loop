@@ -538,3 +538,9 @@ class TestLocalReviewNote:
         world = World(common=str(tmp_path))
         self._push(world, capsys)
         assert {c[0] for c in world.calls} == {"gh", "git"}
+
+    def test_a_branch_with_no_commits_of_its_own_gets_nothing(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Empty git output is an answer (nothing of its own), never "git failed"."""
+        assert self._push(World(common=str(tmp_path), history=[]), capsys) == ""

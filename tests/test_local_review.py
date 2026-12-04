@@ -136,3 +136,19 @@ def test_an_earlier_review_on_the_branchs_own_remote_still_counts(
     monkeypatch.chdir(repo)
     note = review_note(Push("feat/x", fix), subprocess.run)
     assert note.startswith("note: the last local review of 'feat/x' was 1 commit(s) before")
+
+
+def test_a_new_branch_at_main_is_neither_warned_nor_told_git_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every commit is already on origin/main: nothing of its own to review."""
+    remote, repo = tmp_path / "remote.git", tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "remote", "add", "origin", str(remote))
+    head = _commit(repo, "base")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "checkout", "-q", "-b", "feat/empty")
+    monkeypatch.chdir(repo)
+    assert review_note(Push("feat/empty", head), subprocess.run) == ""

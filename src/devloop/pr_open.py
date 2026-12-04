@@ -295,14 +295,18 @@ def check_push(
     return Verdict(allowed=True, no_pr=not prs)
 
 
-def _git_output(args: Sequence[str], run: Runner) -> str | None:
-    """Return the stripped output of a git command, or None when it fails."""
+def _git_output(args: Sequence[str], run: Runner, *, empty: bool = False) -> str | None:
+    """Return the stripped output of a git command, or None when it fails.
+
+    Empty output is a failure too, unless ``empty`` says it is an answer (a list of
+    nothing).
+    """
     try:
         done = run(list(args), capture_output=True, text=True, timeout=LOCAL_TIMEOUT, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
     out = (done.stdout or "").strip()
-    return out if done.returncode == 0 and out else None
+    return out if done.returncode == 0 and (out or empty) else None
 
 
 def review_note(push: Push, run: Runner) -> str:
@@ -313,7 +317,7 @@ def review_note(push: Push, run: Runner) -> str:
     when the pushed commit has a record; a note when an earlier commit does; a warning
     when none of the last :data:`local_review.LOOK_BACK` does. A record folder that
     cannot be looked at is said so, never taken for a review. A record's contents are not
-    read: any record file counts.
+    read: any record file counts. A branch with no commits of its own gets nothing.
     """
     if push.sha is None:
         return ""
@@ -331,9 +335,12 @@ def review_note(push: Push, run: Runner) -> str:
             "--",
         ],
         run,
+        empty=True,
     )
     if common is None or listed is None:
         return "note: could not read the local review records (git failed); not checked."
+    if not listed:  # every commit is on another remote branch: none of its own to review
+        return ""
     try:
         back = local_review.last_reviewed(Path(common), listed.split())
     except (OSError, ValueError) as error:

@@ -248,7 +248,8 @@ The pre-push guard (`devloop pr-open`) reads the records for a branch that has n
 request yet. It looks only at the branch's own commits, those no other remote branch
 holds (up to 50), so a review of a branch already merged never counts for a new one.
 With no record for any of them, it warns; with a record for an earlier one, it notes how
-many commits ago. It never refuses the push,
+many commits ago. A branch with no commits of its own (all already on another remote
+branch) gets nothing. It never refuses the push,
 calls no model and reads no key. The record is a note that a review ran, not proof:
 anyone can write the file.
 
