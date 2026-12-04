@@ -305,3 +305,23 @@ def test_a_finished_run_a_newer_one_replaced_posts_nothing(tmp_path: Path, test:
     newer = json.dumps([{"id": 60, "display_title": title}])
     code, asked, _ = _report(tmp_path, {"bind": "success", "test": test}, runs=newer)
     assert (code, asked) == (0, "")
+
+
+def test_a_failed_read_of_newer_runs_posts_nothing_and_fails(tmp_path: Path) -> None:
+    """A read that fails is not "no newer run": the step fails, and nothing is posted."""
+    env = {
+        "PR": "7",
+        "MERGE": MERGE,
+        "HEAD": HEAD,
+        "NEEDS": json.dumps({"bind": {"result": "success"}, "test": {"result": "success"}}),
+        "CONTEXT": "Full checks",
+        "RUN_URL": "https://x/run",
+        "RUN_ID": "50",
+    }
+    gh = (
+        f'case "$2" in */pulls/*) printf "{HEAD}\\t{MERGE}\\n" ;; '
+        f'*/actions/runs/50) printf "{full_run.title(7, HEAD, TREE)}\\t9\\n" ;; '
+        '*/workflows/9/runs*) echo "HTTP 404" >&2; exit 1 ;; esac'
+    )
+    code, _, asked, _ = _bash(tmp_path, _step("report", "Post the status on the head"), env, gh)
+    assert code != 0 and "/statuses/" not in asked
