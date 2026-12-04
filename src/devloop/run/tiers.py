@@ -68,8 +68,13 @@ PROTECTED_PATTERNS = ("*.pth", "requirements*.txt", "constraints*.txt", "*.mk")
 PROTECTED_FOLDERS = frozenset({".claude"})
 #: What Python imports as a module: a source, a compiled file with no source, an extension.
 _IMPORTABLE = (".py", ".pyc", ".so", ".pyd")
-_MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
+_MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 _OPTION = re.compile(r"^--?[A-Za-z0-9-]+=")
+#: A shell glob's special characters: such a word names every path it matches.
+_GLOB = re.compile(r"[*?\[]")
+#: What makes a word a path devloop cannot follow: a variable, a command's output, a home
+#: folder, a brace expansion, or a path outside the repository.
+_UNCLEAR = re.compile(r"[$`{}]|^~|^/|^\.\.(/|$)")
 
 
 def _words(command: str, depth: int = 0) -> set[str]:
@@ -92,9 +97,44 @@ def _words(command: str, depth: int = 0) -> set[str]:
             found |= _words(word, depth + 1)  # and the word itself: a name with a space
         word = _OPTION.sub("", word).split("::", 1)[0]
         word = posixpath.normpath(word) if word else word
-        if word and word not in (".", ".."):
-            found.add(word.removeprefix("./"))
+        if word:
+            found.add(word)  # ``.`` is the top folder: every path is in it
     return found
+
+
+def _is_module_file(name: str, stem: str) -> bool:
+    """Return whether ``name`` is module ``stem`` as a file Python imports, any form."""
+    return name == stem or (name.startswith(f"{stem}.") and name.endswith(_IMPORTABLE))
+
+
+def _module_file(parts: list[str], module: list[str]) -> bool:
+    """Return whether the path ``parts`` is a file Python reads to import ``module``.
+
+    For ``pkg.verify`` that is ``pkg/__init__.py``, ``pkg/verify.py``,
+    ``pkg/verify/__init__.py`` and ``pkg/verify/__main__.py``, as source, compiled or an
+    extension; both lists are casefolded.
+    """
+    *folders, name = parts
+    if folders == module[: len(folders)] and folders and _is_module_file(name, "__init__"):
+        return True
+    if folders == module and _is_module_file(name, "__main__"):
+        return True
+    return folders == module[:-1] and _is_module_file(name, module[-1])
+
+
+def _names(path: str, word: str) -> bool:
+    """Return whether command word ``word`` names ``path`` or a folder it is in.
+
+    Compared as given (the caller casefolds both for a disk that ignores case). ``.``
+    names every path; a glob names what it matches and everything in a folder it
+    matches (its ``*`` matches ``/`` too: wider than the shell, never narrower).
+    """
+    if word == ".":
+        return True
+    if _GLOB.search(word):
+        parts = path.split("/")
+        return any(fnmatchcase("/".join(parts[:end]), word) for end in range(1, len(parts) + 1))
+    return path == word or path.startswith(f"{word}/")
 
 
 def _package_init(name: str) -> bool:
@@ -124,19 +164,22 @@ def effective_tier(
     ``sys.path``, so ``_pytest/`` or ``pluggy/`` there replaces what pytest imports); or
     when the command or a gate names it or a folder it is in and it is not new (not in
     ``added``): writing the task's own new test is the task, changing one that was there
-    before is the owner's call. A file the command reaches only by discovery is not
-    named, so it is tier 2 unless its name is protected.
+    before is the owner's call. A word names a path in any case; ``.`` names every path;
+    a glob names what it matches. A new file is the task's own only when a word names it
+    in its own case. A file the command reaches only by discovery is not named, so it is
+    tier 2 unless its name is protected. A word that may name a file devloop cannot see
+    (a variable, a command's output, ``~``, a brace expansion, an absolute path or one
+    above the top folder) makes the whole change tier 1. A dotted ``-m pkg.verify``
+    protects every file Python reads to import it, ``pkg/__init__.py`` included.
     """
     named: set[str] = set()
     for command in (task.acceptance, *gates):
         named |= _words(command)
-    modules = {
-        f"{part}{end}".casefold()
-        for word in named
-        if _MODULE.fullmatch(word)
-        for part in (word.split(".")[0],)
-        for end in ("", ".py")
-    }
+    if any(_UNCLEAR.search(word) for word in named):
+        return 1  # a word that may name a file devloop cannot see: never guess
+    folded_named = {word.casefold() for word in named}
+    modules = [word.split(".") for word in folded_named if _MODULE.fullmatch(word)]
+    pointers = {path.casefold() for path in submodules}
     control = [glob.casefold() for glob in (*PROTECTED, *tiers.get(1, ()))]
 
     def tier(path: str) -> int:
@@ -148,14 +191,17 @@ def effective_tier(
             or parts[-1] in PROTECTED_NAMES
             or any(fnmatchcase(parts[-1], pattern) for pattern in PROTECTED_PATTERNS)
             or PROTECTED_FOLDERS.intersection(parts[:-1])
-            or (parts[0] in modules and parts[1:] in ([], ["__init__.py"], ["__main__.py"]))
+            or any(_module_file(parts, module) for module in modules)
             or (len(parts) == 1 and parts[0].endswith(_IMPORTABLE))
             or (len(parts) == 2 and _package_init(parts[1]))
-            or path in submodules
+            or folded in pointers
         ):
             return 1
-        if path not in added and any(path == w or path.startswith(f"{w}/") for w in named):
-            return 1
+        if any(_names(folded, word) for word in folded_named):
+            # New is the task's own work only when a word names it in its own case: on
+            # a disk that ignores case, a new ``Tests/A.py`` is the old ``tests/a.py``.
+            if path not in added or not any(_names(path, word) for word in named):
+                return 1
         return 3 if any(fnmatchcase(path, glob) for glob in tiers.get(3, ())) else 2
 
     return min([task.tier, *(tier(path) for path in paths)])
