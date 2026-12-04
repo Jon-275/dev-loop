@@ -1053,9 +1053,7 @@ def test_a_test_merge_github_has_not_computed_yet_is_read_again(tmp_path: Path) 
     assert "full_start=true" in out.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize(
-    "parents", [["c" * 40, OTHER], ["5" * 40, HEAD], [HEAD]], ids=["head", "base", "one"]
-)
+@pytest.mark.parametrize("parents", [["c" * 40, OTHER], [HEAD]], ids=["head", "one"])
 def test_a_test_merge_of_another_head_or_base_is_waited_out(
     parents: list[str], tmp_path: Path
 ) -> None:
@@ -1160,3 +1158,38 @@ def test_only_finished_runs_count_toward_the_bound(tmp_path: Path) -> None:
         _api_run(id=1, display_title=shown),
     ]
     assert hub.run_full(out) == 0 and "full_start=true" in out.read_text(encoding="utf-8")
+
+
+def test_a_base_that_moved_since_the_last_push_still_passes_a_verified_run() -> None:
+    """GitHub keeps base.sha at the base of the last push; the test merge has the new tip."""
+    hub = FullHub([CORE])
+    hub.parents = ["5" * 40, HEAD]  # the default branch's tip now, not the pull's base.sha
+    hub.runs = [_api_run()]
+    hub.run_full()
+    assert hub.last[0] == "success"
+
+
+def test_runs_named_for_this_exact_tree_count_even_from_before_the_test_merge() -> None:
+    hub = FullHub([CORE])
+    hub.made = "2026-12-03T12:00:00Z"
+    hub.jobs[0] = {**hub.jobs[0], "conclusion": "failure"}  # both stale: their bind failed
+    hub.jobs[1] = {**hub.jobs[1], "conclusion": "skipped"}
+    hub.runs = [_api_run(id=n, created_at="2026-12-02T10:00:00Z") for n in (1, 2)]
+    hub.run_full()
+    assert hub.last[0] == "failure"  # two starts already: the bound, not a third
+
+
+def test_runs_for_another_head_of_this_pull_request_do_not_count(tmp_path: Path) -> None:
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    other = full_run.title(7, OTHER, TREE)
+    hub.runs = [_api_run(id=n, display_title=other) for n in (1, 2)]
+    assert hub.run_full(out) == 0 and "full_start=true" in out.read_text(encoding="utf-8")
+
+
+def test_named_runs_that_are_never_verified_stop_the_gate_with_the_run_name(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run(id=n, path=".github/workflows/old.yml") for n in (1, 2)]
+    assert hub.run_full() == 1
+    assert full_run.RUN_NAME in capsys.readouterr().err

@@ -219,14 +219,16 @@ def _full_runs(
     Every run created since the pull request was opened is read, newest first, up to
     :data:`RUN_PAGES` pages (GitHub lists at most 1000); a full last page is "could not
     check", never "missing". The second value counts the runs named for this pull
-    request and head that started or ended since the test merge was made (``made``),
-    whatever tree or other text they carry, verified or not, with those named for this
-    exact tree. A run named for another pull request, or whose name does not parse (a
+    request and head that finished and were created since the test merge was made
+    (``made``), whatever tree or other text they carry, verified or not, with those named
+    for this exact tree. A run named for another pull request, or whose name does not parse (a
     mistyped dispatch by hand), is no business of this one. The read fails, so the gate
     stops starting runs it cannot recognise, when no run since the pull request opened
     has a name that parses and there are :data:`rules.MAX_FULL_STARTS` or more, and when
     that many runs name this pull request and head and none of them is verified for this
-    tree: in both cases the caller's ``run-name`` does not say what it tested.
+    tree: the caller's ``run-name`` may not say what it tested. A run started by a gate
+    that read the earlier test merge, seconds after a new one was made, also counts
+    here: the message says so, and a re-run of the gate judges again.
     """
     default = str(_field(pull, "base", "repo", "default_branch"))
     since = str(_field(pull, "created_at") or "")
@@ -289,8 +291,10 @@ def _full_runs(
         rules.verified(run, title=title, path=path, default=default) for run in found
     ):
         raise fb.FeedbackError(
-            f"{started} runs of {gate.full_workflow} named this pull request and head, and "
-            f"none counts for its test merge: its run-name must be {full_run.RUN_NAME!r}"
+            f"{started} finished runs of {gate.full_workflow} named this pull request and "
+            "head since its test merge was made, and none counts for that test merge: "
+            f"check the caller's run-name is {full_run.RUN_NAME!r}; if the default branch "
+            "moved while a run was starting, re-run the gate"
         )
     return found, started
 
@@ -331,9 +335,9 @@ def _full(
     commit = hub.get(f"repos/{repo}/git/commits/{merge}")
     parents = _records(_field(commit, "parents"))
     tree = _field(commit, "tree", "sha")
-    base = _field(pull, "base", "sha")
-    if len(parents) != 2 or parents[0].get("sha") != base or parents[1].get("sha") != head:
-        why = "waiting for GitHub's test merge of this head and base"
+    # Not the base: GitHub keeps base.sha at the base of the pull request's last push.
+    if len(parents) != 2 or parents[1].get("sha") != head:
+        why = "waiting for GitHub's test merge of this head"
         return rules.FullAnswer(rules.Signal.WAITING, False, why), {}
     if not isinstance(tree, str) or not _SHA.fullmatch(tree):
         raise fb.FeedbackError("the test merge names no tree")
