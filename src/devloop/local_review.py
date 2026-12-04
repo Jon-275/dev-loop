@@ -57,9 +57,16 @@ def write(common: Path, sha: str, reviewer: str, base: str, findings: int) -> Pa
 
 
 def reviewed(common: Path, sha: str) -> bool:
-    """Return whether any reviewer's record exists for ``sha`` (its contents are not read)."""
-    folder = record_dir(common, sha)
-    return folder.is_dir() and any(not p.name.startswith(".") for p in folder.iterdir())
+    """Return whether any reviewer's record exists for ``sha`` (its contents are not read).
+
+    Only a folder that does not exist means no record. A path that exists but is not a
+    folder, or cannot be read, raises ``OSError``: the records were not checked.
+    """
+    try:
+        entries = list(record_dir(common, sha).iterdir())
+    except FileNotFoundError:
+        return False
+    return any(not p.name.startswith(".") for p in entries)
 
 
 def last_reviewed(common: Path, history: Sequence[str]) -> int | None:

@@ -35,6 +35,18 @@ def test_a_folder_with_only_a_temporary_file_is_not_a_review(tmp_path: Path) -> 
     assert not local_review.reviewed(tmp_path, SHA)
 
 
+@pytest.mark.parametrize("blocked", ["devloop", f"devloop/local-reviews/{SHA}"])
+def test_a_records_path_that_is_a_file_is_not_checked_not_empty(
+    tmp_path: Path, blocked: str
+) -> None:
+    """Only a missing folder means no record; a file in the way is an error, said so."""
+    path = tmp_path / blocked
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("not a folder", encoding="utf-8")
+    with pytest.raises(NotADirectoryError):
+        local_review.reviewed(tmp_path, SHA)
+
+
 def test_the_last_reviewed_commit_is_counted_back_from_the_pushed_one(tmp_path: Path) -> None:
     local_review.write(tmp_path, OLDER, "gemini", "main", 0)
     assert local_review.last_reviewed(tmp_path, [SHA, OLDER]) == 1

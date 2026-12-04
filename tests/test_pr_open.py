@@ -517,10 +517,10 @@ class TestLocalReviewNote:
     def test_records_that_cannot_be_read_are_said_so_and_the_push_goes_ahead(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """A broken record folder is named, never taken for a review."""
+        """A records path that is a file is named as not checked, never taken for no review."""
         blocker = tmp_path / "devloop"
         blocker.write_text("not a folder", encoding="utf-8")
-        err = self._push(World(common=str(tmp_path), history=[PUSHED, "../x"]), capsys)
+        err = self._push(World(common=str(tmp_path), history=[PUSHED]), capsys)
         assert err.startswith("note: could not read the local review records (")
         assert err.endswith("not checked.\n")
 
