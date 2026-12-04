@@ -831,6 +831,7 @@ class FullHub(Hub):
         self.on_main: dict[str, str] = {}
         self.blobs: dict[str, str] = {}
         self.parents = ["c" * 40, HEAD]
+        self.made = ""
         self.later: list[dict[str, Any]] = []
         self.slept: list[float] = []
 
@@ -844,7 +845,8 @@ class FullHub(Hub):
             return self.pull
         if path == f"repos/o/r/git/commits/{MERGE}":
             self.asked.append(path)
-            return {"tree": {"sha": TREE}, "parents": [{"sha": p} for p in self.parents]}
+            parents = [{"sha": p} for p in self.parents]
+            return {"tree": {"sha": TREE}, "parents": parents, "committer": {"date": self.made}}
         if path.startswith("repos/o/r/actions/workflows/pr-full-checks.yml/runs?"):
             self.asked.append(path)
             page = int(path.rsplit("page=", 1)[1])
@@ -1107,3 +1109,54 @@ def test_the_test_merge_is_read_again_within_the_first_pass(tmp_path: Path) -> N
     hub.run_full(out)
     assert hub.slept == [reader.MERGEABLE_WAITS[0]]  # one wait, then judged from that read
     assert "full_start=true" in out.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        full_run.title(7, HEAD, OTHER),  # a parseable name with the wrong tree
+        full_run.title(7, HEAD, MERGE),  # the merge commit in place of the tree
+        full_run.title(7, HEAD, TREE) + " (nightly)",  # an unrelated suffix
+    ],
+    ids=["wrong-tree", "merge-for-tree", "suffix"],
+)
+def test_runs_for_this_head_that_never_count_stop_the_gate_after_the_bound(
+    shown: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """However the run-name is wrong, starting runs that never count is bounded."""
+    one, out = FullHub([CORE]), tmp_path / "out"
+    one.runs = [_api_run(id=1, display_title=shown)]
+    assert one.run_full(out) == 0 and "full_start=true" in out.read_text(encoding="utf-8")
+    two = FullHub([CORE])
+    two.runs = [_api_run(id=2, display_title=shown), _api_run(id=1, display_title=shown)]
+    assert two.run_full() == 1 and two.last[0] == "failure"
+    assert full_run.RUN_NAME in capsys.readouterr().err
+
+
+def test_runs_for_this_head_before_its_test_merge_was_made_do_not_count(
+    tmp_path: Path,
+) -> None:
+    """A move of the default branch makes a new test merge: earlier runs are its past."""
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.made = "2026-12-03T12:00:00Z"
+    old = full_run.title(7, HEAD, OTHER)
+    hub.runs = [
+        _api_run(id=n, display_title=old, created_at="2026-12-02T10:00:00Z") for n in (1, 2)
+    ]
+    assert hub.run_full(out) == 0 and "full_start=true" in out.read_text(encoding="utf-8")
+
+
+def test_one_run_whose_name_does_not_parse_does_not_stop_the_gate(tmp_path: Path) -> None:
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.runs = [_api_run(id=1, display_title="PR full checks")]
+    assert hub.run_full(out) == 0 and "full_start=true" in out.read_text(encoding="utf-8")
+
+
+def test_only_finished_runs_count_toward_the_bound(tmp_path: Path) -> None:
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    shown = full_run.title(7, HEAD, OTHER)
+    hub.runs = [
+        _api_run(id=2, display_title=shown, status="queued", conclusion=None),
+        _api_run(id=1, display_title=shown),
+    ]
+    assert hub.run_full(out) == 0 and "full_start=true" in out.read_text(encoding="utf-8")

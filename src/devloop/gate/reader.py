@@ -212,18 +212,21 @@ def _blob(hub: GitHub, repo: str, path: str, ref: str) -> str:
 
 
 def _full_runs(
-    hub: GitHub, repo: str, gate: Gate, pull: Mapping[str, Any], title: str
+    hub: GitHub, repo: str, gate: Gate, pull: Mapping[str, Any], title: str, made: str
 ) -> tuple[list[rules.FullRun], int]:
     """Return the dispatched runs of the full-checks workflow that name ``title``.
 
     Every run created since the pull request was opened is read, newest first, up to
     :data:`RUN_PAGES` pages (GitHub lists at most 1000); a full last page is "could not
     check", never "missing". The second value counts the runs named for this pull
-    request, head and tree, verified or not. A run named for another pull request, or
-    whose name does not parse (a mistyped dispatch by hand), is no business of this one.
-    But when no run since this pull request opened has a name that parses, and there are
-    :data:`rules.MAX_FULL_STARTS` or more, the caller's ``run-name`` is wrong: the read
-    fails, so the gate stops starting runs it cannot recognise.
+    request and head that started or ended since the test merge was made (``made``),
+    whatever tree or other text they carry, verified or not, with those named for this
+    exact tree. A run named for another pull request, or whose name does not parse (a
+    mistyped dispatch by hand), is no business of this one. The read fails, so the gate
+    stops starting runs it cannot recognise, when no run since the pull request opened
+    has a name that parses and there are :data:`rules.MAX_FULL_STARTS` or more, and when
+    that many runs name this pull request and head and none of them is verified for this
+    tree: in both cases the caller's ``run-name`` does not say what it tested.
     """
     default = str(_field(pull, "base", "repo", "default_branch"))
     since = str(_field(pull, "created_at") or "")
@@ -232,17 +235,24 @@ def _full_runs(
     if since:
         query += f"&created=%3E%3D{quote(since, safe='')}"
     named: list[dict[str, Any]] = []
+    counted: set[object] = set()
+    prefix = title.split(" tree ", 1)[0] + " "
     parsed = unparsed = 0
     for page in range(1, RUN_PAGES + 1):
         answer = hub.get(f"repos/{repo}/actions/workflows/{flow}/runs?{query}&page={page}")
         batch = _records(answer.get("workflow_runs") if isinstance(answer, dict) else None)
         for run in batch:
-            if full_run.parse(str(run.get("display_title"))) is None:
+            shown = str(run.get("display_title"))
+            finished = run.get("status") == "completed"
+            if shown.startswith(prefix) and finished and str(run.get("created_at")) >= made:
+                counted.add(run.get("id"))  # this head, whatever tree or text it names
+            if full_run.parse(shown) is None:
                 unparsed += 1
                 continue
             parsed += 1
-            if run.get("display_title") == title:
+            if shown == title:
                 named.append(run)
+                counted.add(run.get("id"))
         if len(batch) < 100:
             break
     else:
@@ -274,7 +284,15 @@ def _full_runs(
                 test=test,
             )
         )
-    return found, len(named)
+    started = len(counted)
+    if started >= rules.MAX_FULL_STARTS and not any(
+        rules.verified(run, title=title, path=path, default=default) for run in found
+    ):
+        raise fb.FeedbackError(
+            f"{started} runs of {gate.full_workflow} named this pull request and head, and "
+            f"none counts for its test merge: its run-name must be {full_run.RUN_NAME!r}"
+        )
+    return found, started
 
 
 def _full(
@@ -321,7 +339,8 @@ def _full(
         raise fb.FeedbackError("the test merge names no tree")
     default = str(_field(pull, "base", "repo", "default_branch"))
     title = full_run.title(int(pull["number"]), head, tree)
-    runs, started = _full_runs(hub, repo, gate, pull, title)
+    made = str(_field(commit, "committer", "date") or "")
+    runs, started = _full_runs(hub, repo, gate, pull, title, made)
     path = f".github/workflows/{gate.full_workflow}"
     answer = rules.full_signal(runs, title=title, path=path, default=default, started=started)
     start = {"pr": str(pull["number"]), "head": head, "merge": merge, "tree": tree}
