@@ -110,29 +110,37 @@ def star_imports(tree: ast.AST, name: str, is_package: bool) -> set[str]:
 def exported(tree: ast.Module, name: str) -> list[str] | None:
     """Return a module's ``__all__``, or ``None`` when it sets none.
 
-    A star import loads the submodules ``__all__`` names. It is read only when it is set
-    once, at the top of the module, to a literal list or tuple of text, and never changed
-    after; anything else cannot be read: a doubt.
+    A star import loads the submodules ``__all__`` names. It is read only when its one
+    binding is ``__all__ = [...]`` at the top of the module, a literal list or tuple of
+    text, never changed after; any other binding (imported, a loop, unpacked, changed in
+    place) cannot be read: a doubt.
     """
     unread = Doubt(f"{name}'s __all__ is not one literal list, so a star import of it is unread")
-    bindings = []
+    bindings: list[ast.AST] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if any(isinstance(target, ast.Name) and target.id == "__all__" for target in targets):
+        if isinstance(node, ast.Name) and node.id == "__all__":
+            if not isinstance(node.ctx, ast.Load):
                 bindings.append(node)
-        elif (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.value, ast.Name)
-            and node.value.id == "__all__"
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            bound = ((a.asname or a.name).split(".")[0] for a in node.names)
+            if "__all__" in bound:
+                raise unread  # from ._names import __all__
+        elif isinstance(node, ast.Attribute | ast.Subscript) and (
+            isinstance(node.value, ast.Name) and node.value.id == "__all__"
         ):
-            raise unread  # __all__.append(...), __all__.extend(...) and the like
+            raise unread  # __all__.append(...), __all__[0] = ... and the like
     if not bindings:
         return None
-    only = bindings[0] if len(bindings) == 1 else None
+    only = next(
+        (
+            statement
+            for statement in tree.body
+            if isinstance(statement, ast.Assign) and statement.targets == bindings
+        ),
+        None,
+    )
     if (
-        isinstance(only, ast.Assign)
-        and only in tree.body
+        only is not None
         and isinstance(only.value, ast.List | ast.Tuple)
         and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in only.value.elts)
     ):
@@ -192,12 +200,10 @@ def hidden_reach(tree: ast.AST, is_source: bool) -> str | None:
                         not is_source and alias.name.startswith(PROCESS_PREFIXES)
                     ):
                         return alias.name
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id in RUNS_TEXT
-        ):
-            return f"{node.func.id}()"
+        if isinstance(node, ast.Name) and node.id in RUNS_TEXT:
+            # Called, aliased (run = exec) or passed on: any use of the builtin by its
+            # name. An attribute (re.compile, obj.eval) is another object's method.
+            return f"{node.id}()"
         if (
             not is_source
             and isinstance(node, ast.Call)

@@ -267,6 +267,8 @@ DEFAULTS = Config(
             "Bash(devloop tasks:*)",
         ),
         max_turns=200,
+        tier1="pr",
+        confirm_tiers=(1, 2, 3),
     ),
     verify=Verify(commands=()),
 )
@@ -395,6 +397,8 @@ gates = ["make lint"]
 gate_minutes = 10
 allowed_tools = ["Read"]
 max_turns = 50
+tier1 = "hold"
+confirm_tiers = []
 
 [verify]
 commands = [{ name = "tests", run = ["pytest", "-q"], slow = true, timeout = 60 }]
@@ -509,6 +513,8 @@ EVERY_KEY_READ = Config(
         gate_minutes=10,
         allowed_tools=("Read",),
         max_turns=50,
+        tier1="hold",
+        confirm_tiers=(),
     ),
     verify=Verify(commands=(VerifyCommand("tests", ("pytest", "-q"), slow=True, timeout=60),)),
     checks=Checks(
@@ -625,7 +631,13 @@ def test_a_cli_a_session_can_start_but_the_loop_cannot_is_refused() -> None:
 
 
 @pytest.mark.parametrize(
-    "path", ["src/devloop/run/machine.py", "src/devloop/session.py", "src/devloop/task_verify.py"]
+    "path",
+    [
+        "src/devloop/run/machine.py",
+        "src/devloop/session.py",
+        "src/devloop/task_verify.py",
+        "src/devloop/git.py",  # ref_ok accepts run.base
+    ],
 )
 def test_the_loop_s_own_code_is_tier_1_here_and_summons_the_harness_role(path: str) -> None:
     """The loop must never merge a change to its own rules (decision 0017)."""
@@ -654,3 +666,11 @@ def test_the_loop_s_own_code_is_tier_1_here_and_summons_the_harness_role(path: s
 def test_a_checks_table_that_would_select_from_nothing_is_refused(table: str, message: str) -> None:
     with pytest.raises(ConfigError, match=message):
         parse_config(BASE + table)
+
+
+def test_tier1_merge_lets_merge_tiers_name_tier_1_and_defaults_to_every_tier() -> None:
+    assert parse_config(BASE + '[run]\ntier1 = "merge"\n').run.merge_tiers == (1, 2, 3)
+    read = parse_config(BASE + '[run]\ntier1 = "merge"\nmerge_tiers = [1]\n').run
+    assert read.merge_tiers == (1,) and read.unconfirmed() == ()
+    read = parse_config(BASE + "[run]\nmerge_tiers = [3]\nconfirm_tiers = [1, 2]\n").run
+    assert read.unconfirmed() == (3,) and Run().unconfirmed() == ()

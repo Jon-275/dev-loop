@@ -45,6 +45,12 @@ LOGS = "devloop/task-logs"
 #: The most of a command's output a log keeps; the rest is read and thrown away.
 LOG_CAP = 8 * 1024 * 1024
 VERDICTS = ("passed", "failed", "regressed", "not judged", "not run")
+#: The signals that stop a run, unless the caller ignores them.
+STOPPING = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+#: Seconds between looks, while a command runs, for a stopping signal noted meanwhile.
+SLICE = 0.1
+#: The stopping signals noted while ``verify`` runs (see :func:`_noting`).
+_stops: list[int] = []
 #: What a runner returns: the command's exit code, or why there is none.
 Ran = int | str
 Runner = Callable[[Task, Path, Path], Ran]
@@ -244,8 +250,9 @@ def run_command(task: Task, root: Path, log: Path) -> Ran:
     It runs under ``/bin/sh`` with no input, in its own process group, which is killed at
     the task's timeout and whenever this returns or is interrupted, so nothing it started
     is left running (a child that starts its own session escapes this). The first
-    :data:`LOG_CAP` bytes of its output go to ``log``.
+    :data:`LOG_CAP` bytes of its output go to ``log``. A stop noted already starts nothing.
     """
+    _stop_if_noted()
     try:
         log.parent.mkdir(parents=True, exist_ok=True)
         sink = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -253,25 +260,22 @@ def run_command(task: Task, root: Path, log: Path) -> Ran:
         return f"its log cannot be written: {error}"
     source, pipe = os.pipe()
     try:
-        child = subprocess.Popen(
-            ["/bin/sh", "-c", task.acceptance],
-            cwd=root,
-            env=_environment(),
-            stdin=subprocess.DEVNULL,
-            stdout=pipe,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+        _stop_if_noted()  # noted during the setup above: still nothing is started
+        child = _start(task, root, pipe)
     except (OSError, ValueError) as error:  # ValueError: a NUL in the command
         for descriptor in (source, sink):
             os.close(descriptor)
         return f"the command could not start: {error}"
+    except KeyboardInterrupt:
+        for descriptor in (source, sink):
+            os.close(descriptor)
+        raise
     finally:
         os.close(pipe)
     copier = threading.Thread(target=_copy, args=(source, sink, LOG_CAP), daemon=True)
     try:
         copier.start()
-        return child.wait(timeout=task.timeout)
+        return _wait(child, task.timeout)
     except RuntimeError as error:  # only start raises it: no thread, so the run is not judged
         for descriptor in (source, sink):
             os.close(descriptor)
@@ -288,23 +292,86 @@ def run_command(task: Task, root: Path, log: Path) -> Ran:
             copier.join(timeout=5)  # a child in its own session may hold the pipe open
 
 
-@contextmanager
-def _interruptible() -> Iterator[None]:
-    """Turn SIGTERM and SIGHUP into KeyboardInterrupt, so the command's group is killed."""
-    if threading.current_thread() is not threading.main_thread():
-        yield
-        return
+def _start(task: Task, root: Path, output: int) -> subprocess.Popen[bytes]:
+    """Start ``task``'s command under ``/bin/sh`` in its own process group, output to ``output``."""
+    return subprocess.Popen(
+        ["/bin/sh", "-c", task.acceptance],
+        cwd=root,
+        env=_environment(),
+        stdin=subprocess.DEVNULL,
+        stdout=output,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
 
-    def stop(number: int, frame: FrameType | None) -> None:
-        """Raise the interruption in the main thread."""
+
+def _stop_if_noted() -> None:
+    """Raise KeyboardInterrupt if a stop is noted, so nothing more is started."""
+    if _stops:
         raise KeyboardInterrupt
 
-    before = {number: signal.signal(number, stop) for number in (signal.SIGTERM, signal.SIGHUP)}
+
+def _wait(child: subprocess.Popen[bytes], timeout: float) -> int:
+    """Wait for ``child`` up to ``timeout`` seconds, in slices; return its exit code.
+
+    Call it inside the ``try`` whose ``finally`` kills the child's group. Raises
+    KeyboardInterrupt once a stop is noted (:func:`_noting`), at any point so far, and
+    subprocess.TimeoutExpired at the time limit.
+    """
+    deadline = time.monotonic() + timeout
+    while not _stops:
+        try:
+            code = child.wait(timeout=max(0.0, min(SLICE, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= deadline:
+                raise
+            continue
+        _stop_if_noted()  # a stop noted while it ended: an interrupted run is not judged
+        return code
+    raise KeyboardInterrupt
+
+
+@contextmanager
+def _noting() -> Iterator[list[int]]:
+    """Note SIGTERM, SIGHUP and Ctrl-C in ``_stops``; the run stops at the next safe point.
+
+    A handler that raised could land anywhere: inside ``Popen`` or before the ``try`` whose
+    ``finally`` kills the command's group, which then kept running. Noted instead, a stop
+    ends :func:`_wait` inside that ``try`` (so the group is killed); ``tasks verify`` and
+    ``devloop verify`` then leave what is not yet run as not run. A signal the caller
+    ignores stays ignored. A caller's own handler (``devloop run``'s judge) is restored on
+    the way out and the first stop is delivered to it again then, at a safe point, as
+    ``session.launch`` does. Yields a list that holds, once the block ends, every stop
+    noted in it.
+    """
+    _stops.clear()
+    noted: list[int] = []
+    if threading.current_thread() is not threading.main_thread():
+        yield noted
+        return
+
+    def note(number: int, frame: FrameType | None) -> None:
+        """Remember the signal; the run looks for it at its next safe point."""
+        _stops.append(number)
+
+    before = {number: signal.getsignal(number) for number in STOPPING}
+    default = {signal.SIGINT: signal.default_int_handler}
+    for number, handler in before.items():
+        if handler != signal.SIG_IGN:
+            signal.signal(number, note)
     try:
-        yield
+        yield noted
     finally:
         for number, handler in before.items():
             signal.signal(number, signal.SIG_DFL if handler is None else handler)
+        noted.extend(_stops)  # read after the handlers are back, so no stop is lost
+        _stops.clear()
+        caller = {
+            int(n) for n, h in before.items() if h not in (None, default.get(n, signal.SIG_DFL))
+        }
+        own = [n for n in noted if n in caller]
+        if own:  # the caller's own handler gets its stop, now the group is killed
+            signal.raise_signal(own[0])
 
 
 @dataclass(frozen=True)
@@ -478,8 +545,10 @@ def verify(
         differs = {t.id for t in order if here.get(t.id) != tr.definition_hash(t)}
     outcomes: list[Outcome] = []
     stopped = ""
-    with _interruptible():
+    with _noting():
         for task in order:
+            if _stops and not stopped:  # noted between commands: nothing more is run
+                stopped = "interrupted"
             if stopped:
                 outcomes.append(Outcome(task.id, "not judged", f"not run: {stopped}"))
             elif task.id in differs:
