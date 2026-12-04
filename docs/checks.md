@@ -190,7 +190,9 @@ added to read runs). In the strict lane, once every other review has passed, the
    `actions: write` starts on the default branch. Starts for one pull request go one at
    a time, and each first looks for an unfinished run of the same name, so two gate runs
    that both asked start one run. A start that fails posts a failure on the head (re-run
-   the gate), never leaves it waiting. A run whose `bind` job failed (the pull request had
+   the gate), never leaves it waiting. It posts that failure only while the gate's newest
+   status on the head is its own run's, and the refresh starts the gate again on such a
+   failure. A run whose `bind` job failed (the pull request had
    moved on) is not counted; after two such runs the gate fails and says so.
 
 A push gives a new head, and a move of the default branch a new test-merge tree, so an
