@@ -227,6 +227,18 @@ def test_a_scheduled_refresh_reads_the_default_branch_its_event_does_not_name(
     env = {"FILE": "gate-run.yml", "CONTEXT": "Merge gate", "DEFAULT": ""}
     code, asked = _bash(tmp_path, _only_step("gate-refresh.yml", "refresh"), env, gh)
     assert code == 0
-    assert "api repos/o/r --jq .default_branch" in asked
+    assert "api repos/o/r --jq .default_branch // empty" in asked
     started = [line for line in asked if "dispatches" in line]
     assert started and "-f ref=main" in started[0] and "base=main" in asked[1]
+
+
+def test_a_scheduled_refresh_with_no_default_branch_read_starts_nothing(tmp_path: Path) -> None:
+    """A reply without the field gives nothing, which fails closed: no gate is started."""
+    gh = (
+        'last=""; for a in "$@"; do last="$a"; done\n'
+        'case "$*" in *"repos/o/r --jq"*) echo "{}" | jq -r "$last" ;; '
+        '*) echo "1\\tx" ;; esac'
+    )
+    env = {"FILE": "gate-run.yml", "CONTEXT": "Merge gate", "DEFAULT": ""}
+    code, asked = _bash(tmp_path, _only_step("gate-refresh.yml", "refresh"), env, gh)
+    assert code == 1 and not [line for line in asked if "dispatches" in line]

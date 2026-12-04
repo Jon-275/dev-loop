@@ -76,7 +76,7 @@ jobs:
           [[ "$FILE" =~ ^[A-Za-z0-9._-]{1,100}\.ya?ml$ ]] || { echo "::error::gate-workflow is not a file name"; exit 1; }
           # A scheduled run's event names no repository: read the default branch instead.
           if [ -z "$DEFAULT" ]; then
-            DEFAULT="$(gh_api "repos/${GITHUB_REPOSITORY}" --jq .default_branch)"
+            DEFAULT="$(gh_api "repos/${GITHUB_REPOSITORY}" --jq '.default_branch // empty')"
           fi
           [[ "$DEFAULT" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || { echo "::error::the default branch has an odd name"; exit 1; }
           pulls="$(gh_api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=open&base=${DEFAULT}&per_page=100" \
