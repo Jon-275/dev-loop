@@ -112,6 +112,12 @@ def _owner(ledger: Ledger, accept: str | None, release: str | None) -> int:
                 return _fail(f"{release} does not wait for you")
             ledger.append("release", release)
             print(f"{release}: released; the next devloop run takes it up again")
+            gone = ledger.released_replies(release)
+            if gone is not None:  # never silent: what the release gives up
+                print(
+                    f"{release}: the replies its session {gone.n} left for #{gone.pr} "
+                    "will be dropped, not posted"
+                )
             return 0
         accept = accept or ""
         unknown = ledger.spent(accept).unknown

@@ -9,6 +9,7 @@ review threads it was given and the replies it left.
 
 from __future__ import annotations
 
+import sys
 import termios
 import time
 from collections.abc import Callable, Sequence
@@ -17,7 +18,15 @@ from pathlib import Path
 
 from devloop.config import Run
 from devloop.run import agent
-from devloop.run.api import Answer, Changes, Checks, PullRequest, SessionOutcome, Stop
+from devloop.run.api import (
+    Answer,
+    Changes,
+    Checks,
+    PullRequest,
+    SessionOutcome,
+    Stop,
+    WorldError,
+)
 from devloop.run.github import GitHub
 from devloop.run.judge import fresh
 from devloop.run.local import Clone
@@ -73,12 +82,18 @@ class Real:
     #: Asks the owner one question on the terminal (:func:`ask`).
     ask: Callable[[str], Answer] = field(default_factory=lambda: ask)
     sleep: Callable[[float], None] = field(default=time.sleep)
-    #: Per task, the last review session's folder and the threads it was handed.
-    handed: dict[str, tuple[Path, frozenset[str]]] = field(default_factory=dict)
+    #: Says a warning to the owner at once (standard error).
+    say: Callable[[str], None] = field(
+        default=lambda text: print(f"devloop run: {printable(text)}", file=sys.stderr, flush=True)
+    )
 
     def _sessions(self, task: Task) -> Path:
         """Return the folder of the task's sessions."""
         return self.clone.home / "sessions" / task.id
+
+    def _session_folder(self, task: Task, number: int) -> Path:
+        """Return the folder of the task's session ``number``: found again from these alone."""
+        return self._sessions(task) / str(number)
 
     def trusted(self) -> str:
         """Fetch the base and return its commit."""
@@ -113,13 +128,22 @@ class Real:
         return self.clone.fingerprint()
 
     def session(self, task: Task, kind: str, number: int, pr: int | None) -> SessionOutcome:
-        """Start one session in the task's worktree; a review session gets the threads."""
-        out = self._sessions(task) / str(number)
-        if kind == "review" and pr is not None:
-            out.mkdir(parents=True, exist_ok=True)
-            handed = self.github.write_threads(PullRequest(pr, "open", ""), out / "threads.json")
-            self.handed[task.id] = (out, handed)
+        """Start one session in the task's worktree (a review session's threads: :meth:`hand`)."""
+        out = self._session_folder(task, number)
         return agent.start(task, kind, number, pr, self.clone.worktree(task.id), out, self.run)
+
+    def hand(self, task: Task, pr: PullRequest, number: int) -> frozenset[str]:
+        """Write the open threads of ``pr`` for review session ``number``; return their ids.
+
+        The loop keeps the ids in its ledger, never in a file the session can write, so
+        the replies can be posted after a crash, to these threads only.
+        """
+        out = self._session_folder(task, number)
+        try:
+            out.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise WorldError(f"session {number} of {task.id} has no folder: {error}") from error
+        return self.github.write_threads(pr, out / "threads.json")
 
     def judge(self, task: Task, trusted: str, head: str) -> bool | None:
         """Judge ``head`` in a fresh checkout of it, never in the session's worktree."""
@@ -161,21 +185,40 @@ class Real:
         """Wait before looking again."""
         self.sleep(seconds)
 
-    def replies(self, task: Task, pr: PullRequest) -> bool:
-        """Post the replies the task's last review session in this run left, once.
+    def replies(self, task: Task, pr: PullRequest, number: int, threads: frozenset[str]) -> bool:
+        """Post the replies review session ``number`` left, to ``threads`` only; once.
 
-        Only to the threads this process handed that session, which it keeps in memory
-        (a file the session can write is not trusted for that). Once posted, the file is
-        renamed ``replies.posted.json``, so a later round does not send them again.
+        The folder is found from the task and the number; ``threads`` (from the ledger) is
+        the only list of threads a reply may go to. No ``replies.json`` (the session left
+        none, or they were posted already: ``replies.posted.json``) posts nothing and is
+        True. The file is renamed ``replies.posted.json`` only after every post returned,
+        so a crash between posts posts the rest next time, none twice.
+
+        Raises:
+            WorldError: the session's folder is missing or cannot be read, or the replies
+                cannot be posted (:meth:`~devloop.run.github.GitHub.replies`).
+
         """
-        if task.id not in self.handed:
-            return True
-        folder, threads = self.handed.pop(task.id)
+        folder = self._session_folder(task, number)
+        if not folder.is_dir():
+            raise WorldError(f"session {number} of {task.id} has no folder at {folder}")
         replies = folder / "replies.json"
+        try:
+            there = replies.is_file()
+        except OSError as error:
+            raise WorldError(f"{replies} cannot be read: {error}") from error
+        if not there:
+            return True
         answered = self.github.replies(pr, replies, threads)
-        if replies.exists():
+        try:
             replies.replace(folder / "replies.posted.json")
+        except OSError as error:
+            raise WorldError(f"{replies} was posted but not marked posted: {error}") from error
         return answered
+
+    def warn(self, text: str) -> None:
+        """Say ``text`` to the owner at once, plainly (standard error)."""
+        self.say(text)
 
     def rejected(self, pr: PullRequest) -> bool:
         """Return whether an open thread of ``pr`` holds a ``rejected:`` reply."""

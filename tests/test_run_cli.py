@@ -202,24 +202,49 @@ def test_the_owner_can_release_a_waiting_task(root: Path) -> None:
 
 
 def test_replies_go_only_to_the_threads_handed_to_the_session_and_once(root: Path) -> None:
+    """The folder is found from the task and number; the ledger's threads are the only list."""
     from test_run_github import FakeGh, _thread, _threads
 
     clone = Clone(root, "main")
     threads = _threads(_thread("T1", "finding"), _thread("T2", "the owner's, opened later"))
     fake = FakeGh(threads=threads, mutation="{}")
     world = Real(clone, GitHub("main", "o/r", fake), Run(), "Merge gate")
+    pr = PullRequest(1, "open", "h")
+    with pytest.raises(WorldError, match="has no folder"):
+        world.replies(TASK, pr, 2, frozenset({"T1"}))
     review = clone.home / "sessions" / "a" / "2"
     review.mkdir(parents=True)
-    replies = [{"thread": "T1", "reply": "accepted: ok"}, {"thread": "T2", "reply": "accepted: x"}]
-    (review / "replies.json").write_text(json.dumps(replies))
-    world.handed["a"] = (review, frozenset({"T1"}))
-    pr = PullRequest(1, "open", "h")
-    assert world.replies(TASK, pr) is True
+    assert world.replies(TASK, pr, 2, frozenset({"T1"})) is True  # it left none
+    stray = [{"thread": "T1", "reply": "accepted: ok"}, {"thread": "T2", "reply": "accepted: x"}]
+    (review / "replies.json").write_text(json.dumps(stray))
+    with pytest.raises(WorldError, match="not handed"):
+        world.replies(TASK, pr, 2, frozenset({"T1"}))
+    assert (review / "replies.json").exists() and not [c for c in fake.calls if "thread=T1" in c]
+    (review / "replies.json").write_text(json.dumps(stray[:1]))
+    assert world.replies(TASK, pr, 2, frozenset({"T1"})) is True
     assert (review / "replies.posted.json").exists() and not (review / "replies.json").exists()
-    assert [c for c in fake.calls if "thread=T2" in c] == []
     posted = len(fake.calls)
-    assert world.replies(TASK, pr) is True
+    assert world.replies(TASK, pr, 2, frozenset({"T1"})) is True
     assert len(fake.calls) == posted  # nothing is sent twice
+
+
+def test_hand_writes_the_threads_and_returns_their_ids(root: Path) -> None:
+    from test_run_github import FakeGh, _thread, _threads
+
+    clone = Clone(root, "main")
+    fake = FakeGh(threads=_threads(_thread("T1", "finding")))
+    world = Real(clone, GitHub("main", "o/r", fake), Run(), "Merge gate")
+    assert world.hand(TASK, PullRequest(1, "open", "h"), 3) == frozenset({"T1"})
+    assert (clone.home / "sessions" / "a" / "3" / "threads.json").exists()
+
+
+def test_a_warning_is_said_at_once_on_standard_error_as_text(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A control character in a warning shows as text: it cannot rewrite the terminal."""
+    world = Real(Clone(root, "main"), GitHub("main", "o/r", FakeGitHub(root)), Run(), "G")
+    world.warn("a\x1b[2Kwarning")
+    assert capsys.readouterr().err == "devloop run: a\\x1b[2Kwarning\n"
 
 
 def test_a_gate_is_judged_in_a_fresh_checkout_not_where_the_session_left_files(
@@ -296,3 +321,18 @@ def test_an_empty_task_id_fails_and_starts_no_run(root: Path, flag: str) -> None
     """An empty id is a mistake, never a request to start the loop."""
     assert main(["run", "--root", str(root), flag, ""]) == 2
     assert not (Clone(root, "main").home / "ledger.jsonl").exists()
+
+
+def test_releasing_a_task_names_the_replies_it_drops(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The owner hears which session's replies are given up, before the next run drops them."""
+    clone = Clone(root, "main")
+    clone.home.mkdir(parents=True, exist_ok=True)
+    ledger = Ledger(clone.home / "ledger.jsonl")
+    ledger.append("start", "a", n=1, kind="review")
+    replies = {"pr": 5, "threads": ["T1"], "after": "c" * 40, "committed": False}
+    ledger.append("end", "a", n=1, ended="exited", tokens=10, progress=False, replies=replies)
+    ledger.append("wait", "a", reason="its replies cannot be posted", n=1)
+    assert main(["run", "--root", str(root), "--release", "a"]) == 0
+    assert "the replies its session 1 left for #5 will be dropped" in capsys.readouterr().out

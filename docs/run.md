@@ -2,9 +2,11 @@
 
 `devloop run` works through the [task file](tasks.md) on your own machine. For each task
 it starts a coding agent, judges the work itself, opens a pull request with your `gh`
-login, waits for the reviewers, and asks you on the terminal before every merge. It goes
-on until every task is merged or a stop rule fires, and writes a note that says why. The
-decision behind it is [0017](decisions/0017-the-loop.md).
+login, waits for the reviewers, and, with the default settings, asks you on the terminal
+before every merge. It goes on until every task is merged or a stop rule fires, and
+writes a note that says why. The decisions behind it are
+[0017](decisions/0017-the-loop.md) and
+[0024](decisions/0024-loop-authority-is-configuration.md).
 
 It runs only on your machine, never in GitHub Actions (decisions
 [0006](decisions/0006-local-benchmark.md) and
@@ -43,19 +45,30 @@ are there: sessions are not yet isolated from you, so nothing merges until you t
    `PYTHONSAFEPATH=1`, so `python -m pytest` never imports a module the change put at the
    top of the tree in place of pytest's own, and with `PYTHONDONTWRITEBYTECODE=1`, so
    running Python leaves no `__pycache__` in the tree it judges.
-6. With a pass, it pushes that commit, opens the pull request (once), and waits for the
-   gate's status on that head, looking every `run.poll_seconds` for at most
-   `run.review_wait_minutes`. A red gate gets one review session per round: the open
-   review threads are written to a file the agent reads as data, the agent writes its
-   replies to another file, and the loop posts only replies labelled `accepted:` or
-   `rejected:` to the threads that session was given, with `@` and `#` quoted and links
-   dropped, once per session: at once when it made no commit, else once its commit is
-   pushed. It resolves an accepted thread unless a maintainer started it. No review
-   session starts while an open thread holds a `rejected:` reply.
+6. With a pass, it pushes that commit (unless the head may not be pushed: see Merge
+   authority), opens the pull request (once), and waits for the gate's status on that
+   head, looking every `run.poll_seconds` for at most `run.review_wait_minutes`. A red
+   gate gets one review session per round: the open review threads are written to a
+   file the agent reads as data, the agent writes its replies to another file, and the
+   loop posts only replies labelled `accepted:` or `rejected:` to the threads that
+   session was given, with `@` and `#` quoted and links dropped. A replies file with a
+   reply to any other thread, or two replies to one thread, is refused whole: nothing
+   from it is posted, and the run stops. It resolves an accepted thread unless a
+   maintainer started it. No review session starts while an open thread holds a
+   `rejected:` reply.
+
+   The replies a session left are kept in the run ledger, with the threads it was given,
+   until they are posted: at once when the session made no commit, else once its commit
+   is pushed, by the next run if this one stops first. Each is posted once; the file is
+   marked posted only after every post. They are dropped, never posted, when a later
+   session starts before an unpushed commit is pushed, when the clone's git settings
+   changed during the session, when the session was `interrupted` or never started,
+   and when you `--release` the task (which says which session's replies it drops).
 7. When the gate is green, no open review thread holds a `rejected:` reply (read on
    GitHub, so a reply posted just before a crash still counts), the tier allows it and,
    where `council.require_status` names the tier, `Council review` has passed (both
-   statuses only from the workflow account), it asks you on the terminal. The question
+   statuses only from the workflow account), it asks you on the terminal when
+   `run.confirm_tiers` names the change's tier (every tier by default). The question
    says how many paths the change makes and lists the first 20, with any control
    character in a name written out as text. Anything typed before the question is thrown away; only `yes`,
    typed after it, merges. It then reads the base
@@ -65,8 +78,22 @@ are there: sessions are not yet isolated from you, so nothing merges until you t
 
 ## Merge authority
 
-The loop may merge tier 2 and tier 3 changes (`run.merge_tiers`), and only with your
-typed `yes`. A change is tier 1, and the task waits for you, when:
+Three `[run]` keys set what the loop may do with a judged head (decision 0024; each is
+described in [Configuration](configuration.md)): `tier1` (`"pr"`, the default: a
+tier-1 head is pushed and its pull request opened, and the loop never merges it;
+`"hold"`: never pushed; `"merge"`: merged as tiers 2 and 3 are), `merge_tiers` (the
+tiers the loop may merge at all, `[2, 3]` by default) and `confirm_tiers` (the tiers
+whose merge needs your typed `yes`, every tier by default). With the defaults, tiers 2
+and 3 merge on your typed `yes`, and a tier-1 change gets a pull request whose merge
+waits for you. When any tier merges with no `yes`, every run says so when it starts.
+
+Whatever those keys say, the loop never pushes a head that changes a protected path
+(the loop's control files, `.github/` among them, the test runner's and build's
+settings, and the names listed below): the task waits for you, with "<head> changes a
+protected path; the loop pushes it only with a token that cannot change workflows".
+A pushed head runs that tree's workflows with your token.
+
+A change is tier 1 when:
 
 - the task is tier 1, or a file it changes is tier 1 under `[tiers]`;
 - it changes one of the loop's control files: `.devloop/`, `devloop.toml`, `.github/`,
@@ -102,7 +129,9 @@ A change to a path outside the task's `files` is never judged: the task waits fo
 A pass means the acceptance command and the gates exited 0, nothing more. Code the change
 adds can set that exit status itself (for example an `atexit` hook that calls
 `os._exit(0)` after a test failed), and no tier rule can see that. Your typed `yes` rests
-on reading the change: the question lists every path it touches.
+on reading the change: the question lists every path it touches. A tier you leave out
+of `run.confirm_tiers` has no such check: until sessions are isolated (decision 0023),
+its changes reach your base branch with no human reading them.
 
 These rules close known ways for a change to edit what judges it; they do not close the
 class. Session isolation, and judging with the base's tests rather than the branch's,
@@ -169,7 +198,7 @@ Until then:
 - A session runs as you, with your files, your git settings and your `gh` login. It can
   act as you on GitHub, and a process it starts in its own session (`setsid`) outlives
   it unseen. The loop judges in a fresh checkout, never in the session's worktree, and
-  merges only with your typed `yes`; neither is isolation.
+  by default merges only with your typed `yes`; neither is isolation.
 - The loop's own git commands run with hooks, `core.fsmonitor` and the attributes file
   off, with no system or global settings file, and with your system and global settings
   as they were when the run started (the files they include read once, then), kept in
