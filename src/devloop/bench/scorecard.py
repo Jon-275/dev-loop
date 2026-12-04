@@ -140,8 +140,9 @@ def _slot(task: str, trial: int) -> dict[str, object]:
     return {"task": task, "trial": trial}
 
 
-#: One kind's total: the sum over the trials that reported it, and the trials left out.
-Total = tuple[int, list[tuple[Slot, str]]]
+#: One kind's total: the sum over the trials that reported it (None when none did, never
+#: 0), and the trials left out.
+Total = tuple[int | None, list[tuple[Slot, str]]]
 
 
 def _tokens(scored: Card) -> tuple[dict[str, Total], int]:
@@ -149,8 +150,10 @@ def _tokens(scored: Card) -> tuple[dict[str, Total], int]:
 
     A kind a trial did not report is left out of that kind's total and named with its
     reason. A trial that was stopped or ended in an error ran a session too: left out.
+    A kind no trial reported has the total None, not known, never 0.
     """
     unfinished = [(slot, UNREAD) for slot in [*scored.interrupted, *scored.errors]]
+    ended = len(scored.runs) + len(unfinished)
     found: dict[str, Total] = {}
     for kind in KINDS:
         total, left = 0, list(unfinished)
@@ -162,8 +165,8 @@ def _tokens(scored: Card) -> tuple[dict[str, Total], int]:
                 left.append(((run.task, run.trial), why))
             else:
                 total += value
-        found[kind] = (total, left)
-    return found, len(scored.runs) + len(unfinished)
+        found[kind] = (total if len(left) < ended else None, left)
+    return found, ended
 
 
 def _versions(runs: Sequence[Run]) -> dict[str | None, list[Slot]]:
@@ -330,7 +333,7 @@ def markdown(scored: Card) -> str:
     lines += ["", "Tokens, each kind summed over the trials that reported it:", ""]
     for kind, (total, gaps) in totals.items():
         counted = ended - len(gaps)
-        figure = str(total) if counted else "not known"
+        figure = "not known" if total is None else str(total)
         lines.append(f"- {kind.replace('_', ' ')}: {figure} ({counted} of {ended} trials)")
     unknown: dict[tuple[Slot, str], list[str]] = {}
     for kind, (_, gaps) in totals.items():

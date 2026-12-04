@@ -63,7 +63,8 @@ same `--out`. The model, the CLI version and the tokens are what the agent CLI r
 and nothing verifies them; the scorecard quotes the model and the version as code, so
 neither can add a link or a column. `scorecard.json` is schema 3: `plan`, `runs` (one row
 per trial), `interrupted`, `errors`, `not_run`, `per_task`, `cli_versions` and
-`tokens_total`, which holds for each kind its `total`, `trials_counted` and `left_out`.
+`tokens_total`, which holds for each kind its `total` (`null` when no trial reported
+that kind, never 0), `trials_counted` and `left_out`.
 
 The agent runs in print mode (`claude -p`) with file edits accepted and pre-approved to
 run only `git`, Python and `devloop`; any other command is denied, since print mode

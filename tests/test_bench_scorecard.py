@@ -347,7 +347,7 @@ def test_each_kind_is_summed_over_the_trials_that_reported_it_and_never_shows_0(
     for i, kind in enumerate(scorecard.KINDS):
         reported = [10 * (n + 1) + i for n, known in enumerate(patterns) if known[i]]
         named = [left["trial"] for left in total[kind]["left_out"]]
-        assert total[kind]["total"] == sum(reported)
+        assert total[kind]["total"] == (sum(reported) if reported else None)
         assert total[kind]["trials_counted"] == len(reported)
         assert sorted(named + [n + 1 for n, k in enumerate(patterns) if k[i]]) == [1, 2, 3]
         figure = str(sum(reported)) if reported else "not known"
@@ -462,3 +462,24 @@ def test_ctrl_c_during_the_save_of_an_error_still_saves_the_error(
     assert _agree(out) == []
     saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
     assert [row["trial"] for row in saved["errors"]] == [1] and saved["interrupted"] == []
+
+
+@pytest.mark.parametrize(
+    ("tokens", "total", "figure"),
+    [
+        (None, None, "not known (0 of 1 trials)"),
+        (session.Tokens(0, 0, 0, 0), 0, "0 (1 of 1 trials)"),
+    ],
+)
+def test_a_kind_no_trial_reported_is_null_and_a_reported_zero_is_0(
+    tokens: session.Tokens | None, total: int | None, figure: str
+) -> None:
+    """Not known is ``null`` in the JSON and "not known" in the Markdown; a reported 0 is 0."""
+    said = session.Reported(tokens=tokens, not_known={} if tokens else {"tokens": "no result"})
+    scored = scorecard.card([_run("fix-bug", 1, PASS, reported=said)], "claude")
+    totals = scorecard.as_json(scored)["tokens_total"]
+    assert isinstance(totals, dict)
+    for kind in scorecard.KINDS:
+        assert totals[kind]["total"] == total and type(totals[kind]["total"]) is type(total)
+        assert f"- {kind.replace('_', ' ')}: {figure}" in scorecard.markdown(scored)
+    assert json.loads(json.dumps(totals))["input"]["total"] == total
