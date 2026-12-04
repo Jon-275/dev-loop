@@ -88,6 +88,8 @@ class FakeWorld:
     #: Pull requests with a ``rejected:`` reply on GitHub, and those whose gate never ends.
     rejected_prs: set[int] = field(default_factory=set)
     stuck: set[int] = field(default_factory=set)
+    #: Merged tasks that fail on the base since somebody else's merge moved it.
+    broken: set[str] = field(default_factory=set)
     #: Per task, whether the replies its last review session left reject a finding.
     verdicts: dict[str, bool] = field(default_factory=dict)
 
@@ -109,6 +111,22 @@ class FakeWorld:
             self.base = self._commit([self.base], False, ("README.md",))
             self.log.append(("base moved", self.run_id, self.base))
 
+    def _break(self) -> None:
+        """Now and then let somebody else's merge make a merged task fail on the base.
+
+        Mostly one that a task with an open pull request depends on, so the loop meets
+        the regression in the middle of that task's review.
+        """
+        opened = {pr.task for pr in self.prs.values() if pr.state == "open"}
+        needed = {d for t in self.tasks_ if t.id in opened for d in t.depends_on}
+        merged = {t for t, r in self.records.items() if r.state == "merged"} - self.broken
+        candidates = sorted(needed & merged) or (sorted(merged) if self.rng.random() < 0.1 else [])
+        if candidates and self.rng.random() < 0.3:
+            task = self.rng.choice(candidates)
+            self.base = self._commit([self.base], False, ("README.md",))
+            self.broken.add(task)
+            self.log.append(("regressed", self.run_id, task))
+
     def _commit(self, parents: Sequence[str], good: bool, paths: tuple[str, ...]) -> str:
         """Add a commit with these parents."""
         name = f"c{len(self.commits)}"
@@ -119,6 +137,7 @@ class FakeWorld:
     def trusted(self) -> str:
         """Play ``trusted``: see :class:`devloop.run.machine.World`."""
         self._tick("trusted")
+        self._break()
         return self.base
 
     def tasks(self, trusted: str) -> TaskFile:
@@ -127,12 +146,11 @@ class FakeWorld:
         return TaskFile(self.tasks_, dict(self.records))
 
     def verify_merged(self, trusted: str, ids: Sequence[str]) -> None:
-        """Play ``verify_merged``: now and then merged work fails on the base."""
+        """Play ``verify_merged``: record each merged task that now fails on the base."""
         self._tick("verify_merged")
-        if ids and self.rng.random() < 0.05:
-            task = self.rng.choice(list(ids))
-            self.records[task] = replace(self.records[task], regressed=Regressed(trusted, 1))
-            self.log.append(("regressed", self.run_id, task))
+        for task in self.broken.intersection(ids):
+            if self.records[task].regressed is None:
+                self.records[task] = replace(self.records[task], regressed=Regressed(trusted, 1))
 
     def design(self, task: Task, trusted: str) -> str | None:
         """Play ``design``: see :class:`devloop.run.machine.World`."""
