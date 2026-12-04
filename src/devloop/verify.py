@@ -99,8 +99,8 @@ def run_gate(gate: Gate, root: Path) -> Result:
     this returns or is interrupted, so nothing it started is left running.
     """
     command, start = gate.command, time.monotonic()
-    _stop_if_noted()  # a stop noted already starts nothing
     sys.stdout.flush()
+    _stop_if_noted()  # a stop noted already, or during the flush, starts nothing
     try:
         child = _start(command, root)
     except (OSError, ValueError) as error:  # ValueError: a NUL in an argument

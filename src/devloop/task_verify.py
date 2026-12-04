@@ -260,11 +260,16 @@ def run_command(task: Task, root: Path, log: Path) -> Ran:
         return f"its log cannot be written: {error}"
     source, pipe = os.pipe()
     try:
+        _stop_if_noted()  # noted during the setup above: still nothing is started
         child = _start(task, root, pipe)
     except (OSError, ValueError) as error:  # ValueError: a NUL in the command
         for descriptor in (source, sink):
             os.close(descriptor)
         return f"the command could not start: {error}"
+    except KeyboardInterrupt:
+        for descriptor in (source, sink):
+            os.close(descriptor)
+        raise
     finally:
         os.close(pipe)
     copier = threading.Thread(target=_copy, args=(source, sink, LOG_CAP), daemon=True)
@@ -316,10 +321,13 @@ def _wait(child: subprocess.Popen[bytes], timeout: float) -> int:
     deadline = time.monotonic() + timeout
     while not _stops:
         try:
-            return child.wait(timeout=max(0.0, min(SLICE, deadline - time.monotonic())))
+            code = child.wait(timeout=max(0.0, min(SLICE, deadline - time.monotonic())))
         except subprocess.TimeoutExpired:
             if time.monotonic() >= deadline:
                 raise
+            continue
+        _stop_if_noted()  # a stop noted while it ended: an interrupted run is not judged
+        return code
     raise KeyboardInterrupt
 
 
