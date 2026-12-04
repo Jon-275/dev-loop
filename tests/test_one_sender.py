@@ -157,9 +157,9 @@ SITES = {
         "runs python -c (code not read)",
     ): (
         1,
-        "hidden._run: RUNNER is a literal in the module, using only json, sys and unittest; it "
-        "runs the hidden tests on the agent's code under python -I -S -B in the minimal "
-        "environment, and opens no connection of its own",
+        "hidden._run: RUNNER is a literal in the module, using only json, sys, unittest and "
+        "collections.abc; it runs the hidden tests on the agent's code under python -I -S -B "
+        "in the minimal environment, and opens no connection of its own",
     ),
 }
 
