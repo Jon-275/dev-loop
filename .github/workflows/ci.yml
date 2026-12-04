@@ -60,6 +60,7 @@ jobs:
           python-version: "3.12"
           enable-cache: false
       - run: uv sync --locked
+      # A failure here (git, or unreadable rules) fails this required job: fail closed.
       - id: changes
         run: .venv/bin/devloop changes --event "$GITHUB_EVENT_NAME" --config-from HEAD^1
       # Reads the pull request's own devloop.toml on purpose: the layout must match it.
