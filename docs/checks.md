@@ -204,6 +204,12 @@ a pull request can merge on its earlier result: with `strict` off in branch prot
 nothing stops it. The owner accepted it until the merge queue at the org move closes it
 (decision 0020); `strict` on would close it too.
 
+**A limit not yet decided.** GitHub recomputes a pull request's test merge in its own
+time, and it can lag the default branch by hours. The gate checks that the test merge
+merges this head, but not that its other parent is the default branch's tip now, so a
+full run can test the head against an older default branch. The owner has not decided
+this yet; the merge queue at the org move would close it.
+
 **Which copy of the workflow.** The gate compares the caller's file (`full_workflow`) at
 the run's commit with the default branch's copy. A caller that calls a shared
 `full-checks.yml` by a full commit, as adopters do, pins that file too. dev-loop's own
