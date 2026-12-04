@@ -125,7 +125,8 @@ the owner has to merge it past them.
   installs `google-genai`, `openai` and `requests` by version range, without hashes,
   into a job that holds model keys and a read token.
 - **dev-loop's own CI.** `ci.yml` installs with `uv sync` and builds devloop without
-  the constraints. That job holds no secret and runs the pull request's own code.
+  the constraints. That job holds no secret and runs the pull request's own code. It
+  restores and saves no cache: a full run's code, on the default branch, could write one.
 - **A tag.** `@<tag>` names whatever the tag points at, and a tag can be moved. Only a
   full commit is fixed, for the `devloop` input and for the workflow you call.
 - **uv, Python and the runner image.** uv and Python are fixed by version, not by
