@@ -22,9 +22,9 @@ from devloop.base_record import (
     Record,
     digest,
     read,
-    ref_ok,
     write,
 )
+from devloop.git import ref_ok
 from devloop.github_client import Reply
 from devloop.review import feedback as fb
 from devloop.review.model import BOT_LOGIN, ReviewError
