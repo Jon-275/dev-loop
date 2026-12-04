@@ -418,3 +418,51 @@ def test_ctrl_c_during_the_save_of_an_error_still_saves_the_error(
     assert _agree(out) == []
     saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
     assert [row["trial"] for row in saved["errors"]] == [1] and saved["interrupted"] == []
+
+
+def _gfm_cells(row: str) -> list[str]:
+    """Split a table row into its cells as GitHub does.
+
+    A backslash escapes the next character and any other pipe ends a cell (the GFM spec's
+    table extension, as cmark-gfm's cell scanner reads it).
+    """
+    cells: list[str] = []
+    cell, i = "", 0
+    while i < len(row):
+        if row[i] == "\\" and i + 1 < len(row):
+            cell, i = cell + row[i : i + 2], i + 2
+        elif row[i] == "|":
+            cells, cell, i = [*cells, cell], "", i + 1
+        else:
+            cell, i = cell + row[i], i + 1
+    return [c.strip() for c in [*cells, cell]][1:-1]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "a\nb [l](https://e.invalid)",
+        "a\n\n[l](https://e.invalid) <b>x</b>",
+        "a\r\n|b",
+        "a\\|b",
+        "a\\\\|b",
+        "a b\x00|c",
+    ],
+)
+def test_a_reported_value_keeps_its_row_whole_and_its_code_span_closed(value: str) -> None:
+    """Line breaks, control characters and backslashes before a pipe cannot break the row.
+
+    Every report line stays one line, the row keeps its seven cells as GitHub splits them,
+    and the model is one code span with nothing outside it, so no link or tag renders.
+    """
+    said = session.Reported(cli_version=value, model=value, tokens=session.Tokens(1, 2, 3, 4))
+    report = scorecard.markdown(scorecard.card([_run("fix-bug", 1, PASS, reported=said)], "claude"))
+    assert "\r" not in report and "\n\n\n" not in report and " " not in report
+    row = next(r for r in report.splitlines() if r.startswith("| fix-bug | 1 |"))
+    cells = _gfm_cells(row)
+    assert len(cells) == 7, cells
+    model = cells[4]
+    assert model.startswith("`") and model.endswith("`") and model.count("`") == 2, model
+    assert "\\\\" not in model and ("\\|" in model) == ("|" in value)
+    version = next(r for r in report.splitlines() if r.startswith("- Agent CLI version: "))
+    assert version.endswith("(1 trial(s): fix-bug trial 1)") and version.count("`") == 2

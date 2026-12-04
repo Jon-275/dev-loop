@@ -226,14 +226,17 @@ def _hidden(run: Run) -> str:
 def _code(value: str | None, cell: bool = False) -> str:
     """Return ``value`` as a code span, or "not known"; ``cell`` when it goes in a table.
 
-    The model and the CLI version are what the agent CLI reported, so they are quoted:
-    in a code span no text becomes a link, an autolink, emphasis or a mention, a backtick
-    cannot end the span, and in a table cell an escaped pipe cannot start a new column.
+    No text in a code span becomes a link, autolink or mention. Line breaks and control
+    characters become spaces and backticks quotes, so the span closes on its line. In a
+    cell each pipe is escaped and each backslash shown as U+29F5: GitHub reads a backslash
+    then an escaped pipe as an escaped backslash and then a new column.
     """
     if value is None:
         return "not known"
-    quoted = value.replace("`", "'")
-    return f"`{quoted.replace('|', chr(92) + '|') if cell else quoted}`"
+    quoted = "".join(c if c.isprintable() else " " for c in value).replace("`", "'")
+    if cell:
+        quoted = quoted.replace("\\", "\u29f5").replace("|", "\\|")
+    return f"`{quoted}`"
 
 
 def _token_cell(run: Run) -> str:
