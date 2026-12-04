@@ -604,8 +604,13 @@ def test_a_stop_while_merged_work_is_checked_interrupts_the_run(clone: Clone, nu
     (clone.root / ".devloop" / "tasks.json").write_text(json.dumps({"version": 1, "tasks": [plan]}))
     _commit(clone.root)
     git(clone.root, "push", "-q", "origin", "main")
-    with pytest.raises(Interrupted, match=signal.Signals(number).name):
-        clone.verify_merged(clone.trusted(), ["a"])
+    default = signal.default_int_handler if number == signal.SIGINT else signal.SIG_DFL
+    before = signal.signal(number, default)  # a background job may start with it ignored
+    try:
+        with pytest.raises(Interrupted, match=signal.Signals(number).name):
+            clone.verify_merged(clone.trusted(), ["a"])
+    finally:
+        signal.signal(number, before)
 
 
 def test_the_loop_s_merge_commit_is_the_owner_s_saved_identity(
