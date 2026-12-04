@@ -612,7 +612,13 @@ def test_a_cli_a_session_can_start_but_the_loop_cannot_is_refused() -> None:
 
 
 @pytest.mark.parametrize(
-    "path", ["src/devloop/run/machine.py", "src/devloop/session.py", "src/devloop/task_verify.py"]
+    "path",
+    [
+        "src/devloop/run/machine.py",
+        "src/devloop/session.py",
+        "src/devloop/task_verify.py",
+        "src/devloop/git.py",  # ref_ok accepts run.base
+    ],
 )
 def test_the_loop_s_own_code_is_tier_1_here_and_summons_the_harness_role(path: str) -> None:
     """The loop must never merge a change to its own rules (decision 0017)."""

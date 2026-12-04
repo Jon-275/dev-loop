@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
@@ -22,6 +22,23 @@ from devloop.run.ledger import Ledger
 from devloop.run.machine import Machine
 from devloop.task_file import Task
 from devloop.task_records import Record, Regressed
+
+
+@dataclass(frozen=True)
+class Due:
+    """A review session's replies, due: its run, number, PR, the head it left, and its push."""
+
+    run: int
+    n: object
+    pr: object
+    after: str
+    committed: bool
+    pushed: bool = False
+
+    @property
+    def ready(self) -> bool:
+        """Return whether they may be posted: no commit, or the commit is pushed."""
+        return not self.committed or self.pushed
 
 
 def _int(value: object) -> int:
@@ -112,8 +129,11 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop], run: Run = CONFI
     recorded: set[str] = set()  # tasks recorded merged
     regressed: set[str] = set()  # merged tasks that fail on the base (never cleared here)
     seen: set[str] = set()  # those that already failed when the current turn began
-    kinds: dict[str, object] = {}  # the kind of each task's last session
-    due: dict[str, tuple[int, bool]] = {}  # replies to post: (run, a commit still unpushed)
+    kinds: dict[str, object] = {}  # the kind of each task's last session, and its PR
+    prs: dict[str, object] = {}
+    due: dict[str, Due] = {}  # each task's replies not yet posted
+    posted: set[tuple[str, object]] = set()  # (task, session number) posted once
+    closed: set[object] = set()  # pull requests the owner merged or closed
     unseen = False  # the session just ended changed the git settings or the ledger
     tampered: set[int] = set()  # runs after a fingerprint change, or a forged ledger
     forged = False
@@ -136,14 +156,14 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop], run: Run = CONFI
             assert run.tier1 != "hold" or tier != 1, ("pushed tier 1", at, pushed)
         if kind == "session":
             task = str(entry[2])
-            kinds[task], unseen = entry[3], False
+            kinds[task], prs[task], unseen = entry[3], entry[4], False
             # Never while a dependency is unmerged, a resumed pull request included.
             assert not depends[task] & seen, ("a regressed dependency", at, entry)
             assert depends[task] <= recorded, ("an unmerged dependency", at, entry, recorded)
             # Never a review round on a pull request holding a rejected: reply.
             assert entry[4] not in rejected_prs, ("a review after a rejection", at, entry)
-            left = due.pop(task, None)  # an unpushed commit's replies may be dropped
-            assert not left or left[1] or left[0] != run_id, ("replies never posted", at)
+            left = due.pop(task, None)  # only an unpushed commit's replies may be dropped
+            assert left is None or not left.ready, ("replies dropped", at, entry, left)
             # I3, I5: no session past a cap, after tampering, or without a design.
             assert run_id not in tampered and not forged, entry
             assert by_task[task].tier == 3 or task in world.designs, entry
@@ -160,27 +180,40 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop], run: Run = CONFI
             rejected.add(str(entry[2]))
             rejected_prs.add(entry[3])
         elif kind == "ended":
-            last_ended[str(entry[2])] = str(entry[3])
-            if kinds[str(entry[2])] == "review" and not unseen:
-                due[str(entry[2])] = (run_id, bool(entry[4]))
+            task = str(entry[2])
+            last_ended[task] = str(entry[3])
+            if kinds[task] == "review" and not unseen:
+                due[task] = Due(run_id, entry[5], prs[task], str(entry[6]), bool(entry[4]))
         elif kind == "replies":
-            # Posted only for a review session, once each.
-            assert due.pop(str(entry[2]), None) is not None, ("replies with none due", at)
+            # Posted only for a review session, once each, and (P3-2) only once a pushed
+            # head holds the commit the session made.
+            task = str(entry[2])
+            left = due.pop(task, None)
+            assert left is not None and left.n == entry[3], ("replies with none due", at)
+            assert left.ready, ("replies posted before their commit was pushed", at, left)
+            posted.add((task, entry[3]))
+        elif kind == "replies again":  # a crash after a post: posting again posts nothing
+            assert (str(entry[2]), entry[3]) in posted, ("posted again, never posted", at)
         elif kind == "pushed" and str(entry[2]) in due:
-            due[str(entry[2])] = (due[str(entry[2])][0], False)  # its commit is out: post now
+            left = due[str(entry[2])]
+            if left.after in world.commits[str(entry[3])].ancestors:
+                due[str(entry[2])] = replace(left, pushed=True)  # its commit is out: post now
+        elif kind == "owner closed":
+            closed.add(entry[2])
         elif kind == "recorded":
             recorded.add(str(entry[2]))
         elif kind == "regressed":  # it waits for the owner from now on in the fake
             regressed.add(str(entry[2]))
         elif kind == "turn":  # a turn sees the base as it is when the turn begins
             seen = set(regressed)
+            # Replies an earlier run left, ready to post, are posted before any turn.
+            late = {t: d for t, d in due.items() if d.ready and d.pr not in closed}
+            assert not late, ("a turn with replies left unposted", at, late)
         elif kind == "depends":
             depends[str(entry[2])].add(str(entry[3]))
-        elif kind == "crash":
-            due = {task: left for task, left in due.items() if left[0] != run_id}
         elif kind == "note":
             # A review session that made no commit has its replies posted in its run.
-            assert all(made or ran != run_id for ran, made in due.values()), ("unposted", at, due)
+            assert all(d.committed or d.run != run_id for d in due.values()), ("unposted", at)
         elif kind == "judge":
             task = str(entry[2])
             # I4: never judged after a session that did not exit by itself.
@@ -190,6 +223,7 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop], run: Run = CONFI
         elif kind == "merged":
             task, head, base = str(entry[2]), str(entry[3]), str(entry[4])
             assert not depends[task] & seen, ("merged on a regressed dependency", at)
+            assert task not in due, ("merged with replies unposted", at, due[task])
             assert depends[task] <= recorded, ("merged before a dependency", at, entry)
             # I1: judged good by this same run, at this very head, since its last session.
             assert passes.get((run_id, task)) == head, (at, entry)
@@ -341,3 +375,50 @@ def test_a_pull_request_is_not_resumed_while_a_merged_dependency_is_in_doubt(
         ledger.append("wait", "a", reason="the owner looks at it")
     Machine(CONFIG, TIERS, (1, 2), world, ledger)._turn()
     assert not [e for e in world.log if e[0] in ("session", "judge", "checks", "pushed")]
+
+
+def test_a_dependency_that_fails_at_an_unchanged_base_holds_its_judged_dependent(
+    tmp_path: Path,
+) -> None:
+    """The task file is read again after ``verify_merged`` (P3-4).
+
+    A flaky test makes merged ``a`` fail with no base move, so no catch-up turn comes
+    first. ``b``'s pull request was already judged at its head: one turn must not resume
+    it on the file read before the check.
+    """
+    first, second = Task("a", "A", 3, FILES, "true"), Task("b", "B", 3, FILES, "true", ("a",))
+    world = FakeWorld(random.Random(1), (first, second), frozenset(), still=True)
+    head = world._commit(["c0"], True, ("src/app.py",))
+    world.branches["b"] = head
+    world.prs = {1: FakePR("a", "c0", "merged", "loop"), 2: FakePR("b", head)}
+    world.records = {"a": Record(state="merged", pr=1), "b": Record(pr=2)}
+    world.broken.add("a")  # it fails now, at the same base
+    machine = Machine(CONFIG, TIERS, (1, 2), world, Ledger(tmp_path / "l.jsonl"))
+    machine.judged["b"] = head
+    assert machine._turn() is None
+    assert world.base == "c0" and world.records["a"].regressed is not None
+    steps = ("session", "judge", "checks", "pushed", "confirm", "merged")
+    assert not [e for e in world.log if e[0] in steps]
+    assert machine.waiting == {"a": "it fails its acceptance command after it merged"}
+
+
+def test_the_random_cases_reach_every_crash_around_a_post(tmp_path: Path) -> None:
+    """So the reply invariants above are not passing on crashes that never happen.
+
+    Each crash around a post (before it, after it, before and after a push with replies
+    due) is reached, and a later run posts what the crash left whenever a pushed head
+    holds the session's commit.
+    """
+    reached: dict[str, int] = {}
+    resumed = 0
+    for seed in range(400):
+        world, _, _ = _play(seed, tmp_path)
+        for at, entry in enumerate(world.log):
+            if entry[0] != "crash" or len(entry) < 4:
+                continue
+            reached[str(entry[2])] = reached.get(str(entry[2]), 0) + 1
+            later = [e for e in world.log[at:] if e[1] != entry[1] and e[2:3] == entry[3:4]]
+            resumed += any(e[0] in ("replies", "replies again") for e in later)
+    wanted = ("before posting", "after posting", "before pushing", "after pushing")
+    assert all(reached.get(where, 0) >= 5 for where in wanted), reached
+    assert resumed >= 20, resumed
