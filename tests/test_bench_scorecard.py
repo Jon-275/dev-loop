@@ -8,7 +8,7 @@ import json
 import os
 import signal
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pytest
@@ -326,6 +326,14 @@ def test_what_the_agent_cli_reported_cannot_add_markup_or_columns(
     assert f"- Agent CLI version: {line} (1 trial(s): fix-bug trial 1)" in report
 
 
+@pytest.fixture
+def ctrl_c() -> Iterator[None]:
+    """Make Ctrl-C raise KeyboardInterrupt, also in a test run started with SIGINT ignored."""
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, before)
+
+
 def _signal_between_renames(
     monkeypatch: pytest.MonkeyPatch, number: int, at: Sequence[int]
 ) -> None:
@@ -356,7 +364,7 @@ BENCH_TWICE = ["bench", "--command", sys.executable, "--task", "fix-bug", "--tri
 
 
 def test_a_stop_between_the_two_renames_waits_so_the_two_files_agree(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ctrl_c: None
 ) -> None:
     """Ctrl-C during a save, and again during the save it causes: both files still agree."""
     monkeypatch.setattr(
@@ -395,7 +403,7 @@ def test_sigterm_during_a_save_waits_for_it_then_ends_the_run_by_that_signal(
 
 
 def test_ctrl_c_during_the_save_of_an_error_still_saves_the_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ctrl_c: None
 ) -> None:
     """The error's save goes through the same held save: a stop during it waits for it."""
 
