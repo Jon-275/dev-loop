@@ -1,0 +1,1 @@
+- **The benchmark's Claude Code agent no longer gets your shell's tokens.** It starts with the minimal environment and only `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN`, as `devloop run` does; scorecards now say `environment: minimal` (see docs/benchmark.md on comparing older ones).

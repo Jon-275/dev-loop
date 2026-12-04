@@ -131,6 +131,8 @@ def test_bench_writes_the_scorecard_and_exits_by_its_verdict(
     assert "checks passed" in capsys.readouterr().out
     saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
     assert saved["tool"] == "claude" and saved["runs"][0]["task"] == "fix-bug"
+    assert saved["environment"] == "minimal"
+    assert "environment: minimal" in (out / "scorecard.md").read_text(encoding="utf-8")
 
 
 def test_a_relative_command_is_run_from_where_bench_was_started(
@@ -495,25 +497,33 @@ def test_the_claude_command_line_is_exactly_this() -> None:
     ]
 
 
-def test_the_agent_gets_the_caller_s_environment_less_git_and_the_virtualenv(
+def test_the_claude_agent_gets_only_the_minimal_environment_and_its_login(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Everything else in the maintainer's shell reaches the agent, tokens included."""
+    """A token in the maintainer's shell never reaches the agent; its own login does."""
+    for name in ("DEVLOOP_CANARY_TOKEN", "GH_TOKEN", "SSH_AUTH_SOCK", "PYTHONPATH"):
+        monkeypatch.setenv(name, "canary-value")
     monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path))
     monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "venv"))
-    monkeypatch.setenv("SOME_TOKEN", "passes-through")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key-value")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-value")
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     seen = tmp_path / "env.json"
     code = f"import json, os; open({str(seen)!r}, 'w').write(json.dumps(dict(os.environ)))"
     run = _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o")
     assert run.agent_exit == 0
     got = json.loads(seen.read_text(encoding="utf-8"))
-    want = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    del want["VIRTUAL_ENV"]
-    want["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}/usr/bin:/bin"
-    # The interpreter adds its own (``__CF_USER_TEXT_ENCODING`` on macOS, ``LC_CTYPE``).
-    assert {k: got.get(k) for k in want} == want
+    # Names only in a failure: printing the values would put the shell's tokens in the log.
+    assert not [k for k, v in got.items() if v == "canary-value"]
     assert not [k for k in got if k.startswith("GIT_") or k == "VIRTUAL_ENV"]
+    assert (got["ANTHROPIC_API_KEY"], got["CLAUDE_CODE_OAUTH_TOKEN"]) == (
+        "key-value",
+        "oauth-value",
+    )
+    assert got["PATH"] == f"{Path(sys.executable).parent}{os.pathsep}/usr/bin:/bin"
+    # The interpreter adds its own (``__CF_USER_TEXT_ENCODING`` on macOS, ``LC_CTYPE``).
+    allowed = {*session.MINIMAL, *session.CLAUDE_LOGIN, "__CF_USER_TEXT_ENCODING"}
+    assert set(got) <= allowed, set(got) - allowed
 
 
 def test_the_agent_runs_in_the_fixture_with_no_input_and_its_log_beside_it(tmp_path: Path) -> None:
@@ -580,8 +590,11 @@ def test_an_agent_binary_that_is_not_there_raises(tmp_path: Path) -> None:
         _run_task(TASKS["fix-bug"], "claude", lambda p: [str(tmp_path / "none"), p], tmp_path / "o")
 
 
-def test_each_task_leaves_a_session_record_beside_its_log(tmp_path: Path) -> None:
+def test_each_task_leaves_a_session_record_beside_its_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """How the agent ended is on disk before the checks run: no sandbox is claimed."""
+    monkeypatch.setenv("DEVLOOP_CANARY_TOKEN", "canary-value")
     out = tmp_path / "out"
     code = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
     _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), out)
@@ -598,7 +611,10 @@ def test_each_task_leaves_a_session_record_beside_its_log(tmp_path: Path) -> Non
         "log_bytes": 0,
     }
     environment = record["environment"]
-    assert isinstance(environment, dict) and environment["mode"] == "inherited"
+    assert isinstance(environment, dict) and environment["mode"] == "minimal"
+    names = environment["names"]
+    assert isinstance(names, list) and "DEVLOOP_CANARY_TOKEN" not in names
+    assert isinstance(environment["not_passed"], int) and environment["not_passed"] >= 1
     assert TASKS["fix-bug"].prompt not in (out / "fix-bug" / "trial-1" / "session.json").read_text()
 
 

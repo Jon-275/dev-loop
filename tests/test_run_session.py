@@ -114,6 +114,7 @@ def test_a_session_gets_only_the_minimal_environment_and_the_agent_s_login(
     monkeypatch.setenv("GH_TOKEN", "secret")
     monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "login")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key")
     _write(tool, "env\n")
     _start(tmp_path, Run(session_minutes=20, idle_minutes=10))
     names = {
@@ -121,7 +122,7 @@ def test_a_session_gets_only_the_minimal_environment_and_the_agent_s_login(
         for line in (tmp_path / "out" / "1" / "agent.log").read_text().splitlines()
     }
     assert "GH_TOKEN" not in names and "SSH_AUTH_SOCK" not in names
-    assert "CLAUDE_CODE_OAUTH_TOKEN" in names
+    assert {"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"} <= names
 
 
 def test_a_session_request_out_of_bounds_cannot_start(

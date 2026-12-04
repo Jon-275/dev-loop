@@ -64,6 +64,9 @@ MINIMAL = (
     "TMPDIR",
     "TZ",
 )
+#: The variables Claude Code signs in with, passed when set; its stored login is found
+#: through ``HOME``. ``devloop run`` and ``devloop bench`` both use this one list.
+CLAUDE_LOGIN = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
 #: The harness's signals that end a session; SIGKILL cannot be handled.
 STOPPING = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 #: How often the wait looks for a signal, and how long a killed agent may take to go.
@@ -89,9 +92,9 @@ _NEW_LOG = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_APPEND
 
 @dataclass(frozen=True)
 class Environment:
-    """What a session starts with: built by :func:`minimal_env` or :func:`inherited_env`."""
+    """What a session starts with: built by :func:`minimal_env`."""
 
-    #: ``minimal`` or ``inherited``.
+    #: ``minimal``; scorecards written before devloop 0.15 say ``inherited``.
     mode: str
     values: Mapping[str, str]
     #: How many of the caller's variables were not passed.
@@ -265,19 +268,6 @@ def minimal_env(
     values.update(extra or {})
     values["PATH"] = _devloop_first(values.get("PATH", ""))
     return Environment("minimal", values, len(set(source) - set(values)))
-
-
-def inherited_env(environ: Mapping[str, str] | None = None) -> Environment:
-    """Return the caller's whole environment, with this devloop first on ``PATH``.
-
-    The caller's ``GIT_*`` variables and ``VIRTUAL_ENV`` are dropped, so the agent's git
-    acts on its own working folder. Everything else passes, any token included.
-    """
-    source = os.environ if environ is None else environ
-    values = {k: v for k, v in source.items() if not k.startswith("GIT_")}
-    values["PATH"] = _devloop_first(values.get("PATH", ""))
-    values.pop("VIRTUAL_ENV", None)
-    return Environment("inherited", values, len(set(source) - set(values)))
 
 
 @dataclass(frozen=True)

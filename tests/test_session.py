@@ -46,7 +46,7 @@ def request(tmp_path: Path, code: str, timeout: float = 30, **env: str) -> sessi
         timeout=timeout,
         log=out / "agent.log",
         record=out / "session.json",
-        environment=session.inherited_env({"PATH": os.environ["PATH"], **env}),
+        environment=session.minimal_env(extra=env, environ={"PATH": os.environ["PATH"]}),
     )
 
 
@@ -162,7 +162,7 @@ signal.signal(signal.SIGTERM, signal.SIG_DFL)
 signal.signal(signal.SIGHUP, signal.SIG_DFL)
 work, out, agent = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 session.launch(session.Request("fake", (sys.executable, agent), "p", work, 60,
-    out / "agent.log", out / "session.json", session.inherited_env()))
+    out / "agent.log", out / "session.json", session.minimal_env()))
 """
 
 
@@ -564,16 +564,6 @@ def test_an_empty_prompt_replaces_only_an_empty_argument(tmp_path: Path) -> None
     assert session.launch(asked).exit_code == 0
     command = json.loads(asked.record.read_text(encoding="utf-8"))["command"]
     assert command == [*asked.argv[:2], "<prompt: 0 characters>"]
-
-
-def test_the_inherited_environment_drops_git_and_the_virtualenv_only() -> None:
-    """Everything else passes, a token included: the docs say so."""
-    env = session.inherited_env(
-        {"GIT_DIR": "x", "VIRTUAL_ENV": "v", "PATH": "/bin", "A_TOKEN": "t"}
-    )
-    first = f"{Path(sys.executable).parent}{os.pathsep}/bin"
-    assert env.values == {"PATH": first, "A_TOKEN": "t"}
-    assert (env.mode, env.not_passed) == ("inherited", 2)
 
 
 def test_a_session_gets_only_its_environment_and_no_input(tmp_path: Path) -> None:

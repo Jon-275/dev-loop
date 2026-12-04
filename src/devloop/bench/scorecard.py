@@ -105,7 +105,7 @@ def card(
     planned: Sequence[Slot] | None = None,
     interrupted: Sequence[Slot] = (),
     hidden_tests: Mapping[str, str] | None = None,
-    environment: str = "inherited",
+    environment: str = "minimal",
     errors: Mapping[Slot, str] | None = None,
 ) -> Card:
     """Work out the scorecard of ``runs`` out of ``planned`` (default: the trials that ran).
