@@ -107,29 +107,37 @@ def star_imports(tree: ast.AST, name: str, is_package: bool) -> set[str]:
     }
 
 
-def exported(tree: ast.AST, name: str) -> list[str] | None:
+def exported(tree: ast.Module, name: str) -> list[str] | None:
     """Return a module's ``__all__``, or ``None`` when it sets none.
 
-    A star import loads the submodules ``__all__`` names. One that is not a literal
-    list or tuple of text cannot be read: a doubt.
+    A star import loads the submodules ``__all__`` names. It is read only when it is set
+    once, at the top of the module, to a literal list or tuple of text, and never changed
+    after; anything else cannot be read: a doubt.
     """
+    unread = Doubt(f"{name}'s __all__ is not one literal list, so a star import of it is unread")
+    bindings = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             if any(isinstance(target, ast.Name) and target.id == "__all__" for target in targets):
-                value = node.value
-                if (
-                    isinstance(node, ast.Assign)
-                    and isinstance(value, ast.List | ast.Tuple)
-                    and all(
-                        isinstance(e, ast.Constant) and isinstance(e.value, str) for e in value.elts
-                    )
-                ):
-                    return [str(e.value) for e in value.elts if isinstance(e, ast.Constant)]
-                raise Doubt(
-                    f"{name}'s __all__ is not a literal list, so a star import of it is unread"
-                )
-    return None
+                bindings.append(node)
+        elif (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "__all__"
+        ):
+            raise unread  # __all__.append(...), __all__.extend(...) and the like
+    if not bindings:
+        return None
+    only = bindings[0] if len(bindings) == 1 else None
+    if (
+        isinstance(only, ast.Assign)
+        and only in tree.body
+        and isinstance(only.value, ast.List | ast.Tuple)
+        and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in only.value.elts)
+    ):
+        return [str(e.value) for e in only.value.elts if isinstance(e, ast.Constant)]
+    raise unread
 
 
 def imported(tree: ast.AST, name: str, is_package: bool) -> set[str]:
@@ -261,11 +269,42 @@ def build(
                 return package + name
         return name
 
+    def in_tests(path: str) -> bool:
+        """Return whether ``path`` is under one of the test roots."""
+        return any(
+            path.startswith(f"{root.rstrip('/')}/")
+            for root in checks.test_paths
+            if root.rstrip("/") not in ("", ".")
+        )
+
+    def is_source(path: str) -> bool:
+        """Return whether ``path`` is project code rather than a test, helper or conftest."""
+        return (
+            module_name(path, source_roots) is not None
+            and path not in tests
+            and not in_tests(path)
+            and PurePosixPath(path).name != "conftest.py"
+        )
+
     for path in sorted(listed):
-        for name in {n for n in (module_name(path, roots), qualified(path)) if n is not None}:
+        # A file has a name under every root that holds it (with sources at ".", a test
+        # helper is both tests.helper and helper). pytest loads a conftest.py itself, so
+        # it keeps only its first name, and two of them never claim one name.
+        aliases = {qualified(path)}
+        if PurePosixPath(path).name != "conftest.py":
+            aliases |= {module_name(path, [root]) for root in roots}
+        for name in {n for n in aliases if n is not None}:
             if name in graph.modules and graph.modules[name] != path:
                 raise Doubt(f"module {name} is both {graph.modules[name]} and {path}")
             graph.modules[name] = path
+    # Where source files live, to know a path to one written in a test. Sources at "."
+    # are found by their top folders, and the source files at the root by name.
+    flat = [r for r in source_roots if r.rstrip("/") in ("", ".")]
+    source_prefixes = tuple(
+        {f"{r.rstrip('/')}/" for r in source_roots if r not in flat}
+        | {f"{path.split('/')[0]}/" for path in listed if flat and "/" in path and is_source(path)}
+    )
+    root_files = {path for path in listed if flat and "/" not in path and is_source(path)}
     conftests = {path for path in listed if PurePosixPath(path).name == "conftest.py"}
     todo = sorted(set(graph.modules.values()) | tests | conftests, reverse=True)
     queued = set(todo)
@@ -304,15 +343,7 @@ def build(
             edges.update(
                 graph.modules[f"{base}.{n}"] for n in names if f"{base}.{n}" in graph.modules
             )
-        in_tests = any(
-            path.startswith(f"{root.rstrip('/')}/")
-            for root in checks.test_paths
-            if root.rstrip("/") not in ("", ".")
-        )
-        is_source = (
-            module_name(path, source_roots) is not None and path not in tests and not in_tests
-        )
-        if not is_source:
+        if not is_source(path):
             # pytest loads a packaged test's __init__.py files, folder by folder, upwards.
             above = folder
             while (init := (above / "__init__.py").as_posix()) in listed and init != path:
@@ -323,15 +354,13 @@ def build(
                 if above == above.parent:
                     break
                 above = above.parent
-        sign = hidden_reach(tree, is_source)
-        if not is_source:
+        sign = hidden_reach(tree, is_source(path))
+        if not is_source(path):
             # A test names code by a string too: mock.patch("p.b.f"), a path to a file.
             for value in (n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)):
                 if not isinstance(value, str) or len(value) > 300:
                     continue
-                if sign is None and value.startswith(
-                    tuple(f"{r.rstrip('/')}/" for r in source_roots)
-                ):
+                if sign is None and (value.startswith(source_prefixes) or value in root_files):
                     sign = "a path into the source tree"
                 pieces = value.split(":")[0].split(".")
                 for end in range(1, len(pieces) + 1):  # the module and its parent packages
