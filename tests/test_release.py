@@ -146,7 +146,7 @@ def test_the_project_version_is_read_from_pyproject() -> None:
 def _commit(root: Path, version: str, message: str, changelog: str = CHANGELOG) -> None:
     (root / "pyproject.toml").write_text(f'[project]\nname = "x"\nversion = "{version}"\n')
     (root / "CHANGELOG.md").write_text(changelog)
-    (root / "devloop.toml").write_text('[framework]\nversion = "0"\n')
+    (root / "devloop.toml").write_text('[framework]\nversion = "0.1"\n')
     (root / "note.txt").write_text(message)
     run(root, "add", "-A")
     run(root, "commit", "-q", "-m", message)

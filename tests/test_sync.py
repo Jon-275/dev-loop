@@ -51,7 +51,8 @@ def test_agents_hand_off_notes_are_never_committed(tmp_path: Path) -> None:
     """AGENTS.md says notes go in .devloop/notes/ and are never committed; git agrees."""
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     apply(tmp_path, CFG)
-    assert (tmp_path / IGNORE).read_text(encoding="utf-8") == "notes/\ntmp/\nsync.lock\n"
+    lines = (tmp_path / IGNORE).read_text(encoding="utf-8")
+    assert lines == "notes/\ntmp/\nsync.lock\nupgrade.json\n"
     note = tmp_path / ".devloop" / "notes" / "fix-x.md"
     note.parent.mkdir()
     note.write_text("hand-off\n", encoding="utf-8")
@@ -595,7 +596,7 @@ def test_a_second_sync_is_refused_while_one_is_running(tmp_path: Path) -> None:
     holder = os.open(tmp_path / LOCK, os.O_RDWR)
     fcntl.flock(holder, fcntl.LOCK_EX)
     try:
-        with pytest.raises(SyncError, match="another devloop sync is running"):
+        with pytest.raises(SyncError, match="another devloop sync or upgrade is running"):
             apply(tmp_path, replace(CFG, pr=PR(max_lines=400)))
         assert _tree(tmp_path) == before
     finally:
