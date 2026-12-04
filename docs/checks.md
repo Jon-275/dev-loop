@@ -116,12 +116,14 @@ such a test to `checks.always`:
 - a `pytest.ini` (or other settings file) below the root that turns on doctests;
 - tests collected by a hook of a plugin, rather than a `conftest.py` here.
 
-These are one kind of limit: pytest can be told to collect more than devloop reads, and
-code can reach other code in more ways than the import graph sees. Some ways are caught
-(pytest's `python_files`, doctests set at the root, a `conftest.py` that defines
-`pytest_collect_file` or `pytest_collect_directory`, all of which run everything); the
-rest are not. That is why the full run before merge exists: a selection can miss a test,
-and the full run never does (decision 0020).
+These are one kind of limit, named here as a limit rather than chased case by case:
+Python and pytest can load code in ways a static import graph cannot fully see. Some
+ways are read (a star import whose `__all__` is a literal list, the `__init__.py` files
+pytest loads for a test in a package, `exec()`, `eval()` and `compile()` called by name);
+some run everything (pytest's `python_files`, doctests set at the root, a `conftest.py`
+that defines `pytest_collect_file` or `pytest_collect_directory`, a star import whose
+`__all__` is not a literal list); the rest are not seen. That is why the full run before
+merge exists: a selection can miss a test, and the full run never does (decision 0020).
 
 In dev-loop itself every change selects every test: `tests/conftest.py` starts `git`
 through `subprocess`, and every test reaches it, so every test always runs. That is the
