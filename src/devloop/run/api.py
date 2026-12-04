@@ -119,6 +119,14 @@ class World(Protocol):
         """Return a hash of the clone's git configuration and hooks."""
         ...
 
+    def hand(self, task: Task, pr: PullRequest, number: int) -> frozenset[str]:
+        """Write the open threads of ``pr`` for the task's review session ``number``.
+
+        Return the ids of the threads handed over; the loop keeps them in its ledger, so
+        the replies can be posted after a crash.
+        """
+        ...
+
     def session(self, task: Task, kind: str, number: int, pr: int | None) -> SessionOutcome:
         """Start one agent session (``build`` or ``review``) and wait for it to end."""
         ...
@@ -159,8 +167,15 @@ class World(Protocol):
         """Wait ``seconds`` before looking again."""
         ...
 
-    def replies(self, task: Task, pr: PullRequest) -> bool:
-        """Post the replies a review session left, once; False when one rejects a finding."""
+    def replies(self, task: Task, pr: PullRequest, number: int, threads: frozenset[str]) -> bool:
+        """Post the replies review session ``number`` left, to ``threads`` only.
+
+        Return False when one rejects a finding. Posting again posts nothing twice. A
+        session that left no replies (it timed out, or had nothing to say) posts nothing
+        and returns True. Raise WorldError for a session folder that is missing or cannot
+        be read, a replies file that is not well formed, or a reply to a thread outside
+        ``threads``.
+        """
         ...
 
     def rejected(self, pr: PullRequest) -> bool:
@@ -179,6 +194,10 @@ class World(Protocol):
 
     def record(self, task: Task, pr: int, merged: bool) -> None:
         """Record the task's pull request, and ``merged`` once it merged."""
+        ...
+
+    def warn(self, text: str) -> None:
+        """Say ``text`` to the owner at once, plainly, where the run is watched."""
         ...
 
     def note(self, task: str | None, stop: Stop) -> None:
