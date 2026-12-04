@@ -1,7 +1,9 @@
 """Tests for ``devloop verify``: every local gate, its real exit code, one line each."""
 
+import os
 import signal
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -102,6 +104,40 @@ def test_a_gate_past_its_timeout_is_stopped_and_not_judged(tmp_path: Path) -> No
     gate = Gate(VerifyCommand("slow", (PY, "-c", "import time; time.sleep(30)"), timeout=1))
     result = run_gate(gate, tmp_path)
     assert (result.verdict, result.cause) == (NOT_JUDGED, "timed out after 1s")
+
+
+def test_a_gate_at_its_timeout_is_killed_with_everything_it_started(tmp_path: Path) -> None:
+    """The whole process group goes: the gate returns at once and its child is gone."""
+    pid_file = tmp_path / "child.pid"
+    script = (
+        "import subprocess, sys, time\n"
+        f"child = subprocess.Popen([{PY!r}, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "time.sleep(60)\n"
+    )
+    gate = Gate(VerifyCommand("slow", (PY, "-c", script), timeout=2))
+    start = time.monotonic()
+    result = run_gate(gate, tmp_path)
+    assert time.monotonic() - start < 20
+    assert result.verdict == NOT_JUDGED
+    child = int(pid_file.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail(f"the gate's child {child} is still running")
+
+
+@pytest.mark.parametrize("code", [126, 127])
+def test_exit_126_and_127_could_not_run_and_are_not_judged(tmp_path: Path, code: int) -> None:
+    """A shell's "not executable" and "not found" are not a failing gate."""
+    result = run_gate(Gate(VerifyCommand("gate", tuple(_exits(code)))), tmp_path)
+    assert (result.verdict, result.exit) == (NOT_JUDGED, code)
+    assert result.cause == f"exit {code}: it could not run"
 
 
 def test_a_gate_killed_by_a_signal_is_not_judged(tmp_path: Path) -> None:

@@ -21,8 +21,9 @@ gets a change through them first time.
 4. **Run the gates** with `devloop verify` until it exits 0. It runs the project's
    gates from `[verify]` in `devloop.toml`, then `devloop doctor --check`,
    `devloop changelog check` and `devloop size`, and prints one line per gate with its
-   real exit code. While iterating, `devloop verify --quick` skips the slow gates (exit
-   3, not a pass); run it in full before you push. Exit 3 is never a pass: read which
+   real exit code. While iterating, `devloop verify --quick` skips the slow gates; it
+   exits 3 when it skipped a gate (not a pass) and 0 only when nothing was skipped and
+   every gate passed. Run it in full before you push. Exit 3 is never a pass: read which
    gate was not judged. In a stack, add `--base <the branch below>` so the size is this
    branch's own. Without `devloop verify`, run each gate listed under "Commands"
    in `AGENTS.md` so you see its own exit code. Do not pipe a gate through a filter and

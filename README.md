@@ -44,7 +44,7 @@ devloop doctor --check    # check nothing has drifted; run this in CI
   `devloop doctor --check`, `devloop changelog check` and `devloop size --base`. Each
   gate prints its own output and one line with its real exit code; the exit is 1 if any
   failed, 3 if none failed but one was not judged or skipped (`--quick` skips the gates
-  marked `slow`), 2 if `devloop.toml` cannot be read, 130 if interrupted, and 0 only
+  marked `slow`, so it exits 3 when it skipped one), 2 if `devloop.toml` cannot be read, 130 if interrupted, and 0 only
   when every gate ran and passed. In a stack, pass `--base` the branch below.
 - `devloop changelog check|build`: check the changelog fragments in `changes/`, or add
   them to `CHANGELOG.md` (see [changes/README.md](changes/README.md)).
