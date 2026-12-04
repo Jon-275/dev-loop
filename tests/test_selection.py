@@ -379,6 +379,7 @@ def test_a_document_that_is_also_a_full_path_runs_everything_on_its_own(path: st
 @pytest.mark.parametrize(
     "text",
     [
+        "tool = 1\n",
         "[tool]\npytest = true\n",
         "[tool.pytest]\npython_files = 1\n",
         "[tool.pytest]\nini_options = 3\n",
