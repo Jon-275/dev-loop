@@ -60,7 +60,7 @@ NEXT = {
 _OFF = frozenset({"core.hookspath", "core.fsmonitor", "core.attributesfile"})
 #: Keys git reads every value of, from every scope in order (system, global, the clone's
 #: own), rather than the last one. As git does, the loop keeps all of them; any other
-#: key the clone sets is the clone's alone.
+#: key the clone sets is the clone's alone. The first four come first: see below.
 _MULTI = (
     "credential.helper",
     "credential.*.helper",
@@ -73,12 +73,7 @@ _MULTI = (
 )
 #: Of those, the keys where an empty value clears the values before it: the loop can
 #: then give git the exact order (a clear, the saved values, the clone's own again).
-_CLEARED_BY_EMPTY = (
-    "credential.helper",
-    "credential.*.helper",
-    "http.extraheader",
-    "http.*.extraheader",
-)
+_CLEARED_BY_EMPTY = _MULTI[:4]
 
 
 def _plain_env() -> dict[str, str]:
