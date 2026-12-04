@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
-from run_fakes import CONFIG, TIERS, FakePR, FakeWorld
+from run_fakes import CONFIG, TIERS, Crash, FakePR, FakeWorld
 
 from devloop.config import Run
 from devloop.run import machine
@@ -94,8 +94,9 @@ class Scripted(FakeWorld):
         self.log.append(("checks", self.run_id, pr.number, head))
         return Checks(self.gate, self.council)
 
-    def replies(self, task: Task, pr: PullRequest) -> bool:
+    def replies(self, task: Task, pr: PullRequest, number: int, threads: frozenset[str]) -> bool:
         """Reject a finding when the test says so, posting it to the fake GitHub."""
+        self._tick("replies")
         if self.rejects:
             self.rejected_prs.add(pr.number)
         return not self.rejects
@@ -445,3 +446,53 @@ def test_a_session_that_adds_a_workflow_is_never_pushed(tmp_path: Path) -> None:
     )
     assert _count(world, "judge") == 1 and world.commits[head].good
     assert not world.remote and not world.prs and _count(world, "pushed") == 0
+
+
+def test_a_rejection_a_crash_left_unposted_is_posted_by_the_next_run(tmp_path: Path) -> None:
+    """A crash after the push and before the post (P3-1) loses no reply.
+
+    The next run posts the ``rejected:`` reply from the ledger before anything else, so
+    the task waits for the owner and does not merge with that finding unanswered.
+    """
+    world = _world()
+    world.gate, world.rejects = "failure", True
+    world.raises["replies"] = Crash("between the push and the post")
+    with pytest.raises(Crash):
+        _run(world, tmp_path)
+    pushed = world.prs[1].head
+    assert world.rejected_prs == set() and world.branches["a"] == pushed
+    world.gate = "success"
+    stop = _run(world, tmp_path)
+    assert "a waits for you: the agent rejected a finding on #1" in stop.reason
+    assert world.rejected_prs == {1} and _count(world, "merged") == 0
+    assert Ledger(tmp_path / "ledger.jsonl").unposted("a") is None
+
+
+def test_replies_left_for_another_pull_request_are_not_posted_to_this_one(tmp_path: Path) -> None:
+    """If the task's pull request changed since, its replies wait for the owner."""
+    world = _world()
+    world.gate = "failure"
+    world.raises["replies"] = Crash("between the push and the post")
+    with pytest.raises(Crash):
+        _run(world, tmp_path)
+    world.prs[1].state = "closed"
+    world.prs[2] = FakePR("a", world.prs[1].head)
+    world.gate = "success"
+    stop = _run(world, tmp_path)
+    assert "a waits for you: session 2's replies are for #1, not #2" in stop.reason
+    assert _count(world, "merged") == 0
+
+
+def test_a_task_whose_replies_are_not_posted_is_never_merged(tmp_path: Path) -> None:
+    """The merge itself refuses while the ledger holds replies due, whatever led there."""
+    world = _world()
+    world.prs[1] = FakePR("a", "c0")
+    ledger = Ledger(tmp_path / "l.jsonl")
+    replies = {"pr": 1, "threads": ["T"], "after": "c0", "committed": False}
+    ledger.append("start", "a", n=1, kind="review")
+    ledger.append("end", "a", n=1, ended="exited", tokens=1, progress=False, replies=replies)
+    run = Machine(CONFIG, TIERS, (1,), world, ledger)
+    run.judged["a"] = "c0"
+    assert run._merge(world.tasks_[0], PullRequest(1, "open", "c0"), "c0", 2) is None
+    assert run.waiting == {"a": "the replies of its session 1 are not posted"}
+    assert world.prs[1].state == "open" and _count(world, "confirm") == 0

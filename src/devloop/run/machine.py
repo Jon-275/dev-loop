@@ -6,7 +6,9 @@ notes) and a :class:`~devloop.run.ledger.Ledger`, so the rules here are tested w
 fakes, without a network or an agent.
 
 Each turn reads everything again from the world: nothing but what this process judged
-itself, and the tasks it set aside, is carried from one turn to the next. A run that is
+itself, and the tasks it set aside, is carried from one turn to the next. The replies a
+review session left are kept in the ledger until they are posted, and a run posts any a
+crash left behind before its first turn. A run that is
 stopped, by any cause, and started again therefore carries on from the files, the ledger
 and GitHub.
 
@@ -60,6 +62,8 @@ __all__ = [
     "Machine",
 ]
 
+#: How a review session must end for its replies to be posted.
+POSTED = ("exited", "signalled", "timed_out", "stalled")
 #: The most turns one run takes; each turn does something, so this is only a backstop.
 MAX_TURNS = 1000
 
@@ -79,9 +83,6 @@ class Machine:
     judged: dict[str, str] = field(default_factory=dict)
     #: Tasks this run set aside, with why (those in the ledger's waits are set aside too).
     waiting: dict[str, str] = field(default_factory=dict)
-    #: The pull request whose replies a task's last review session left, to post once its
-    #: commit is pushed; dropped when another session starts before then.
-    unposted: dict[str, PullRequest] = field(default_factory=dict)
 
     def loop(self) -> Stop:
         """Work until a stop rule fires; write the stop to the ledger, then a note.
@@ -121,11 +122,27 @@ class Machine:
         aside, or stops; the bound only keeps a turn that does none of these from
         looping for ever.
         """
+        self._resume()
         for _ in range(MAX_TURNS):
             stop = self._turn()
             if stop is not None:
                 return stop
         return Stop("not_judged", f"no stop rule fired in {MAX_TURNS} turns: a loop bug")
+
+    def _resume(self) -> None:
+        """Post the replies an earlier run left unposted, where their pull request is open.
+
+        A crash between a push and its replies, or before replies with no commit to push,
+        leaves them in the ledger; they are posted here, before anything else can start a
+        session on the task or merge it.
+        """
+        trusted = self.world.trusted()
+        for task in self.world.tasks(trusted).tasks:
+            if self.ledger.unposted(task.id) is None:
+                continue
+            pr = self.world.find_pr(task)
+            if pr is not None and pr.state == "open":
+                self._post(task, pr)
 
     def _aside(self) -> dict[str, str]:
         """Return every task set aside: this run's, and the ledger's waits."""
@@ -218,7 +235,8 @@ class Machine:
         A review session (``pr`` given) never starts on a pull request that holds a
         ``rejected:`` reply, read on GitHub, so a crash after posting one cannot start
         another. Its replies are posted once: at once when it made no commit, else when
-        its commit is pushed.
+        its commit is pushed. Until then the threads it was handed and the head it left
+        are in the session's ``end`` event; a later session of the task supersedes them.
         """
         self.ledger.check()
         if pr is not None and self.world.rejected(pr):
@@ -230,10 +248,10 @@ class Machine:
         before_head = self.world.head(task)
         before = self.world.fingerprint()
         number = self.ledger.next_number(task.id)
+        threads = None if pr is None else self.world.hand(task, pr, number)
         self.ledger.append("start", task.id, n=number, kind=kind)
         self.started += 1
         self.judged.pop(task.id, None)
-        self.unposted.pop(task.id, None)  # an earlier session's commit was never pushed
         outcome = self.world.session(task, kind, number, None if pr is None else pr.number)
         if self.world.fingerprint() != before:  # before any git command reads them
             self.ledger.append(
@@ -243,29 +261,50 @@ class Machine:
             return Stop("owner", why, task.id)
         after_head = self.world.head(task)
         progress = outcome.ended == "exited" and self.world.progressed(before_head, after_head)
+        due: dict[str, object] = {}
+        if pr is not None and threads is not None and outcome.ended in POSTED:
+            committed = after_head != before_head
+            mine = {"pr": pr.number, "threads": sorted(threads), "after": after_head}
+            due["replies"] = {**mine, "committed": committed}
         self.ledger.append(
-            "end", task.id, n=number, ended=outcome.ended, tokens=outcome.tokens, progress=progress
+            "end",
+            task.id,
+            n=number,
+            ended=outcome.ended,
+            tokens=outcome.tokens,
+            progress=progress,
+            **due,
         )
         if outcome.ended == "interrupted":
             return Stop("not_judged", "interrupted", task.id)
         if outcome.ended == "not_started":
             return Stop("not_judged", f"the agent for {task.id} could not be started", task.id)
-        if pr is not None:
-            self.unposted[task.id] = pr
-            if after_head == before_head:  # nothing to push: post its replies now
-                self._post(task)
+        if pr is not None and after_head == before_head:  # nothing to push: post them now
+            self._post(task, pr)
         return None
 
-    def _post(self, task: Task) -> bool:
-        """Post the replies of the task's last review session, if any.
+    def _post(self, task: Task, pr: PullRequest) -> bool:
+        """Post the replies of the task's newest session, if due, once its commit is pushed.
 
-        Return False, the task set aside, when one rejects a finding.
+        ``pr`` is the task's open pull request, with the head GitHub has. Return False,
+        the task set aside, when one rejects a finding, or when they were left for
+        another pull request. The wait is written before ``posted``, so a crash between
+        the two cannot lose the rejection.
         """
-        pr = self.unposted.pop(task.id, None)
-        if pr is not None and not self.world.replies(task, pr):
-            self._hold(task, f"the agent rejected a finding on #{pr.number}", True)
+        pending = self.ledger.unposted(task.id)
+        if pending is None:
+            return True
+        if pending.pr != pr.number:
+            why = f"session {pending.n}'s replies are for #{pending.pr}, not #{pr.number}"
+            self._hold(task, why, True)
             return False
-        return True
+        if pending.committed and not self.world.contains(pr.head, pending.after):
+            return True  # its commit is not on GitHub yet: posted after the push
+        answered = self.world.replies(task, pr, pending.n, pending.threads)
+        if not answered:
+            self._hold(task, f"the agent rejected a finding on #{pr.number}", True)
+        self.ledger.append("posted", task.id, n=pending.n)
+        return answered
 
     def _judge(self, task: Task, trusted: str, head: str) -> bool | None:
         """Judge ``head``, and remember a pass as this process's own.
@@ -351,7 +390,7 @@ class Machine:
                 if isinstance(opened, Stop):
                     return opened
                 pr = opened
-        if not self._post(task):  # the review session's commit is pushed: now its replies
+        if not self._post(task, replace(pr, head=head)):  # its commit is pushed: now its replies
             return None
         self.world.record(task, pr.number, merged=False)
         return self._decide(task, trusted, pr, head)
@@ -426,6 +465,10 @@ class Machine:
         """
         if self.judged.get(task.id) != head:
             return Stop("not_judged", f"{head[:12]} was not judged by this run", task.id)
+        pending = self.ledger.unposted(task.id)
+        if pending is not None:  # never merged with a finding left unanswered
+            self._hold(task, f"the replies of its session {pending.n} are not posted", True)
+            return None
         answer = self.world.confirm(task, pr, head, tier, paths)
         if answer == "no terminal":
             why = f"#{pr.number} is ready to merge, and a run with no terminal never merges"

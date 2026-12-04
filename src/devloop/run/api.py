@@ -119,6 +119,14 @@ class World(Protocol):
         """Return a hash of the clone's git configuration and hooks."""
         ...
 
+    def hand(self, task: Task, pr: PullRequest, number: int) -> frozenset[str]:
+        """Write the open threads of ``pr`` for the task's review session ``number``.
+
+        Return the ids of the threads handed over; the loop keeps them in its ledger, so
+        the replies can be posted after a crash.
+        """
+        ...
+
     def session(self, task: Task, kind: str, number: int, pr: int | None) -> SessionOutcome:
         """Start one agent session (``build`` or ``review``) and wait for it to end."""
         ...
@@ -159,8 +167,13 @@ class World(Protocol):
         """Wait ``seconds`` before looking again."""
         ...
 
-    def replies(self, task: Task, pr: PullRequest) -> bool:
-        """Post the replies a review session left, once; False when one rejects a finding."""
+    def replies(self, task: Task, pr: PullRequest, number: int, threads: frozenset[str]) -> bool:
+        """Post the replies review session ``number`` left, to ``threads`` only.
+
+        Return False when one rejects a finding. Posting again posts nothing twice; a
+        session whose replies are neither there nor already posted raises WorldError,
+        never True.
+        """
         ...
 
     def rejected(self, pr: PullRequest) -> bool:
