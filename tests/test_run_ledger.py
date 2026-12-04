@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -168,3 +169,39 @@ def test_a_task_waits_until_the_owner_releases_it(tmp_path: Path) -> None:
 def test_an_unknown_event_is_never_written(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unknown run event"):
         Ledger(tmp_path / "ledger.jsonl").append("forged", "a")
+
+
+def test_each_seal_and_the_new_ledger_reach_the_folder_in_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pending seal's name is on disk before the append, and the final seal's after."""
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    calls: list[str] = []
+    opened: dict[int, str] = {}
+    real_open, real_fsync, real_replace = os.open, os.fsync, os.replace
+
+    def spy_open(path: str | os.PathLike[str], flags: int, mode: int = 0o777) -> int:
+        """Open as os.open does, remembering which name each descriptor is."""
+        handle = real_open(path, flags, mode)
+        opened[handle] = Path(path).name
+        return handle
+
+    def spy_fsync(handle: int) -> None:
+        """Record which name is flushed (each is flushed once: its number can be reused)."""
+        calls.append(f"fsync {opened.pop(handle, 'seal.part')}")
+        real_fsync(handle)
+
+    def spy_replace(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
+        """Record the replace, then do it."""
+        calls.append(f"replace {Path(target).name}")
+        real_replace(source, target)
+
+    monkeypatch.setattr(os, "open", spy_open)
+    monkeypatch.setattr(os, "fsync", spy_fsync)
+    monkeypatch.setattr(os, "replace", spy_replace)
+    for _ in range(2):  # the first append makes the file, the second does not
+        ledger.append("start", "a", n=ledger.next_number("a"), kind="build")
+    folder = f"fsync {tmp_path.name}"
+    seal = ["fsync seal.part", "replace ledger.jsonl.seal", folder]
+    append = ["fsync ledger.jsonl"]
+    assert calls == [*seal, *append, folder, *seal] + [*seal, *append, *seal]
