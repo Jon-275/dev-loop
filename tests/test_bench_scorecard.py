@@ -234,7 +234,8 @@ def _gfm_cells(row: str) -> list[str]:
     A backslash escapes the next character and any other pipe ends a cell (the GFM spec's
     table extension, as cmark-gfm's cell scanner reads it).
     """
-    cells, cell, i = [], "", 0
+    cells: list[str] = []
+    cell, i = "", 0
     while i < len(row):
         if row[i] == "\\" and i + 1 < len(row):
             cell, i = cell + row[i : i + 2], i + 2

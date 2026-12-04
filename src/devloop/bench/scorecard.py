@@ -209,25 +209,19 @@ def _hidden(run: Run) -> str:
     return found[0].split(";")[0].removesuffix(" hidden tests passed")
 
 
-#: What stands in for a backslash in a table cell: GitHub reads ``\\|`` as an escaped
-#: backslash and then a column, so no backslash may sit in front of an escaped pipe.
-BACKSLASH = "\u29f5"
-
-
 def _code(value: str | None, cell: bool = False) -> str:
     """Return ``value`` as a code span, or "not known"; ``cell`` when it goes in a table.
 
-    What the agent CLI reported is quoted: in a code span no text becomes a link, an
-    autolink, emphasis or a mention. A line break or other control character becomes a
-    space, so the span (and a table row) stays on one line; a backtick cannot end the
-    span. In a table cell each pipe is escaped and each backslash is shown as
-    :data:`BACKSLASH`, so no backslash can undo a pipe's escape and start a new column.
+    No text in a code span becomes a link, autolink or mention. Line breaks and control
+    characters become spaces and backticks quotes, so the span closes on its line. In a
+    cell each pipe is escaped and each backslash shown as U+29F5: GitHub reads a backslash
+    then an escaped pipe as an escaped backslash and then a new column.
     """
     if value is None:
         return "not known"
     quoted = "".join(c if c.isprintable() else " " for c in value).replace("`", "'")
     if cell:
-        quoted = quoted.replace("\\", BACKSLASH).replace("|", "\\|")
+        quoted = quoted.replace("\\", "\u29f5").replace("|", "\\|")
     return f"`{quoted}`"
 
 

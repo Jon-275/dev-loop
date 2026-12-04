@@ -64,11 +64,7 @@ STOPS = (signal.SIGTERM, signal.SIGHUP)
 
 
 class Stopped(BaseException):
-    """SIGTERM or SIGHUP stopped the benchmark: raised so the trial is saved first.
-
-    A BaseException, like KeyboardInterrupt, so no ``except Exception`` takes it for an
-    error. ``devloop bench`` ends by the same signal once the scorecard is saved.
-    """
+    """SIGTERM or SIGHUP stopped the benchmark (a BaseException, so never an error)."""
 
     def __init__(self, number: int) -> None:
         """Note the signal ``number`` that stopped the benchmark."""
@@ -78,12 +74,10 @@ class Stopped(BaseException):
 
 @contextmanager
 def _stopping() -> Iterator[None]:
-    """Make SIGTERM and SIGHUP raise :class:`Stopped` while the benchmark runs.
+    """Make SIGTERM and SIGHUP raise :class:`Stopped`, so the stopped trial is saved.
 
-    Without this their default action ends the process at once, so the stopped trial was
-    never saved. A session that is running notes the signal, stops its agent and delivers
-    it again here once it is done. A signal the caller ignores stays ignored, and the
-    caller's handlers come back on the way out. Off the main thread nothing is installed.
+    A running session delivers the signal here once its agent is stopped. An ignored
+    signal stays ignored; the caller's handlers come back after. Main thread only.
     """
     if threading.current_thread() is not threading.main_thread():
         yield
