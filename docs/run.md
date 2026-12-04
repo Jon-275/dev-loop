@@ -183,9 +183,10 @@ Until then:
   runs is not seen.
 - Your own git, after the run, still reads what a session may have changed and the loop
   does not watch: hooks in a `core.hooksPath` folder or an attributes file named by
-  `core.attributesFile` (only the setting itself is watched, not the files), and the
-  clone's own settings (`.git/config`), which the loop's git also reads live. This is
-  one class: a session that runs as you can change what your git reads. Each round of
+  `core.attributesFile` (only the setting itself is watched, not the files). The
+  clone's own settings (`.git/config`) are watched during a run, as above; the loop's
+  git reads them live, so a change to them made between runs is not seen. This is one
+  class: a session that runs as you can change what your git reads. Each round of
   review has found another file in it; the loop does not chase them. Session isolation
   (decision 0017) closes the class.
 - The ledger stops the run when it holds a byte the loop did not write, during a run or
