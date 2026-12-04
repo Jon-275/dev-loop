@@ -44,6 +44,26 @@ files, templates or entry points.
 5. **Evidence:** a hosted result is a run URL. A local run is not hosted CI; say which one
    you have.
 
+## Quick and full checks
+
+Where the project sets `[checks]` (`docs/checks.md`):
+
+1. **A push runs the selected tests; a merge needs the full run.** Never read a green
+   `Quick checks` as "the suite passed". `Full checks` runs once on the exact head and
+   test merge, started by the merge gate when the reviews are done.
+2. **Locally:** `devloop changes --local --base origin/main` prints the scope and the
+   pytest line. Run everything when it says `full`.
+3. **Selection fails toward more.** Do not add a test file to `checks.always`, a path to
+   `checks.full`, or edit `conftest.py` to keep a test out of push runs: those are control
+   files, and any doubt already runs everything.
+4. **Never trust a status by name.** Any workflow can post `Full checks`; the gate judges
+   the run (workflow file, event, a commit on the default branch, head and tree in its
+   name).
+5. **No cache from the default branch's scope** in a job whose answer matters: a full run
+   puts pull request code there, and that code can write a cache.
+6. **Is CI waiting or running?** `devloop ci-time` says which; fold jobs when it is mostly
+   waiting, select tests when it is mostly running.
+
 ## When not to use
 
 - Releasing: use `release`.
