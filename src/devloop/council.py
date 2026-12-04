@@ -760,8 +760,12 @@ def _jobs(lines: Sequence[str]) -> dict[str, str]:
     return {key: "\n".join(text) for key, text in found.items()}
 
 
-def _needs(job: str) -> list[str]:
-    """Return the names a job's text lists under ``needs:`` (one name, a list, or a block)."""
+def _needs(job: str) -> list[str] | None:
+    """Return the names a job's text lists under ``needs:``; ``None`` when unreadable.
+
+    One name, a list on one line, or a block of ``-`` items (indented, or at the key's
+    own indent). Any other shape, such as a list over several lines, is ``None``.
+    """
     lines = job.splitlines()
     for at, line in enumerate(lines):
         said = re.match(r"(\s*)needs\s*:\s*(.*?)\s*$", line)
@@ -769,15 +773,18 @@ def _needs(job: str) -> list[str]:
             continue
         value = said.group(2)
         if value:
-            names = value.strip("[]").split(",")
+            names = value.removeprefix("[").removesuffix("]").split(",")
         else:
-            depth = len(said.group(1))
-            names = []
+            depth, names = len(said.group(1)), []
             for item in lines[at + 1 :]:
-                if item.strip() and len(item) - len(item.lstrip()) <= depth:
+                indent = len(item) - len(item.lstrip())
+                if item.strip() and (
+                    indent < depth or (indent == depth and item.strip()[0] != "-")
+                ):
                     break
                 names.append(item.strip().removeprefix("-"))
-        return [name.strip().strip("'\"") for name in names if name.strip()]
+        found = [name.strip().strip("'\"") for name in names if name.strip()]
+        return found or None
     return []
 
 
@@ -786,8 +793,8 @@ def _skips_drafts(path: Path, job: str) -> bool:
 
     The jobs it needs, at any depth, count: one of them can skip or fail on a draft, and
     the call is then skipped too. Another job of the file does not. When the jobs cannot
-    be told apart (no ``jobs:`` block, or a need of a name not found), the whole file is
-    read: a warning too many, never one too few.
+    be told apart (no ``jobs:`` block, a need of a name not found, or a ``needs:`` this
+    reader cannot read), the whole file is read: a warning too many, never one too few.
     """
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -795,16 +802,21 @@ def _skips_drafts(path: Path, job: str) -> bool:
         return False
     bare = [line.split("#", 1)[0] for line in lines]
     jobs = _jobs(bare)
-    texts, todo, seen = [job], _needs(job), set()
+    whole = bool(_DRAFT.search("\n".join(bare)))
+    todo = _needs(job)
+    if todo is None:
+        return whole
+    texts, seen = [job], set[str]()
     while todo:
         name = todo.pop()
         if name in seen:
             continue
         seen.add(name)
-        if name not in jobs:
-            return bool(_DRAFT.search("\n".join(bare)))
+        more = _needs(jobs[name]) if name in jobs else None
+        if more is None:
+            return whole
         texts.append(jobs[name])
-        todo.extend(_needs(jobs[name]))
+        todo.extend(more)
     return bool(_DRAFT.search("\n".join(texts)))
 
 

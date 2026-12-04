@@ -498,7 +498,12 @@ def test_a_draft_skip_in_a_job_the_council_does_not_need_is_not_a_skip(tmp_path:
 
 @pytest.mark.parametrize(
     "needs",
-    ["    needs: [plain, first]\n", "    needs:\n      - plain\n      - 'first'\n"],
+    [
+        "    needs: [plain, first]\n",
+        "    needs:\n      - plain\n      - 'first'\n",
+        "    needs:\n    - plain\n    - first\n",
+        "    needs: [\n      plain, first ]\n",
+    ],
 )
 def test_a_draft_skip_in_a_job_the_council_needs_at_any_depth_counts(
     tmp_path: Path, needs: str
@@ -508,7 +513,26 @@ def test_a_draft_skip_in_a_job_the_council_needs_at_any_depth_counts(
     assert "skips drafts" in warning
 
 
-def test_a_need_that_cannot_be_found_reads_the_whole_file(tmp_path: Path) -> None:
-    """A warning too many, never one too few."""
-    (warning,) = _caller_with(tmp_path, f"  other:\n{SKIP}", "    needs: missing\n")
+@pytest.mark.parametrize("needs", ["    needs: missing\n", "    needs: [\n      plain ]\n"])
+def test_a_need_that_cannot_be_read_reads_the_whole_file(tmp_path: Path, needs: str) -> None:
+    """A name not found, or a shape the reader does not know: one warning too many."""
+    (warning,) = _caller_with(tmp_path, f"  other:\n{SKIP}  plain:\n{PLAIN}", needs)
     assert "skips drafts" in warning
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ("  c:\n    runs-on: x\n", []),
+        ("  c:\n    needs: a\n", ["a"]),
+        ("  c:\n    needs: [a, 'b']\n", ["a", "b"]),
+        ("  c:\n    needs:\n      - a\n      - b\n    runs-on: x\n", ["a", "b"]),
+        ('  c:\n    needs:\n    - a\n    - "b"\n    runs-on: x\n', ["a", "b"]),
+        ("  c:\n    needs: [\n      a, b ]\n", None),
+        ("  c:\n    needs:\n    runs-on: x\n", None),
+    ],
+)
+def test_needs_reads_each_shape_or_says_it_cannot(text: str, names: list[str] | None) -> None:
+    from devloop.council import _needs
+
+    assert _needs(text) == names
