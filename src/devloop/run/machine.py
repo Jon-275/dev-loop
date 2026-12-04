@@ -314,11 +314,7 @@ class Machine:
         return None  # the next turn decides: another session, or a stop
 
     def _review(self, task: Task, trusted: str) -> Stop | None:
-        """Open, wait on and merge the task's pull request; a review session per round.
-
-        Every push is of a head judged by this run, whose tier is worked out first: a
-        tier-1 head is never pushed, and its task waits for the owner.
-        """
+        """Open, wait on and merge the task's pull request; a review session per round."""
         pr = self.world.find_pr(task)
         if pr is not None and pr.state == "merged":
             if not self.ledger.released(task.id):
@@ -341,10 +337,6 @@ class Machine:
                 self._hold(task, "its branch conflicts with the base", True)
             return None  # judged again, without a session, next turn
         if pr is None or pr.head != head:
-            if self._tier(task, trusted, head) == 1:  # never pushed: its tree is the owner's
-                why = f"{head[:12]} is tier 1: the loop never pushes it, you push and merge it"
-                self._hold(task, why, True)
-                return None
             self.world.push(task, head)
             if pr is None:
                 opened = self._open(task, head)
@@ -380,12 +372,10 @@ class Machine:
         return self._merge(task, pr, head, tier, changes.paths)
 
     def _tier(self, task: Task, trusted: str, head: str, changes: Changes | None = None) -> int:
-        """Return the tier ``head`` is merged as, and pushed only below 1 (decision 0017).
+        """Return the tier ``head`` is merged as: the riskiest of the task's and its paths'.
 
-        A push runs the workflows of the pushed tree with the owner's token, so a head
-        whose effective tier is 1 (a protected path such as ``.github/``, a file a gate
-        or the acceptance command names, a tier-1 path, or a tier-1 task) never leaves
-        the machine through the loop.
+        Tier 1 (a protected path such as ``.github/``, a file a gate or the acceptance
+        command names, a tier-1 path, or a tier-1 task) is never merged by the loop.
         """
         changes = changes or self.world.changes(trusted, head)
         return effective_tier(
@@ -426,6 +416,9 @@ class Machine:
         """
         if self.judged.get(task.id) != head:
             return Stop("not_judged", f"{head[:12]} was not judged by this run", task.id)
+        if tier == 1 or tier not in self.run.merge_tiers:  # whatever path led here
+            self._hold(task, f"#{pr.number} is tier {tier}: you merge it", True)
+            return None
         answer = self.world.confirm(task, pr, head, tier, paths)
         if answer == "no terminal":
             why = f"#{pr.number} is ready to merge, and a run with no terminal never merges"
