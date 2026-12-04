@@ -112,6 +112,11 @@ Shared workflows run the checks, so every project's CI calls the same code:
 - [`full-checks.yml`](.github/workflows/full-checks.yml): every check once on a pull
   request's exact head merged with the default branch, started by `workflow_dispatch` on
   the default branch; posts `Full checks` ([quick and full checks](docs/checks.md)).
+- [`gate-full.yml`](.github/workflows/gate-full.yml): `gate.yml`'s gate with the
+  full-run requirement (`[gate] full_workflow`): it reads the full-checks runs and starts
+  one when due ([quick and full checks](docs/checks.md)).
+- [`gate-refresh.yml`](.github/workflows/gate-refresh.yml): on a push to the default
+  branch, starts the gate again for pull requests whose full run's tree may have changed.
 - [`drift-check.yml`](.github/workflows/drift-check.yml): the standalone doctor check for branch protection,
   called separately from label events.
 - [`review.yml`](.github/workflows/review.yml): `devloop review`, one job per reviewer,

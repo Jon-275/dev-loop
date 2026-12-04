@@ -159,13 +159,19 @@ def test_the_workflow_never_marks_a_head_pending_or_passed_itself() -> None:
 
 
 def test_only_the_gate_workflow_posts_the_gates_status() -> None:
-    """One writer: no other workflow names the status."""
+    """One writer: no other workflow names the status, but two that share or only read it.
+
+    gate-full.yml's gate job is gate.yml's word for word; gate-refresh.yml only reads it.
+    """
     named = sorted(
         path.name
         for path in WORKFLOWS.glob("*.y*ml")
         if "Merge gate" in path.read_text(encoding="utf-8")
     )
-    assert named == ["gate.yml"]
+    assert named == ["gate-full.yml", "gate-refresh.yml", "gate.yml"]
+    full = _workflow("gate-full.yml")["jobs"]["gate"]
+    assert full["steps"] == GATE_JOB["steps"]
+    assert "-f state=" not in (WORKFLOWS / "gate-refresh.yml").read_text(encoding="utf-8")
 
 
 def test_the_model_reviews_run_the_gate_last() -> None:

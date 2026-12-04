@@ -892,8 +892,8 @@ def test_with_no_run_the_gate_waits_and_asks_for_one(tmp_path: Path) -> None:
     )
     written = out.read_text(encoding="utf-8")
     assert (
-        f"full_start=true\nfull_pr=7\nfull_head={HEAD}\nfull_merge={MERGE}\nfull_tree={TREE}\n"
-        in written
+        "full_start=true\nfull_workflow=pr-full-checks.yml\n"
+        f"full_pr=7\nfull_head={HEAD}\nfull_merge={MERGE}\nfull_tree={TREE}\n" in written
     )
     listing = next(path for path in hub.asked if "/runs?" in path)
     assert "created=%3E%3D2026-12-01T00%3A00%3A00Z" in listing

@@ -1,7 +1,7 @@
 # Full checks: every test, once, on a pull request's exact head merged with the default
 # branch (its test merge), shared by every project that uses devloop. It is started with
-# workflow_dispatch on the default branch (by a maintainer today; the merge gate is to
-# start it once the reviews are done, docs/checks.md), so the default branch's copy of
+# workflow_dispatch on the default branch (by gate-full.yml once the reviews are done, or
+# by a maintainer; docs/checks.md), so the default branch's copy of
 # the caller decides what runs and with which permissions. The pull request decides the
 # code under test, and that code can still write a cache in the default branch's scope
 # through the runner's own credential: no job that reads a cache should trust one.
@@ -12,19 +12,22 @@
 #   on:
 #     workflow_dispatch:
 #       inputs: { pr: { required: true }, head: { required: true }, merge: { required: true }, tree: { required: true } }
-#   run-name: Full checks: PR ${{ inputs.pr }} at ${{ inputs.head }} tree ${{ inputs.tree }}
+#   run-name: "Full checks: PR ${{ inputs.pr }} at ${{ inputs.head }} tree ${{ inputs.tree }}"
 #   permissions: {}
-#   concurrency: { group: full-checks-${{ inputs.pr }}-${{ inputs.head }}, cancel-in-progress: true }
+#   concurrency:
+#     group: "full-checks-${{ inputs.pr }}-${{ inputs.head }}"
+#     cancel-in-progress: true
 #   jobs:
 #     full:
 #       uses: Jon-275/dev-loop/.github/workflows/full-checks.yml@<sha>
-#       permissions: { actions: read, contents: read, pull-requests: read, statuses: write }
+#       permissions: { actions: write, contents: read, pull-requests: read, statuses: write }
 #       with:
 #         pr: ${{ inputs.pr }}
 #         head: ${{ inputs.head }}
 #         merge: ${{ inputs.merge }}
 #         tree: ${{ inputs.tree }}
 #         run: uv sync --locked && .venv/bin/python -m pytest
+#         gate-workflow: gate-run.yml   # the gate's workflow_dispatch caller; "" for none
 #
 # Jobs. `bind` holds a read token and no checkout: it checks the inputs are a number and
 # commit ids, and that the pull request is open, from a branch here, into the default
@@ -67,6 +70,14 @@ on:
         required: false
         type: string
         default: Full checks
+      gate-workflow:
+        description: >-
+          The workflow file (on the default branch, run on workflow_dispatch with a pr
+          input) that runs the merge gate; once this run has reported, it is started so
+          the gate judges again. Empty: none (the caller then grants no actions: write).
+        required: false
+        type: string
+        default: ""
 
 # Nothing by default: each job asks for exactly what it uses.
 permissions: {}
@@ -238,3 +249,45 @@ jobs:
           fi
           gh_api "repos/${GITHUB_REPOSITORY}/statuses/${HEAD}" -f "state=${state}" \
             -f "context=${CONTEXT}" -f "description=${description}" -f "target_url=${RUN_URL}"
+
+  # The gate judges only on events; a run's end is not one it sees. So once the status is
+  # posted, the gate is started again for this pull request (workflow_dispatch with the
+  # Actions token starts a run). No checkout; this job holds only actions: write.
+  wake:
+    name: Wake the merge gate
+    needs: [report]
+    if: ${{ always() && inputs.gate-workflow != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FILE: ${{ inputs.gate-workflow }}
+      PR: ${{ inputs.pr }}
+      DEFAULT: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Start the merge gate for this pull request
+        run: |
+          gh_api() {  # gh api; tried again after 2 s, then 4 s, on HTTP 429, a 5xx or a lost connection
+            local try out err
+            err="$(mktemp)"
+            for try in 1 2 3; do
+              if out="$(gh api "$@" 2>"$err")"; then
+                if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+                return 0
+              fi
+              case "$(<"$err")" in
+                *"HTTP 429"* | *"HTTP 5"[0-9][0-9]* | *"error connecting to"* | *' "https://'*'": '*) ;;
+                *) break ;;
+              esac
+              if [ "$try" -lt 3 ]; then sleep "$((try * 2))"; fi
+            done
+            { printf '%s\n' "$out"; cat "$err"; } >&2
+            return 1
+          }
+          [[ "$FILE" =~ ^[A-Za-z0-9._-]{1,100}\.ya?ml$ ]] || { echo "::error::gate-workflow is not a file name"; exit 1; }
+          [[ "$DEFAULT" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || { echo "::error::the default branch has an odd name"; exit 1; }
+          case "$PR" in ''|*[!0-9]*) echo "::error::pr must be a number"; exit 1 ;; esac
+          gh_api -X POST "repos/${GITHUB_REPOSITORY}/actions/workflows/${FILE}/dispatches" \
+            -f "ref=${DEFAULT}" -f "inputs[pr]=${PR}"

@@ -1,0 +1,100 @@
+# Refresh the merge gate when the default branch moves. A pull request's full run counts
+# only for the tree of its current test merge, and a push to the default branch can change
+# that tree without any event on the pull request. So, on each push to the default branch,
+# the gate is started again (workflow_dispatch with the Actions token) for every open pull
+# request whose gate is a strict-lane success or waits only on full checks. The gate then
+# starts a new full run only when the tree changed and the reviews pass. Cost: one full
+# run per ready pull request each time the default branch's tree changes under it; none
+# for a stacked merge that keeps the tree (docs/checks.md).
+#
+#   name: Refresh the merge gate
+#   on:
+#     push: { branches: [main] }
+#     schedule: [{ cron: "*/30 * * * *" }]  # a gate left waiting on GitHub's test merge
+#     # Each run reads the open pull requests and one status listing per pull request.
+#   permissions: {}
+#   concurrency: { group: gate-refresh, cancel-in-progress: false }
+#   jobs:
+#     refresh:
+#       uses: Jon-275/dev-loop/.github/workflows/gate-refresh.yml@<sha>
+#       permissions: { actions: write, pull-requests: read, statuses: read }
+#       with: { gate-workflow: gate-run.yml }
+#
+# No checkout and no secret: the job reads pull requests and statuses and starts the gate
+# workflow on the default branch.
+name: Refresh the merge gate
+
+on:
+  workflow_call:
+    inputs:
+      gate-workflow:
+        description: The workflow file that runs the merge gate on workflow_dispatch with a pr input
+        required: true
+        type: string
+      context:
+        description: The gate's status name
+        required: false
+        type: string
+        default: Merge gate
+
+permissions: {}
+
+jobs:
+  refresh:
+    name: Refresh the merge gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      pull-requests: read
+      statuses: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FILE: ${{ inputs.gate-workflow }}
+      CONTEXT: ${{ inputs.context }}
+      DEFAULT: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Start the gate again where the full run's tree may have changed
+        run: |
+          gh_api() {  # gh api; tried again after 2 s, then 4 s, on HTTP 429, a 5xx or a lost connection
+            local try out err
+            err="$(mktemp)"
+            for try in 1 2 3; do
+              if out="$(gh api "$@" 2>"$err")"; then
+                if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+                return 0
+              fi
+              case "$(<"$err")" in
+                *"HTTP 429"* | *"HTTP 5"[0-9][0-9]* | *"error connecting to"* | *' "https://'*'": '*) ;;
+                *) break ;;
+              esac
+              if [ "$try" -lt 3 ]; then sleep "$((try * 2))"; fi
+            done
+            { printf '%s\n' "$out"; cat "$err"; } >&2
+            return 1
+          }
+          [[ "$FILE" =~ ^[A-Za-z0-9._-]{1,100}\.ya?ml$ ]] || { echo "::error::gate-workflow is not a file name"; exit 1; }
+          # A scheduled run's event names no repository: read the default branch instead.
+          if [ -z "$DEFAULT" ]; then
+            DEFAULT="$(gh_api "repos/${GITHUB_REPOSITORY}" --jq .default_branch)"
+          fi
+          [[ "$DEFAULT" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || { echo "::error::the default branch has an odd name"; exit 1; }
+          pulls="$(gh_api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=open&base=${DEFAULT}&per_page=100" \
+            --jq '.[] | "\(.number)\t\(.head.sha)"')"
+          started=0
+          while IFS=$'\t' read -r number sha; do
+            [ -n "$number" ] || continue
+            # The newest status of the gate's name on the head (GitHub lists the newest first).
+            line="$(gh_api "repos/${GITHUB_REPOSITORY}/commits/${sha}/statuses?per_page=100" \
+              --jq '.[] | "\(.context)\t\(.state)\t\(.description)"' | awk -F '\t' -v c="$CONTEXT" '$1 == c { print; exit }')"
+            IFS=$'\t' read -r _ state description <<< "$line"
+            case "${state}:${description}" in
+              "success:Strict lane"* | "pending:Strict lane"*"waiting for Full checks") ;;
+              *) continue ;;
+            esac
+            gh_api -X POST "repos/${GITHUB_REPOSITORY}/actions/workflows/${FILE}/dispatches" \
+              -f "ref=${DEFAULT}" -f "inputs[pr]=${number}"
+            started=$((started + 1))
+            echo "Pull request ${number}: the gate judges it again against the new ${DEFAULT}."
+          done <<< "$pulls"
+          echo "The gate was started again for ${started} pull request(s)."
