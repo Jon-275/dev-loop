@@ -20,6 +20,11 @@ from workflow_install import INSTALL
 from workflow_retry import GH_API
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+#: dev-loop's own caller runs no job on a draft, or on an edit that keeps the base.
+DRAFT_AND_TITLE_SKIP = (
+    "${{ !github.event.pull_request.draft"
+    " && (github.event.action != 'edited' || github.event.changes.base != null) }}"
+)
 FIND_HEAD = (
     GH_API + 'case "$PR_NUMBER" in\n'
     "  ''|*[!0-9]*) echo \"::error title=Council review::PR_NUMBER must be a number\"; exit 1 ;;\n"
@@ -304,6 +309,7 @@ def test_dev_loops_own_council_caller_is_exactly_this() -> None:
         "permissions": {"contents": "read"},
         "jobs": {
             "council": {
+                "if": DRAFT_AND_TITLE_SKIP,
                 "uses": "./.github/workflows/council.yml",
                 "permissions": asked,  # exactly what the called job asks for
                 "with": {"devloop": "."},
@@ -371,3 +377,49 @@ def test_the_docs_say_what_a_pending_council_status_does_not_mean() -> None:
     contributing = " ".join((root / "CONTRIBUTING.md").read_text(encoding="utf-8").split())
     assert "merged when the required checks pass and every comment is settled." in contributing
     assert "`Council review` is one of them" in contributing
+
+
+def _starts(condition: str, action: str, draft: bool, base_changed: bool = False) -> bool:
+    """Return whether the caller's ``if`` starts the council job for this event.
+
+    The expression is read with the meaning GitHub gives it: ``!``, ``&&``, ``||``, and a
+    missing ``changes.base`` is ``null``.
+    """
+    text = condition.removeprefix("${{").removesuffix("}}").strip()
+    for github, python in (
+        ("!github.event.pull_request.draft", "not draft"),
+        ("github.event.action", "action"),
+        ("github.event.changes.base != null", "base_changed"),
+        ("&&", "and"),
+        ("||", "or"),
+        ("'", '"'),
+    ):
+        text = text.replace(github, python)
+    names = {"draft": draft, "action": action, "base_changed": base_changed}
+    started: bool = eval(text, {"__builtins__": {}}, names)  # noqa: S307 - a fixed text
+    return started
+
+
+@pytest.mark.parametrize(
+    "action", ["opened", "synchronize", "reopened", "ready_for_review", "edited"]
+)
+def test_council_review_is_posted_on_every_event_that_changes_what_it_judges(
+    action: str,
+) -> None:
+    """The required status: posted on every ready event that changes the head or base.
+
+    Skipped only on a draft (which cannot merge, and is judged on ``ready_for_review``)
+    and on an edit of the title or description, which keeps the head and the base.
+    """
+    condition = _flow("council-trusted.yml")["jobs"]["council"]["if"]
+    assert _starts(condition, action, draft=False, base_changed=True)
+    assert not _starts(condition, action, draft=True, base_changed=True)
+    assert _starts(condition, action, draft=False) is (action != "edited")
+    assert "ready_for_review" in _on_types("council-trusted.yml")
+
+
+def _on_types(name: str) -> list[str]:
+    """Return the ``pull_request_target`` types a workflow starts on."""
+    trigger = _flow(name)
+    types: list[str] = (trigger.get("on") or trigger[True])["pull_request_target"]["types"]
+    return types
