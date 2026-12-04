@@ -269,14 +269,7 @@ def run_command(task: Task, root: Path, log: Path) -> Ran:
     copier = threading.Thread(target=_copy, args=(source, sink, LOG_CAP), daemon=True)
     try:
         copier.start()
-        deadline = time.monotonic() + task.timeout
-        while not _stops:  # a stop noted at any point so far ends the wait here, inside the try
-            try:
-                return child.wait(timeout=max(0.0, min(SLICE, deadline - time.monotonic())))
-            except subprocess.TimeoutExpired:
-                if time.monotonic() >= deadline:
-                    raise
-        raise KeyboardInterrupt
+        return _wait(child, task.timeout)
     except RuntimeError as error:  # only start raises it: no thread, so the run is not judged
         for descriptor in (source, sink):
             os.close(descriptor)
@@ -306,38 +299,38 @@ def _start(task: Task, root: Path, output: int) -> subprocess.Popen[bytes]:
     )
 
 
-@contextmanager
-def _interruptible() -> Iterator[None]:
-    """Turn SIGTERM and SIGHUP into KeyboardInterrupt, so the command's group is killed."""
-    if threading.current_thread() is not threading.main_thread():
-        yield
-        return
+def _wait(child: subprocess.Popen[bytes], timeout: float) -> int:
+    """Wait for ``child`` up to ``timeout`` seconds, in slices; return its exit code.
 
-    def stop(number: int, frame: FrameType | None) -> None:
-        """Raise the interruption in the main thread."""
-        raise KeyboardInterrupt
-
-    before = {number: signal.signal(number, stop) for number in (signal.SIGTERM, signal.SIGHUP)}
-    try:
-        yield
-    finally:
-        for number, handler in before.items():
-            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+    Call it inside the ``try`` whose ``finally`` kills the child's group. Raises
+    KeyboardInterrupt once a stop is noted (:func:`_noting`), at any point so far, and
+    subprocess.TimeoutExpired at the time limit.
+    """
+    deadline = time.monotonic() + timeout
+    while not _stops:
+        try:
+            return child.wait(timeout=max(0.0, min(SLICE, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= deadline:
+                raise
+    raise KeyboardInterrupt
 
 
 @contextmanager
-def _noting() -> Iterator[None]:
+def _noting() -> Iterator[list[int]]:
     """Note SIGTERM, SIGHUP and Ctrl-C in ``_stops``; the run stops at the next safe point.
 
     A handler that raised could land anywhere: inside ``Popen`` or before the ``try`` whose
     ``finally`` kills the command's group, which then kept running. Noted instead, a stop
-    ends :func:`run_command`'s wait inside that ``try`` (so the group is killed) and leaves
-    the tasks not yet run as not run. Ctrl-C is noted only while it would raise; one the
-    caller ignores stays ignored.
+    ends :func:`_wait` inside that ``try`` (so the group is killed); ``tasks verify`` and
+    ``devloop verify`` then leave what is not yet run as not run. SIGTERM and SIGHUP are
+    always noted, as before; Ctrl-C only while it would raise, so one the caller ignores
+    stays ignored. Yields a list that holds, once the block ends, every stop noted in it.
     """
     _stops.clear()
+    noted: list[int] = []
     if threading.current_thread() is not threading.main_thread():
-        yield
+        yield noted
         return
 
     def note(number: int, frame: FrameType | None) -> None:
@@ -349,10 +342,11 @@ def _noting() -> Iterator[None]:
         if number != signal.SIGINT or handler is signal.default_int_handler:
             signal.signal(number, note)
     try:
-        yield
+        yield noted
     finally:
         for number, handler in before.items():
             signal.signal(number, signal.SIG_DFL if handler is None else handler)
+        noted.extend(_stops)  # read after the handlers are back, so no stop is lost
         _stops.clear()
 
 

@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from devloop.config import CONFIG_FILE, ConfigError, VerifyCommand, load_config
-from devloop.task_verify import _environment, _interruptible
+from devloop.task_verify import _environment, _noting, _wait
 
 PASS, FAIL, NOT_JUDGED, SKIP, NOT_RUN = "PASS", "FAIL", "NOT JUDGED", "SKIP", "NOT RUN"
 INTERRUPTED = 130
@@ -101,17 +101,11 @@ def run_gate(gate: Gate, root: Path) -> Result:
     command, start = gate.command, time.monotonic()
     sys.stdout.flush()
     try:
-        child = subprocess.Popen(
-            list(command.run),
-            cwd=root,
-            env=_environment(),
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        child = _start(command, root)
     except (OSError, ValueError) as error:  # ValueError: a NUL in an argument
         return Result(command.name, NOT_JUDGED, cause=f"could not start: {error}")
     try:
-        code = child.wait(timeout=command.timeout)
+        code = _wait(child, command.timeout)  # a stop noted while it started ends it here
     except subprocess.TimeoutExpired:
         return Result(command.name, NOT_JUDGED, cause=f"timed out after {command.timeout}s")
     finally:  # kill first, then reap: also on an interruption
@@ -121,6 +115,17 @@ def run_gate(gate: Gate, root: Path) -> Result:
             pass
         _reap(child)
     return judge(gate, code, time.monotonic() - start)
+
+
+def _start(command: VerifyCommand, root: Path) -> subprocess.Popen[bytes]:
+    """Start ``command`` in ``root`` in its own process group, with no input."""
+    return subprocess.Popen(
+        list(command.run),
+        cwd=root,
+        env=_environment(),
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    )
 
 
 def _reap(child: subprocess.Popen[bytes]) -> None:
@@ -148,8 +153,11 @@ def run_all(
             print(results[-1].line())
             continue
         try:
-            with _interruptible():
-                results.append(runner(gate, root))
+            with _noting() as noted:  # a stop is acted on where the gate's group is killed
+                result = runner(gate, root)
+            if noted:  # noted after the gate's wait: it is not judged
+                raise KeyboardInterrupt
+            results.append(result)
         except KeyboardInterrupt:
             results += [Result(g.command.name, NOT_RUN, cause="interrupted") for g in gates[index:]]
             return results, True
