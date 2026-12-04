@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from urllib.parse import quote
 
 from devloop.council_report import DESCRIPTION_LIMIT
+from devloop.git import ref_ok
 from devloop.github_client import GITHUB_API
 from devloop.pull_reader import COMPARE_FILES, STATUS_PAGES, PullReader
 from devloop.review import feedback as fb
@@ -44,12 +45,6 @@ _TAIL = re.compile(
 )
 
 
-#: A branch name devloop will ask GitHub about: what git itself allows in a branch's
-#: name, and no more than 255 bytes. Checked before the name is put, percent-encoded,
-#: in a URL.
-_BAD_REF = re.compile(
-    r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{|//|^/|/$|^\.|/\.|\.$|\.lock$|\.lock/|^@$|^-|^HEAD$"
-)
 #: What GitHub says, with a 404, when a repository it can read has no such branch. A 404
 #: with other words is a repository or a token it could not read: a failed read.
 _NO_BRANCH = "Branch not found"
@@ -58,17 +53,6 @@ _NO_BRANCH = "Branch not found"
 _FORWARD = ("branch_creation", "push", "pr_merge", "merge_queue_merge", "branch_deletion")
 #: The most tips a deleted branch's life may have for its last tip to be checked.
 _MOST_TIPS = 30
-
-
-def ref_ok(ref: object) -> bool:
-    """Return whether ``ref`` is a branch name as git allows one, in UTF-8."""
-    if not isinstance(ref, str):
-        return False
-    try:
-        size = len(ref.encode())
-    except UnicodeError:  # stray bytes from the environment: not a name to ask about
-        return False
-    return 0 < size <= 255 and not _BAD_REF.search(ref)
 
 
 def digest(base: str, ref: str, *, gone: bool = False) -> str:

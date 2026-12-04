@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from devloop.config.values import ConfigError, _pos_int, _str, _strs_value
+from devloop.git import ref_ok
 
 #: The tiers the loop may ever merge: a tier-1 change always waits for the owner.
 MERGEABLE_TIERS = (2, 3)
@@ -135,7 +136,8 @@ def _run(table: Mapping[str, Any]) -> Run:
     if not allowed:
         raise ConfigError("run.allowed_tools must name at least one tool")
     base = _str(table, "run.base", "base", d.base)
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}", base) or ".." in base:
+    # devloop's own narrower set of characters, then every rule git has for a branch name.
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}", base) or not ref_ok(base):
         raise ConfigError(f"run.base {base!r} is not a branch name devloop accepts")
     tool = _str(table, "run.tool", "tool", d.tool)
     if tool not in TOOLS:
