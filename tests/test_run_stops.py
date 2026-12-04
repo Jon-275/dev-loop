@@ -41,6 +41,8 @@ class Scripted(FakeWorld):
     answer: Answer = "yes"
     conflicts: bool = False
     rejects: bool = False
+    #: Whether a review session wrote a replies file at all.
+    wrote: bool = True
     paths: tuple[str, ...] = ("src/app.py",)
     #: Calls after which the base moves once (by name), and calls that raise.
     move_base_after: str = ""
@@ -95,11 +97,15 @@ class Scripted(FakeWorld):
         return Checks(self.gate, self.council)
 
     def replies(self, task: Task, pr: PullRequest, number: int, threads: frozenset[str]) -> bool:
-        """Reject a finding when the test says so, posting it to the fake GitHub."""
+        """Reject a finding when the test says so, posting it to the fake GitHub.
+
+        A session that wrote no replies posts nothing and returns True (the contract).
+        """
         self._tick("replies")
-        if self.rejects:
+        self.log.append(("replies", self.run_id, task.id, number, pr.number))
+        if self.rejects and self.wrote:
             self.rejected_prs.add(pr.number)
-        return not self.rejects
+        return not (self.rejects and self.wrote)
 
     def confirm(
         self, task: Task, pr: PullRequest, head: str, tier: int, paths: Sequence[str]
@@ -580,3 +586,92 @@ def test_a_task_whose_replies_are_not_posted_is_never_merged(tmp_path: Path) -> 
     assert run._merge(world.tasks_[0], PullRequest(1, "open", "c0"), "c0", 2) is None
     assert run.waiting == {"a": "the replies of its session 1 are not posted"}
     assert world.prs[1].state == "open" and _count(world, "confirm") == 0
+
+
+def test_a_review_session_that_wrote_no_replies_does_not_hold_any_run(tmp_path: Path) -> None:
+    """No replies file is nothing to post: the next run posts nothing and goes on (P2-1)."""
+    world = _world(_task("a"), _task("b"))
+    world.gate, world.wrote = "failure", False
+    world.raises["replies"] = Crash("between the push and the post")
+    with pytest.raises(Crash):
+        _run(world, tmp_path)
+    world.gate = "success"
+    assert _run(world, tmp_path).kind == "done"
+    assert world.records["a"].state == "merged" and world.records["b"].state == "merged"
+    assert Ledger(tmp_path / "ledger.jsonl").unposted("a") is None
+
+
+def test_a_release_drops_replies_left_for_another_pull_request_and_says_so(
+    tmp_path: Path,
+) -> None:
+    """``--release`` ends the wait for stale replies (P2-2): named, recorded, not posted."""
+    world = _world()
+    world.gate = "failure"
+    world.raises["replies"] = Crash("between the push and the post")
+    with pytest.raises(Crash):
+        _run(world, tmp_path)
+    world.prs[1].state = "closed"
+    world.prs[2] = FakePR("a", world.prs[1].head)
+    world.gate = "success"
+    assert "session 2's replies are for #1, not #2" in _run(world, tmp_path).reason
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    ledger.append("release", "a")
+    assert _run(world, tmp_path).kind == "done" and world.prs[2].state == "merged"
+    said = "a: you released it, so the replies its session 2 left for #1 are dropped, not posted"
+    assert [e[2] for e in world.log if e[0] == "warn"] == [said]
+    events = Ledger(tmp_path / "ledger.jsonl").events()
+    assert [(e["n"], e["pr"]) for e in events if e["event"] == "dropped"] == [(2, 1)]
+    assert not [e for e in world.log if e[0] == "replies"]
+
+
+def test_a_rejection_s_wait_is_written_before_its_post_is_recorded(tmp_path: Path) -> None:
+    """A crash between the two cannot leave a rejection posted and nothing holding the task."""
+    world = _world()
+    world.gate, world.rejects = "failure", True
+    _run(world, tmp_path, Run(sessions=2))
+    kinds = [e["event"] for e in Ledger(tmp_path / "ledger.jsonl").events()]
+    assert kinds.index("wait") == kinds.index("posted") - 1
+
+
+def test_threads_that_cannot_be_handed_over_start_no_session(tmp_path: Path) -> None:
+    """``hand`` comes before ``start``: its failure costs no session and no unknown tokens."""
+    world = _world()
+    world.gate = "failure"
+    world.raises["hand"] = WorldError("the threads cannot be read")
+    assert _run(world, tmp_path) == Stop("not_judged", "not judged: the threads cannot be read")
+    spent = Ledger(tmp_path / "ledger.jsonl").spent("a")
+    assert spent.sessions == 1 and spent.unknown == ()
+
+
+def test_replies_are_not_posted_to_a_pull_request_that_was_closed(tmp_path: Path) -> None:
+    """On resume, only an open pull request gets the replies a crash left."""
+    world = _world()
+    world.gate = "failure"
+    world.raises["replies"] = Crash("between the push and the post")
+    with pytest.raises(Crash):
+        _run(world, tmp_path)
+    world.prs[1].state = "closed"
+    assert "a waits for you: #1 was closed" in _run(world, tmp_path).reason
+    assert not [e for e in world.log if e[0] == "replies"]
+
+
+@pytest.mark.parametrize("ended", ["timed_out", "stalled", "signalled"])
+def test_a_review_session_that_did_not_exit_still_has_its_replies_posted(
+    ended: Ended, tmp_path: Path
+) -> None:
+    """Its work is not judged, but the replies it left are posted, once, as for any end."""
+
+    @dataclass
+    class Cut(Scripted):
+        """Build sessions exit; review sessions end as the test says, with no commit."""
+
+        def session(self, task: Task, kind: str, number: int, pr: int | None) -> SessionOutcome:
+            """End a review session as ``ended``, with no commit."""
+            self.ended, self.commits_work = ("exited", True) if kind == "build" else (cut, False)
+            return super().session(task, kind, number, pr)
+
+    cut = ended
+    world = Cut(random.Random(0), (_task(),), frozenset({"a"}))
+    world.crashes, world.gate = False, "failure"
+    _run(world, tmp_path, Run(sessions=2))
+    assert [e[3] for e in world.log if e[0] == "replies"] == [2]

@@ -273,3 +273,35 @@ def test_a_post_for_a_session_that_left_no_replies_is_never_nothing_due(tmp_path
     ledger.append("posted", "a", n=number)
     with pytest.raises(LedgerError, match="session 1 left no replies"):
         ledger.unposted("a")
+
+
+def test_a_replies_record_the_next_read_would_refuse_is_never_written(tmp_path: Path) -> None:
+    path = tmp_path / "ledger.jsonl"
+    ledger = Ledger(path)
+    ledger.append("start", "a", n=1, kind="review")
+    before = path.read_bytes()
+    replies = {"pr": 7, "threads": ["T" * 201], "after": "h", "committed": False}
+    with pytest.raises(LedgerError, match="the end event to append is not a run event"):
+        ledger.append("end", "a", n=1, ended="exited", tokens=1, progress=True, replies=replies)
+    assert path.read_bytes() == before and Ledger(path).spent("a").sessions == 1
+
+
+def test_a_release_after_a_wait_about_replies_drops_them_until_recorded(tmp_path: Path) -> None:
+    path = tmp_path / "ledger.jsonl"
+    ledger = Ledger(path)
+    number = _review(ledger, "a")
+    ledger.append("wait", "a", reason="other", n=number)
+    assert ledger.unposted("a") is not None and ledger.released_replies("a") is None
+    ledger.append("release", "a")
+    assert ledger.unposted("a") is None
+    assert ledger.released_replies("a") == Pending(number, 7, frozenset({"T1", "T2"}), "h1", True)
+    ledger.append("dropped", "a", n=number, pr=7)
+    assert Ledger(path).released_replies("a") is None and Ledger(path).unposted("a") is None
+
+
+def test_a_release_with_no_wait_about_replies_keeps_them_due(tmp_path: Path) -> None:
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    _review(ledger, "a")
+    ledger.append("wait", "a", reason="tier 1")
+    ledger.append("release", "a")
+    assert ledger.unposted("a") is not None and ledger.released_replies("a") is None

@@ -145,6 +145,13 @@ class Machine:
         """
         trusted = self.world.trusted()
         for task in self.world.tasks(trusted).tasks:
+            gone = self.ledger.released_replies(task.id)
+            if gone is not None:  # the owner released the task: said, never silent
+                self.ledger.append("dropped", task.id, n=gone.n, pr=gone.pr)
+                self.world.warn(
+                    f"{task.id}: you released it, so the replies its session {gone.n} left "
+                    f"for #{gone.pr} are dropped, not posted"
+                )
             if self.ledger.unposted(task.id) is None:
                 continue
             pr = self.world.find_pr(task)
@@ -155,10 +162,15 @@ class Machine:
         """Return every task set aside: this run's, and the ledger's waits."""
         return {**self.ledger.waiting(), **self.waiting}
 
-    def _hold(self, task: Task, reason: str, durable: bool) -> None:
-        """Set ``task`` aside for the owner; a durable wait is written to the ledger."""
+    def _hold(self, task: Task, reason: str, durable: bool, replies: int | None = None) -> None:
+        """Set ``task`` aside for the owner; a durable wait is written to the ledger.
+
+        ``replies`` names the session whose unposted replies the wait is about: the
+        owner's ``--release`` then drops them (:meth:`_resume` records it).
+        """
         if durable:
-            self.ledger.append("wait", task.id, reason=reason)
+            about = {} if replies is None else {"n": replies}
+            self.ledger.append("wait", task.id, reason=reason, **about)
         self.waiting[task.id] = reason
 
     def _turn(self) -> Stop | None:
@@ -303,7 +315,7 @@ class Machine:
             return True
         if pending.pr != pr.number:
             why = f"session {pending.n}'s replies are for #{pending.pr}, not #{pr.number}"
-            self._hold(task, why, True)
+            self._hold(task, why, True, pending.n)
             return False
         if pending.committed and not self.world.contains(pr.head, pending.after):
             return True  # its commit is not on GitHub yet: posted after the push
@@ -495,7 +507,8 @@ class Machine:
             return None
         pending = self.ledger.unposted(task.id)
         if pending is not None:  # never merged with a finding left unanswered
-            self._hold(task, f"the replies of its session {pending.n} are not posted", True)
+            why = f"the replies of its session {pending.n} are not posted"
+            self._hold(task, why, True, pending.n)
             return None
         if tier in self.run.confirm_tiers:
             answer = self.world.confirm(task, pr, head, tier, paths)

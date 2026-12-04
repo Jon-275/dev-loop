@@ -170,9 +170,11 @@ class World(Protocol):
     def replies(self, task: Task, pr: PullRequest, number: int, threads: frozenset[str]) -> bool:
         """Post the replies review session ``number`` left, to ``threads`` only.
 
-        Return False when one rejects a finding. Posting again posts nothing twice; a
-        session whose replies are neither there nor already posted raises WorldError,
-        never True.
+        Return False when one rejects a finding. Posting again posts nothing twice. A
+        session that left no replies (it timed out, or had nothing to say) posts nothing
+        and returns True. Raise WorldError for a session folder that is missing or cannot
+        be read, a replies file that is not well formed, or a reply to a thread outside
+        ``threads``.
         """
         ...
 
