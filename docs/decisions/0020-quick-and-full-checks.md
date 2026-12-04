@@ -86,7 +86,7 @@ keeps it; it can change without a new decision.
   here: it stays until a merge queue replaces the gate's refresh. Docs name it as an
   accepted limit (`docs/checks.md`).
 - dev-loop's own wiring (`gate.full_workflow`, `gate-full.yml` callers, a gate-run and a
-  refresh caller, `gate-workflow` in `pr-full-checks.yml`) is a separate pull request
+  refresh caller, a `gate-wake.yml` job in `pr-full-checks.yml`) is a separate pull request
   after this work merges and after one manual dispatch on a real pull request. Making
   `Full checks` or the new gate required waits for the owner.
 
