@@ -2,6 +2,7 @@
 
 import os
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -174,6 +175,62 @@ def test_an_interruption_marks_the_rest_not_run_and_never_passes(
     assert "  NOT RUN  tests (interrupted)" in out
     assert "  NOT RUN  devloop size (interrupted)" in out
     assert "1 passed, 0 failed, 0 not judged, 0 skipped, 4 not run." in out
+
+
+def _gone(pid: int) -> bool:
+    """Return whether ``pid`` no longer runs: it does not exist, or is a zombie."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return state.stdout.strip().startswith("Z") or not state.stdout.strip()
+
+
+def test_sigint_stops_the_running_gate_and_its_child_and_the_rest_are_not_run(
+    tmp_path: Path,
+) -> None:
+    """A real `devloop verify`, interrupted: exit 130, nothing left running, rest NOT RUN.
+
+    The gate's child shares verify's output pipe, so reading it to the end waits until
+    every process that holds it has exited: a child left running would hold it open.
+    """
+    ready, pids = tmp_path / "ready", tmp_path / "pids"
+    script = (
+        "import os, subprocess, sys, time\n"
+        f"child = subprocess.Popen([{PY!r}, '-c', 'import time; time.sleep(600)'])\n"
+        f"open({str(pids)!r}, 'w').write(f'{{os.getpid()}} {{child.pid}}')\n"
+        f"open({str(ready)!r}, 'w').close()\n"
+        "time.sleep(600)\n"
+    )
+    script_file = tmp_path / "gate.py"
+    script_file.write_text(script, encoding="utf-8")
+    root = _project(
+        tmp_path, _toml(_gate("slow", [PY, str(script_file)]), _gate("after", _exits(0)))
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    verify = subprocess.Popen(
+        [PY, "-m", "devloop.cli", "verify", "--root", str(root)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=env,
+    )
+    while not ready.exists():  # the gate is running and has started its child
+        assert verify.poll() is None, verify.communicate()[0]
+        time.sleep(0.05)
+    gate, child = (int(n) for n in pids.read_text(encoding="utf-8").split())
+    verify.send_signal(signal.SIGINT)
+    out, _ = verify.communicate(timeout=120)  # to end of output: every holder has exited
+    assert verify.returncode == 130, out
+    assert "  NOT RUN  slow (interrupted)" in out
+    assert "  NOT RUN  after (interrupted)" in out
+    assert "  NOT RUN  devloop size (interrupted)" in out
+    assert "0 passed, 0 failed, 0 not judged, 0 skipped, 5 not run." in out
+    deadline = time.monotonic() + 30  # only for the system to reap the orphaned child
+    while not (_gone(gate) and _gone(child)) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert _gone(gate) and _gone(child)
 
 
 def test_run_all_returns_each_result_in_order(tmp_path: Path) -> None:
