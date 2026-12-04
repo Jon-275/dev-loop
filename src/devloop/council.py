@@ -595,6 +595,22 @@ def _dependencies(root: Path, files: Sequence[str]) -> dict[str, str]:
 COUNCIL_STATUS = "council review"
 
 
+def checks_warnings(config: Config) -> list[str]:
+    """Return a warning when ``[checks]`` selects tests and no full run guards the merge.
+
+    Test selection never decides a merge only while the merge gate needs one full run on
+    the exact head (``gate.full_workflow``, with ``gate-full.yml`` called). Without it, a
+    required quick job that ran a selection is the merge evidence.
+    """
+    if config.checks is None or config.gate.full_workflow:
+        return []
+    return [
+        "[checks] selects the tests a push runs, but gate.full_workflow is not set: nothing "
+        "runs every test before a merge, so a selection could decide one. Set "
+        "gate.full_workflow and call gate-full.yml (docs/checks.md)"
+    ]
+
+
 def gate_warnings(config: Config) -> list[str]:
     """Return a warning when the merge gate is told to wait for the council's status.
 
@@ -769,6 +785,7 @@ def warnings(root: Path, config: Config | None = None) -> list[str]:
     except (ConfigError, OSError, UnicodeDecodeError):
         return []  # a broken config is a problem, reported by diagnose()
     found = gate_warnings(config)  # needs no card, so a broken card does not hide it
+    found += checks_warnings(config)
     found += base_caller_warnings(root)
     if config.council.require_status:
         found += caller_warnings(root)
