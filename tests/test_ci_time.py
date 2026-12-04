@@ -152,3 +152,10 @@ def test_jobs_that_all_measured_zero_time_are_not_judged() -> None:
     zero = Reply(200, {"total_count": 1, "jobs": [_job("check", _at(0), _at(0), _at(0))]})
     code, out, _ = _run(FakeGitHub({1: zero}))
     assert code == 3 and "no time measured" in out[0]
+
+
+def test_a_job_name_with_a_pipe_or_a_line_break_stays_in_its_cell() -> None:
+    report = Report(runs=1)
+    add_jobs(report, "CI", [_job("Python | 3.12\nlinux", _at(0), _at(10), _at(20))])
+    (row,) = [line for line in render(report).splitlines() if line.startswith("| CI /")]
+    assert row == "| CI / Python \\| 3.12 linux | 1 | 10 | 10 | 10 | 10 |"

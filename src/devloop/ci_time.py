@@ -98,6 +98,11 @@ def _p90(values: Sequence[float]) -> float:
     return ordered[max(0, math.ceil(0.9 * len(ordered)) - 1)]
 
 
+def _cell(text: str) -> str:
+    """Return ``text`` as one Markdown table cell: one line, its pipes escaped."""
+    return " ".join(text.split()).replace("|", "\\|")
+
+
 def render(report: Report) -> str:
     """Return the report as Markdown: the table, the share, and every exclusion."""
     read = report.runs - len(report.unread)
@@ -114,7 +119,7 @@ def render(report: Report) -> str:
             waits = [one.wait for one in groups[label]]
             runs = [one.run for one in groups[label]]
             lines.append(
-                f"| {label} | {len(waits)} | {statistics.median(waits):.0f} | "
+                f"| {_cell(label)} | {len(waits)} | {statistics.median(waits):.0f} | "
                 f"{_p90(waits):.0f} | {statistics.median(runs):.0f} | {_p90(runs):.0f} |"
             )
         waited = sum(one.wait for one in report.timed)

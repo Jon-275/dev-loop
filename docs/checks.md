@@ -77,9 +77,10 @@ what such a test reaches, so it is never pruned. `checks.always` adds test files
 own.
 
 When a document changes beside code, the tests that read documents run too. A
-document that is also a control file (`AGENTS.md`, `CLAUDE.md`, a `SKILL.md`) runs
-every test when it changes beside code; on its own it is still a documents-only change,
-as `devloop changes` has always answered.
+document that is also a control file (`AGENTS.md`, `CLAUDE.md`, a `SKILL.md`, anything
+under `.github/`) or a `checks.full` path runs every test, on its own or beside code.
+Without `[checks]`, `devloop changes` answers as it always has: such a document alone is
+a documents-only change.
 
 ## Any doubt runs everything
 
