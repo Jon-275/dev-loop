@@ -25,12 +25,14 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
 
+from devloop import full_run
 from devloop.config import CONFIG_FILE, ConfigError, Gate, load_config
 from devloop.gate import rules
 from devloop.github_client import GITHUB_API, Http, JobBudget, http, job_budget
@@ -40,6 +42,14 @@ from devloop.review.labels import write_outputs
 
 #: A list from the API is read to at most this many pages of 100.
 MAX_PAGES = 30
+#: The most pages of 100 runs read: GitHub lists at most 1000 for a filtered listing.
+RUN_PAGES = 10
+#: The full-checks jobs the gate judges a run by (full-checks.yml's job names).
+BIND_JOB = "Bind the run to the pull request"
+TEST_JOB = "Every check"
+#: Waits before each read again of a pull request whose test merge GitHub has not yet
+#: computed (``mergeable`` is null).
+MERGEABLE_WAITS = (3.0, 6.0, 12.0)
 _REPO = re.compile(r"[\w.-]+/[\w.-]+")
 _SHA = re.compile(r"[0-9a-f]{40,64}")
 
@@ -168,10 +178,172 @@ def _lane_of(hub: GitHub, repo: str, pull: dict[str, Any], gate: Gate) -> tuple[
     return found, len(files)
 
 
+def _job_ends(hub: GitHub, repo: str, run_id: int, finished: bool) -> tuple[str | None, str | None]:
+    """Return how the run's bind and test jobs ended (``None`` while one has not).
+
+    A run not yet finished may list no job yet (queued, or held by its concurrency
+    group): both are ``None``, so the gate waits. A finished run without one of the two
+    jobs (cancelled while pending, or failed at start-up) is ``"missing"``: never a pass,
+    and not a test that failed. Two jobs of one name cannot be told apart: could not check.
+    """
+    jobs = hub.get(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")
+    listed = _records(jobs.get("jobs") if isinstance(jobs, dict) else None)
+    ends: dict[str, str | None] = {}
+    for key, name in (("bind", BIND_JOB), ("test", TEST_JOB)):
+        mine = [job for job in listed if str(job.get("name", "")).endswith(name)]
+        if len(mine) > 1:
+            raise fb.FeedbackError(f"a full run has two {key} jobs of full-checks.yml")
+        if not mine:
+            ends[key] = "missing" if finished else None
+            continue
+        done = mine[0].get("status") == "completed"
+        conclusion = mine[0].get("conclusion")
+        ends[key] = conclusion if done and isinstance(conclusion, str) else None
+    return ends["bind"], ends["test"]
+
+
+def _blob(hub: GitHub, repo: str, path: str, ref: str) -> str:
+    """Return the blob id of ``path`` at ``ref``; raises when it cannot be read."""
+    answer = hub.get(f"repos/{repo}/contents/{quote(path)}?ref={quote(ref, safe='')}")
+    blob = _field(answer, "sha")
+    if not isinstance(blob, str) or not _SHA.fullmatch(blob):
+        raise fb.FeedbackError(f"{path} could not be read at {ref}")
+    return blob
+
+
+def _full_runs(
+    hub: GitHub, repo: str, gate: Gate, pull: Mapping[str, Any], title: str
+) -> tuple[list[rules.FullRun], int]:
+    """Return the dispatched runs of the full-checks workflow that name ``title``.
+
+    Every run created since the pull request was opened is read, newest first, up to
+    :data:`RUN_PAGES` pages (GitHub lists at most 1000); a full last page is "could not
+    check", never "missing". The second value counts the runs named for this pull
+    request, head and tree, verified or not. A run named for another pull request, or
+    whose name does not parse (a mistyped dispatch by hand), is no business of this one.
+    But when no run since this pull request opened has a name that parses, and there are
+    :data:`rules.MAX_FULL_STARTS` or more, the caller's ``run-name`` is wrong: the read
+    fails, so the gate stops starting runs it cannot recognise.
+    """
+    default = str(_field(pull, "base", "repo", "default_branch"))
+    since = str(_field(pull, "created_at") or "")
+    flow, path = quote(gate.full_workflow, safe=""), f".github/workflows/{gate.full_workflow}"
+    query = f"event=workflow_dispatch&branch={quote(default, safe='')}&per_page=100"
+    if since:
+        query += f"&created=%3E%3D{quote(since, safe='')}"
+    named: list[dict[str, Any]] = []
+    parsed = unparsed = 0
+    for page in range(1, RUN_PAGES + 1):
+        answer = hub.get(f"repos/{repo}/actions/workflows/{flow}/runs?{query}&page={page}")
+        batch = _records(answer.get("workflow_runs") if isinstance(answer, dict) else None)
+        for run in batch:
+            if full_run.parse(str(run.get("display_title"))) is None:
+                unparsed += 1
+                continue
+            parsed += 1
+            if run.get("display_title") == title:
+                named.append(run)
+        if len(batch) < 100:
+            break
+    else:
+        raise fb.FeedbackError("the full-checks workflow has more runs than GitHub lists")
+    if not parsed and unparsed >= rules.MAX_FULL_STARTS:
+        raise fb.FeedbackError(
+            f"no run of {gate.full_workflow} names what it tested: its run-name must be "
+            f"{full_run.RUN_NAME!r}"
+        )
+    current = _blob(hub, repo, path, default) if named else ""
+    found: list[rules.FullRun] = []
+    for run in named:
+        run_id, sha = run.get("id"), run.get("head_sha")
+        if type(run_id) is not int or not isinstance(sha, str) or not _SHA.fullmatch(sha):
+            raise fb.FeedbackError("a full run has no id or commit")
+        where = hub.get(f"repos/{repo}/compare/{quote(default, safe='')}...{sha}")
+        contained = isinstance(where, dict) and where.get("status") in ("behind", "identical")
+        bind, test = _job_ends(hub, repo, run_id, run.get("status") == "completed")
+        found.append(
+            rules.FullRun(
+                id=run_id,
+                title=title,
+                path=str(run.get("path")),
+                event=str(run.get("event")),
+                branch=str(run.get("head_branch")),
+                on_default=contained,
+                same_file=contained and _blob(hub, repo, path, sha) == current,
+                bind=bind,
+                test=test,
+            )
+        )
+    return found, len(named)
+
+
+def _full(
+    hub: GitHub,
+    repo: str,
+    pull: Mapping[str, Any],
+    gate: Gate,
+    sleep: Callable[[float], None],
+) -> tuple[rules.FullAnswer, dict[str, str]]:
+    """Return the full run's answer for the head of ``pull``, and what to start if one is due.
+
+    The run must be for this head and for the tree of GitHub's test merge as it is now,
+    so a push or a move of the default branch leaves an earlier run's result behind.
+    GitHub computes the test merge after a push: while ``mergeable`` is not yet known, the
+    pull request is read again, up to :data:`MERGEABLE_READS` times.
+    """
+    head = str(_field(pull, "head", "sha"))
+    head_repo = _field(pull, "head", "repo", "full_name")
+    if not isinstance(head_repo, str) or head_repo.casefold() != repo.casefold():
+        why = "a fork's head gets no full run: a maintainer re-opens it from a branch here"
+        return rules.FullAnswer(rules.Signal.FAILED, False, why), {}
+    for wait in MERGEABLE_WAITS:
+        if pull.get("mergeable") is not None:
+            break
+        sleep(wait)
+        again = hub.get(f"repos/{repo}/pulls/{pull['number']}")
+        if not isinstance(again, dict) or _field(again, "head", "sha") != head:
+            break
+        pull = again
+    mergeable = pull.get("mergeable")
+    if mergeable is False:
+        return rules.FullAnswer(rules.Signal.FAILED, False, "conflicts with the default branch"), {}
+    merge = pull.get("merge_commit_sha")
+    if mergeable is not True or not isinstance(merge, str) or not _SHA.fullmatch(merge):
+        return rules.FullAnswer(rules.Signal.WAITING, False, "waiting for GitHub's test merge"), {}
+    commit = hub.get(f"repos/{repo}/git/commits/{merge}")
+    parents = _records(_field(commit, "parents"))
+    tree = _field(commit, "tree", "sha")
+    base = _field(pull, "base", "sha")
+    if len(parents) != 2 or parents[0].get("sha") != base or parents[1].get("sha") != head:
+        why = "waiting for GitHub's test merge of this head and base"
+        return rules.FullAnswer(rules.Signal.WAITING, False, why), {}
+    if not isinstance(tree, str) or not _SHA.fullmatch(tree):
+        raise fb.FeedbackError("the test merge names no tree")
+    default = str(_field(pull, "base", "repo", "default_branch"))
+    title = full_run.title(int(pull["number"]), head, tree)
+    runs, started = _full_runs(hub, repo, gate, pull, title)
+    path = f".github/workflows/{gate.full_workflow}"
+    answer = rules.full_signal(runs, title=title, path=path, default=default, started=started)
+    start = {"pr": str(pull["number"]), "head": head, "merge": merge, "tree": tree}
+    return answer, start if answer.start else {}
+
+
 def _verdict(
-    hub: GitHub, repo: str, sha: str, found: rules.Lane, trusted: bool, gate: Gate
-) -> tuple[rules.Verdict, list[str]]:
-    """Return the verdict for ``sha`` from the reviews as they stand now, and a line per review."""
+    hub: GitHub,
+    repo: str,
+    pull: Mapping[str, Any],
+    found: rules.Lane,
+    trusted: bool,
+    gate: Gate,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[rules.Verdict, list[str], dict[str, str]]:
+    """Return the verdict for the head from the reviews as they stand now, and a line per review.
+
+    With ``gate.full_workflow`` set, the strict lane also needs a verified full run once
+    every other signal has passed (before that, the other signals keep it from passing),
+    and the third value names the full run to start.
+    """
+    sha = str(_field(pull, "head", "sha"))
     statuses = _pages(hub, f"repos/{repo}/commits/{sha}/statuses")
     needed = {context: rules.status_signal(statuses, context) for context in gate.statuses}
     for check in gate.checks:
@@ -180,10 +352,27 @@ def _verdict(
         needed[check.name] = rules.check_signal(runs, check, trusted=trusted)
     blocking = {context: rules.status_signal(statuses, context) for context in gate.light_blocks}
     lines = [f"- {name}: {signal.value}" for name, signal in {**blocking, **needed}.items()]
-    return rules.decide(found, trusted=trusted, needed=needed, blocking=blocking), lines
+    start: dict[str, str] = {}
+    if gate.full_workflow and not found.light and (trusted or not found.control):
+        if all(signal is rules.Signal.PASSED for signal in needed.values()):
+            answer, start = _full(hub, repo, pull, gate, sleep)
+            needed[full_run.CONTEXT] = answer.signal
+            lines.append(f"- {full_run.CONTEXT}: {answer.reason}")
+        else:
+            lines.append(f"- {full_run.CONTEXT}: started once every other review passes")
+    verdict = rules.decide(found, trusted=trusted, needed=needed, blocking=blocking)
+    return verdict, lines, start
 
 
-def evaluate(hub: GitHub, repo: str, number: int, gate: Gate, *, outputs: str = "") -> int:
+def evaluate(
+    hub: GitHub,
+    repo: str,
+    number: int,
+    gate: Gate,
+    *,
+    outputs: str = "",
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
     """Judge pull request ``number`` of ``repo`` and post the verdict; return the exit code.
 
     0 when a verdict was posted, or none is due (a closed pull request, another base
@@ -228,8 +417,9 @@ def evaluate(hub: GitHub, repo: str, number: int, gate: Gate, *, outputs: str = 
         trusted = rules.is_trusted(pull, repo, gate.trusted_bots)
         hub.post(sha, "pending", "Checking the lane and the reviews")
         found, count = _lane_of(hub, repo, pull, gate)
+        start: dict[str, str] = {}
         for _ in range(2):
-            verdict, lines = _verdict(hub, repo, sha, found, trusted, gate)
+            verdict, lines, start = _verdict(hub, repo, pull, found, trusted, gate, sleep)
             again = hub.get(f"repos/{repo}/pulls/{number}")
             if not isinstance(again, dict):
                 raise fb.FeedbackError("the pull request could not be read again")
@@ -245,6 +435,10 @@ def evaluate(hub: GitHub, repo: str, number: int, gate: Gate, *, outputs: str = 
             posted = verdict
             print(f"{gate.context}: {verdict.state}: {verdict.description} ({count} files)")
             print("\n".join(lines))
+            pull = again  # the second pass judges from the fresh read
+        if start:
+            # The dispatch job, which alone holds actions: write, starts this full run.
+            write_outputs(outputs, full_start="true", **{f"full_{k}": v for k, v in start.items()})
     except Exception as error:
         # Anything unexpected is "could not check": a failure on the head and a failed run.
         hub.closing().post(sha, "failure", "The merge gate could not check this head; re-run it")
