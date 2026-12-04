@@ -242,10 +242,10 @@ tiers: sessions are not isolated, so an agent's change in those tiers can merge 
 human check.
 
 The author's reading, not the owner's: until sessions are isolated (decision
-[0023](decisions/0023-session-isolation.md)), every tier you leave out of
-`confirm_tiers`, and tier 1 under `"merge"`, lets a change an agent wrote reach your base
-branch with no human check: a session runs as you, and a pass is its own commands' exit
-status. `tier1 = "hold"` is the safer choice for tier 1 until the push token without the
+[0023](decisions/0023-session-isolation.md)), every mergeable tier you leave out of
+`confirm_tiers` lets a change an agent wrote reach your base branch with no human check:
+a session runs as you, and a pass is its own commands' exit status. Tier 1 under
+`"merge"` still needs your typed yes while `confirm_tiers` includes 1. `tier1 = "hold"` is the safer choice for tier 1 until the push token without the
 `workflow` scope exists, because a pushed head runs that tree's workflows with your
 token. With the defaults the loop keeps the attended rule of decision
 [0017](decisions/0017-the-loop.md): every merge waits for your typed yes.
