@@ -10,7 +10,9 @@ from pathlib import Path
 
 import pytest
 
+from devloop import verify as verify_module
 from devloop.config import ConfigError, VerifyCommand, parse_config
+from devloop.task_verify import _noting
 from devloop.verify import (
     FAIL,
     NOT_JUDGED,
@@ -239,6 +241,66 @@ def test_sigint_stops_the_running_gate_and_its_child_and_the_rest_are_not_run(
     while not (_gone(gate) and _gone(child)) and time.monotonic() < deadline:
         time.sleep(0.1)
     assert _gone(gate) and _gone(child)
+
+
+def test_a_stop_that_lands_while_the_gate_starts_still_kills_its_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SIGTERM before the start has returned: the gate and its child are still killed.
+
+    Under load the signal can land inside ``Popen``; a handler that raised there skipped
+    the kill. The gate does not wait for its child, so only the group's kill stops it.
+    """
+    pids = tmp_path / "pids"
+    script = (
+        "import os, subprocess, time\n"
+        f"child = subprocess.Popen([{PY!r}, '-c', 'import time; time.sleep(300)'])\n"
+        f"open({str(pids)!r} + '.new', 'w').write(f'{{os.getpid()}} {{child.pid}}')\n"
+        f"os.rename({str(pids)!r} + '.new', {str(pids)!r})\n"
+        "time.sleep(1)\n"
+    )
+    real = verify_module._start
+
+    def starting(command: VerifyCommand, root: Path) -> subprocess.Popen[bytes]:
+        child = real(command, root)
+        while not pids.exists():
+            time.sleep(0.01)
+        os.kill(os.getpid(), signal.SIGTERM)  # lands before the start has returned
+        return child
+
+    monkeypatch.setattr(verify_module, "_start", starting)
+    gates = [Gate(VerifyCommand("slow", (PY, "-c", script))), Gate(VerifyCommand("after", (PY,)))]
+    results, stopped = run_all(gates, tmp_path, quick=False)
+    assert stopped and [(r.name, r.verdict) for r in results] == [
+        ("slow", "NOT RUN"),
+        ("after", "NOT RUN"),
+    ]
+    gate, child = (int(n) for n in pids.read_text(encoding="utf-8").split())
+    deadline = time.monotonic() + 30  # only for the system to reap the orphaned child
+    while not (_gone(gate) and _gone(child)) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert _gone(gate) and _gone(child)
+
+
+def test_a_gate_that_ends_just_after_a_stop_is_not_judged(tmp_path: Path) -> None:
+    """run_gate raises the stop noted while its gate was ending, never a PASS."""
+    stop = "import os, signal; os.kill(os.getppid(), signal.SIGTERM)"
+    gate = Gate(VerifyCommand("gate", (PY, "-c", stop)))
+    with _noting(), pytest.raises(KeyboardInterrupt):
+        run_gate(gate, tmp_path)
+
+
+def test_a_stop_during_the_flush_starts_no_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop that lands while this command's output is flushed starts nothing."""
+    started: list[str] = []
+    monkeypatch.setattr(verify_module, "_start", lambda command, root: started.append("x"))
+    monkeypatch.setattr(sys.stdout, "flush", lambda: os.kill(os.getpid(), signal.SIGTERM))
+    gate = Gate(VerifyCommand("gate", (PY, "-c", "pass")))
+    with _noting(), pytest.raises(KeyboardInterrupt):
+        run_gate(gate, tmp_path)
+    assert started == []
 
 
 class _LeakyWait(subprocess.Popen[bytes]):
