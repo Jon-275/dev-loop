@@ -13,6 +13,9 @@
 #     pull_request_target: { types: [opened, synchronize, reopened, ready_for_review, edited] }
 #   jobs:
 #     council:
+#       if: >-
+#         ${{ !github.event.pull_request.draft
+#         && (github.event.action != 'edited' || github.event.changes.base != null) }}
 #       uses: Jon-275/dev-loop/.github/workflows/council.yml@<tag>
 #       permissions: { contents: read, pull-requests: read, statuses: write }
 #       with: { devloop: "git+https://github.com/Jon-275/dev-loop@<tag>" }

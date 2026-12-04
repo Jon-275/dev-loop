@@ -128,6 +128,12 @@ copy the pin from the release's notes.
 - **`.devloop/.gitignore` gains `upgrade.json`** on the next `devloop sync`, so the record
   a stopped `devloop upgrade` leaves is never committed. Nothing to do but sync.
 
+- **The council caller skips drafts.** `devloop init --callers` now writes the council
+  caller with an `if:` that runs no job on a draft, or on an edit that keeps the base.
+  To get the same in a caller you wrote, copy the `if:` from `docs/council.md` and keep
+  `ready_for_review` in its events; `devloop doctor` warns if a caller skips drafts
+  without it. A draft then has no `Council review` until it is marked ready.
+
 ## From 0.13 to 0.14
 
 `devloop sync` and `devloop doctor` now refuse some linked layouts they used to follow.

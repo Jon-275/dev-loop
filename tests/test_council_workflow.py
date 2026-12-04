@@ -423,3 +423,19 @@ def _on_types(name: str) -> list[str]:
     trigger = _flow(name)
     types: list[str] = (trigger.get("on") or trigger[True])["pull_request_target"]["types"]
     return types
+
+
+def test_a_caller_that_skips_drafts_must_run_when_one_is_made_ready(tmp_path: Path) -> None:
+    from devloop.council import caller_warnings
+
+    flows = tmp_path / ".github" / "workflows"
+    flows.mkdir(parents=True)
+    caller = (WORKFLOWS / "council-trusted.yml").read_text(encoding="utf-8")
+    (flows / "c.yml").write_text(caller, encoding="utf-8")
+    assert caller_warnings(tmp_path) == []
+    (flows / "c.yml").write_text(caller.replace("ready_for_review, ", ""), encoding="utf-8")
+    (warning,) = caller_warnings(tmp_path)
+    assert "skips drafts but has no `ready_for_review`" in warning
+    unskipped = caller.replace("ready_for_review, ", "").replace("pull_request.draft", "x")
+    (flows / "c.yml").write_text(unskipped, encoding="utf-8")
+    assert caller_warnings(tmp_path) == []  # no skip, no need for the event

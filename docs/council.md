@@ -266,10 +266,18 @@ on:
   pull_request_target: { types: [opened, synchronize, reopened, ready_for_review, edited] }
 jobs:
   council:
+    # No job on a draft, or on an edit that keeps the base; keep ready_for_review above.
+    if: >-
+      ${{ !github.event.pull_request.draft
+      && (github.event.action != 'edited' || github.event.changes.base != null) }}
     uses: Jon-275/dev-loop/.github/workflows/council.yml@<tag>
     permissions: { contents: read, pull-requests: read, statuses: write }
     with: { devloop: "git+https://github.com/Jon-275/dev-loop@<tag>" }
 ```
+
+A draft gets no `Council review` until it is marked ready (a draft cannot merge), and
+`ready_for_review` then judges its head. `devloop doctor` warns about a caller that skips
+drafts without that event: a pull request made ready would never get the status.
 
 `council.yml` ends every run with a status on the head or a failed job, never a passed
 job with nothing said: it passes only when devloop reports that a status was posted or

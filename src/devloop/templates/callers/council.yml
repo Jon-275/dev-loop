@@ -1,7 +1,9 @@
 # The Council review status, through devloop's shared council.yml. pull_request_target
 # runs the default branch's copy of this file; the job holds no secret and never checks
 # out the pull request. `edited` is among the events because a change of base changes
-# the files judged. No concurrency here: council.yml queues its own runs.
+# the files judged. No job on a draft, or on an edit that keeps the base (a new title):
+# neither changes what is judged, and `ready_for_review` judges a draft made ready.
+# No concurrency here: council.yml queues its own runs.
 # In a public repository, GitHub starts it only if an Actions policy allows
 # pull_request_target for this file (docs/adoption.md); `devloop doctor --repo` checks.
 name: devloop council
@@ -15,6 +17,9 @@ permissions:
 
 jobs:
   council:
+    if: >-
+      ${{ !github.event.pull_request.draft
+      && (github.event.action != 'edited' || github.event.changes.base != null) }}
     uses: Jon-275/dev-loop/.github/workflows/council.yml@__REF__
     permissions:
       contents: read

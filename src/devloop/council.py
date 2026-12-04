@@ -730,20 +730,36 @@ def _callers(root: Path, workflow: str) -> list[tuple[str, str, str]]:
 
 
 def caller_warnings(root: Path) -> list[str]:
-    """Return a warning for each workflow that calls ``council.yml`` without ``edited``.
+    """Return a warning for each caller of ``council.yml`` that misses an event it needs.
+
+    Without ``edited``, a change of base starts no run. A caller that skips drafts and
+    has no ``ready_for_review`` never judges a pull request made ready.
 
     A pull request's files are those between its head and its merge base, so a change of
     base changes what is judged. Only the ``edited`` event says the base changed.
     """
-    late = [
-        n for n, types, _ in _callers(root, "council.yml") if not re.search(r"\bedited\b", types)
-    ]
-    return [
+    callers = _callers(root, "council.yml")
+    late = [n for n, types, _ in callers if not re.search(r"\bedited\b", types)]
+    found = [
         f"{name} calls council.yml without the `edited` event: no run starts when a pull "
         "request's base changes, so a verdict judged against the old base stands until "
         "the next push. Add `edited` to its pull_request_target types (docs/council.md)"
         for name in dict.fromkeys(late)
     ]
+    # A caller that skips drafts must run when a draft is made ready, or that pull
+    # request never gets a Council review status.
+    never = [
+        n
+        for n, types, job in callers
+        if "pull_request.draft" in job and not re.search(r"\bready_for_review\b", types)
+    ]
+    found += [
+        f"{name} skips drafts but has no `ready_for_review` event: a pull request made ready "
+        "never gets a Council review. Add `ready_for_review` to its pull_request_target "
+        "types (docs/council.md)"
+        for name in dict.fromkeys(never)
+    ]
+    return found
 
 
 def base_caller_warnings(root: Path) -> list[str]:
