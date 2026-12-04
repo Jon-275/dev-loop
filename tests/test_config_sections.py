@@ -360,6 +360,7 @@ checks = [{ name = "Outside Review", app = 4242 }]
 light_blocks = []
 trusted_bots = []
 max_light_files = 5
+full_workflow = "pr-full-checks.yml"
 
 [github]
 required_checks = ["check"]
@@ -474,6 +475,7 @@ EVERY_KEY_READ = Config(
         light_blocks=(),
         trusted_bots=(),
         max_light_files=5,
+        full_workflow="pr-full-checks.yml",
     ),
     github=GitHub(
         required_checks=("check",),
@@ -654,3 +656,14 @@ def test_the_loop_s_own_code_is_tier_1_here_and_summons_the_harness_role(path: s
 def test_a_checks_table_that_would_select_from_nothing_is_refused(table: str, message: str) -> None:
     with pytest.raises(ConfigError, match=message):
         parse_config(BASE + table)
+
+
+@pytest.mark.parametrize("value", ['"../x.yml"', '"x"', '"a b.yml"', "3"])
+def test_a_full_workflow_that_is_not_a_workflow_file_is_refused(value: str) -> None:
+    with pytest.raises(ConfigError, match="gate.full_workflow"):
+        parse_config(BASE + f"[gate]\nfull_workflow = {value}\n")
+
+
+def test_the_gate_cannot_be_named_full_checks() -> None:
+    with pytest.raises(ConfigError, match="another devloop job posts"):
+        parse_config(BASE + '[gate]\ncontext = "Full checks"\n')

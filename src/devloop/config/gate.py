@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -45,6 +46,8 @@ class Gate:
     light_blocks: tuple[str, ...] = ("Review labels",)
     trusted_bots: tuple[str, ...] = ("dependabot[bot]",)
     max_light_files: int = 100
+    #: The workflow file (on the default branch) that runs full checks; empty: none.
+    full_workflow: str = ""
 
 
 _GATE_KEYS = {
@@ -56,7 +59,9 @@ _GATE_KEYS = {
     "light_blocks",
     "trusted_bots",
     "max_light_files",
+    "full_workflow",
 }
+_WORKFLOW_FILE = re.compile(r"[A-Za-z0-9._-]{1,100}\.ya?ml")
 
 
 def _globs(table: Mapping[str, Any], key: str, default: tuple[str, ...]) -> tuple[str, ...]:
@@ -83,7 +88,7 @@ def _gate_checks(value: object) -> tuple[GateCheck, ...]:
 
 
 #: Statuses other devloop jobs post, whatever the configuration.
-OTHER_STATUSES = ("Review labels", "Council review", "Base check")
+OTHER_STATUSES = ("Review labels", "Council review", "Base check", "Full checks")
 
 
 def _gate(
@@ -119,6 +124,14 @@ def _gate(
     reviews = [f"{name.capitalize()} review" for name in (*BUILT_IN_REVIEWERS, *reviewers)]
     if context.casefold() in {name.casefold() for name in (*OTHER_STATUSES, *wait_for, *reviews)}:
         raise ConfigError(f"gate.context {context!r} is a status another devloop job posts")
+    full_workflow = table.get("full_workflow", d.full_workflow)
+    if not isinstance(full_workflow, str) or (
+        full_workflow and not _WORKFLOW_FILE.fullmatch(full_workflow)
+    ):
+        raise ConfigError(
+            "gate.full_workflow must be a workflow file name in .github/workflows, such as "
+            "pr-full-checks.yml"
+        )
     return Gate(
         context=context,
         light=_globs(table, "light", gate_light(changelog_dir)),
@@ -130,4 +143,5 @@ def _gate(
         max_light_files=_pos_int(
             table.get("max_light_files", d.max_light_files), "gate.max_light_files"
         ),
+        full_workflow=full_workflow,
     )
