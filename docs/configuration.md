@@ -24,6 +24,7 @@ to `[pr]`, `[docs]` or `[changelog]` therefore takes effect from the next pull r
 | `exclude` | `[]` | Globs of files left out of the count, such as lock files. Skill copies are always left out. |
 | `exclude_blocks` | `[]` | Generated blocks inside hand-written files, each `{ path, start, end }` (such as `<!-- BEGIN SYNC:INPUTS -->` to `<!-- END SYNC:INPUTS -->` around a synced parameter table): the lines from `start` to `end` are left out. |
 | `large_label` | `"large-pr-approved"` | The label that lets a pull request over the limit pass. |
+| `test_paths` | `["tests/*"]` | Globs of test files, the same syntax as `exclude`. Their lines count half toward `max_lines`: the figure judged is the other lines plus half the test lines, rounded up once ([decision 0019](decisions/0019-tests-count-half.md)). `devloop size` prints both parts and the raw total. A file is halved by its path alone, whatever it holds. Each pattern must start with a folder's own name (`tests/*`, `packages/*/tests/*`); one ending in `/` means everything in that folder (`tests/` is `tests/*`); one that starts with a wildcard (`*`, `*.py`) is refused, as it would halve every file or every source file. `[]` counts every line in full. This is not `docs.tests`, which names the tests that read documents. |
 
 ## [tiers]
 

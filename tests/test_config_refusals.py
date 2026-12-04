@@ -79,6 +79,7 @@ def test_a_missing_file_is_refused_with_its_path(tmp_path: Path) -> None:
 
 #: Endings many refusals share.
 STRINGS = " must be a list of non-empty strings"
+FOLDER = " must start with a folder's own name, such as 'tests/*'"
 INSIDE = " must be a relative path inside the project"
 TEXT = " must be a non-empty string"
 COUNT = " must be an integer of zero or more"
@@ -100,6 +101,23 @@ REFUSED = [
     ("[pr]\nmax_lines = true", "pr.max_lines" + POSITIVE),
     ('[pr]\nexclude = "uv.lock"', "pr.exclude" + STRINGS),
     ('[pr]\nexclude = [""]', "pr.exclude" + STRINGS),
+    ('[pr]\ntest_paths = "tests/*"', "pr.test_paths" + STRINGS),
+    (
+        '[pr]\ntest_paths = ["/abs/*"]',
+        "pr.test_paths: '/abs/*' must be a relative path inside the project",
+    ),
+    (
+        '[pr]\ntest_paths = ["../x/*"]',
+        "pr.test_paths: '../x/*' must be a relative path inside the project",
+    ),
+    ('[pr]\ntest_paths = ["*"]', "pr.test_paths: '*'" + FOLDER),
+    ('[pr]\ntest_paths = ["**/"]', "pr.test_paths: '**/'" + FOLDER),
+    ('[pr]\ntest_paths = ["*.py"]', "pr.test_paths: '*.py'" + FOLDER),
+    ('[pr]\ntest_paths = ["?*/x"]', "pr.test_paths: '?*/x'" + FOLDER),
+    ('[pr]\ntest_paths = ["[!.]*/x"]', "pr.test_paths: '[!.]*/x'" + FOLDER),
+    ('[pr]\ntest_paths = ["tests"]', "pr.test_paths: 'tests'" + FOLDER),
+    ('[pr]\ntest_paths = ["./*"]', "pr.test_paths: './*'" + FOLDER),
+    ('[pr]\ntest_paths = ["./"]', "pr.test_paths: './'" + FOLDER),
     (
         '[pr]\nexclude_blocks = "x"',
         "pr.exclude_blocks must be a list of { path, start, end } tables",
