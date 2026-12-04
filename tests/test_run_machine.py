@@ -38,6 +38,16 @@ def _tasks(rng: random.Random) -> tuple[Task, ...]:
     return tuple(tasks)
 
 
+class _Turns(Machine):
+    """The machine, with the start of each turn written to the fake world's log."""
+
+    def _turn(self) -> Stop | None:
+        """Log the turn, then take it."""
+        assert isinstance(self.world, FakeWorld)
+        self.world.log.append(("turn", self.world.run_id))
+        return super()._turn()
+
+
 def _play(seed: int, tmp: Path) -> tuple[FakeWorld, Ledger, list[Stop]]:
     """Run the loop on one random world, again after each stop or crash, up to 12 times."""
     rng = random.Random(seed)
@@ -50,7 +60,7 @@ def _play(seed: int, tmp: Path) -> tuple[FakeWorld, Ledger, list[Stop]]:
         world.run_id = run_id
         if run_id:
             world.depend()
-        machine = Machine(CONFIG, TIERS, (1, 2), world, Ledger(ledger.path))
+        machine = _Turns(CONFIG, TIERS, (1, 2), world, Ledger(ledger.path))
         try:
             stops.append(machine.loop())
         except Crash:
@@ -89,6 +99,8 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
     rejected_prs: set[object] = set()
     depends = {t.id: set(t.depends_on) for t in world.initial}
     recorded: set[str] = set()  # tasks recorded merged
+    regressed: set[str] = set()  # merged tasks that fail on the base (never cleared here)
+    seen: set[str] = set()  # those that already failed when the current turn began
     kinds: dict[str, object] = {}  # the kind of each task's last session
     due: dict[str, tuple[int, bool]] = {}  # replies to post: (run, a commit still unpushed)
     unseen = False  # the session just ended changed the git settings or the ledger
@@ -108,6 +120,7 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
             task = str(entry[2])
             kinds[task], unseen = entry[3], False
             # Never while a dependency is unmerged, a resumed pull request included.
+            assert not depends[task] & seen, ("a regressed dependency", at, entry)
             assert depends[task] <= recorded, ("an unmerged dependency", at, entry, recorded)
             # Never a review round on a pull request holding a rejected: reply.
             assert entry[4] not in rejected_prs, ("a review after a rejection", at, entry)
@@ -140,7 +153,9 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
         elif kind == "recorded":
             recorded.add(str(entry[2]))
         elif kind == "regressed":  # it waits for the owner from now on in the fake
-            recorded.discard(str(entry[2]))
+            regressed.add(str(entry[2]))
+        elif kind == "turn":  # a turn sees the base as it is when the turn begins
+            seen = set(regressed)
         elif kind == "depends":
             depends[str(entry[2])].add(str(entry[3]))
         elif kind == "crash":
@@ -156,6 +171,7 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
                 passes[(run_id, task)] = str(entry[3])
         elif kind == "merged":
             task, head, base = str(entry[2]), str(entry[3]), str(entry[4])
+            assert not depends[task] & seen, ("merged on a regressed dependency", at)
             assert depends[task] <= recorded, ("merged before a dependency", at, entry)
             # I1: judged good by this same run, at this very head, since its last session.
             assert passes.get((run_id, task)) == head, (at, entry)
