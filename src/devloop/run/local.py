@@ -29,7 +29,6 @@ from pathlib import Path
 
 from devloop import council, notes
 from devloop.council import CouncilError, Rules
-from devloop.git import file_at
 from devloop.run.api import Changes, Stop, WorldError
 from devloop.run.judge import safe_python
 from devloop.task_file import Task, TaskFileError
@@ -86,6 +85,8 @@ class Clone:
             raise WorldError(f"{self.root} is not in a git clone: {error.stderr}") from error
         #: The owner's system and global settings as the run started, in memory only.
         self.settings: list[tuple[str, str]] = []
+        #: The fingerprint when the run started (:meth:`snapshot`), to note stops by.
+        self.at_start: str | None = None
 
     def snapshot(self) -> None:
         """Keep the owner's system and global git settings, as they are now, for the run.
@@ -109,18 +110,46 @@ class Clone:
             lines += [item for item in done.stdout.split(b"\0") if item]
         self.settings = []
         for item in lines:
-            key, _, value = item.decode(errors="surrogateescape").partition("\n")
+            key, valued, value = item.decode(errors="surrogateescape").partition("\n")
+            if not valued:  # "[commit] gpgSign" with no "=": git reads it as true
+                value = "true"
             folded = key.casefold()
             # An include's values are already listed (--includes); the include itself
             # would be read again, live, by every command, or fail when relative.
             if folded not in _OFF and not folded.startswith(("include.", "includeif.")):
                 self.settings.append((key, value))
+        self.at_start = self.fingerprint()
+
+    def _local_keys(self, cwd: Path) -> set[str]:
+        """Return the keys the clone's own settings set for ``cwd`` (its own and worktree's).
+
+        Git ranks them above system and global settings, and above the environment's
+        too, so a saved system or global value for one of these keys is not passed.
+        """
+        env = {**_plain_env(), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        done = subprocess.run(
+            ["git", "-C", str(cwd), "--no-replace-objects", "config", "--includes", "--list", "-z"],
+            capture_output=True,
+            check=False,
+            env=env,
+        )
+        if done.returncode not in (0, 1):  # 1: no settings at all
+            said = done.stderr.decode(errors="replace").strip()[:500]
+            raise WorldError(f"the clone's own git settings cannot be read: {said}")
+        items = done.stdout.decode(errors="surrogateescape").split("\0")
+        return {item.partition("\n")[0] for item in items if item}
 
     def _run(self, cwd: Path, *args: str) -> str:
-        """Run git in ``cwd`` with the run's settings and no hooks; return its output."""
+        """Run git in ``cwd`` with the run's settings and no hooks; return its output.
+
+        The saved system and global settings are passed in the environment, below the
+        clone's own (:meth:`_local_keys`), as git itself ranks them.
+        """
         env = {**_plain_env(), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
-        env["GIT_CONFIG_COUNT"] = str(len(self.settings))
-        for number, (key, value) in enumerate(self.settings):
+        local = self._local_keys(cwd) if self.settings else set()
+        passed = [(key, value) for key, value in self.settings if key not in local]
+        env["GIT_CONFIG_COUNT"] = str(len(passed))
+        for number, (key, value) in enumerate(passed):
             env[f"GIT_CONFIG_KEY_{number}"], env[f"GIT_CONFIG_VALUE_{number}"] = key, value
         hardened = [
             "-c",
@@ -155,7 +184,7 @@ class Clone:
         A setting that rewrites ``origin``'s address (``url.<x>.insteadOf``) is refused:
         the loop fetches only from the address the clone's own ``remote.origin.url`` names.
         """
-        named = self.git(self.root, "config", "--get", "remote.origin.url").strip()
+        named = self.git(self.root, "config", "--local", "--get", "remote.origin.url").strip()
         used = self.git(self.root, "ls-remote", "--get-url", "origin").strip()
         if used != named:
             raise WorldError(f"origin's address {named!r} is rewritten to {used!r} by a setting")
@@ -194,9 +223,12 @@ class Clone:
         self._checkout(path, "--detach", str(path), trusted)
         try:
             with safe_python():
-                verify(path, rev=trusted, ids=ids)
+                report = verify(path, rev=trusted, ids=ids)
         except StoreError as error:
             raise WorldError(f"the merged tasks cannot be checked: {error}") from error
+        unjudged = [f"{o.id} ({o.cause})" for o in report.outcomes if o.verdict == "not judged"]
+        if unjudged:  # its old record would stand for a check that did not happen
+            raise WorldError(f"merged work not judged at {trusted[:12]}: {'; '.join(unjudged)}")
 
     def design(self, task: Task, trusted: str) -> str | None:
         """Return why the task has no design naming its reviewers at ``trusted``, or None.
@@ -206,7 +238,9 @@ class Clone:
         task's ``files`` at its tier (``devloop council plan``, read for patterns as paths).
         """
         where = f"{DESIGNS}/{task.id}.md"
-        found = REVIEWERS.search(file_at(self.root, trusted, where))
+        there = self.git(self.root, "ls-tree", "--name-only", trusted, "--", where).strip()
+        text = self.git(self.root, "show", f"{trusted}:{where}") if there else ""
+        found = REVIEWERS.search(text)  # read with no replacement objects (:meth:`_run`)
         if found is None:
             return f"{where} with a 'Reviewers:' line is not at {trusted[:12]}"
         named = {name.strip() for name in found.group(1).split(",") if name.strip()}
@@ -245,8 +279,10 @@ class Clone:
         file, read with the owner's own settings from the clone and from each task's
         worktree (a worktree has its own ``config.worktree``, and ``includeIf`` can
         depend on the folder): system, global, ``XDG_CONFIG_HOME``, the clone's and the
-        files they include. The hooks folder, ``info/attributes``, ``info/grafts``,
-        ``objects/info/alternates`` and git's default attributes file are hashed too.
+        files they include. The default hooks folder, ``info/attributes``,
+        ``info/grafts``, ``objects/info/alternates``, git's default attributes file and
+        the replacement refs are hashed too; a ``core.hooksPath`` or
+        ``core.attributesFile`` elsewhere is hashed as a setting, not as files.
         """
         common = self.home.parent.parent
         digest = hashlib.sha256()
@@ -259,6 +295,13 @@ class Clone:
                 env=_plain_env(),
             )
             digest.update(str(place).encode() + b"\0" + done.stdout + done.stderr)
+        replaced = subprocess.run(  # replacement objects change what a commit reads as
+            ["git", "-C", str(self.root), "for-each-ref", "refs/replace/"],
+            capture_output=True,
+            check=False,
+            env=_plain_env(),
+        )
+        digest.update(b"replace\0" + replaced.stdout + replaced.stderr)
         xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
         files = [
             common / "info" / "attributes",
@@ -278,7 +321,15 @@ class Clone:
         Renames are not detected, so a move names both of its paths; a submodule pointer
         is a changed entry of mode 160000 on either side.
         """
-        listing = self.git(self.root, "diff", "--raw", "--no-renames", "-z", f"{trusted}...{head}")
+        listing = self.git(
+            self.root,
+            "diff",
+            "--raw",
+            "--no-renames",
+            "--ignore-submodules=none",  # diff.ignoreSubmodules cannot hide a pointer
+            "-z",
+            f"{trusted}...{head}",
+        )
         fields = listing.split("\0")
         paths, added, submodules = [], set(), set()
         for meta, path in zip(fields[0::2], fields[1::2], strict=False):
@@ -332,7 +383,13 @@ class Clone:
         raise WorldError(f"{task.id}'s record kept changing while it was written")
 
     def note(self, task_id: str | None, stop: Stop) -> None:
-        """Add the stop to the notes of the task's branch, or of the main checkout's."""
+        """Add the stop to the notes of the task's branch, or of the main checkout's.
+
+        Not when the git settings or hooks changed since the run started: noting runs
+        the owner's git (``git status``), which would use them. The stop says so instead.
+        """
+        if self.at_start is not None and self.fingerprint() != self.at_start:
+            raise WorldError("not noted: the git settings or hooks changed during the run")
         path = self.worktree(task_id) if task_id is not None else self.root
         waits = "; ".join(stop.waiting)
         tried = f"devloop run stopped ({stop.kind}): {stop.reason}"
