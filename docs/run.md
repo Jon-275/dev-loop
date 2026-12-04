@@ -80,12 +80,19 @@ typed `yes`. A change is tier 1, and the task waits for you, when:
   with no source or an extension (`tool.py`, `_pytest/__init__.py`, `tool.pyc`,
   `tool.cpython-312-darwin.so`, `tool.pyd`): under `python -m` the top of the tree is
   searched first;
-- it adds or changes a top-level package's `__main__.py` named like a word of the
-  acceptance command or a gate (`pytest/__main__.py` would run for `python -m pytest`);
+- it adds or changes a file Python reads to import a module the acceptance command or
+  a gate names: for `python -m pkg.verify`, `pkg/__init__.py`, `pkg/verify.py`,
+  `pkg/verify/__init__.py` and `pkg/verify/__main__.py`, in any importable form
+  (`pytest/__main__.py` would run for `python -m pytest`);
 - it changes a submodule pointer;
 - it changes a file that was there before the task and that the acceptance command or a
-  gate names (a path, a folder, a pytest node id, an option's value, or the text of
-  `sh -c`). A test the command reaches only by discovery is not named.
+  gate names, in any letter case (a path, a folder, `.` for the whole tree, a shell
+  glob and the folders it matches, a pytest node id, an option's value, or the text of
+  `sh -c`). A new file is the task's own work only when a word names it in its own
+  case. A test the command reaches only by discovery is not named;
+- the acceptance command or a gate has a word devloop cannot follow as a path: a
+  variable, a command's output, `~`, a brace expansion, an absolute path or one above
+  the top folder.
 
 A change to a path outside the task's `files` is never judged: the task waits for you.
 
@@ -93,6 +100,21 @@ A pass means the acceptance command and the gates exited 0, nothing more. Code t
 adds can set that exit status itself (for example an `atexit` hook that calls
 `os._exit(0)` after a test failed), and no tier rule can see that. Your typed `yes` rests
 on reading the change: the question lists every path it touches.
+
+These rules close known ways for a change to edit what judges it; they do not close the
+class. Session isolation, and judging with the base's tests rather than the branch's,
+would. Until then a change can still, at tier 2:
+
+- change a file the command reaches without naming it: a module a test imports, a
+  helper, a fixture or data file, a script the named script runs, a plugin pytest loads
+  by entry point;
+- change a tool's settings file that is not on the list above (for example `ruff.toml`,
+  `mypy.ini`, `.flake8`, `.env`);
+- change what a named file links to, when that file is a symbolic link;
+- reach a file through a name the shell or the tool finds at run time (`PATH`, an alias,
+  a tool's own discovery) rather than one the command spells.
+
+Your typed `yes`, after reading the listed paths, is the check for each of these.
 
 ## Stop rules and waits
 
