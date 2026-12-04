@@ -545,6 +545,36 @@ def test_a_caller_s_own_handler_gets_its_stop_and_the_command_is_still_killed(
     assert_gone(pid.read_text().strip())
 
 
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_command_that_ends_just_after_a_stop_is_not_judged(world: World, code: int) -> None:
+    """A stop noted while the command was ending is never saved as a pass or a failure."""
+    world.plan({"a": {"acceptance": f"kill -TERM $PPID; exit {code}"}})
+    report = tv.verify(world.root, rev="HEAD", ids=["a"])
+    assert causes(report) == {"a": "not judged: interrupted"} and report.exit_code == 3
+    assert store.read_records(world.root) == {}
+
+
+def test_a_stop_during_the_setup_starts_nothing_and_leaves_nothing_open(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop that lands while the log and the pipe are set up: no start, no open file."""
+    started = _counting_starts(monkeypatch)
+    real = os.pipe
+
+    def pipe() -> tuple[int, int]:
+        os.kill(os.getpid(), signal.SIGTERM)  # lands after run_command's first check
+        return real()
+
+    task = Task("a", "A task", 2, ("src/*",), "exit 0")
+    opened = sorted(os.listdir("/dev/fd"))
+    with tv._noting():
+        monkeypatch.setattr(os, "pipe", pipe)
+        with pytest.raises(KeyboardInterrupt):
+            tv.run_command(task, world.root, world.ledger / "setup.log")
+        monkeypatch.setattr(os, "pipe", real)
+    assert started == [] and sorted(os.listdir("/dev/fd")) == opened
+
+
 def test_the_command_line(
     world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

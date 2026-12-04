@@ -12,6 +12,7 @@ import pytest
 
 from devloop import verify as verify_module
 from devloop.config import ConfigError, VerifyCommand, parse_config
+from devloop.task_verify import _noting
 from devloop.verify import (
     FAIL,
     NOT_JUDGED,
@@ -279,6 +280,27 @@ def test_a_stop_that_lands_while_the_gate_starts_still_kills_its_group(
     while not (_gone(gate) and _gone(child)) and time.monotonic() < deadline:
         time.sleep(0.1)
     assert _gone(gate) and _gone(child)
+
+
+def test_a_gate_that_ends_just_after_a_stop_is_not_judged(tmp_path: Path) -> None:
+    """run_gate raises the stop noted while its gate was ending, never a PASS."""
+    stop = "import os, signal; os.kill(os.getppid(), signal.SIGTERM)"
+    gate = Gate(VerifyCommand("gate", (PY, "-c", stop)))
+    with _noting(), pytest.raises(KeyboardInterrupt):
+        run_gate(gate, tmp_path)
+
+
+def test_a_stop_during_the_flush_starts_no_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop that lands while this command's output is flushed starts nothing."""
+    started: list[str] = []
+    monkeypatch.setattr(verify_module, "_start", lambda command, root: started.append("x"))
+    monkeypatch.setattr(sys.stdout, "flush", lambda: os.kill(os.getpid(), signal.SIGTERM))
+    gate = Gate(VerifyCommand("gate", (PY, "-c", "pass")))
+    with _noting(), pytest.raises(KeyboardInterrupt):
+        run_gate(gate, tmp_path)
+    assert started == []
 
 
 class _LeakyWait(subprocess.Popen[bytes]):
