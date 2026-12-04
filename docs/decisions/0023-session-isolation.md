@@ -36,8 +36,8 @@ The options that answer accepts, as the questions put them:
 8. **Attended runs without isolation:** `run.isolation = "none"` (today's behaviour)
    stays available for attended runs. Unattended runs refuse it.
 9. **The token the loop pushes with:** a fine-grained token with no `workflow` scope and
-   no Actions write, instead of the owner's own `gh` token. A push that the tier check
-   missed then cannot change a workflow. This changes answer 1 of decision 0017 for
+   no Actions write, instead of the owner's own `gh` token. A push that the protected-path
+   check (I13) missed then cannot change a workflow. This changes answer 1 of decision 0017 for
    pushes.
 
 ## Why
@@ -57,7 +57,8 @@ reading:
   these answers come first; each later pull request names the answer it carries out.
 - Until the separate push token exists, the loop keeps pushing with the owner's token,
   and every merge stays attended (decision 0017). Isolation relaxes nothing until its
-  tests pass in CI (answer 6).
+  invariants I1 to I13 hold and their tests pass (design section 4, and decision 0017's
+  answer 4); answer 6 lets CI run those tests.
 - devloop prints the admin commands and checks the result. It never runs `sudo` and
   never stores the agent token or the push token in a file inside the repository.
 - Tier-2 and tier-3 merges stay attended: answer 4 relaxes sessions and judgments, not
