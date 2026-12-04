@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from devloop.config import CONFIG_FILE, ConfigError, VerifyCommand, load_config
-from devloop.task_verify import _environment, _noting, _wait
+from devloop.task_verify import _environment, _noting, _stop_if_noted, _wait
 
 PASS, FAIL, NOT_JUDGED, SKIP, NOT_RUN = "PASS", "FAIL", "NOT JUDGED", "SKIP", "NOT RUN"
 INTERRUPTED = 130
@@ -99,6 +99,7 @@ def run_gate(gate: Gate, root: Path) -> Result:
     this returns or is interrupted, so nothing it started is left running.
     """
     command, start = gate.command, time.monotonic()
+    _stop_if_noted()  # a stop noted already starts nothing
     sys.stdout.flush()
     try:
         child = _start(command, root)

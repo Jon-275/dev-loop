@@ -45,7 +45,7 @@ LOGS = "devloop/task-logs"
 #: The most of a command's output a log keeps; the rest is read and thrown away.
 LOG_CAP = 8 * 1024 * 1024
 VERDICTS = ("passed", "failed", "regressed", "not judged", "not run")
-#: The signals that stop a run: SIGTERM and SIGHUP always, Ctrl-C while it would raise.
+#: The signals that stop a run, while nobody else handles or ignores them.
 STOPPING = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 #: Seconds between looks, while a command runs, for a stopping signal noted meanwhile.
 SLICE = 0.1
@@ -250,8 +250,9 @@ def run_command(task: Task, root: Path, log: Path) -> Ran:
     It runs under ``/bin/sh`` with no input, in its own process group, which is killed at
     the task's timeout and whenever this returns or is interrupted, so nothing it started
     is left running (a child that starts its own session escapes this). The first
-    :data:`LOG_CAP` bytes of its output go to ``log``.
+    :data:`LOG_CAP` bytes of its output go to ``log``. A stop noted already starts nothing.
     """
+    _stop_if_noted()
     try:
         log.parent.mkdir(parents=True, exist_ok=True)
         sink = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -299,6 +300,12 @@ def _start(task: Task, root: Path, output: int) -> subprocess.Popen[bytes]:
     )
 
 
+def _stop_if_noted() -> None:
+    """Raise KeyboardInterrupt if a stop is noted, so nothing more is started."""
+    if _stops:
+        raise KeyboardInterrupt
+
+
 def _wait(child: subprocess.Popen[bytes], timeout: float) -> int:
     """Wait for ``child`` up to ``timeout`` seconds, in slices; return its exit code.
 
@@ -323,9 +330,10 @@ def _noting() -> Iterator[list[int]]:
     A handler that raised could land anywhere: inside ``Popen`` or before the ``try`` whose
     ``finally`` kills the command's group, which then kept running. Noted instead, a stop
     ends :func:`_wait` inside that ``try`` (so the group is killed); ``tasks verify`` and
-    ``devloop verify`` then leave what is not yet run as not run. SIGTERM and SIGHUP are
-    always noted, as before; Ctrl-C only while it would raise, so one the caller ignores
-    stays ignored. Yields a list that holds, once the block ends, every stop noted in it.
+    ``devloop verify`` then leave what is not yet run as not run. Only a signal still at
+    its default (Ctrl-C at ``default_int_handler``) is taken over: one the caller ignores
+    stays ignored, and a caller's own handler (``devloop run``'s judge) gets its stop.
+    Yields a list that holds, once the block ends, every stop noted in it.
     """
     _stops.clear()
     noted: list[int] = []
@@ -338,8 +346,9 @@ def _noting() -> Iterator[list[int]]:
         _stops.append(number)
 
     before = {number: signal.getsignal(number) for number in STOPPING}
+    default = {signal.SIGINT: signal.default_int_handler}
     for number, handler in before.items():
-        if number != signal.SIGINT or handler is signal.default_int_handler:
+        if handler is default.get(number, signal.SIG_DFL):
             signal.signal(number, note)
     try:
         yield noted
