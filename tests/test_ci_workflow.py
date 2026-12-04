@@ -50,21 +50,26 @@ def test_every_required_check_keeps_its_name_and_runs_on_every_event() -> None:
 
 
 def test_the_folded_hygiene_job_runs_what_the_shared_workflow_runs() -> None:
-    """The documents-only answer and the layout check, with the same flags and rules."""
+    """The documents-only answer, the layout check and the changelog, with the same flags.
+
+    One job, the required one: an invalid changelog fragment blocks the merge (the
+    owner's answer of 2026-12-03, "Fold it in (Recommended)").
+    """
     shared = _load("pr-validation.yml")["jobs"]
     jobs = _load("ci.yml")["jobs"]
     want = [
         f".venv/bin/{run}"
-        for name in ("changes", "doctor")
+        for name in ("changes", "doctor", "changelog")
         for run in _runs(shared[name])
         if run.startswith("devloop ")
     ]
-    assert [run for run in _runs(jobs["hygiene"]) if run.startswith(".venv/bin/devloop")] == want
-    assert jobs["hygiene"]["outputs"] == shared["changes"]["outputs"]
-    assert jobs["hygiene"]["steps"][0]["with"]["fetch-depth"] == 2  # HEAD^1 is the base
-    changelog = jobs["changelog"]
-    assert changelog["name"] == "hygiene / Changelog" and changelog["if"] == PR_ONLY
-    assert _runs(changelog)[-1] == f".venv/bin/{_runs(shared['changelog'])[-1]}"
+    hygiene = jobs["hygiene"]
+    assert [run for run in _runs(hygiene) if run.startswith(".venv/bin/devloop")] == want
+    assert hygiene["outputs"] == shared["changes"]["outputs"]
+    assert hygiene["steps"][0]["with"]["fetch-depth"] == 2  # HEAD^1 is the base
+    (changelog,) = [step for step in hygiene["steps"] if "changelog" in str(step.get("run"))]
+    assert changelog["if"] == PR_ONLY == shared["changelog"]["if"]
+    assert set(jobs) == {"check", "hygiene", "main-health"}  # one slot for all three
 
 
 def test_the_tests_run_in_parallel_with_work_stealing() -> None:
