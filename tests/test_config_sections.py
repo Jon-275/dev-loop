@@ -35,6 +35,8 @@ from devloop.config import (
     Reviewer,
     Run,
     Skills,
+    Verify,
+    VerifyCommand,
     load_config,
     parse_config,
 )
@@ -78,6 +80,8 @@ PUBLIC_NAMES = {
     "Reviewer",
     "Run",
     "Skills",
+    "Verify",
+    "VerifyCommand",
     "gate_light",
     "load_config",
     "parse_config",
@@ -98,6 +102,7 @@ SECTIONS = (
     "gate",
     "github",
     "run",
+    "verify",
 )
 
 #: The configuration of a project that sets only the version, every value written out.
@@ -260,6 +265,7 @@ DEFAULTS = Config(
         ),
         max_turns=200,
     ),
+    verify=Verify(commands=()),
 )
 
 #: A file that sets every key of every section to something other than its default.
@@ -386,6 +392,9 @@ gates = ["make lint"]
 gate_minutes = 10
 allowed_tools = ["Read"]
 max_turns = 50
+
+[verify]
+commands = [{ name = "tests", run = ["pytest", "-q"], slow = true, timeout = 60 }]
 """
 
 EVERY_KEY_READ = Config(
@@ -492,6 +501,7 @@ EVERY_KEY_READ = Config(
         allowed_tools=("Read",),
         max_turns=50,
     ),
+    verify=Verify(commands=(VerifyCommand("tests", ("pytest", "-q"), slow=True, timeout=60),)),
 )
 
 
@@ -531,7 +541,7 @@ def test_a_project_that_sets_only_the_version_gets_these_defaults(section: str) 
     assert getattr(Config.default("0.1"), section) == getattr(DEFAULTS, section)
 
 
-def test_the_sections_are_the_fourteen() -> None:
+def test_the_sections_are_the_fifteen() -> None:
     """``Config`` has one field per section, in the order the file documents them."""
     assert tuple(f.name for f in fields(Config)) == SECTIONS
 

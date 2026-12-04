@@ -89,6 +89,10 @@ copy the pin from the release's notes.
   if they are elsewhere (`test_paths = ["packages/*/tests/*"]`), or set
   `test_paths = []` to count every line in full as before. Upgrade the devloop your CI
   runs before adding the key: an older devloop refuses a key it does not know.
+- **`devloop verify` and `[verify]`.** List your gates in a `[verify]` section
+  ([configuration](configuration.md#verify)) to run them all with `devloop verify`.
+  Upgrade the devloop your CI runs first: an older devloop refuses the unknown section,
+  and every CI command that reads `devloop.toml` fails.
 
 - **The `session-start` skill.** It makes `devloop status` the first step of every
   session ([session status](status.md)). A project whose `devloop.toml` lists its skills

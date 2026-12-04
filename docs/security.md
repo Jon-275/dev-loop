@@ -332,3 +332,10 @@ Not covered:
 The git hooks devloop installs (`pre-push`, `commit-msg`) never replace another tool's
 hook, and the `commit-msg` hook never blocks a commit. They are fast feedback, not the
 gate: CI is.
+
+## Local gates
+
+`devloop verify` runs the commands in `[verify]` of this checkout's `devloop.toml`, with
+your environment (without `GIT_*`) and your files, in the project root. It is not a
+sandbox: running it on someone else's branch runs their commands, as running their tests
+would. Run it only on a checkout whose tests you would run. It never runs in CI.

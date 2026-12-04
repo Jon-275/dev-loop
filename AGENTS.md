@@ -68,6 +68,9 @@ any source is invalid.
 
 ## Commands
 
+`devloop verify` runs every gate below the way CI does and prints one result line per
+gate (`--quick` skips pytest and then exits 3, not a pass); the commands are its `[verify]` list in `devloop.toml`.
+
 ```bash
 uv sync                          # install
 .venv/bin/ruff check .           # lint, 0 errors

@@ -216,3 +216,16 @@ silence limit and the merge authority are the owner's (decision
 | `gate_minutes` | `20` | Each gate's time limit. |
 | `allowed_tools` | read, edit, `git` status, diff, log, add and commit, and `devloop status`, `notes` and `tasks` | What a session asks its tool to allow. The tool applies it; devloop enforces nothing. |
 | `max_turns` | `200` | The most turns a session may take. |
+
+## [verify]
+
+The project's own gates, which `devloop verify` runs in order before devloop's own
+(`devloop doctor --check`, `devloop changelog check`, `devloop size --base`). No other
+command reads this section, and nothing here runs in CI: CI runs its own workflows.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `commands` | `[]` | The gates, each `{ name, run, slow, timeout }`. `run` is the program and its arguments as a list, never shell text. `slow = true` (default `false`) marks a gate `devloop verify --quick` skips, such as the tests. `timeout` (default `1800`) is the seconds after which the gate is stopped and reported not judged. Each name is used once. Empty: `devloop verify` runs only devloop's gates and exits 3, because the project's own were not judged. |
+
+Write each command as CI runs it. For a docs build, use `mkdocs build --strict` without
+`-q`: `-q` hides the strict warning, and nothing here checks the arguments.

@@ -15,7 +15,8 @@ PR finds less. A local review posts nothing; it prints the summary and each find
    `devloop review --local --provider <name>` (add `--base <ref>` when the branch does not
    start from `origin/main`). Each needs only its own API key in the environment.
 3. For each finding:
-   - **Real:** write a test that fails because of it, fix it, and re-run the gates.
+   - **Real:** write a test that fails because of it, fix it, and re-run the gates
+     (`devloop verify`).
    - **Not real:** note why in one line; you will need the reason if the PR's reviewer
      raises it again.
 4. Re-run the review once after the fixes, on the commits since the first pass only. A
