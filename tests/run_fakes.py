@@ -9,6 +9,7 @@ the loop's tests check their invariants against.
 from __future__ import annotations
 
 import random
+import signal
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -26,6 +27,7 @@ from devloop.run.api import (
     Stop,
     WorldError,
 )
+from devloop.run.judge import Interrupted
 from devloop.task_file import Task
 from devloop.task_records import Record, Regressed, TaskFile
 
@@ -205,6 +207,9 @@ class FakeWorld:
     def judge(self, task: Task, trusted: str, head: str) -> bool | None:
         """Play ``judge``: see :class:`devloop.run.machine.World`."""
         self._tick("judge")
+        if self.rng.random() < 0.02:  # the owner stops the run while a command is judged
+            self.log.append(("interrupted", self.run_id, task.id))
+            raise Interrupted(signal.SIGTERM)
         verdict = None if self.rng.random() < 0.05 else self.commits[head].good
         self.log.append(("judge", self.run_id, task.id, head, verdict))
         return verdict
