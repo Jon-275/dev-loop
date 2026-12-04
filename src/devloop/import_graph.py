@@ -261,6 +261,8 @@ def build(
         """Return ``path``'s module name, with its test package's name when it has one."""
         name = module_name(path, roots)
         for prefix, package in packaged.items():
+            if path == f"{prefix}__init__.py":
+                return package.rstrip(".")  # the test folder's own __init__.py
             if (
                 name is not None
                 and path.startswith(prefix)
@@ -346,8 +348,9 @@ def build(
         if not is_source(path):
             # pytest loads a packaged test's __init__.py files, folder by folder, upwards.
             above = folder
-            while (init := (above / "__init__.py").as_posix()) in listed and init != path:
-                edges.add(init)
+            while (init := (above / "__init__.py").as_posix()) in listed:
+                if init != path:
+                    edges.add(init)
                 if init not in queued:
                     queued.add(init)
                     todo.append(init)
