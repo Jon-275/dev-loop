@@ -31,7 +31,7 @@ from pathlib import Path
 from devloop import council, notes
 from devloop.council import CouncilError, Rules
 from devloop.run.api import Changes, Stop, WorldError
-from devloop.run.judge import safe_python
+from devloop.run.judge import safe_python, stoppable
 from devloop.task_file import Task, TaskFileError
 from devloop.task_records import Record, TaskFile
 from devloop.task_store import (
@@ -276,8 +276,8 @@ class Clone:
         self.git(self.root, "worktree", "prune")
         self._checkout(path, "--detach", str(path), trusted)
         try:
-            with safe_python():
-                report = verify(path, rev=trusted, ids=ids)
+            with safe_python():  # a stop interrupts the run (Interrupted), as in judging
+                report = stoppable(lambda: verify(path, rev=trusted, ids=ids))
         except StoreError as error:
             raise WorldError(f"the merged tasks cannot be checked: {error}") from error
         unjudged = [f"{o.id} ({o.cause})" for o in report.outcomes if o.verdict == "not judged"]

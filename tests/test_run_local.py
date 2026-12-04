@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import shutil
+import signal
 from pathlib import Path
 
 import pytest
 from conftest import git
 
 from devloop.run.api import Changes, Stop, WorldError
+from devloop.run.judge import Interrupted
 from devloop.run.local import Clone
 from devloop.task_file import Task
 from devloop.task_store import read_records
@@ -581,3 +583,22 @@ def test_a_new_worktree_does_not_hide_settings_changed_before_it(
     clone.prepare(TASK, clone.trusted())
     with pytest.raises(WorldError, match="not noted"):
         clone.note("a", Stop("budget", "a used its 3 sessions", "a"))
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
+def test_a_stop_while_merged_work_is_checked_interrupts_the_run(clone: Clone, number: int) -> None:
+    """Never a not-judged check that lets the run go on: the stop ends it."""
+    clone.record(TASK, 1, merged=True)
+    name = signal.Signals(number).name.removeprefix("SIG")
+    plan = {
+        "id": "a",
+        "title": "A",
+        "tier": 2,
+        "files": ["src/*"],
+        "acceptance": f"kill -{name} $PPID; sleep 30",
+    }
+    (clone.root / ".devloop" / "tasks.json").write_text(json.dumps({"version": 1, "tasks": [plan]}))
+    _commit(clone.root)
+    git(clone.root, "push", "-q", "origin", "main")
+    with pytest.raises(Interrupted, match=signal.Signals(number).name):
+        clone.verify_merged(clone.trusted(), ["a"])
