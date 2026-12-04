@@ -17,6 +17,7 @@ nav:
   - Hand-off notes: notes.md
   - Security model: security.md
   - Agent permissions: permissions.md
+  - Session isolation: isolation.md
   - GitHub settings: github-settings.md
   - Cost model: cost.md
   - Upgrading: upgrading.md

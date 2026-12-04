@@ -58,7 +58,8 @@ reading:
 - Until the separate push token exists, the loop keeps pushing with the owner's token,
   and every merge stays attended (decision 0017). Isolation relaxes nothing until its
   invariants I1 to I13 hold and their tests pass (design section 4, and decision 0017's
-  answer 4); answer 6 lets CI run those tests.
+  answer 4); answer 6 lets CI run those tests. The invariants are listed in
+  [Session isolation: invariants](../isolation.md).
 - devloop prints the admin commands and checks the result. It never runs `sudo` and
   never stores the agent token or the push token in a file inside the repository.
 - Tier-2 and tier-3 merges stay attended: answer 4 relaxes sessions and judgments, not
