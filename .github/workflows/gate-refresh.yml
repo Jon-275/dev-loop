@@ -6,8 +6,9 @@
 # starts a new full run only when the tree changed and the reviews pass. Cost: one full
 # run per ready pull request each time the default branch's tree changes under it; none
 # for a stacked merge that keeps the tree (docs/checks.md). A scheduled run starts the
-# gate again only where it waits on full checks: the default branch has not moved, and a
-# success needs no second look (a failed push refresh fails its run, to be re-run).
+# gate again only where it waits on full checks, or where a full run could not be
+# started: the default branch has not moved, and a success needs no second look (a failed
+# push refresh fails its run, to be re-run).
 #
 #   name: Refresh the merge gate
 #   on:
@@ -94,6 +95,7 @@ jobs:
             IFS=$'\t' read -r _ state description <<< "$line"
             case "${GITHUB_EVENT_NAME}:${state}:${description}" in
               *":pending:Strict lane"*"waiting for Full checks") ;;
+              *":failure:The full run could not be started"*) ;;  # gate-full.yml's, retried
               schedule:*) continue ;;  # nothing moved since the last refresh
               *":success:Strict lane"*) ;;
               *) continue ;;

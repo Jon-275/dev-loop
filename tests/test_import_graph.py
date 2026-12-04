@@ -85,8 +85,8 @@ def test_a_relative_import_outside_the_roots_is_a_doubt() -> None:
         ("from importlib import import_module\n", "import_module"),
         ("from pathlib import Path\nP = Path(__file__)\n", "__file__"),
         ("def test_x(pytester):\n    pass\n", "pytester"),
-        ("import p.a\ndef test_x():\n    exec('from p import b')\n", "exec"),
-        ("X = eval('1')\n", "eval"),
+        ("import p.a\ndef test_x():\n    exec('from p import b')\n", "exec()"),
+        ("X = eval('1')\n", "eval()"),
         ("from os import posix_spawn\n", "posix_spawn"),
     ],
 )
@@ -178,3 +178,126 @@ def test_a_module_named_by_a_string_brings_its_parent_packages() -> None:
     tree = {"src/p/__init__.py": "", "src/p/b.py": "", "tests/test_m.py": "T = 'p.b.f'\n"}
     graph = build(sorted(tree), {"tests/test_m.py"}, CHECKS, tree.__getitem__)
     assert {"src/p/__init__.py", "src/p/b.py"} <= closure(graph, "tests/test_m.py")
+
+
+def test_running_code_from_text_is_hidden_reach_in_sources_too_but_only_the_builtins() -> None:
+    assert hidden_reach(ast.parse("exec('from p import b')\n"), is_source=True) == "exec()"
+    for text in ("import re\nX = re.compile('x')\n", "def f(m):\n    return m.eval()\n"):
+        assert hidden_reach(ast.parse(text), is_source=True) is None, text
+        assert hidden_reach(ast.parse(text), is_source=False) is None, text
+
+
+STAR = {
+    "src/p/__init__.py": "__all__ = ['b']\n",
+    "src/p/b.py": "x = 1\n",
+    "src/p/c.py": "y = 1\n",
+    "tests/test_star.py": "from p import *\n",
+}
+
+
+def test_a_star_import_brings_the_submodules_all_names() -> None:
+    graph = build(sorted(STAR), {"tests/test_star.py"}, CHECKS, STAR.__getitem__)
+    seen = closure(graph, "tests/test_star.py")
+    assert "src/p/b.py" in seen and "src/p/c.py" not in seen
+
+
+def test_a_star_import_of_an_unreadable_all_is_a_doubt() -> None:
+    tree = dict(STAR, **{"src/p/__init__.py": "__all__ = ['b'] + EXTRA\n"})
+    with pytest.raises(Doubt, match="__all__"):
+        build(sorted(tree), {"tests/test_star.py"}, CHECKS, tree.__getitem__)
+
+
+@pytest.mark.parametrize(
+    "init",
+    [
+        "__all__ = ['b']\n__all__ += ['c']\n",
+        "__all__ = ['b']\n__all__.append('c')\n",
+        "__all__ = ['b']\nif FLAG:\n    __all__ = ['b', 'c']\n",
+        "if FLAG:\n    __all__ = ['b']\n",
+    ],
+)
+def test_an_all_changed_after_it_is_set_is_a_doubt(init: str) -> None:
+    tree = dict(STAR, **{"src/p/__init__.py": init})
+    with pytest.raises(Doubt, match="__all__"):
+        build(sorted(tree), {"tests/test_star.py"}, CHECKS, tree.__getitem__)
+
+
+def test_a_packaged_test_brings_the_init_files_pytest_loads() -> None:
+    tree = {
+        "src/p/__init__.py": "",
+        "src/p/b.py": "",
+        "src/p/other.py": "",
+        "tests/sub/__init__.py": "import p.b\n",
+        "tests/sub/test_x.py": "import p.other\n",
+    }
+    graph = build(sorted(tree), {"tests/sub/test_x.py"}, CHECKS, tree.__getitem__)
+    assert {"tests/sub/__init__.py", "src/p/b.py"} <= closure(graph, "tests/sub/test_x.py")
+
+
+def test_a_relative_import_in_a_packaged_tests_folder_is_an_edge() -> None:
+    tree = {
+        "src/p/__init__.py": "",
+        "tests/__init__.py": "",
+        "tests/helper.py": "import p\n",
+        "tests/test_r.py": "from . import helper\n",
+    }
+    graph = build(sorted(tree), {"tests/test_r.py"}, CHECKS, tree.__getitem__)
+    assert "tests/helper.py" in closure(graph, "tests/test_r.py")
+
+
+def test_a_packaged_tests_folders_own_init_is_its_package() -> None:
+    tree = {
+        "src/p/__init__.py": "",
+        "tests/__init__.py": "from . import helper\n",
+        "tests/helper.py": "import p\n",
+        "tests/test_r.py": "x = 1\n",
+    }
+    graph = build(sorted(tree), {"tests/test_r.py"}, CHECKS, tree.__getitem__)
+    assert graph.modules["tests"] == "tests/__init__.py"
+    assert "src/p/__init__.py" in closure(graph, "tests/test_r.py")
+
+
+def test_an_init_reached_by_an_import_brings_the_inits_above_it() -> None:
+    tree = {
+        "src/p/__init__.py": "",
+        "src/p/b.py": "",
+        "tests/sub/__init__.py": "import p.b\n",
+        "tests/sub/deeper/__init__.py": "",
+        "tests/test_a.py": "from sub import deeper\n",
+    }
+    graph = build(sorted(tree), {"tests/test_a.py"}, CHECKS, tree.__getitem__)
+    assert "tests/sub/__init__.py" in graph.imports["tests/sub/deeper/__init__.py"]
+
+
+def test_a_flat_layout_with_sources_at_the_root_names_its_modules() -> None:
+    tree = {"p/__init__.py": "", "p/a.py": "", "tests/test_a.py": "import p.a\n"}
+    flat = Checks(sources=(".",))
+    assert module_name("p/a.py", ["."]) == "p.a"
+    graph = build(sorted(tree), {"tests/test_a.py"}, flat, tree.__getitem__)
+    assert "p/a.py" in closure(graph, "tests/test_a.py")
+
+
+def test_a_flat_layout_names_test_helpers_by_their_test_root_too() -> None:
+    tree = {
+        "p/__init__.py": "",
+        "p/a.py": "",
+        "conftest.py": "TARGET = 'p.a.f'\n",
+        "tests/conftest.py": "",
+        "tests/helper.py": "import p\n",
+        "tests/sub/test_h.py": "import helper\n",
+        "tests/test_path.py": "TEXT = open('p/a.py').read()\n",
+        "m.py": "",
+        "tests/test_m.py": "TEXT = open('m.py').read()\n",
+    }
+    flat = Checks(sources=(".",), test_paths=("tests",))
+    graph = build(
+        sorted(tree),
+        {"tests/sub/test_h.py", "tests/test_path.py", "tests/test_m.py"},
+        flat,
+        tree.__getitem__,
+    )
+    assert "tests/helper.py" in closure(graph, "tests/sub/test_h.py")
+    # The root conftest.py is a test file, not source: its strings and signs are read.
+    assert "p/a.py" in graph.imports["conftest.py"]
+    assert graph.reach["tests/test_path.py"] == "a path into the source tree"
+    assert graph.reach["tests/test_m.py"] == "a path into the source tree"
