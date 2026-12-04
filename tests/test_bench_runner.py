@@ -306,7 +306,10 @@ def _bench_until_started(
     deadline = time.monotonic() + 60
     while not (tmp_path / "started").exists() and time.monotonic() < deadline:
         time.sleep(0.05)
-    assert (tmp_path / "started").exists(), "the agent never started"
+    if not (tmp_path / "started").exists():
+        bench.kill()
+        bench.wait()
+        raise AssertionError("the agent never started")
     return bench, out
 
 
