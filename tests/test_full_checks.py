@@ -52,7 +52,7 @@ def test_only_the_test_job_runs_pull_request_code_and_it_can_write_nothing() -> 
     jobs = flow["jobs"]
     assert jobs["bind"]["permissions"] == {"contents": "read", "pull-requests": "read"}
     assert jobs["test"]["permissions"] == {"contents": "read"}
-    assert jobs["report"]["permissions"] == {"statuses": "write"}
+    assert jobs["report"]["permissions"] == {"pull-requests": "read", "statuses": "write"}
     for name in ("bind", "report"):
         assert not any("uses" in step for step in jobs[name]["steps"]), name  # no checkout
     checkout, setup, run = jobs["test"]["steps"]
@@ -62,7 +62,12 @@ def test_only_the_test_job_runs_pull_request_code_and_it_can_write_nothing() -> 
         "persist-credentials": False,
     }
     assert setup["with"]["enable-cache"] is False
-    assert run["env"] == {"RUN": "${{ inputs.run }}"}
+    assert run["env"] == {
+        "RUN": "${{ inputs.run }}",
+        "ACTIONS_RUNTIME_TOKEN": "",
+        "ACTIONS_CACHE_URL": "",
+        "ACTIONS_RESULTS_URL": "",
+    }
     assert jobs["test"]["needs"] == "bind"
 
 
@@ -80,7 +85,7 @@ def test_dev_loop_s_caller_runs_only_on_dispatch_and_names_what_it_tests() -> No
     assert caller["run-name"] == full_run.RUN_NAME
     assert caller["permissions"] == {}
     assert caller["concurrency"] == {
-        "group": "full-checks-${{ inputs.pr }}",
+        "group": "full-checks-${{ inputs.pr }}-${{ inputs.head }}",
         "cancel-in-progress": True,
     }
     (job,) = caller["jobs"].values()
@@ -186,16 +191,25 @@ def test_bind_asks_github_nothing_for_inputs_that_are_not_ids(
     assert (code, output, asked) == (1, "", "")
 
 
-def _report(tmp_path: Path, needs: dict[str, str], head: str = HEAD) -> tuple[int, str, str]:
-    """Run the report step for these job results; return exit code, gh's calls, stdout."""
+def _report(
+    tmp_path: Path, needs: dict[str, str], head: str = HEAD, now: str = f"{HEAD}\\t{MERGE}"
+) -> tuple[int, str, str]:
+    """Run the report step for these job results; return exit code, gh's calls, stdout.
+
+    ``now`` is the pull request's head and test merge as GitHub answers them now.
+    """
     env = {
+        "PR": "7",
+        "MERGE": MERGE,
         "HEAD": head,
         "NEEDS": json.dumps({name: {"result": result} for name, result in needs.items()}),
         "CONTEXT": "Full checks",
         "RUN_URL": "https://x/run",
     }
-    code, _, asked, out = _bash(tmp_path, _step("report", "Post the status on the head"), env, "")
-    return code, asked, out
+    gh = f'case "$2" in */pulls/*) printf "{now}\\n" ;; esac'
+    code, _, asked, out = _bash(tmp_path, _step("report", "Post the status on the head"), env, gh)
+    statuses = "".join(line + "\n" for line in asked.splitlines() if "/statuses/" in line)
+    return code, statuses, out
 
 
 RESULTS = ["success", "failure", "cancelled", "skipped"]
@@ -205,9 +219,6 @@ RESULTS = ["success", "failure", "cancelled", "skipped"]
 @pytest.mark.parametrize("test", RESULTS)
 def test_success_is_posted_only_when_both_jobs_passed(tmp_path: Path, bind: str, test: str) -> None:
     code, asked, _ = _report(tmp_path, {"bind": bind, "test": test})
-    if "cancelled" in (bind, test):
-        assert (code, asked) == (0, "")  # a newer run replaces this one
-        return
     assert code == 0 and asked.startswith(f"api repos/o/r/statuses/{HEAD} ")
     want = "success" if (bind, test) == ("success", "success") else "failure"
     assert f"-f state={want} -f context=Full checks" in asked
@@ -219,3 +230,12 @@ def test_a_missing_job_is_a_failure_and_an_unverified_head_posts_nothing(tmp_pat
     for head in ("", "x" * 40, HEAD[:-1]):
         code, asked, _ = _report(tmp_path, {"bind": "success", "test": "success"}, head)
         assert (code, asked) == (1, "")
+
+
+@pytest.mark.parametrize("now", [f"{BASE}\\t{MERGE}", f"{HEAD}\\t{BASE}", f"{HEAD}\\t"])
+def test_a_run_whose_head_or_test_merge_moved_posts_nothing(tmp_path: Path, now: str) -> None:
+    """A newer run reports; a cancelled or timed-out job on the same head is a failure."""
+    code, asked, out = _report(tmp_path, {"bind": "success", "test": "cancelled"}, now=now)
+    assert (code, asked) == (0, "") and "has moved" in out
+    code, asked, _ = _report(tmp_path, {"bind": "success", "test": "cancelled"})
+    assert code == 0 and "state=failure" in asked and "test cancelled" in asked

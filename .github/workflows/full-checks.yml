@@ -1,8 +1,10 @@
 # Full checks: every test, once, on a pull request's exact head merged with the default
-# branch (its test merge), shared by every project that uses devloop. The merge gate
-# starts it with workflow_dispatch on the default branch once the reviews are done
-# (docs/checks.md), so the default branch's copy of the caller decides what runs, with
-# which permissions; the pull request decides only the code under test.
+# branch (its test merge), shared by every project that uses devloop. It is started with
+# workflow_dispatch on the default branch (by a maintainer today; the merge gate is to
+# start it once the reviews are done, docs/checks.md), so the default branch's copy of
+# the caller decides what runs and with which permissions. The pull request decides the
+# code under test, and that code can still write a cache in the default branch's scope
+# through the runner's own credential: no job that reads a cache should trust one.
 #
 # Call it from a workflow on the default branch that runs only on workflow_dispatch:
 #
@@ -12,7 +14,7 @@
 #       inputs: { pr: { required: true }, head: { required: true }, merge: { required: true }, tree: { required: true } }
 #   run-name: Full checks: PR ${{ inputs.pr }} at ${{ inputs.head }} tree ${{ inputs.tree }}
 #   permissions: {}
-#   concurrency: { group: full-checks-${{ inputs.pr }}, cancel-in-progress: true }
+#   concurrency: { group: full-checks-${{ inputs.pr }}-${{ inputs.head }}, cancel-in-progress: true }
 #   jobs:
 #     full:
 #       uses: Jon-275/dev-loop/.github/workflows/full-checks.yml@<sha>
@@ -28,10 +30,13 @@
 # commit ids, and that the pull request is open, from a branch here, into the default
 # branch, still at `head`, and that `merge` is its current test merge, with tree `tree`.
 # `test` checks out `merge` and runs `run` with only `contents: read`, no secret, no
-# OIDC token and no cache. `report` holds `statuses: write` and no checkout: it posts the
-# `Full checks` status on the head, success only when `bind` and `test` both passed.
-# A cancelled run (a newer one replaces it) and a stale one post nothing. The status is
-# for people: the merge gate checks the run itself, never the status alone.
+# OIDC token, and no cache restored or saved (the cache credential is also blanked in its
+# environment, which code with the runner's own rights can get around). `report` holds
+# `statuses: write`, `pull-requests: read` and no checkout: it posts the `Full checks`
+# status on the head, success only when `bind` and `test` both passed. A run whose head
+# or test merge has moved posts nothing (a newer run reports); a job cancelled or timed
+# out otherwise is a failure. The status is for people: the merge gate checks the run
+# itself, never the status alone.
 name: Full checks
 
 on:
@@ -149,6 +154,10 @@ jobs:
       - name: Run every check
         env:
           RUN: ${{ inputs.run }}
+          # Not the cache service: what the code under test runs gets no credential for it.
+          ACTIONS_RUNTIME_TOKEN: ""
+          ACTIONS_CACHE_URL: ""
+          ACTIONS_RESULTS_URL: ""
         run: bash -e -o pipefail -c "$RUN"
 
   report:
@@ -158,9 +167,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      pull-requests: read
       statuses: write
     env:
       GH_TOKEN: ${{ github.token }}
+      PR: ${{ inputs.pr }}
+      MERGE: ${{ needs.bind.outputs.merge }}
       HEAD: ${{ needs.bind.outputs.head }}
       NEEDS: ${{ toJSON(needs) }}
       CONTEXT: ${{ inputs.context }}
@@ -189,8 +201,12 @@ jobs:
             *[!0-9a-f]*|'') echo "::error title=Full checks::no head was verified: nothing is posted"; exit 1 ;;
           esac
           [ "${#HEAD}" -eq 40 ] || { echo "::error title=Full checks::no head was verified"; exit 1; }
-          if printf '%s' "$NEEDS" | jq -e 'to_entries | any(.value.result == "cancelled")' > /dev/null; then
-            echo "A job was cancelled, so a newer run replaces this one: nothing is posted."
+          # The pull request as it is now: a run for a head or test merge that has moved is
+          # superseded, and posts nothing; the newer run reports.
+          now="$(gh_api "repos/${GITHUB_REPOSITORY}/pulls/${PR}" --jq '[.head.sha, (.merge_commit_sha // "")] | @tsv')"
+          IFS=$'\t' read -r head merge <<< "$now"
+          if [ "$head" != "$HEAD" ] || [ "$merge" != "$MERGE" ]; then
+            echo "The head or the test merge has moved since this run started: nothing is posted."
             exit 0
           fi
           # Success only when the bind job and the test job both ran and passed: a skipped, failed

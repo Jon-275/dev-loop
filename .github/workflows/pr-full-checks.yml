@@ -1,7 +1,8 @@
 # dev-loop's own full checks, through its shared full-checks.yml: every check once on a
 # pull request's exact head merged with main. Started only by workflow_dispatch on main
-# (the merge gate will start it; a maintainer may too), so main's copy of this file and
-# of full-checks.yml decide what runs and with which permissions. It holds no secret.
+# (by a maintainer today; the merge gate is to start it), so main's copy of this file and
+# of full-checks.yml decide what runs and with which permissions. It holds no secret. It
+# measures no coverage and no time budget: dev-loop's own suite sets neither.
 name: PR full checks
 
 'on':
@@ -28,9 +29,10 @@ run-name: "Full checks: PR ${{ inputs.pr }} at ${{ inputs.head }} tree ${{ input
 
 permissions: {}
 
-# A newer run for the same pull request replaces the older one, which posts nothing.
+# A second dispatch for the same pull request and head replaces the first. One for another
+# head cannot cancel this run.
 concurrency:
-  group: full-checks-${{ inputs.pr }}
+  group: full-checks-${{ inputs.pr }}-${{ inputs.head }}
   cancel-in-progress: true
 
 jobs:
