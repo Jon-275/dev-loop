@@ -29,7 +29,8 @@ is in:
 
 A wait includes time GitHub held the job back for a concurrency group, not only the wait
 for a runner. Skipped jobs, jobs without their times and runs whose jobs could not be
-read are counted and named, never dropped; a report with a run not read exits 3.
+read are counted and named, never dropped; a report with a run not read, or with no
+job measured, exits 3. Only each run's latest attempt is read.
 
 ## The levers
 

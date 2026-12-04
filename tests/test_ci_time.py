@@ -92,6 +92,7 @@ def test_a_run_whose_jobs_do_not_add_up_is_not_read_and_the_report_is_partial() 
     missing = Reply(404, {"message": "Not Found"})
     code, out, _ = _run(FakeGitHub({1: good, 2: short, 3: missing}))
     assert code == 3  # not judged in full: a run was not read
+    assert out[0].startswith("# CI time: 3 completed run(s) listed, 1 read")
     assert "CI run 2 (GitHub counts 3 jobs and listed 0)" in out[0]
     assert "- CI run 3 (" in out[0]
     assert "over 1 job(s)" in out[0]
@@ -113,7 +114,7 @@ def test_a_listing_that_fails_is_an_error_not_an_empty_report() -> None:
         return Reply(403, {"message": "no"})
 
     code, out, _ = _run(FakeGitHub({}))
-    assert code == 0 and "No job with its three times" in out[0]  # an empty listing is said
+    assert code == 3 and "No job with its three times" in out[0]  # nothing measured
     code, out, err = _run(refuse)
     assert code == 1 and out == [] and "could not be read" in err[0]
 
@@ -128,3 +129,11 @@ def test_bad_setup_is_refused_before_any_read() -> None:
     ):
         assert code == 2 and err
     assert fake.asked == []
+
+
+def test_no_time_at_all_gives_no_reading() -> None:
+    report = Report(runs=1)
+    add_jobs(report, "CI", [_job("x", _at(0), _at(0), _at(0))])
+    text = render(report)
+    assert "no time measured, no reading" in text and "Mostly" not in text
+    assert "latest attempt only" in text

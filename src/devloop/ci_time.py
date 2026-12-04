@@ -13,7 +13,8 @@ cost, so running fewer tests on each push (``[checks]``) saves the most.
 A wait includes any time GitHub held the job back for a concurrency group, not only
 the wait for a runner. Never hidden: a skipped job, a job without its three times, a
 job whose times run backwards, and a run whose jobs could not be read are each counted
-and named, and a report with a run not read exits 3 (not judged in full).
+and named, and a report with a run not read, or with no job measured, exits 3 (not
+judged in full). Only each run's latest attempt is read, and the report says so.
 """
 
 from __future__ import annotations
@@ -99,7 +100,8 @@ def _p90(values: Sequence[float]) -> float:
 
 def render(report: Report) -> str:
     """Return the report as Markdown: the table, the share, and every exclusion."""
-    lines = [f"# CI time: {report.runs} completed run(s) read", ""]
+    read = report.runs - len(report.unread)
+    lines = [f"# CI time: {report.runs} completed run(s) listed, {read} read", ""]
     if report.timed:
         lines += [
             "| job | jobs | wait median s | wait p90 s | run median s | run p90 s |",
@@ -117,17 +119,17 @@ def render(report: Report) -> str:
             )
         waited = sum(one.wait for one in report.timed)
         ran = sum(one.run for one in report.timed)
-        share = 100 * waited / (waited + ran) if waited + ran else 0.0
-        lines += [
-            "",
-            f"Job time: {waited:.0f} s waiting, {ran:.0f} s running "
-            f"({share:.0f}% waiting, over {len(report.timed)} job(s)).",
-            (
+        lines += ["", f"Job time: {waited:.0f} s waiting, {ran:.0f} s running"]
+        if waited + ran:
+            share = 100 * waited / (waited + ran)
+            lines[-1] += f" ({share:.0f}% waiting, over {len(report.timed)} job(s))."
+            lines.append(
                 "Mostly waiting: fewer, larger jobs save the most."
                 if share >= 50
                 else "Mostly running: running fewer tests on each push saves the most."
-            ),
-        ]
+            )
+        else:
+            lines[-1] += f" over {len(report.timed)} job(s): no time measured, no reading."
     else:
         lines.append("No job with its three times: nothing to measure.")
     for title, items in (
@@ -136,6 +138,7 @@ def render(report: Report) -> str:
         ("Runs whose jobs were not read (not counted)", report.unread),
     ):
         lines += ["", f"{title}: {len(items)}"] + [f"- {item}" for item in items]
+    lines += ["", "Each run's latest attempt only: jobs of earlier attempts are not read."]
     return "\n".join(lines) + "\n"
 
 
@@ -215,7 +218,10 @@ def main(
     err: Callable[[str], None] = print,
     send: Http | None = None,
 ) -> int:
-    """Print the report; 0 read in full, 3 a run not read, 1 the listing failed, 2 bad setup."""
+    """Print the report; 0 read in full, 3 not judged in full, 1 the listing failed, 2 bad setup.
+
+    Not judged in full: a run whose jobs were not read, or no job measured at all.
+    """
     found = repository(root, repo, env)
     token = env.get("GITHUB_TOKEN", "")
     if found is None or not token or not 1 <= runs <= MAX_RUNS:
@@ -233,4 +239,4 @@ def main(
         err(f"devloop ci-time: the runs could not be read: {error}")
         return 1
     out(render(report).rstrip("\n"))
-    return 3 if report.unread else 0
+    return 3 if report.unread or not report.timed else 0
