@@ -96,4 +96,24 @@ The scope is `full`, with the reason, when:
   templates, scripts);
 - a file cannot be read or parsed, or a module is in two places;
 - a changed module is imported by no test: it may be reached another way;
+- a file pytest would collect matches no `checks.tests` glob, or pytest is set to
+  collect doctests;
 - nothing would be selected, or everything would.
+
+## What the markers do not catch
+
+The signs that a test reaches code past its imports are read from the code as written.
+These are not seen, so a test that reaches code only this way can be deselected; give
+such a test to `checks.always`:
+
+- a path built from parts (`Path("src") / "p" / "b.py"`) rather than written whole;
+- a package walked at run time (`pkgutil.walk_packages`, `importlib.resources` reading a
+  module's text);
+- `os` under another name (`import os as o; o.system(...)`, `getattr(o, "system")`,
+  `vars(os)["system"]`);
+- a module name built at run time (`"p." + name`) and imported or patched by it.
+
+In dev-loop itself every change selects every test: `tests/conftest.py` starts `git`
+through `subprocess`, and every test reaches it, so every test always runs. That is the
+rule working, not a fault: the selector cannot tell that the process is `git` and not
+the project's own code.
