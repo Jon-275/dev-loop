@@ -13,6 +13,8 @@ Upgrade in its own pull request:
    ([the release's wheel](security.md#the-releases-wheel)).
    For callers `devloop init --callers` wrote, run the same command again with the new
    ref ([adoption](adoption.md#let-devloop-init-write-the-callers)).
+   `devloop doctor` names every workflow and job whose ref or input still differs
+   ([one pin](adoption.md#let-devloop-init-write-the-callers)).
 4. Run `devloop sync`. It rewrites the managed blocks of `AGENTS.md`, every rendered skill
    and the adapters, and leaves the project's own text and skills untouched.
 5. Read the changelog's entries for each version you skip, especially "Breaking
@@ -22,6 +24,12 @@ Upgrade in its own pull request:
 
 ## From 0.14 to the next version
 
+- **Doctor checks the pins.** `devloop doctor --check` now fails while the project's
+  workflows name more than one ref of `Jon-275/dev-loop`, a branch, or a job's `devloop`
+  input at another ref than its call, or while a tag or wheel pin is of another minor than
+  `framework.version` ([one pin](adoption.md#let-devloop-init-write-the-callers)). Each
+  problem names the file and the job. Before you upgrade, run the new doctor and move
+  every caller to one ref; in the drift job, this check runs on every pull request.
 - **The `session-start` skill.** It makes `devloop status` the first step of every
   session ([session status](status.md)). A project whose `devloop.toml` lists its skills
   in `[skills] include` (every project `devloop init` made does) gets it only once the
