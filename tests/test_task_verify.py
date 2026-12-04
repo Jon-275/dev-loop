@@ -651,6 +651,19 @@ def test_ctrl_c_at_python_s_own_handler_is_reported_not_raised(world: World) -> 
     assert causes(report) == {"a": "not judged: interrupted"}
 
 
+def test_a_caller_s_own_ctrl_c_function_gets_its_stop_back_once(world: World) -> None:
+    """A Ctrl-C function the caller set is its own handler: the stop is handed back once."""
+    world.plan({"a": {"acceptance": "kill -INT $PPID; sleep 1"}})
+    calls: list[int] = []
+    before = signal.signal(signal.SIGINT, lambda number, frame: calls.append(number))
+    try:
+        report = tv.verify(world.root, rev="HEAD", ids=["a"])
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert causes(report) == {"a": "not judged: interrupted"}
+    assert calls == [signal.SIGINT]
+
+
 def test_a_caller_s_own_handler_gets_the_stop_exactly_once(world: World) -> None:
     """The stop handed back to a caller's handler reaches it once, never twice."""
     world.plan({"a": {"acceptance": "kill -TERM $PPID; sleep 1"}})

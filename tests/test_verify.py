@@ -321,6 +321,20 @@ def test_a_stop_after_a_gate_s_wait_runs_no_more_gates(tmp_path: Path) -> None:
     assert [(r.name, r.verdict) for r in results] == [("first", "NOT RUN"), ("second", "NOT RUN")]
 
 
+def test_a_caller_s_own_ctrl_c_function_gets_the_gate_s_stop_back_once(tmp_path: Path) -> None:
+    """A Ctrl-C function the caller set gets a gate's stop from devloop verify once."""
+    stop = "import os, signal, time; os.kill(os.getppid(), signal.SIGINT); time.sleep(1)"
+    gates = [Gate(VerifyCommand("gate", (PY, "-c", stop)))]
+    calls: list[int] = []
+    before = signal.signal(signal.SIGINT, lambda number, frame: calls.append(number))
+    try:
+        results, stopped = run_all(gates, tmp_path, quick=False)
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert stopped and [r.verdict for r in results] == ["NOT RUN"]
+    assert calls == [signal.SIGINT]
+
+
 def test_a_caller_s_own_handler_gets_the_gate_s_stop_exactly_once(tmp_path: Path) -> None:
     """A caller's handler gets a gate's stop from devloop verify once, never twice."""
     stop = "import os, signal, time; os.kill(os.getppid(), signal.SIGTERM); time.sleep(1)"
