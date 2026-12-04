@@ -170,6 +170,7 @@ def test_only_labelled_replies_to_open_threads_are_posted_once(tmp_path: Path) -
         {"thread": "T3", "reply": "accepted: on a resolved thread"},
         {"thread": "T9", "reply": "accepted: on a thread it was not given"},
         {"thread": "T1", "reply": "fixed it"},
+        {"thread": "T1", "reply": "rejected"},  # no colon: not a label rejected() reads
         {"thread": "T1", "reply": "accepted: " + "x" * 2000},
         {"thread": "T4", "reply": "accepted: done"},
     ]
