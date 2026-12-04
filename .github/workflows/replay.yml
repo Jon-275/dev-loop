@@ -57,6 +57,7 @@ jobs:
           if ! [[ "$REPOSITORY" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$ ]]; then
             echo "::error::repository must be owner/name"; exit 1
           fi
+          case "${REPOSITORY#*/}" in .|..) echo "::error::repository must be owner/name"; exit 1 ;; esac
           echo "repository=${REPOSITORY}" >> "$GITHUB_OUTPUT"
           gh pr view "$PR" --repo "$REPOSITORY" --json baseRefOid,headRefOid \
             --jq '"base=\(.baseRefOid)\nhead=\(.headRefOid)"' >> "$GITHUB_OUTPUT"
