@@ -87,6 +87,7 @@ def test_a_relative_import_outside_the_roots_is_a_doubt() -> None:
         ("def test_x(pytester):\n    pass\n", "pytester"),
         ("import p.a\ndef test_x():\n    exec('from p import b')\n", "exec"),
         ("X = eval('1')\n", "eval"),
+        ("from os import posix_spawn\n", "posix_spawn"),
     ],
 )
 def test_a_test_that_reaches_past_its_imports_is_seen(text: str, sign: str) -> None:
