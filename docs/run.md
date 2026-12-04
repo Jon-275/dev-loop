@@ -41,7 +41,8 @@ are there: sessions are not yet isolated from you, so nothing merges until you t
    short prompt that points at `devloop status`. When it ends, the loop itself runs the
    acceptance command and every `run.gates` command in a fresh checkout of the head, with
    `PYTHONSAFEPATH=1`, so `python -m pytest` never imports a module the change put at the
-   top of the tree in place of pytest's own.
+   top of the tree in place of pytest's own, and with `PYTHONDONTWRITEBYTECODE=1`, so
+   running Python leaves no `__pycache__` in the tree it judges.
 6. With a pass, it pushes that commit, opens the pull request (once), and waits for the
    gate's status on that head, looking every `run.poll_seconds` for at most
    `run.review_wait_minutes`. A red gate gets one review session per round: the open
