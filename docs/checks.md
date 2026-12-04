@@ -81,9 +81,10 @@ what such a test reaches, so it is never pruned. `checks.always` adds test files
 own.
 
 When a document changes beside code, the tests that read documents run too. A
-document that is also a control file (`AGENTS.md`, `CLAUDE.md`, a `SKILL.md`) runs
-every test when it changes beside code; on its own it is still a documents-only change,
-as `devloop changes` has always answered.
+document that is also a control file (`AGENTS.md`, `CLAUDE.md`, a `SKILL.md`, anything
+under `.github/`) or a `checks.full` path runs every test, on its own or beside code.
+Without `[checks]`, `devloop changes` answers as it always has: such a document alone is
+a documents-only change.
 
 ## Any doubt runs everything
 
@@ -151,8 +152,8 @@ tested. Three jobs:
 | `report` | `statuses: write`, `pull-requests: read`, `actions: read` | none | posts `Full checks` on the head |
 
 `Full checks` is success only when `bind` and `test` both passed. A run whose head or
-test merge has moved posts nothing, and so does one a newer run for the same head and
-test merge cancelled: the newer run reports. A job cancelled or timed out otherwise is a
+test merge has moved posts nothing, and so does one when a newer run for the same head
+and test merge exists, whatever its own jobs did: the newer run reports. A job cancelled or timed out otherwise is a
 failure. The status is for people. Any workflow
 in the repository can post a status of that name, so the merge gate will judge the run
 itself, never the status alone.

@@ -365,3 +365,40 @@ def test_a_conftest_that_collects_tests_itself_runs_everything(hook: str) -> Non
     tree = dict(TREE, **{"tests/sub/conftest.py": f"def {hook}(file_path, parent):\n    pass\n"})
     scope = _scope(tree, "src/p/b.py")
     assert scope.kind == "full" and hook in scope.reason
+
+
+@pytest.mark.parametrize(
+    "path", ["docs/schema.md", "AGENTS.md", ".github/PULL_REQUEST_TEMPLATE.md"]
+)
+def test_a_document_that_is_also_a_full_path_runs_everything_on_its_own(path: str) -> None:
+    tree = dict(TREE, **{path: "# x\n"})
+    scope = _scope(tree, path, full=("docs/schema.md",))
+    assert scope.kind == "full", path
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "tool = 1\n",
+        "[tool]\npytest = true\n",
+        "[tool.pytest]\npython_files = 1\n",
+        "[tool.pytest]\nini_options = 3\n",
+    ],
+)
+def test_pytest_settings_of_the_wrong_kind_run_everything(text: str) -> None:
+    scope = _scope(dict(TREE, **{"pyproject.toml": text}), "src/p/b.py")
+    assert scope.kind == "full" and "pyproject.toml" in scope.reason
+
+
+def test_pytest_s_defaults_stay_when_a_settings_file_names_others() -> None:
+    """Only one settings file counts: an empty pytest.ini beats pyproject's python_files."""
+    tree = dict(
+        TREE,
+        **{
+            "pytest.ini": "[pytest]\n",
+            "pyproject.toml": '[tool.pytest.ini_options]\npython_files = ["check_*.py"]\n',
+            "integration/test_api.py": "def test_x():\n    pass\n",
+        },
+    )
+    scope = _scope(tree, "src/p/b.py")
+    assert scope.kind == "full" and "integration/test_api.py" in scope.reason

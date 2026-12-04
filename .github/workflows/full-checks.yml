@@ -181,6 +181,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       RUN_ID: ${{ github.run_id }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       PR: ${{ inputs.pr }}
       MERGE: ${{ needs.bind.outputs.merge }}
       HEAD: ${{ needs.bind.outputs.head }}
@@ -219,18 +220,19 @@ jobs:
             echo "The head or the test merge has moved since this run started: nothing is posted."
             exit 0
           fi
-          # A job cancelled because a newer run for the same head and test merge started:
-          # that run reports, and this one posts nothing.
-          if printf '%s' "$NEEDS" | jq -e 'to_entries | any(.value.result == "cancelled")' > /dev/null; then
-            mine="$(gh_api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" \
-              --jq '"\(.display_title)\t\(.workflow_id)"')"
-            IFS=$'\t' read -r title flow <<< "$mine"
-            newer="$(gh_api "repos/${GITHUB_REPOSITORY}/actions/workflows/${flow}/runs?event=workflow_dispatch&per_page=100" \
-              --jq ".workflow_runs[] | select(.id > ${RUN_ID}) | .display_title" | grep -Fxc -- "$title" || true)"
-            if [ "${newer:-0}" -gt 0 ]; then
-              echo "A newer run for this head and test merge reports: nothing is posted."
-              exit 0
-            fi
+          # A newer run for the same head and test merge reports, and this one posts nothing,
+          # whatever its own jobs did: an older report must never replace a newer result.
+          # Only a run from the default branch counts: one dispatched on another ref ran
+          # that ref's copy of this workflow, so it is no one's newer result.
+          mine="$(gh_api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" \
+            --jq '"\(.display_title)\t\(.workflow_id)"')"
+          IFS=$'\t' read -r title flow <<< "$mine"
+          # Read first, so a failed read fails the step rather than reading as "none newer".
+          newer="$(gh_api "repos/${GITHUB_REPOSITORY}/actions/workflows/${flow}/runs?event=workflow_dispatch&per_page=100" \
+            --jq ".workflow_runs[] | select(.id > ${RUN_ID} and .head_branch == \"${DEFAULT_BRANCH}\") | .display_title")"
+          if [ -n "$newer" ] && printf '%s\n' "$newer" | grep -Fxq -- "$title"; then
+            echo "A newer run for this head and test merge reports: nothing is posted."
+            exit 0
           fi
           # Success only when the bind job and the test job both ran and passed: a skipped, failed
           # or missing job is a failure, never a pass.
