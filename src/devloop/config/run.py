@@ -20,8 +20,8 @@ from devloop.git import ref_ok
 #: The tiers the loop may ever merge: a tier-1 change always waits for the owner.
 MERGEABLE_TIERS = (2, 3)
 #: The agent CLIs the loop may start. Each is one ``devloop.session`` can start (a test
-#: checks it), but only Claude Code takes ``allowed_tools`` and devloop's pre-tool hook, so
-#: the loop starts no other CLI even when a session could (decisions 0017 and 0018).
+#: checks it), but devloop passes ``allowed_tools``, ``max_turns`` and its pre-tool hook only
+#: to Claude Code sessions, so the loop starts no other CLI (decisions 0017 and 0018).
 TOOLS = ("claude",)
 _RUN_KEYS = frozenset(
     {
