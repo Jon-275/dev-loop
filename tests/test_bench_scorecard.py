@@ -5,6 +5,8 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import json
+import os
+import signal
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -322,3 +324,89 @@ def test_what_the_agent_cli_reported_cannot_add_markup_or_columns(
     assert cell in row
     assert row.replace("\\|", "").count("|") == 8
     assert f"- Agent CLI version: {line} (1 trial(s): fix-bug trial 1)" in report
+
+
+def _signal_between_renames(
+    monkeypatch: pytest.MonkeyPatch, number: int, at: Sequence[int]
+) -> None:
+    """Send ``number`` to this process right after the ``at``-th renames of scorecard.json."""
+    real, renames = os.replace, [0]
+
+    def replace(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
+        real(source, target)
+        if Path(target).name == "scorecard.json":
+            renames[0] += 1
+            if renames[0] in at:
+                os.kill(os.getpid(), number)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+
+def _agree(out: Path) -> list[int]:
+    """Return the trials scorecard.json holds, checking scorecard.md says the same."""
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    trials = [row["trial"] for row in saved["runs"]]
+    report = (out / "scorecard.md").read_text(encoding="utf-8")
+    assert f"in {len(trials)} of {len(saved['plan'])} trials" in report, report
+    assert len(saved["errors"]) == report.count("Ended in an error (")
+    return trials
+
+
+BENCH_TWICE = ["bench", "--command", sys.executable, "--task", "fix-bug", "--trials", "2"]
+
+
+def test_a_stop_between_the_two_renames_waits_so_the_two_files_agree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl-C during a save, and again during the save it causes: both files still agree."""
+    monkeypatch.setattr(
+        runner,
+        "run_task",
+        lambda task, tool, command, out, timeout, version, trial, **k: _run(task.name, trial, PASS),
+    )
+    _signal_between_renames(monkeypatch, signal.SIGINT, at=(2, 3))
+    out = tmp_path / "out"
+    with pytest.raises(KeyboardInterrupt):
+        main([*BENCH_TWICE, "--out", str(out)])
+    assert _agree(out) == [1, 2]
+
+
+def test_sigterm_during_a_save_waits_for_it_then_ends_the_run_by_that_signal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SIGTERM between the two renames: both files are saved, then the run ends by it."""
+    monkeypatch.setattr(
+        runner,
+        "run_task",
+        lambda task, tool, command, out, timeout, version, trial, **k: _run(task.name, trial, PASS),
+    )
+    caught: list[int] = []
+    before = signal.signal(signal.SIGTERM, lambda number, frame: caught.append(number))
+    try:
+        _signal_between_renames(monkeypatch, signal.SIGTERM, at=(1,))
+        out = tmp_path / "out"
+        assert main([*BENCH_TWICE, "--out", str(out)]) == 128 + signal.SIGTERM
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert caught == [signal.SIGTERM]
+    assert _agree(out) == [1]
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert saved["not_run"] == [{"task": "fix-bug", "trial": 2}] and saved["interrupted"] == []
+
+
+def test_ctrl_c_during_the_save_of_an_error_still_saves_the_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The error's save goes through the same held save: a stop during it waits for it."""
+
+    def full(*args: object, **kwargs: object) -> scorecard.Run:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(runner, "run_task", full)
+    _signal_between_renames(monkeypatch, signal.SIGINT, at=(1,))
+    out = tmp_path / "out"
+    with pytest.raises(KeyboardInterrupt):
+        main(["bench", "--command", sys.executable, "--task", "fix-bug", "--out", str(out)])
+    assert _agree(out) == []
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert [row["trial"] for row in saved["errors"]] == [1] and saved["interrupted"] == []
