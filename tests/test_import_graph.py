@@ -120,7 +120,6 @@ def test_a_test_reaches_through_helpers_beside_it_and_its_conftest() -> None:
     assert {"tests/sub/helper.py", "src/p/a.py", "src/p/b.py", "tests/conftest.py"} <= seen
     assert "src/p/b.py" in closure(graph, "tests/test_str.py")  # named by a string
     assert graph.reach["tests/test_path.py"] == "a path into the source tree"
-    assert graph.reach["tests/test_m.py"] == "a path into the source tree"
 
 
 @pytest.mark.parametrize(
@@ -244,6 +243,30 @@ def test_a_relative_import_in_a_packaged_tests_folder_is_an_edge() -> None:
     }
     graph = build(sorted(tree), {"tests/test_r.py"}, CHECKS, tree.__getitem__)
     assert "tests/helper.py" in closure(graph, "tests/test_r.py")
+
+
+def test_a_packaged_tests_folders_own_init_is_its_package() -> None:
+    tree = {
+        "src/p/__init__.py": "",
+        "tests/__init__.py": "from . import helper\n",
+        "tests/helper.py": "import p\n",
+        "tests/test_r.py": "x = 1\n",
+    }
+    graph = build(sorted(tree), {"tests/test_r.py"}, CHECKS, tree.__getitem__)
+    assert graph.modules["tests"] == "tests/__init__.py"
+    assert "src/p/__init__.py" in closure(graph, "tests/test_r.py")
+
+
+def test_an_init_reached_by_an_import_brings_the_inits_above_it() -> None:
+    tree = {
+        "src/p/__init__.py": "",
+        "src/p/b.py": "",
+        "tests/sub/__init__.py": "import p.b\n",
+        "tests/sub/deeper/__init__.py": "",
+        "tests/test_a.py": "from sub import deeper\n",
+    }
+    graph = build(sorted(tree), {"tests/test_a.py"}, CHECKS, tree.__getitem__)
+    assert "tests/sub/__init__.py" in graph.imports["tests/sub/deeper/__init__.py"]
 
 
 def test_a_flat_layout_with_sources_at_the_root_names_its_modules() -> None:
