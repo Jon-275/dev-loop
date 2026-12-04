@@ -4,32 +4,33 @@ Status: accepted, 2026-12-03.
 
 ## Decision
 
-On 3 December 2026 the owner was asked whether to build the design for quick checks on
+On 3 December 2026 the owner was asked whether to build a design for quick checks on
 every push and full checks once before merge, and answered: "Yes, build it now
-(Recommended)".
+(Recommended)". The design had five points:
 
-The design the owner approved, as the brief that put the question lists it:
+1. `Quick checks` on every pull request push, with test selection.
+2. `Full checks` once per head, dispatched by the merge gate, which verifies the run's
+   provenance.
+3. The required statuses are `Quick checks`, `Full checks` and `Merge gate`.
+4. No GitHub merge queue for now.
+5. The configuration table is `[checks]`.
 
-- Every pull request push runs `Quick checks`: static checks, plus tests selected by the
-  module import graph. Any doubt runs everything. The rules are read from the base
-  commit. Deselected tests are counted with reasons. Coverage and the time budget are
-  judged on full runs only.
-- `Full checks` runs once on the exact head when reviews are complete. The merge gate
-  starts it through `workflow_dispatch` on the default branch, using the Actions token.
-  Test jobs are read-only, with no secrets and no cache. The gate verifies the run's
-  provenance (workflow, event, a commit on the default branch, and the head and
-  test-merge tree in the run name) and does not trust the status alone. A push or a
-  move of the default branch makes the result stale; a gate refresh on a push to the
-  default branch dispatches again.
-- The required statuses are `Quick checks`, `Full checks` and `Merge gate`. `Full
-  checks` is required directly and also verified by the gate.
-- No GitHub merge queue for now, with a `merge_group` path kept in mind for later.
-- The configuration table is `[checks]`, not "tiers": that name is the council's risk
-  tiers.
+Later the same day the owner answered four questions that arose while building it:
+
+- Whether dev-loop's own CI should fold the changelog check into the required
+  `hygiene / devloop doctor` job, so an invalid fragment blocks the merge: "Fold it in
+  (Recommended)".
+- Whether the shared council caller template for every project should skip drafts and
+  edits that keep the base, as dev-loop's own caller does: "Yes, separate PR
+  (Recommended)".
+- What to do about the Reflection reviewer still presented in the documents: "Keep
+  provider, stop presenting it (Recommended)" (decision 0021).
+- What to do about the replay naming a private project: "Make replay generic
+  (Recommended)" (decision 0022).
 
 ## Why
 
-The owner gave no reason with the answer. The reasons the design gives:
+The owner gave no reason with the answers. The reasons the design gives:
 
 - Most pushes change a small part of the code, and a review round is held up by checks
   that cannot fail for that change. Running the reachable tests on each push gives the
@@ -37,34 +38,47 @@ The owner gave no reason with the answer. The reasons the design gives:
 - A merge needs every test to have passed on exactly what merges. One full run on the
   head and its test merge gives that, and a wrong selection then costs time, never
   correctness.
-- A run started on the default branch takes its workflow, permissions and caching from
-  the default branch, so a pull request decides only the code under test.
+- A run started on the default branch takes its workflow and permissions from the
+  default branch. The pull request decides the code under test, and that code can still
+  write the default branch's cache through the runner's own credential.
 
 ## How to apply
 
-The decision is the section above. What follows is how the code keeps it, and can
-change without a new decision.
+The decision is the section above. What follows is the design's, and how the code
+keeps it; it can change without a new decision.
 
+- Selection is by the module import graph, with the rules read from the base commit.
+  Any doubt runs everything. Every deselected test file is counted and named with its
+  reason. Coverage and the time budget are judged on full runs only.
 - `[checks]` turns selection on (`docs/configuration.md`); without it `devloop changes`
-  answers as before. `devloop changes` writes the scope, its reason and the counts, and
-  names every selected and deselected test file (`docs/checks.md`).
-- Test files that start a process, import by name or read files beside them always run,
-  named with the reason: the import graph cannot see what they reach.
+  answers as before. Test files that start a process, import by name, read files beside
+  them or import no module of the project always run, named with the reason.
 - `full-checks.yml` binds a run to the pull request's current head and test merge, runs
-  the tests with `contents: read` only, and posts `Full checks` from a job with no
-  checkout. A cancelled or stale run posts nothing.
+  the tests with `contents: read` only, no secret and no OIDC token, and restores and
+  saves no cache; it posts `Full checks` from a job with no checkout. A run whose head or
+  test merge has moved posts nothing; a job cancelled or timed out otherwise fails.
+- The merge gate dispatches the run with the Actions token, and trusts a run only by its
+  provenance: the workflow file, the `workflow_dispatch` event, a commit on the default
+  branch, and the head and test-merge tree in its run name. It never trusts a `Full
+  checks` status, which any workflow in the repository can post. A push or a move of the
+  default branch makes a result stale. A dispatch sent with the Actions token was seen to
+  start a run on 3 December 2026 (a branch ref; see `docs/checks.md`).
+- Requiring `Full checks` directly, beside `Merge gate`, proves nothing on its own: the
+  gate's check of the run's provenance is what counts. The status becomes required only
+  once the gate checks full runs.
+- A `merge_group` path is kept in mind for when a merge queue is used.
 - `devloop ci-time` shows whether a project's CI time is mostly waiting for runners or
   running tests, so a project can see whether selection pays before it turns it on.
-- Required statuses are a repository setting: the owner changes them, once the gate
-  dispatches and verifies full runs.
+- Required statuses are a repository setting: the owner changes them.
 
 ## Scope
 
 How dev-loop and the projects that use it run tests on pull requests: `devloop changes`,
-`[checks]`, `full-checks.yml` and the merge gate's full-run requirement. It does not set
-any project's required statuses, and it does not cover a GitHub merge queue.
+`[checks]`, `full-checks.yml` and the merge gate's full-run requirement, and the four
+later answers above. It does not set any project's required statuses, and it does not
+cover a GitHub merge queue.
 
 ## Date and source
 
-3 December 2026: the owner's answer to the question that put this design, relayed in
-the brief for the `ci-tiers` work.
+3 December 2026: the owner's answers, relayed in the brief for the `ci-tiers` work and
+in later messages during it.
