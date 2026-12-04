@@ -6,7 +6,9 @@ notes) and a :class:`~devloop.run.ledger.Ledger`, so the rules here are tested w
 fakes, without a network or an agent.
 
 Each turn reads everything again from the world: nothing but what this process judged
-itself, and the tasks it set aside, is carried from one turn to the next. A run that is
+itself, and the tasks it set aside, is carried from one turn to the next. The replies a
+review session left are kept in the ledger until they are posted, and a run posts any a
+crash left behind before its first turn. A run that is
 stopped, by any cause, and started again therefore carries on from the files, the ledger
 and GitHub.
 
@@ -40,7 +42,7 @@ from devloop.run.api import (
     WorldError,
 )
 from devloop.run.ledger import Ledger, LedgerError
-from devloop.run.tiers import effective_tier
+from devloop.run.tiers import effective_tier, protected
 from devloop.task_file import Task
 from devloop.task_records import Choice, Done, Stuck, TaskFile, next_task
 
@@ -60,6 +62,8 @@ __all__ = [
     "Machine",
 ]
 
+#: How a review session must end for its replies to be posted.
+POSTED = ("exited", "signalled", "timed_out", "stalled")
 #: The most turns one run takes; each turn does something, so this is only a backstop.
 MAX_TURNS = 1000
 
@@ -79,9 +83,6 @@ class Machine:
     judged: dict[str, str] = field(default_factory=dict)
     #: Tasks this run set aside, with why (those in the ledger's waits are set aside too).
     waiting: dict[str, str] = field(default_factory=dict)
-    #: The pull request whose replies a task's last review session left, to post once its
-    #: commit is pushed; dropped when another session starts before then.
-    unposted: dict[str, PullRequest] = field(default_factory=dict)
 
     def loop(self) -> Stop:
         """Work until a stop rule fires; write the stop to the ledger, then a note.
@@ -121,20 +122,55 @@ class Machine:
         aside, or stops; the bound only keeps a turn that does none of these from
         looping for ever.
         """
+        unconfirmed = self.run.unconfirmed()
+        if unconfirmed:  # said at every start, never hidden (decision 0024)
+            tiers = ", ".join(str(t) for t in unconfirmed)
+            self.world.warn(
+                f"tier(s) {tiers} merge with no typed yes, and sessions are not isolated: "
+                "an agent's change in those tiers can merge with no human check"
+            )
+        self._resume()
         for _ in range(MAX_TURNS):
             stop = self._turn()
             if stop is not None:
                 return stop
         return Stop("not_judged", f"no stop rule fired in {MAX_TURNS} turns: a loop bug")
 
+    def _resume(self) -> None:
+        """Post the replies an earlier run left unposted, where their pull request is open.
+
+        A crash between a push and its replies, or before replies with no commit to push,
+        leaves them in the ledger; they are posted here, before anything else can start a
+        session on the task or merge it.
+        """
+        trusted = self.world.trusted()
+        for task in self.world.tasks(trusted).tasks:
+            gone = self.ledger.released_replies(task.id)
+            if gone is not None:  # the owner released the task: said, never silent
+                self.ledger.append("dropped", task.id, n=gone.n, pr=gone.pr)
+                self.world.warn(
+                    f"{task.id}: you released it, so the replies its session {gone.n} left "
+                    f"for #{gone.pr} are dropped, not posted"
+                )
+            if self.ledger.unposted(task.id) is None:
+                continue
+            pr = self.world.find_pr(task)
+            if pr is not None and pr.state == "open":
+                self._post(task, pr)
+
     def _aside(self) -> dict[str, str]:
         """Return every task set aside: this run's, and the ledger's waits."""
         return {**self.ledger.waiting(), **self.waiting}
 
-    def _hold(self, task: Task, reason: str, durable: bool) -> None:
-        """Set ``task`` aside for the owner; a durable wait is written to the ledger."""
+    def _hold(self, task: Task, reason: str, durable: bool, replies: int | None = None) -> None:
+        """Set ``task`` aside for the owner; a durable wait is written to the ledger.
+
+        ``replies`` names the session whose unposted replies the wait is about: the
+        owner's ``--release`` then drops them (:meth:`_resume` records it).
+        """
         if durable:
-            self.ledger.append("wait", task.id, reason=reason)
+            about = {} if replies is None else {"n": replies}
+            self.ledger.append("wait", task.id, reason=reason, **about)
         self.waiting[task.id] = reason
 
     def _turn(self) -> Stop | None:
@@ -218,7 +254,8 @@ class Machine:
         A review session (``pr`` given) never starts on a pull request that holds a
         ``rejected:`` reply, read on GitHub, so a crash after posting one cannot start
         another. Its replies are posted once: at once when it made no commit, else when
-        its commit is pushed.
+        its commit is pushed. Until then the threads it was handed and the head it left
+        are in the session's ``end`` event; a later session of the task supersedes them.
         """
         self.ledger.check()
         if pr is not None and self.world.rejected(pr):
@@ -230,10 +267,10 @@ class Machine:
         before_head = self.world.head(task)
         before = self.world.fingerprint()
         number = self.ledger.next_number(task.id)
+        threads = None if pr is None else self.world.hand(task, pr, number)
         self.ledger.append("start", task.id, n=number, kind=kind)
         self.started += 1
         self.judged.pop(task.id, None)
-        self.unposted.pop(task.id, None)  # an earlier session's commit was never pushed
         outcome = self.world.session(task, kind, number, None if pr is None else pr.number)
         if self.world.fingerprint() != before:  # before any git command reads them
             self.ledger.append(
@@ -243,29 +280,50 @@ class Machine:
             return Stop("owner", why, task.id)
         after_head = self.world.head(task)
         progress = outcome.ended == "exited" and self.world.progressed(before_head, after_head)
+        due: dict[str, object] = {}
+        if pr is not None and threads is not None and outcome.ended in POSTED:
+            committed = after_head != before_head
+            mine = {"pr": pr.number, "threads": sorted(threads), "after": after_head}
+            due["replies"] = {**mine, "committed": committed}
         self.ledger.append(
-            "end", task.id, n=number, ended=outcome.ended, tokens=outcome.tokens, progress=progress
+            "end",
+            task.id,
+            n=number,
+            ended=outcome.ended,
+            tokens=outcome.tokens,
+            progress=progress,
+            **due,
         )
         if outcome.ended == "interrupted":
             return Stop("not_judged", "interrupted", task.id)
         if outcome.ended == "not_started":
             return Stop("not_judged", f"the agent for {task.id} could not be started", task.id)
-        if pr is not None:
-            self.unposted[task.id] = pr
-            if after_head == before_head:  # nothing to push: post its replies now
-                self._post(task)
+        if pr is not None and after_head == before_head:  # nothing to push: post them now
+            self._post(task, pr)
         return None
 
-    def _post(self, task: Task) -> bool:
-        """Post the replies of the task's last review session, if any.
+    def _post(self, task: Task, pr: PullRequest) -> bool:
+        """Post the replies of the task's newest session, if due, once its commit is pushed.
 
-        Return False, the task set aside, when one rejects a finding.
+        ``pr`` is the task's open pull request, with the head GitHub has. Return False,
+        the task set aside, when one rejects a finding, or when they were left for
+        another pull request. The wait is written before ``posted``, so a crash between
+        the two cannot lose the rejection.
         """
-        pr = self.unposted.pop(task.id, None)
-        if pr is not None and not self.world.replies(task, pr):
-            self._hold(task, f"the agent rejected a finding on #{pr.number}", True)
+        pending = self.ledger.unposted(task.id)
+        if pending is None:
+            return True
+        if pending.pr != pr.number:
+            why = f"session {pending.n}'s replies are for #{pending.pr}, not #{pr.number}"
+            self._hold(task, why, True, pending.n)
             return False
-        return True
+        if pending.committed and not self.world.contains(pr.head, pending.after):
+            return True  # its commit is not on GitHub yet: posted after the push
+        answered = self.world.replies(task, pr, pending.n, pending.threads)
+        if not answered:
+            self._hold(task, f"the agent rejected a finding on #{pr.number}", True)
+        self.ledger.append("posted", task.id, n=pending.n)
+        return answered
 
     def _judge(self, task: Task, trusted: str, head: str) -> bool | None:
         """Judge ``head``, and remember a pass as this process's own.
@@ -337,13 +395,25 @@ class Machine:
                 self._hold(task, "its branch conflicts with the base", True)
             return None  # judged again, without a session, next turn
         if pr is None or pr.head != head:
+            changes = self.world.changes(trusted, head)
+            if not self._may_push_protected() and any(protected(p) for p in changes.paths):
+                why = (
+                    f"{head[:12]} changes a protected path; the loop pushes it only with a "
+                    "token that cannot change workflows (decision 0024)"
+                )
+                self._hold(task, why, True)
+                return None
+            if self.run.tier1 == "hold" and self._tier(task, trusted, head, changes) == 1:
+                why = f"{head[:12]} is tier 1: the loop never pushes it, you push and merge it"
+                self._hold(task, why, True)
+                return None
             self.world.push(task, head)
             if pr is None:
                 opened = self._open(task, head)
                 if isinstance(opened, Stop):
                     return opened
                 pr = opened
-        if not self._post(task):  # the review session's commit is pushed: now its replies
+        if not self._post(task, replace(pr, head=head)):  # its commit is pushed: now its replies
             return None
         self.world.record(task, pr.number, merged=False)
         return self._decide(task, trusted, pr, head)
@@ -361,9 +431,7 @@ class Machine:
             self._hold(task, f"a finding on #{pr.number} was rejected", True)
             return None
         changes = self.world.changes(trusted, head)
-        tier = effective_tier(
-            task, changes.paths, self.tiers, changes.added, self.run.gates, changes.submodules
-        )
+        tier = self._tier(task, trusted, head, changes)
         if tier not in self.run.merge_tiers:
             self._hold(task, f"#{pr.number} is tier {tier}: you merge it", True)
             return None
@@ -372,6 +440,30 @@ class Machine:
             self._hold(task, why, True)
             return None
         return self._merge(task, pr, head, tier, changes.paths)
+
+    def _tier(self, task: Task, trusted: str, head: str, changes: Changes | None = None) -> int:
+        """Return the tier ``head`` is merged as: the riskiest of the task's and its paths'.
+
+        Tier 1 (a protected path such as ``.github/``, a file a gate or the acceptance
+        command names, a tier-1 path, or a tier-1 task) is never merged by the loop, and
+        with ``run.tier1 = "hold"`` never pushed: a push runs the pushed tree's workflows
+        with the owner's token.
+        """
+        changes = changes or self.world.changes(trusted, head)
+        return effective_tier(
+            task, changes.paths, self.tiers, changes.added, self.run.gates, changes.submodules
+        )
+
+    @staticmethod
+    def _may_push_protected() -> bool:
+        """Return whether the loop may push a head that changes a protected path: never yet.
+
+        A pushed workflow (``.github/``) runs with the repository's secrets under the
+        owner's token before anyone reviews it, so the owner answered "Never, until
+        scoped token" (decision 0024). This is the one place to relax that, once the loop
+        pushes with a token that cannot change workflows (decision 0023, answer 9).
+        """
+        return False
 
     def _open(self, task: Task, head: str) -> PullRequest | Stop:
         """Open the task's pull request once: read before, and after a failed write."""
@@ -400,20 +492,32 @@ class Machine:
     ) -> Stop | None:
         """Ask the owner, read the base again, merge at ``head`` only, then read again.
 
-        Only a typed ``yes`` merges (decision 0017: attended until sessions are
-        isolated); with no terminal to ask on, the run stops. A base that moved while
+        A tier in ``run.confirm_tiers`` (all three by default: decision 0017, attended
+        until sessions are isolated) merges only on a typed ``yes``; with no terminal to
+        ask on, the run stops. A tier not listed merges with no yes (decision 0024). A
+        tier outside ``run.merge_tiers``, or tier 1 unless ``run.tier1`` is ``merge``,
+        never merges here, whatever path led here. A base that moved while
         the loop waited is not in ``head``'s history: the next turn catches up and
         judges again, so the merge commit's tree is always a judged tree.
         """
         if self.judged.get(task.id) != head:
             return Stop("not_judged", f"{head[:12]} was not judged by this run", task.id)
-        answer = self.world.confirm(task, pr, head, tier, paths)
-        if answer == "no terminal":
-            why = f"#{pr.number} is ready to merge, and a run with no terminal never merges"
-            return Stop("owner", why, task.id)
-        if answer != "yes":
-            self._hold(task, f"you did not confirm the merge of #{pr.number}", True)
+        if tier not in self.run.merge_tiers or (tier == 1 and self.run.tier1 != "merge"):
+            self._hold(task, f"#{pr.number} is tier {tier}: you merge it", True)
             return None
+        pending = self.ledger.unposted(task.id)
+        if pending is not None:  # never merged with a finding left unanswered
+            why = f"the replies of its session {pending.n} are not posted"
+            self._hold(task, why, True, pending.n)
+            return None
+        if tier in self.run.confirm_tiers:
+            answer = self.world.confirm(task, pr, head, tier, paths)
+            if answer == "no terminal":
+                why = f"#{pr.number} is ready to merge, and a run with no terminal never merges"
+                return Stop("owner", why, task.id)
+            if answer != "yes":
+                self._hold(task, f"you did not confirm the merge of #{pr.number}", True)
+                return None
         if not self.world.contains(head, self.world.trusted()):
             return None
         try:

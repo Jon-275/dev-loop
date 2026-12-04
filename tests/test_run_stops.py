@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
-from run_fakes import CONFIG, TIERS, FakePR, FakeWorld
+from run_fakes import CONFIG, TIERS, Crash, FakePR, FakeWorld
 
 from devloop.config import Run
 from devloop.run import machine
@@ -41,6 +41,8 @@ class Scripted(FakeWorld):
     answer: Answer = "yes"
     conflicts: bool = False
     rejects: bool = False
+    #: Whether a review session wrote a replies file at all.
+    wrote: bool = True
     paths: tuple[str, ...] = ("src/app.py",)
     #: Calls after which the base moves once (by name), and calls that raise.
     move_base_after: str = ""
@@ -94,11 +96,16 @@ class Scripted(FakeWorld):
         self.log.append(("checks", self.run_id, pr.number, head))
         return Checks(self.gate, self.council)
 
-    def replies(self, task: Task, pr: PullRequest) -> bool:
-        """Reject a finding when the test says so, posting it to the fake GitHub."""
-        if self.rejects:
+    def replies(self, task: Task, pr: PullRequest, number: int, threads: frozenset[str]) -> bool:
+        """Reject a finding when the test says so, posting it to the fake GitHub.
+
+        A session that wrote no replies posts nothing and returns True (the contract).
+        """
+        self._tick("replies")
+        self.log.append(("replies", self.run_id, task.id, number, pr.number))
+        if self.rejects and self.wrote:
             self.rejected_prs.add(pr.number)
-        return not self.rejects
+        return not (self.rejects and self.wrote)
 
     def confirm(
         self, task: Task, pr: PullRequest, head: str, tier: int, paths: Sequence[str]
@@ -426,3 +433,245 @@ def test_every_stop_lists_the_tasks_that_wait(tmp_path: Path) -> None:
     stop = _run(world, tmp_path, Run(sessions=3, run_sessions=1))
     assert stop.reason == "this run started its 1 sessions"
     assert stop.waiting == ("a: #1 is tier 1: you merge it",)
+
+
+@pytest.mark.parametrize("tier1", ["pr", "hold", "merge"])
+def test_a_session_that_adds_a_workflow_is_never_pushed(tier1: str, tmp_path: Path) -> None:
+    """A workflow with ``on: push`` would run with the repository's secrets once pushed.
+
+    The task's files allow ``.github/``, so the change is judged a pass. In every
+    ``run.tier1`` mode it waits for the owner and never leaves the machine (decision 0024).
+    """
+    task = Task("a", "T", 2, ("src/*", ".github/*"), "make check")
+    world = _world(task)
+    world.paths = (".github/workflows/x.yml",)
+    merge = (1, 2, 3) if tier1 == "merge" else (2, 3)
+    stop = _run(world, tmp_path, Run(tier1=tier1, merge_tiers=merge))
+    head = world.branches["a"]
+    why = (
+        f"a: {head} changes a protected path; the loop pushes it only with a token that "
+        "cannot change workflows (decision 0024)"
+    )
+    assert stop.waiting == (why,)
+    assert _count(world, "judge") == 1 and world.commits[head].good
+    assert not world.remote and not world.prs and _count(world, "merged") == 0
+
+
+def test_with_tier1_hold_a_tier_1_path_is_never_pushed(tmp_path: Path) -> None:
+    """With ``run.tier1 = "hold"`` no tier-1 head leaves the machine through the loop."""
+    world = _world()
+    world.paths = ("src/core/x.py",)
+    stop = _run(world, tmp_path, Run(tier1="hold"))
+    head = world.branches["a"]
+    assert stop.waiting == (
+        f"a: {head} is tier 1: the loop never pushes it, you push and merge it",
+    )
+    assert not world.remote and not world.prs
+
+
+def test_with_tier1_pr_a_tier_1_path_is_pushed_and_its_merge_held(tmp_path: Path) -> None:
+    """The default: pushed, its pull request opened, and never merged by the loop."""
+    world = _world()
+    world.paths = ("src/core/x.py",)
+    stop = _run(world, tmp_path)
+    assert stop.waiting == ("a: #1 is tier 1: you merge it",)
+    assert world.remote == {"a": world.branches["a"]} and world.prs[1].state == "open"
+    assert _count(world, "merged") == 0 and _count(world, "confirm") == 0
+
+
+@pytest.mark.parametrize("confirm", [(1, 2, 3), (2, 3)])
+def test_with_tier1_merge_a_tier_1_path_merges_by_the_rules_of_tiers_2_and_3(
+    confirm: tuple[int, ...], tmp_path: Path
+) -> None:
+    """``run.tier1 = "merge"``: pushed, opened and merged, on a typed yes only if 1 is listed."""
+    world = _world()
+    world.paths = ("src/core/x.py",)
+    run = Run(tier1="merge", merge_tiers=(1, 2, 3), confirm_tiers=confirm)
+    assert _run(world, tmp_path, run).kind == "done"
+    head = world.prs[1].head
+    assert world.prs[1].state == "merged" and _count(world, "merged") == 1
+    asked = [e for e in world.log if e[0] == "confirm"]
+    assert asked == ([("confirm", 1, "a", head, "yes")] if 1 in confirm else [])
+
+
+def test_a_tier_merged_with_no_yes_is_said_at_every_start(tmp_path: Path) -> None:
+    """Every run says which tiers merge with no yes while sessions are not isolated."""
+    world = _world()
+    world.answer = "no"  # never asked: tier 2 needs no yes here
+    run = Run(confirm_tiers=(1,))
+    assert _run(world, tmp_path, run).kind == "done"
+    _run(world, tmp_path, run)
+    said = (
+        "tier(s) 2, 3 merge with no typed yes, and sessions are not isolated: an agent's "
+        "change in those tiers can merge with no human check"
+    )
+    assert [e for e in world.log if e[0] == "warn"] == [("warn", 1, said), ("warn", 2, said)]
+    assert _count(world, "confirm") == 0 and _count(world, "merged") == 1
+
+
+def test_by_default_nothing_is_said_and_every_merge_is_asked(tmp_path: Path) -> None:
+    world = _world()
+    assert _run(world, tmp_path).kind == "done"
+    assert _count(world, "warn") == 0 and _count(world, "confirm") == 1
+
+
+@pytest.mark.parametrize(
+    ("rules", "tier"),
+    [
+        (CONFIG, 1),
+        # Rules that [run]'s validation refuses, built here directly: the merge still holds.
+        (Run(tier1="pr", merge_tiers=(1, 2, 3)), 1),
+        (Run(tier1="hold", merge_tiers=(1, 2, 3)), 1),
+        (Run(merge_tiers=(2,)), 3),
+    ],
+)
+def test_the_merge_itself_never_merges_a_tier_it_may_not(
+    rules: Run, tier: int, tmp_path: Path
+) -> None:
+    """The merge's own guard, whatever path led there: even a typed yes is not asked for."""
+    world = _world()
+    world.prs[1] = FakePR("a", "c0")
+    run = Machine(rules, TIERS, (1,), world, Ledger(tmp_path / "l.jsonl"))
+    run.judged["a"] = "c0"
+    assert run._merge(world.tasks_[0], PullRequest(1, "open", "c0"), "c0", tier) is None
+    assert run.waiting == {"a": f"#1 is tier {tier}: you merge it"}
+    assert world.prs[1].state == "open" and _count(world, "confirm") == 0
+
+
+def test_a_rejection_a_crash_left_unposted_is_posted_by_the_next_run(tmp_path: Path) -> None:
+    """A crash after the push and before the post (P3-1) loses no reply.
+
+    The next run posts the ``rejected:`` reply from the ledger before anything else, so
+    the task waits for the owner and does not merge with that finding unanswered.
+    """
+    world = _world()
+    world.gate, world.rejects = "failure", True
+    world.raises["replies"] = Crash("between the push and the post")
+    with pytest.raises(Crash):
+        _run(world, tmp_path)
+    pushed = world.prs[1].head
+    assert world.rejected_prs == set() and world.branches["a"] == pushed
+    world.gate = "success"
+    stop = _run(world, tmp_path)
+    assert "a waits for you: the agent rejected a finding on #1" in stop.reason
+    assert world.rejected_prs == {1} and _count(world, "merged") == 0
+    assert Ledger(tmp_path / "ledger.jsonl").unposted("a") is None
+
+
+def test_replies_left_for_another_pull_request_are_not_posted_to_this_one(tmp_path: Path) -> None:
+    """If the task's pull request changed since, its replies wait for the owner."""
+    world = _world()
+    world.gate = "failure"
+    world.raises["replies"] = Crash("between the push and the post")
+    with pytest.raises(Crash):
+        _run(world, tmp_path)
+    world.prs[1].state = "closed"
+    world.prs[2] = FakePR("a", world.prs[1].head)
+    world.gate = "success"
+    stop = _run(world, tmp_path)
+    assert "a waits for you: session 2's replies are for #1, not #2" in stop.reason
+    assert _count(world, "merged") == 0
+
+
+def test_a_task_whose_replies_are_not_posted_is_never_merged(tmp_path: Path) -> None:
+    """The merge itself refuses while the ledger holds replies due, whatever led there."""
+    world = _world()
+    world.prs[1] = FakePR("a", "c0")
+    ledger = Ledger(tmp_path / "l.jsonl")
+    replies = {"pr": 1, "threads": ["T"], "after": "c0", "committed": False}
+    ledger.append("start", "a", n=1, kind="review")
+    ledger.append("end", "a", n=1, ended="exited", tokens=1, progress=False, replies=replies)
+    run = Machine(CONFIG, TIERS, (1,), world, ledger)
+    run.judged["a"] = "c0"
+    assert run._merge(world.tasks_[0], PullRequest(1, "open", "c0"), "c0", 2) is None
+    assert run.waiting == {"a": "the replies of its session 1 are not posted"}
+    assert world.prs[1].state == "open" and _count(world, "confirm") == 0
+
+
+def test_a_review_session_that_wrote_no_replies_does_not_hold_any_run(tmp_path: Path) -> None:
+    """No replies file is nothing to post: the next run posts nothing and goes on (P2-1)."""
+    world = _world(_task("a"), _task("b"))
+    world.gate, world.wrote = "failure", False
+    world.raises["replies"] = Crash("between the push and the post")
+    with pytest.raises(Crash):
+        _run(world, tmp_path)
+    world.gate = "success"
+    assert _run(world, tmp_path).kind == "done"
+    assert world.records["a"].state == "merged" and world.records["b"].state == "merged"
+    assert Ledger(tmp_path / "ledger.jsonl").unposted("a") is None
+
+
+def test_a_release_drops_replies_left_for_another_pull_request_and_says_so(
+    tmp_path: Path,
+) -> None:
+    """``--release`` ends the wait for stale replies (P2-2): named, recorded, not posted."""
+    world = _world()
+    world.gate = "failure"
+    world.raises["replies"] = Crash("between the push and the post")
+    with pytest.raises(Crash):
+        _run(world, tmp_path)
+    world.prs[1].state = "closed"
+    world.prs[2] = FakePR("a", world.prs[1].head)
+    world.gate = "success"
+    assert "session 2's replies are for #1, not #2" in _run(world, tmp_path).reason
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    ledger.append("release", "a")
+    assert _run(world, tmp_path).kind == "done" and world.prs[2].state == "merged"
+    said = "a: you released it, so the replies its session 2 left for #1 are dropped, not posted"
+    assert [e[2] for e in world.log if e[0] == "warn"] == [said]
+    events = Ledger(tmp_path / "ledger.jsonl").events()
+    assert [(e["n"], e["pr"]) for e in events if e["event"] == "dropped"] == [(2, 1)]
+    assert not [e for e in world.log if e[0] == "replies"]
+
+
+def test_a_rejection_s_wait_is_written_before_its_post_is_recorded(tmp_path: Path) -> None:
+    """A crash between the two cannot leave a rejection posted and nothing holding the task."""
+    world = _world()
+    world.gate, world.rejects = "failure", True
+    _run(world, tmp_path, Run(sessions=2))
+    kinds = [e["event"] for e in Ledger(tmp_path / "ledger.jsonl").events()]
+    assert kinds.index("wait") == kinds.index("posted") - 1
+
+
+def test_threads_that_cannot_be_handed_over_start_no_session(tmp_path: Path) -> None:
+    """``hand`` comes before ``start``: its failure costs no session and no unknown tokens."""
+    world = _world()
+    world.gate = "failure"
+    world.raises["hand"] = WorldError("the threads cannot be read")
+    assert _run(world, tmp_path) == Stop("not_judged", "not judged: the threads cannot be read")
+    spent = Ledger(tmp_path / "ledger.jsonl").spent("a")
+    assert spent.sessions == 1 and spent.unknown == ()
+
+
+def test_replies_are_not_posted_to_a_pull_request_that_was_closed(tmp_path: Path) -> None:
+    """On resume, only an open pull request gets the replies a crash left."""
+    world = _world()
+    world.gate = "failure"
+    world.raises["replies"] = Crash("between the push and the post")
+    with pytest.raises(Crash):
+        _run(world, tmp_path)
+    world.prs[1].state = "closed"
+    assert "a waits for you: #1 was closed" in _run(world, tmp_path).reason
+    assert not [e for e in world.log if e[0] == "replies"]
+
+
+@pytest.mark.parametrize("ended", ["timed_out", "stalled", "signalled"])
+def test_a_review_session_that_did_not_exit_still_has_its_replies_posted(
+    ended: Ended, tmp_path: Path
+) -> None:
+    """Its work is not judged, but the replies it left are posted, once, as for any end."""
+
+    @dataclass
+    class Cut(Scripted):
+        """Build sessions exit; review sessions end as the test says, with no commit."""
+
+        def session(self, task: Task, kind: str, number: int, pr: int | None) -> SessionOutcome:
+            """End a review session as ``ended``, with no commit."""
+            self.ended, self.commits_work = ("exited", True) if kind == "build" else (cut, False)
+            return super().session(task, kind, number, pr)
+
+    cut = ended
+    world = Cut(random.Random(0), (_task(),), frozenset({"a"}))
+    world.crashes, world.gate = False, "failure"
+    _run(world, tmp_path, Run(sessions=2))
+    assert [e[3] for e in world.log if e[0] == "replies"] == [2]
