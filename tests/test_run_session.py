@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from devloop import session
 from devloop.config import Run
 from devloop.run import agent
 from devloop.run.api import SessionOutcome, WorldError
@@ -63,14 +64,13 @@ def test_a_session_that_reports_no_tokens_has_tokens_not_known(tool: Path, tmp_p
     )
 
 
-def test_a_session_with_one_kind_of_tokens_not_known_has_tokens_not_known(
-    tool: Path, tmp_path: Path
-) -> None:
+@pytest.mark.parametrize("missing", range(4))
+def test_a_session_with_one_kind_of_tokens_not_known_has_tokens_not_known(missing: int) -> None:
     """An unknown kind is never counted as zero: the whole total is not known."""
-    usage = {"inputTokens": 10, "outputTokens": 20, "cacheCreationInputTokens": 4}  # no reads
-    _write(tool, f"echo '{json.dumps({'type': 'result', 'modelUsage': {'m': usage}})}'\n")
-    outcome = _start(tmp_path, Run(session_minutes=20, idle_minutes=10))
-    assert outcome == SessionOutcome("exited", None)
+    kinds: list[int | None] = [10, 20, 300, 4]
+    assert agent._total(session.Tokens(*kinds)) == 10 + 20 + 4 + 30
+    kinds[missing] = None
+    assert agent._total(session.Tokens(*kinds)) is None
 
 
 def test_a_silent_session_is_stopped_by_the_watchdog_as_not_judged(
