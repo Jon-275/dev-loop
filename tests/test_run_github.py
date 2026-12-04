@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -283,3 +284,41 @@ def test_the_same_reply_twice_in_one_file_is_posted_once(tmp_path: Path) -> None
     assert GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", handed) is False
     sent = [c[5].removeprefix("thread=") for c in fake.calls if "mutation" in str(c)]
     assert sent == ["T1", "T2", "T2"]  # T1's reply; T2's reply and its resolution
+
+
+def test_an_ssh_host_alias_for_github_is_resolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``Host github-work`` with ``HostName github.com`` is GitHub, as git reaches it."""
+    from devloop.run import github
+
+    asked: list[list[str]] = []
+
+    def ssh(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        """Answer ``ssh -G`` as an ssh config with the alias would."""
+        asked.append(args)
+        return subprocess.CompletedProcess(args, 0, "user git\nhostname github.com\n", "")
+
+    monkeypatch.setattr(github, "gh", lambda args, cwd=None: "[]")
+    clone = github.for_clone(tmp_path, "main", "git@github-work:o/r.git", run=ssh)
+    assert clone.find_pr(TASK) is None and asked == [["ssh", "-G", "--", "github-work"]]
+
+
+def test_one_reply_per_thread_and_a_rejected_thread_is_never_resolved(tmp_path: Path) -> None:
+    """A rejection anywhere in the file wins its thread; only the first reply is posted."""
+    fake = FakeGh(
+        threads=_threads(_thread("T1", "finding"), _thread("T2", "finding")), mutation="{}"
+    )
+    replies = [
+        {"thread": "T1", "reply": "accepted: fixed"},
+        {"thread": "T1", "reply": "rejected: it is right as it is"},
+        {"thread": "T2", "reply": "accepted: fixed"},
+        {"thread": "T2", "reply": "accepted: fixed, and more"},
+    ]
+    (tmp_path / "replies.json").write_text(json.dumps(replies))
+    handed = frozenset({"T1", "T2"})
+    assert GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", handed) is False
+    bodies = [c[7] for c in fake.calls if len(c) > 7 and c[7].startswith("body=")]
+    assert bodies == ["body=rejected: it is right as it is", "body=accepted: fixed"]
+    resolved = [c[5] for c in fake.calls if "resolveReviewThread" in str(c)]
+    assert resolved == ["thread=T2"]

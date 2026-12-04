@@ -21,7 +21,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
-from devloop.pr_open import repo_from_url
+from devloop.pr_open import Runner, repo_from_url
 from devloop.run.api import Checks, PullRequest, Status, WorldError
 from devloop.run.local import branch
 from devloop.task_file import Task
@@ -216,8 +216,10 @@ class GitHub:
         is still open, labelled ``accepted:`` or ``rejected:``, is posted, with ``@`` and
         ``#`` quoted so it mentions and links nothing, and links dropped. An accepted
         finding's thread is resolved, unless a maintainer started it; a rejected one is
-        left for the owner. A reply already there is not posted again. No file: nothing
-        to post.
+        left for the owner. One reply per thread: the first ``rejected:`` one if the file
+        has any for it, else the first ``accepted:`` one, so a thread with a rejection is
+        never resolved. A reply already there is not posted again. No file: nothing to
+        post.
         """
         if not path.exists():
             return True
@@ -234,7 +236,7 @@ class GitHub:
         threads = {
             t["id"]: t for t in self.threads(pr) if not t["isResolved"] and t["id"] in handed
         }
-        rejected = False
+        chosen: dict[str, tuple[str, str]] = {}  # thread -> (label, reply): one each
         for item in wanted:
             thread = threads.get(item.get("thread")) if isinstance(item, dict) else None
             reply = item.get("reply") if isinstance(item, dict) else None
@@ -243,17 +245,20 @@ class GitHub:
             label, colon, _ = reply.partition(":")
             if not colon or label not in ("accepted", "rejected"):
                 continue  # only a labelled reply, as rejected() reads it: "rejected:"
+            if thread["id"] not in chosen or (
+                label == "rejected" and chosen[thread["id"]][0] == "accepted"
+            ):
+                chosen[thread["id"]] = (label, reply)
+        for thread_id, (label, reply) in chosen.items():
+            thread = threads[thread_id]
             body = _LINK.sub("(link removed)", reply).replace("@", "`@`").replace("#", "`#`")
             comments = thread["comments"]["nodes"]
             if body not in [c.get("body") for c in comments]:
-                self._mutate(REPLY, thread["id"], body)
-                comments.append({"body": body})  # the same reply twice is posted once
+                self._mutate(REPLY, thread_id, body)
             started = comments[0].get("authorAssociation") if comments else None
-            if label == "accepted" and started not in MAINTAINERS and not thread["isResolved"]:
-                self._mutate(RESOLVE, thread["id"])
-                thread["isResolved"] = True  # and its thread resolved once
-            rejected = rejected or label == "rejected"
-        return not rejected
+            if label == "accepted" and started not in MAINTAINERS:
+                self._mutate(RESOLVE, thread_id)
+        return all(label == "accepted" for label, _ in chosen.values())
 
     def _mutate(self, query: str, thread: str, body: str | None = None) -> None:
         """Send one GraphQL mutation about ``thread``."""
@@ -261,14 +266,17 @@ class GitHub:
         self.run([*args, "-f", f"body={body}"] if body is not None else args)
 
 
-def for_clone(root: Path, base: str, origin: str) -> GitHub:
+def for_clone(root: Path, base: str, origin: str, run: Runner = subprocess.run) -> GitHub:
     """Return the GitHub side of the clone at ``root``, whose ``origin`` is at ``origin``.
+
+    An ssh host alias (``git@github-work:o/r.git``) is resolved with ``run`` (``ssh -G``)
+    to the host it connects to, as ``devloop status`` does.
 
     Raises:
         WorldError: ``origin`` is not a GitHub repository's address.
 
     """
-    found = repo_from_url(origin)
+    found = repo_from_url(origin, run=run)
     if found is None or not found.startswith("github.com/"):
         raise WorldError(f"origin {origin!r} is not a repository on github.com")
     return GitHub(base, found.removeprefix("github.com/"), lambda args: gh(args, cwd=root))

@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field, replace
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 from devloop import council, notes
@@ -57,6 +58,26 @@ NEXT = {
 #: Settings the loop's own git never takes from the owner's: they run programs or read
 #: files a session can write.
 _OFF = frozenset({"core.hookspath", "core.fsmonitor", "core.attributesfile"})
+#: Keys git reads every value of, from every scope in order (system, global, the clone's
+#: own), rather than the last one. As git does, the loop keeps all of them.
+_MULTI = (
+    "credential.helper",
+    "credential.*.helper",
+    "http.extraheader",
+    "http.*.extraheader",
+    "remote.*.fetch",
+    "remote.*.push",
+    "url.*.insteadof",
+    "url.*.pushinsteadof",
+)
+#: Of those, the keys where an empty value clears the values before it: the loop can
+#: then give git the exact order (a clear, the saved values, the clone's own again).
+_CLEARED_BY_EMPTY = (
+    "credential.helper",
+    "credential.*.helper",
+    "http.extraheader",
+    "http.*.extraheader",
+)
 
 
 def _plain_env() -> dict[str, str]:
@@ -120,11 +141,11 @@ class Clone:
                 self.settings.append((key, value))
         self.at_start = self.fingerprint()
 
-    def _local_keys(self, cwd: Path) -> set[str]:
-        """Return the keys the clone's own settings set for ``cwd`` (its own and worktree's).
+    def _local(self, cwd: Path) -> list[tuple[str, str]]:
+        """Return the settings the clone's own files set for ``cwd`` (its own and worktree's).
 
-        Git ranks them above system and global settings, and above the environment's
-        too, so a saved system or global value for one of these keys is not passed.
+        Git ranks them above system and global settings, so :meth:`_passed` drops a saved
+        system or global value for one of their keys, unless git combines that key's values.
         """
         env = {**_plain_env(), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
         done = subprocess.run(
@@ -137,17 +158,50 @@ class Clone:
             said = done.stderr.decode(errors="replace").strip()[:500]
             raise WorldError(f"the clone's own git settings cannot be read: {said}")
         items = done.stdout.decode(errors="surrogateescape").split("\0")
-        return {item.partition("\n")[0] for item in items if item}
+        pairs = [item.partition("\n") for item in items if item]
+        return [(key, value if valued else "true") for key, valued, value in pairs]
+
+    def _passed(self, cwd: Path) -> list[tuple[str, str]]:
+        """Return the saved settings to pass to git in ``cwd``, so it ranks them as its own.
+
+        The environment ranks above the clone's own files, so a single-valued key the
+        clone sets is not passed: the clone's value wins, as in git. A key git combines
+        (:data:`_MULTI`, or listed more than once) keeps every saved value. Where an empty
+        value clears the list (:data:`_CLEARED_BY_EMPTY`), the clear, the saved values
+        and the clone's own values again give git's exact order (saved first); for the
+        other such keys the clone's values come first, then the saved ones.
+        """
+        if not self.settings:
+            return []
+        local = self._local(cwd)
+        mine = {key for key, _ in local}
+        counts: dict[str, int] = {}
+        for key, _ in self.settings:
+            counts[key] = counts.get(key, 0) + 1
+        passed: list[tuple[str, str]] = []
+        done: set[str] = set()
+        for key, value in self.settings:
+            if key not in mine:
+                passed.append((key, value))
+            elif key in done:
+                continue
+            elif counts[key] > 1 or any(fnmatchcase(key, glob) for glob in _MULTI):
+                done.add(key)
+                saved = [(key, v) for k, v in self.settings if k == key]
+                if any(fnmatchcase(key, glob) for glob in _CLEARED_BY_EMPTY):
+                    passed += [(key, ""), *saved, *((k, v) for k, v in local if k == key)]
+                else:
+                    passed += saved
+        return passed
 
     def _run(self, cwd: Path, *args: str) -> str:
         """Run git in ``cwd`` with the run's settings and no hooks; return its output.
 
-        The saved system and global settings are passed in the environment, below the
-        clone's own (:meth:`_local_keys`), as git itself ranks them.
+        The saved system and global settings are passed in the environment, ranked
+        against the clone's own as git ranks them (:meth:`_passed`).
         """
         env = {**_plain_env(), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
-        local = self._local_keys(cwd) if self.settings else set()
-        passed = [(key, value) for key, value in self.settings if key not in local]
+        passed = self._passed(cwd)
         env["GIT_CONFIG_COUNT"] = str(len(passed))
         for number, (key, value) in enumerate(passed):
             env[f"GIT_CONFIG_KEY_{number}"], env[f"GIT_CONFIG_VALUE_{number}"] = key, value
@@ -355,13 +409,27 @@ class Clone:
         return in_history(self.root, commit, head)
 
     def catch_up(self, task: Task, trusted: str) -> str | None:
-        """Merge ``trusted`` into the task's branch; None (and nothing left) on a conflict."""
+        """Merge ``trusted`` into the task's branch; None (and nothing left) on a conflict.
+
+        A merge that fails otherwise (at the commit step: signing, say, or no identity)
+        is not a conflict: it is a WorldError with git's own message, the merge undone.
+        """
         path = self.worktree(task.id)
         try:
             self._run(path, "merge", "-q", "--no-edit", trusted)
-        except WorldError:
-            self.git(path, "merge", "--abort")
-            return None
+        except WorldError as error:
+            conflicted = self.git(path, "diff", "--name-only", "--diff-filter=U").strip()
+            try:
+                self.git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+            except WorldError:
+                pass  # no merge in progress: nothing to undo
+            else:
+                self.git(path, "merge", "--abort")
+            if conflicted:
+                return None
+            raise WorldError(
+                f"the base could not be merged into {branch(task.id)}: {error}"
+            ) from error
         return self.head(task)
 
     def push(self, task: Task, head: str) -> None:
