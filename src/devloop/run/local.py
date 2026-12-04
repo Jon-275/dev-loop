@@ -59,7 +59,8 @@ NEXT = {
 #: files a session can write.
 _OFF = frozenset({"core.hookspath", "core.fsmonitor", "core.attributesfile"})
 #: Keys git reads every value of, from every scope in order (system, global, the clone's
-#: own), rather than the last one. As git does, the loop keeps all of them.
+#: own), rather than the last one. As git does, the loop keeps all of them; any other
+#: key the clone sets is the clone's alone.
 _MULTI = (
     "credential.helper",
     "credential.*.helper",
@@ -165,19 +166,17 @@ class Clone:
         """Return the saved settings to pass to git in ``cwd``, so it ranks them as its own.
 
         The environment ranks above the clone's own files, so a single-valued key the
-        clone sets is not passed: the clone's value wins, as in git. A key git combines
-        (:data:`_MULTI`, or listed more than once) keeps every saved value. Where an empty
-        value clears the list (:data:`_CLEARED_BY_EMPTY`), the clear, the saved values
-        and the clone's own values again give git's exact order (saved first); for the
-        other such keys the clone's values come first, then the saved ones.
+        clone sets is not passed: the clone's value wins, as in git, however often the
+        saved settings list it. A key git combines (:data:`_MULTI`) keeps every saved
+        value. Where an empty value clears the list (:data:`_CLEARED_BY_EMPTY`), the
+        clear, the saved values and the clone's own values again give git's exact order
+        (saved first); for the other such keys the clone's values come first, then the
+        saved ones.
         """
         if not self.settings:
             return []
         local = self._local(cwd)
         mine = {key for key, _ in local}
-        counts: dict[str, int] = {}
-        for key, _ in self.settings:
-            counts[key] = counts.get(key, 0) + 1
         passed: list[tuple[str, str]] = []
         done: set[str] = set()
         for key, value in self.settings:
@@ -185,7 +184,7 @@ class Clone:
                 passed.append((key, value))
             elif key in done:
                 continue
-            elif counts[key] > 1 or any(fnmatchcase(key, glob) for glob in _MULTI):
+            elif any(fnmatchcase(key, glob) for glob in _MULTI):
                 done.add(key)
                 saved = [(key, v) for k, v in self.settings if k == key]
                 if any(fnmatchcase(key, glob) for glob in _CLEARED_BY_EMPTY):
@@ -418,7 +417,9 @@ class Clone:
         try:
             self._run(path, "merge", "-q", "--no-edit", trusted)
         except WorldError as error:
-            conflicted = self.git(path, "diff", "--name-only", "--diff-filter=U").strip()
+            conflicted = self.git(
+                path, "diff", "--name-only", "--diff-filter=U", "--ignore-submodules=none"
+            ).strip()
             try:
                 self.git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD")
             except WorldError:
