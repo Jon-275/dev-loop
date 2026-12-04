@@ -355,11 +355,13 @@ def _noting() -> Iterator[list[int]]:
     ``devloop verify`` then leave what is not yet run as not run. Only a signal still at
     its default (Ctrl-C at ``default_int_handler``) is taken over: one the caller ignores
     stays ignored, and a caller's own handler (``devloop run``'s judge) gets its stop.
+    When no signal is taken, the stops noted are the caller's (:func:`note_stop`): they
+    are neither cleared here nor after, so a stop noted before still starts nothing.
     Yields a list that holds, once the block ends, every stop noted in it.
     """
-    _stops.clear()
     noted: list[int] = []
     if threading.current_thread() is not threading.main_thread():
+        _stops.clear()
         yield noted
         return
 
@@ -369,16 +371,19 @@ def _noting() -> Iterator[list[int]]:
 
     before = {number: signal.getsignal(number) for number in STOPPING}
     default = {signal.SIGINT: signal.default_int_handler}
-    for number, handler in before.items():
-        if handler is default.get(number, signal.SIG_DFL):
-            signal.signal(number, note)
+    taken = [n for n, handler in before.items() if handler is default.get(n, signal.SIG_DFL)]
+    if taken:  # stops noted by a caller's own handler (note_stop) are the caller's to forget
+        _stops.clear()
+    for number in taken:
+        signal.signal(number, note)
     try:
         yield noted
     finally:
         for number, handler in before.items():
             signal.signal(number, signal.SIG_DFL if handler is None else handler)
         noted.extend(_stops)  # read after the handlers are back, so no stop is lost
-        _stops.clear()
+        if taken:
+            _stops.clear()
 
 
 @dataclass(frozen=True)
