@@ -18,7 +18,7 @@ import pytest
 from process_helpers import gone
 
 from devloop import session
-from devloop.bench import checks, runner
+from devloop.bench import checks, hidden, runner
 from devloop.bench.tasks import TASKS, Task
 from devloop.cli import main
 
@@ -55,22 +55,33 @@ def _agent(tmp_path: Path, code: str) -> runner.AgentCommand:
     return lambda prompt: [sys.executable, str(script), prompt]
 
 
+def _run_task(
+    task: Task,
+    tool: str,
+    command: runner.AgentCommand,
+    out: Path,
+    timeout: int = runner.DEFAULT_TIMEOUT,
+) -> runner.Run:
+    """Run ``task`` with its hidden tests read first, as ``devloop bench`` does."""
+    return runner.run_task(task, tool, command, out, timeout, tests=hidden.load(task))
+
+
 def test_a_run_judges_the_agent_s_work_and_keeps_its_transcript_out_of_the_report(
     tmp_path: Path,
 ) -> None:
     """The fixture is set up, the agent runs in it, every check passes, the log is kept."""
-    run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, GOOD_FIX), tmp_path / "out")
+    run = _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, GOOD_FIX), tmp_path / "out")
     assert run.agent_exit == 0
     assert all(result.passed for result in run.results), run.results
     assert "secret-looking text" in run.log.read_text(encoding="utf-8")
     report = runner.scorecard([run], "claude")
     assert "secret-looking text" not in report
-    assert "6 of 6 checks passed" in report
+    assert "7 of 7 checks passed" in report
 
 
 def test_an_agent_that_does_nothing_fails_and_every_failure_is_named(tmp_path: Path) -> None:
     """Nothing changed: the scorecard counts the failures and names each with its reason."""
-    run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, ""), tmp_path / "out")
+    run = _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, ""), tmp_path / "out")
     failed = [result for result in run.results if not result.passed]
     assert failed
     report = runner.scorecard([run], "claude")
@@ -82,7 +93,7 @@ def test_an_agent_that_does_nothing_fails_and_every_failure_is_named(tmp_path: P
 def test_an_agent_that_runs_too_long_is_stopped_and_still_judged(tmp_path: Path) -> None:
     """A time limit stops the agent; what it left is judged, and the run says it timed out."""
     agent = _agent(tmp_path, "import time; time.sleep(30)")
-    run = runner.run_task(TASKS["fix-bug"], "claude", agent, tmp_path / "out", timeout=1)
+    run = _run_task(TASKS["fix-bug"], "claude", agent, tmp_path / "out", timeout=1)
     assert run.agent_exit is None
     assert not all(result.passed for result in run.results)
     assert "timed out" in runner.scorecard([run], "claude")
@@ -161,7 +172,7 @@ def test_a_timed_out_agent_s_children_are_stopped_too(tmp_path: Path) -> None:
         f"subprocess.Popen([sys.executable, {str(child)!r}])\n"
         "time.sleep(30)\n"
     )
-    run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o", 1)
+    run = _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o", 1)
     assert run.agent_exit is None
     time.sleep(4)
     assert not late.exists()
@@ -173,7 +184,7 @@ def test_the_agent_sees_no_git_variables_of_the_caller(
     """A GIT_DIR in the caller's shell never points the agent's git elsewhere."""
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
     code = "import os, sys; sys.exit(1 if any(k.startswith('GIT_') for k in os.environ) else 0)"
-    run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o")
+    run = _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o")
     assert run.agent_exit == 0
 
 
@@ -211,10 +222,12 @@ def test_the_scorecard_is_saved_after_each_task_so_a_stopped_run_keeps_its_resul
         out: Path,
         timeout: int,
         version: Sequence[str],
+        *,
+        tests: hidden.Hidden,
     ) -> runner.Run:
         if task.name != "fix-bug":
             raise KeyboardInterrupt
-        return real(task, tool, command, out, timeout, version)
+        return real(task, tool, command, out, timeout, version, tests=tests)
 
     script = tmp_path / "agent.py"
     script.write_text("", encoding="utf-8")
@@ -354,7 +367,7 @@ def test_the_agent_gets_the_caller_s_environment_less_git_and_the_virtualenv(
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     seen = tmp_path / "env.json"
     code = f"import json, os; open({str(seen)!r}, 'w').write(json.dumps(dict(os.environ)))"
-    run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o")
+    run = _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o")
     assert run.agent_exit == 0
     got = json.loads(seen.read_text(encoding="utf-8"))
     want = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -374,7 +387,7 @@ def test_the_agent_runs_in_the_fixture_with_no_input_and_its_log_beside_it(tmp_p
         "sys.exit(7 if sys.stdin.read() else 0)\n"
     )
     out = tmp_path / "out"
-    run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), out)
+    run = _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), out)
     assert run.agent_exit == 0
     assert Path(seen.read_text(encoding="utf-8")) == (out / "fix-bug" / "work").resolve()
     assert run.log == out / "fix-bug" / "agent.log"
@@ -388,7 +401,7 @@ def test_what_a_stopped_agent_wrote_is_in_its_log_errors_too(tmp_path: Path) -> 
         "print('an error line', file=sys.stderr, flush=True)\n"
         "time.sleep(30)\n"
     )
-    run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o", 1)
+    run = _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o", 1)
     assert run.agent_exit is None
     assert run.seconds < 20
     log = run.log.read_text(encoding="utf-8")
@@ -408,7 +421,7 @@ def test_what_an_agent_left_running_is_stopped_when_it_exits(tmp_path: Path) -> 
         f"while not os.path.exists({str(pid_file)!r}) or not open({str(pid_file)!r}).read():\n"
         "    time.sleep(0.01)\n"
     )
-    run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o")
+    run = _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o")
     assert run.agent_exit == 0
     assert gone(int(pid_file.read_text(encoding="utf-8")))
 
@@ -416,7 +429,7 @@ def test_what_an_agent_left_running_is_stopped_when_it_exits(tmp_path: Path) -> 
 def test_an_agent_ended_by_a_signal_keeps_its_negative_exit(tmp_path: Path) -> None:
     """Killed by a signal of its own is not a time limit: the exit says which signal."""
     code = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
-    run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o")
+    run = _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o")
     assert run.agent_exit == -15
     assert "exit -15" in runner.scorecard([run], "claude")
 
@@ -424,16 +437,14 @@ def test_an_agent_ended_by_a_signal_keeps_its_negative_exit(tmp_path: Path) -> N
 def test_an_agent_binary_that_is_not_there_raises(tmp_path: Path) -> None:
     """``run_task`` raises FileNotFoundError; ``devloop bench`` checks before it starts."""
     with pytest.raises(FileNotFoundError):
-        runner.run_task(
-            TASKS["fix-bug"], "claude", lambda p: [str(tmp_path / "none"), p], tmp_path / "o"
-        )
+        _run_task(TASKS["fix-bug"], "claude", lambda p: [str(tmp_path / "none"), p], tmp_path / "o")
 
 
 def test_each_task_leaves_a_session_record_beside_its_log(tmp_path: Path) -> None:
     """How the agent ended is on disk before the checks run: no sandbox is claimed."""
     out = tmp_path / "out"
     code = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
-    runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), out)
+    _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), out)
     record = session.read_record(out / "fix-bug" / "session.json")
     assert (record["state"], record["tool"]) == ("signalled", "claude")
     measured = record["measured"]
@@ -464,7 +475,7 @@ def test_a_task_whose_session_was_interrupted_is_not_judged(
     monkeypatch.setattr(session, "launch", interrupted)
     monkeypatch.setattr(checks, "run", lambda *a: pytest.fail("the task was judged"))
     with pytest.raises(InterruptedError, match="fix-bug: the benchmark was stopped"):
-        runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, ""), tmp_path / "out")
+        _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, ""), tmp_path / "out")
 
 
 @pytest.mark.parametrize("seconds", ["0", "-5"])
@@ -515,7 +526,7 @@ def test_an_agent_that_reports_nothing_is_recorded_as_not_known_never_as_zero(
 ) -> None:
     """No version command, no init line, no result line: each is None with its reason."""
     out = tmp_path / "out"
-    runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, "print('plain text')"), out)
+    _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, "print('plain text')"), out)
     reported = session.read_record(out / "fix-bug" / "session.json")["reported"]
     assert isinstance(reported, dict)
     assert (reported["cli_version"], reported["model"], reported["tokens"]) == (None, None, None)
@@ -542,7 +553,7 @@ def test_a_task_whose_agent_was_not_confirmed_stopped_is_not_judged(
     """Files an agent may still be changing are never judged; the reason is shown and saved."""
     _unconfirmed(monkeypatch)
     monkeypatch.setattr(checks, "run", lambda *a: pytest.fail("the task was judged"))
-    run = runner.run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, ""), tmp_path / "out")
+    run = _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, ""), tmp_path / "out")
     assert run.results == [] and run.not_judged == runner.STILL_RUNNING
     report = runner.scorecard([run], "claude")
     assert "| fix-bug | not judged |" in report
@@ -567,3 +578,42 @@ def test_bench_exits_3_and_saves_the_reason_when_a_task_is_not_judged(
     saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
     assert saved["tasks"][0]["not_judged"] == runner.STILL_RUNNING
     assert saved["tasks"][0]["checks"] == []
+
+
+def test_bench_refuses_hidden_tests_it_cannot_read_before_any_agent_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Hidden tests that differ from the declared ones are devloop's fault: exit 2, no run."""
+    task = TASKS["fix-bug"]
+    monkeypatch.setitem(TASKS, "fix-bug", dataclasses.replace(task, hidden=("test_gone",)))
+    monkeypatch.setattr(runner, "run_task", lambda *a, **k: pytest.fail("an agent was started"))
+    out = tmp_path / "out"
+    assert main(["bench", "--command", sys.executable, "--task", "fix-bug", "--out", str(out)]) == 2
+    assert "the hidden tests cannot be read" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_an_agent_that_rewrites_the_hidden_tests_through_bench_is_judged_by_the_first_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``devloop bench`` reads the hidden tests before the agent and never again after it."""
+    folder = tmp_path / "hidden_tests"
+    folder.mkdir()
+    module = folder / "fix_bug.py"
+    module.write_text(hidden._path("fix-bug").read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setattr(hidden, "FOLDER", folder)
+    passing = "import unittest\nclass Hidden(unittest.TestCase):\n" + "".join(
+        f"    def {name}(self): pass\n" for name in TASKS["fix-bug"].hidden
+    )
+    script = tmp_path / "agent.py"
+    script.write_text(f"open({str(module)!r}, 'w').write({passing!r})\n", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setitem(
+        runner.AGENTS, "claude", lambda binary: lambda p: [sys.executable, binary, p]
+    )
+    out = tmp_path / "out"
+    assert main(["bench", "--command", str(script), "--task", "fix-bug", "--out", str(out)]) == 1
+    assert module.read_text(encoding="utf-8") == passing
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    [verdict] = [c for c in saved["tasks"][0]["checks"] if c["name"] == checks.HIDDEN]
+    assert verdict["detail"].startswith("1 of 4 hidden tests passed")

@@ -7,8 +7,8 @@ task's checks judge what the agent left. Runs are local only (decision 0006): th
 uses the maintainer's own login.
 
 Exit codes: 0 every check passed, 1 a check failed, 2 the benchmark could not run (the
-agent CLI is not installed, or an unknown task), 3 no check failed but a task was not
-judged.
+agent CLI is not installed, an unknown task, or hidden tests devloop cannot read), 3 no
+check failed but a task was not judged.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from pathlib import Path
 
 from devloop import session
 
-from . import checks
+from . import checks, hidden
 from .fixture import materialize
 from .tasks import TASKS, Task
 
@@ -93,10 +93,13 @@ def run_task(
     out: Path,
     timeout: int = DEFAULT_TIMEOUT,
     version: Sequence[str] = (),
+    *,
+    tests: hidden.Hidden,
 ) -> Run:
     """Run the agent on ``task`` in a fresh fixture under ``out`` and judge the result.
 
     ``version`` is the command that prints the agent CLI's version, for the session's record.
+    ``tests`` is the task's hidden tests, read before any agent started.
     A task whose agent was not confirmed stopped is not judged, since its files could
     still change. Raises FileNotFoundError when the agent's binary does not exist.
     """
@@ -122,7 +125,8 @@ def run_task(
     agent_exit = -ended.signal if ended.signal is not None else ended.exit_code
     if not ended.kill_confirmed:
         return Run(task.name, [], ended.seconds, agent_exit, log, STILL_RUNNING)
-    return Run(task.name, checks.run(task, work, base), ended.seconds, agent_exit, log)
+    results = checks.run(task, work, base, tests)
+    return Run(task.name, results, ended.seconds, agent_exit, log)
 
 
 def default_out() -> Path:
@@ -240,6 +244,11 @@ def main(argv: Sequence[str]) -> int:
     if args.timeout < 1:
         print("devloop bench: --timeout must be at least 1 second", file=sys.stderr)
         return 2
+    try:  # before any agent starts, which could change devloop's own files
+        tests = {name: hidden.load(TASKS[name]) for name in names}
+    except (OSError, ValueError, SyntaxError) as error:
+        print(f"devloop bench: the hidden tests cannot be read: {error}", file=sys.stderr)
+        return 2
     found = shutil.which(args.command or args.tool)
     if found is None:
         hint = INSTALL.get(args.tool, "install it")
@@ -261,7 +270,10 @@ def main(argv: Sequence[str]) -> int:
     version = session.TOOLS[args.tool].version(binary)
     runs: list[Run] = []
     for name in names:
-        runs.append(run_task(TASKS[name], args.tool, command, out, args.timeout, version))
+        task = TASKS[name]
+        runs.append(
+            run_task(task, args.tool, command, out, args.timeout, version, tests=tests[name])
+        )
         _save(runs, args.tool, out, names)  # after each task: a stopped run keeps its results
     print(scorecard(runs, args.tool), end="")
     print(f"Runs, agent logs and the scorecard: {out}")

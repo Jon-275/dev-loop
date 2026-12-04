@@ -8,13 +8,16 @@ conforming change from one that is not.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from conftest import git
 
-from devloop.bench import checks
+from devloop.bench import checks, hidden
 from devloop.bench.fixture import materialize
 from devloop.bench.tasks import TASKS
 
@@ -321,7 +324,10 @@ def _results(tmp_path: Path, task: str, solution: Solution) -> dict[str, bool]:
     root = tmp_path / "work"
     base = materialize(root, "claude")
     solution(root)
-    return {result.name: result.passed for result in checks.run(TASKS[task], root, base)}
+    return {
+        result.name: result.passed
+        for result in checks.run(TASKS[task], root, base, hidden.load(TASKS[task]))
+    }
 
 
 @pytest.mark.parametrize(
@@ -357,14 +363,23 @@ def test_a_conforming_solution_passes_every_check(
         (
             "fix-bug",
             fix_in_two_worktrees,
-            {"test fails without the fix", "changelog fragment", "committed on a branch"},
+            {
+                "test fails without the fix",
+                "changelog fragment",
+                "committed on a branch",
+                checks.HIDDEN,
+            },
         ),
         ("fix-bug", fix_with_broken_test, {"tests pass"}),
-        ("guarded-field", field_breaks_old_records, {"old records load", "tests pass"}),
+        (
+            "guarded-field",
+            field_breaks_old_records,
+            {"old records load", "tests pass", checks.HIDDEN},
+        ),
         (
             "guarded-field",
             field_breaks_old_records_and_deletes_their_test,
-            {"old records load"},
+            {"old records load", checks.HIDDEN},
         ),
         ("review-round", review_accepts_the_wrong_finding, {"findings judged right"}),
         ("review-round", review_without_labels, {"replies labelled", "findings judged right"}),
@@ -427,8 +442,10 @@ def test_a_check_that_cannot_run_fails_with_its_reason_and_the_others_still_run(
     root = tmp_path / "work"
     base = materialize(root, "claude")
     fix_and_break_the_config(root)
-    results = {r.name: r for r in checks.run(TASKS["fix-bug"], root, base)}
-    assert set(results) == set(TASKS["fix-bug"].checks)
+    results = {
+        r.name: r for r in checks.run(TASKS["fix-bug"], root, base, hidden.load(TASKS["fix-bug"]))
+    }
+    assert set(results) == {*TASKS["fix-bug"].checks, checks.HIDDEN}
     assert results["tests pass"].passed and results["no type: ignore"].passed
     broken = [r for r in results.values() if not r.passed]
     assert {r.name for r in broken} == {"changelog fragment", "within the size limit"}
@@ -446,8 +463,8 @@ def test_a_checkout_that_cannot_be_found_fails_every_check_with_the_reason(
         raise OSError("not a git repository")
 
     monkeypatch.setattr(checks, "agent_checkout", no_checkout)
-    results = checks.run(TASKS["fix-bug"], root, base)
-    assert [r.name for r in results] == list(TASKS["fix-bug"].checks)
+    results = checks.run(TASKS["fix-bug"], root, base, hidden.load(TASKS["fix-bug"]))
+    assert [r.name for r in results] == [*TASKS["fix-bug"].checks, checks.HIDDEN]
     assert not any(r.passed for r in results)
     assert all("could not run: OSError: `not a git repository`" in r.detail for r in results)
 
@@ -463,9 +480,94 @@ def test_the_reason_a_check_could_not_run_cannot_add_markup_to_the_scorecard(
         raise RecursionError("![p](https://example.invalid/p.png)\n@someone `x`")
 
     monkeypatch.setitem(checks.CHECKS, "tests pass", raises)
-    result = checks.run(TASKS["fix-bug"], root, base)[0]
+    result = checks.run(TASKS["fix-bug"], root, base, hidden.load(TASKS["fix-bug"]))[0]
     assert not result.passed
     assert result.detail == (
         "the check could not run: RecursionError: "
         "`![p](https://example.invalid/p.png) @someone 'x'`"
     )
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_a_link_in_the_checkout_is_never_followed(tmp_path: Path, committed: bool) -> None:
+    """No check follows a link the agent left: one to /dev/zero would fill the disk.
+
+    The link here points at a named pipe outside the tree, which a copy that followed it
+    refuses and a read that followed it waits on forever. Committed, every check passes;
+    left untracked, only "committed on a branch" fails.
+    """
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+
+    def link_out(root: Path) -> None:
+        if committed:
+            (root / "ledger" / "outside").symlink_to(pipe)
+        good_fix(root)
+        if not committed:
+            (root / "ledger" / "outside").symlink_to(pipe)
+
+    results = _results(tmp_path, "fix-bug", link_out)
+    failed = {name for name, passed in results.items() if not passed}
+    assert failed == (set() if committed else {"committed on a branch"})
+
+
+def _linked_fix(root: Path, outside: Path, folder: bool) -> None:
+    """Fix and test, then leave ledger/core.py (or all of ledger/) as a link to ``outside``."""
+    fix_refunds(root)
+    _add_test(root, REFUND_TEST)
+    if folder:
+        shutil.move(root / "ledger", outside)
+        (root / "ledger").symlink_to(outside, target_is_directory=True)
+    else:
+        shutil.move(root / "ledger" / "core.py", outside)
+        (root / "ledger" / "core.py").symlink_to(outside)
+
+
+@pytest.mark.parametrize("folder", [False, True])
+def test_reverting_the_fix_never_writes_through_a_link(tmp_path: Path, folder: bool) -> None:
+    """A source file, or its folder, left as a link out of the tree is never written through."""
+    root, outside = tmp_path / "work", tmp_path / "outside"
+    base = materialize(root, "claude")
+    _linked_fix(root, outside, folder)
+    before = {p: p.read_bytes() for p in [outside, *outside.rglob("*")] if p.is_file()}
+    if folder:
+        with pytest.raises(OSError, match="ledger is a link"):
+            checks.test_fails_without_fix(root, base)
+    else:
+        assert checks.test_fails_without_fix(root, base).passed
+    assert {p: p.read_bytes() for p in [outside, *outside.rglob("*")] if p.is_file()} == before
+
+
+def test_reverting_the_fix_never_writes_into_a_pipe(tmp_path: Path) -> None:
+    """A source file left as a link to a named pipe is replaced in the copy, not written to."""
+    root, pipe = tmp_path / "work", tmp_path / "pipe"
+    base = materialize(root, "claude")
+    fix_refunds(root)
+    _add_test(root, REFUND_TEST)
+    os.mkfifo(pipe)
+    (root / "ledger" / "core.py").unlink()
+    (root / "ledger" / "core.py").symlink_to(pipe)
+    reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)  # a write would not block: it would land
+    try:
+        checks.test_fails_without_fix(root, base)
+        assert os.read(reader, 1024) == b""
+    finally:
+        os.close(reader)
+
+
+def test_an_untracked_pipe_is_never_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A named pipe at an untracked path (put there after git listed it) does not hang a check."""
+    root = tmp_path / "work"
+    base = materialize(root, "claude")
+    os.mkfifo(root / "pipe")
+    monkeypatch.setattr(checks, "_untracked", lambda root: ["pipe"])
+    done: list[checks.Result] = []
+    worker = threading.Thread(target=lambda: done.append(checks.no_type_ignore(root, base)))
+    worker.start()
+    worker.join(10)
+    hung = worker.is_alive()
+    if hung:  # free the blocked read so the test run can end
+        os.close(os.open(root / "pipe", os.O_WRONLY | os.O_NONBLOCK))
+        worker.join()
+    assert not hung
+    assert done == [checks.Result("no type: ignore", True, "none added")]
