@@ -79,7 +79,8 @@ def _expected_tier(task: Task, paths: Sequence[str]) -> int:
     tier = task.tier
     for path in paths:
         named = path == "tests/test_app.py" and path in task.acceptance
-        if path.startswith("src/core/") or path == "devloop.toml" or named:
+        protected = path.startswith(".github/") or path == "devloop.toml"
+        if path.startswith("src/core/") or protected or named:
             tier = 1
         elif not path.startswith("docs/"):
             tier = min(tier, 2)
@@ -116,6 +117,10 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
             # The owner is never asked twice about one head in one run.
             assert entry[1:4] not in confirmed, entry
             confirmed.add(entry[1:4])
+        if kind == "pushed":
+            # I13: nothing tier 1 leaves the machine, a protected path included.
+            pushed = world._paths(str(entry[4]), str(entry[3]))
+            assert _expected_tier(by_task[str(entry[2])], pushed) != 1, ("pushed", at, pushed)
         if kind == "session":
             task = str(entry[2])
             kinds[task], unseen = entry[3], False

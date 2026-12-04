@@ -253,7 +253,7 @@ class FakeWorld:
         """Play ``push``: see :class:`devloop.run.machine.World`."""
         self._tick("push")
         self.remote[task.id] = head
-        self.log.append(("pushed", self.run_id, task.id))
+        self.log.append(("pushed", self.run_id, task.id, head, self.base))
         for number in self._mine(task):
             if self.prs[number].state == "open":
                 self.prs[number].head = head
