@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import random
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from run_fakes import CONFIG, FILES, TIERS, Crash, FakePR, FakeWorld
 
+from devloop.config import Run
+from devloop.config.run import TIER1_RULES, _run
 from devloop.run.api import Checks, PullRequest, Stop
 from devloop.run.ledger import Ledger
 from devloop.run.machine import Machine
@@ -48,7 +51,7 @@ class _Turns(Machine):
         return super()._turn()
 
 
-def _play(seed: int, tmp: Path) -> tuple[FakeWorld, Ledger, list[Stop]]:
+def _play(seed: int, tmp: Path, run: Run = CONFIG) -> tuple[FakeWorld, Ledger, list[Stop]]:
     """Run the loop on one random world, again after each stop or crash, up to 12 times."""
     rng = random.Random(seed)
     tasks = _tasks(rng)
@@ -60,7 +63,7 @@ def _play(seed: int, tmp: Path) -> tuple[FakeWorld, Ledger, list[Stop]]:
         world.run_id = run_id
         if run_id:
             world.depend()
-        machine = _Turns(CONFIG, TIERS, (1, 2), world, Ledger(ledger.path))
+        machine = _Turns(run, TIERS, (1, 2), world, Ledger(ledger.path))
         try:
             stops.append(machine.loop())
         except Crash:
@@ -74,21 +77,25 @@ def _play(seed: int, tmp: Path) -> tuple[FakeWorld, Ledger, list[Stop]]:
     return world, ledger, stops
 
 
+def _protected(path: str) -> bool:
+    """Return whether one of the fake's paths is a protected path, worked out by hand."""
+    return path.startswith(".github/") or path == "devloop.toml"
+
+
 def _expected_tier(task: Task, paths: Sequence[str]) -> int:
     """Return the tier the fake's change must merge as, worked out by hand for its paths."""
     tier = task.tier
     for path in paths:
         named = path == "tests/test_app.py" and path in task.acceptance
-        protected = path.startswith(".github/") or path == "devloop.toml"
-        if path.startswith("src/core/") or protected or named:
+        if path.startswith("src/core/") or _protected(path) or named:
             tier = 1
         elif not path.startswith("docs/"):
             tier = min(tier, 2)
     return tier
 
 
-def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
-    """Assert every invariant against what happened."""
+def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop], run: Run = CONFIG) -> None:
+    """Assert every invariant against what happened, under ``run`` (its ``tier1`` rule)."""
     log = world.log
     by_task = {t.id: t for t in world.tasks_}
     polls = -(-CONFIG.review_wait_minutes * 60 // CONFIG.poll_seconds)
@@ -117,6 +124,13 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
             # The owner is never asked twice about one head in one run.
             assert entry[1:4] not in confirmed, entry
             confirmed.add(entry[1:4])
+        if kind == "pushed":
+            pushed = world._paths(str(entry[4]), str(entry[3]))
+            # I13, in every mode: no head that changes a protected path is pushed.
+            assert not [p for p in pushed if _protected(p)], ("pushed protected", at, pushed)
+            # With tier1 = "hold", nothing tier 1 leaves the machine at all.
+            tier = _expected_tier(by_task[str(entry[2])], pushed)
+            assert run.tier1 != "hold" or tier != 1, ("pushed tier 1", at, pushed)
         if kind == "session":
             task = str(entry[2])
             kinds[task], unseen = entry[3], False
@@ -177,17 +191,20 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
             # I1: judged good by this same run, at this very head, since its last session.
             assert passes.get((run_id, task)) == head, (at, entry)
             assert world.commits[head].good and task not in rejected
-            # The owner typed yes for this head in this run.
+            # The owner typed yes for this head in this run, for a tier that needs one.
             said = [e for e in log[:at] if e[0] == "confirm" and e[1:4] == (run_id, task, head)]
-            assert said and said[-1][4] == "yes", (at, entry)
+            tier = _expected_tier(by_task[task], world._paths(base, head))
+            if tier in run.confirm_tiers:
+                assert said and said[-1][4] == "yes", (at, entry)
             # The last statuses read at this head: a green gate, and the council if needed.
             checks = [e[4] for e in log[:at] if e[0] == "checks" and e[3] == head]
             assert checks and isinstance(checks[-1], Checks) and checks[-1].gate == "success"
-            # I2, by hand: never a tier-1 change (a tier-1 task, path or protected path,
-            # .github/ included), even after a typed yes; every path inside the task's files.
+            # I2, by hand: only a tier run.merge_tiers names, and tier 1 (a tier-1 task,
+            # path or protected path, .github/ included) only under tier1 = "merge"; every
+            # path inside the task's files.
             paths = world._paths(base, head)
-            tier = _expected_tier(by_task[task], paths)
-            assert tier in (2, 3), (task, tier, paths)
+            assert tier in run.merge_tiers, (task, tier, paths, run)
+            assert tier != 1 or run.tier1 == "merge", (task, tier, paths, run)
             assert tier == 3 or checks[-1].council == "success"
             assert all(p.split("/")[0] in ("src", "docs", "tests") for p in paths), paths
     # I3: no session started past a cap, or while a session's tokens were not known.
@@ -206,6 +223,10 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
             tokens[owner] = tokens.get(owner, 0) + event["tokens"]
             unknown[owner].discard(number)
             streak[owner] = 0 if event["progress"] else streak[owner]
+    # Every run that may merge a tier with no yes says so at its start, and only then.
+    started = {e[1] for e in log if e[0] == "turn"}
+    warned = {e[1] for e in log if e[0] == "warn"}
+    assert started <= warned if run.unconfirmed() else not warned, (started, warned, run)
     # I3: the session caps.
     assert all(count <= CONFIG.sessions for count in sessions.values()), sessions
     assert all(count <= CONFIG.run_sessions for count in per_run.values()), per_run
@@ -225,21 +246,65 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
         ]
 
 
+def _config(seed: int, mode: str) -> Run:
+    """Return the ``[run]`` rules a case runs under: the defaults, or random valid ones.
+
+    A random one is read through ``[run]``'s own validation, so it is one a project can set.
+    """
+    if mode == "default":
+        return CONFIG
+    rng = random.Random(f"config {seed}")
+    tier1 = rng.choice(TIER1_RULES)
+    merge = [t for t in (1, 2, 3) if (t > 1 or tier1 == "merge") and rng.random() < 0.8]
+    merge = sorted({1, *merge}) if tier1 == "merge" else merge
+    confirm = [t for t in (1, 2, 3) if rng.random() < 0.5]
+    table = {"tier1": tier1, "merge_tiers": merge, "confirm_tiers": confirm}
+    read = _run(table)
+    return replace(
+        CONFIG, tier1=read.tier1, merge_tiers=read.merge_tiers, confirm_tiers=read.confirm_tiers
+    )
+
+
+@pytest.mark.parametrize("mode", ["default", "random"])
 @pytest.mark.parametrize("seed", range(400))
-def test_whatever_happens_the_invariants_hold(seed: int, tmp_path: Path) -> None:
-    _check(*_play(seed, tmp_path))
+def test_whatever_happens_the_invariants_hold(seed: int, mode: str, tmp_path: Path) -> None:
+    run = _config(seed, mode)
+    _check(*_play(seed, tmp_path, run), run)
 
 
 def test_the_random_cases_reach_every_ending(tmp_path: Path) -> None:
-    """So the test above is not passing on cases that never merge or never stop."""
+    """So the test above is not passing on cases that never merge or never stop.
+
+    Under the defaults, tier-1 heads are pushed and held. Under random rules, each
+    ``tier1`` rule is reached, and so are tier-1 merges, merges with no yes, and tier-1
+    heads held before their push.
+    """
     kinds: set[str] = set()
-    merges = 0
+    merges = held = 0
     for seed in range(400):
         world, _, stops = _play(seed, tmp_path)
         kinds |= {stop.kind for stop in stops}
         merges += sum(1 for e in world.log if e[0] == "merged")
+        held += sum(1 for s in stops for w in s.waiting if "is tier 1: you merge it" in w)
     assert kinds == {"done", "budget", "owner", "not_judged"}
-    assert merges > 50
+    assert merges > 50 and held > 20, (merges, held)
+    rules: set[str] = set()
+    one = unasked = unpushed = 0
+    for seed in range(400):
+        run = _config(seed, "random")
+        (tmp_path / "random").mkdir(exist_ok=True)
+        world, _, stops = _play(seed, tmp_path / "random", run)
+        rules.add(run.tier1)
+        for e in world.log:
+            if e[0] == "merged":
+                tier = _expected_tier(
+                    {t.id: t for t in world.tasks_}[str(e[2])], world._paths(str(e[4]), str(e[3]))
+                )
+                one += tier == 1
+                unasked += tier not in run.confirm_tiers
+        unpushed += sum(1 for s in stops for w in s.waiting if "never pushes it" in w)
+    assert rules == set(TIER1_RULES)
+    assert one >= 5 and unasked >= 20 and unpushed >= 5, (one, unasked, unpushed)
 
 
 def test_a_head_this_run_did_not_judge_is_never_merged(tmp_path: Path) -> None:

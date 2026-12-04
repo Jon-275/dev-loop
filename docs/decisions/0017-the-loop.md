@@ -69,8 +69,6 @@ decision.
 - The loop runs on the owner's machine, never in GitHub Actions.
 - The wait for reviewers, the run-wide session cap and the gates' time limit are the
   builder's defaults.
-- On 4 December 2026 the owner answered "No, open PR, hold merge" to whether the loop
-  should stop opening pull requests for tier-1 tasks.
 
 ## Scope
 

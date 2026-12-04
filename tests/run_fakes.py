@@ -378,6 +378,10 @@ class FakeWorld:
         record = self.records.get(task, Record())
         return record.state == "merged" and record.regressed is None
 
+    def warn(self, text: str) -> None:
+        """Play ``warn``: see :class:`devloop.run.machine.World`."""
+        self.log.append(("warn", self.run_id, text))
+
     def note(self, task: str | None, stop: Stop) -> None:
         """Play ``note``: see :class:`devloop.run.machine.World`."""
         self.log.append(("note", self.run_id, task, stop.reason))

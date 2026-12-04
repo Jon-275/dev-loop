@@ -428,31 +428,104 @@ def test_every_stop_lists_the_tasks_that_wait(tmp_path: Path) -> None:
     assert stop.waiting == ("a: #1 is tier 1: you merge it",)
 
 
-def test_a_session_that_adds_a_workflow_is_pushed_and_its_merge_held(tmp_path: Path) -> None:
-    """A workflow file is tier 1: its pull request is opened, its merge is the owner's.
+@pytest.mark.parametrize("tier1", ["pr", "hold", "merge"])
+def test_a_session_that_adds_a_workflow_is_never_pushed(tier1: str, tmp_path: Path) -> None:
+    """A workflow with ``on: push`` would run with the repository's secrets once pushed.
 
-    The task's files allow ``.github/``, so the change is judged a pass, pushed and its
-    pull request opened (the owner's answer to decision 0017: "No, open PR, hold
-    merge"); the loop never merges it, and the owner is not even asked.
+    The task's files allow ``.github/``, so the change is judged a pass. In every
+    ``run.tier1`` mode it waits for the owner and never leaves the machine (decision 0024).
     """
     task = Task("a", "T", 2, ("src/*", ".github/*"), "make check")
     world = _world(task)
     world.paths = (".github/workflows/x.yml",)
-    stop = _run(world, tmp_path)
+    merge = (1, 2, 3) if tier1 == "merge" else (2, 3)
+    stop = _run(world, tmp_path, Run(tier1=tier1, merge_tiers=merge))
     head = world.branches["a"]
-    assert stop.waiting == ("a: #1 is tier 1: you merge it",)
+    why = (
+        f"a: {head} changes a protected path; the loop pushes it only with a token that "
+        "cannot change workflows (decision 0024)"
+    )
+    assert stop.waiting == (why,)
     assert _count(world, "judge") == 1 and world.commits[head].good
-    assert world.remote == {"a": head} and world.prs[1].head == head
-    assert world.prs[1].state == "open" and _count(world, "merged") == 0
-    assert _count(world, "confirm") == 0
+    assert not world.remote and not world.prs and _count(world, "merged") == 0
 
 
-def test_the_merge_itself_never_merges_a_tier_1_head(tmp_path: Path) -> None:
+def test_with_tier1_hold_a_tier_1_path_is_never_pushed(tmp_path: Path) -> None:
+    """With ``run.tier1 = "hold"`` no tier-1 head leaves the machine through the loop."""
+    world = _world()
+    world.paths = ("src/core/x.py",)
+    stop = _run(world, tmp_path, Run(tier1="hold"))
+    head = world.branches["a"]
+    assert stop.waiting == (
+        f"a: {head} is tier 1: the loop never pushes it, you push and merge it",
+    )
+    assert not world.remote and not world.prs
+
+
+def test_with_tier1_pr_a_tier_1_path_is_pushed_and_its_merge_held(tmp_path: Path) -> None:
+    """The default: pushed, its pull request opened, and never merged by the loop."""
+    world = _world()
+    world.paths = ("src/core/x.py",)
+    stop = _run(world, tmp_path)
+    assert stop.waiting == ("a: #1 is tier 1: you merge it",)
+    assert world.remote == {"a": world.branches["a"]} and world.prs[1].state == "open"
+    assert _count(world, "merged") == 0 and _count(world, "confirm") == 0
+
+
+@pytest.mark.parametrize("confirm", [(1, 2, 3), (2, 3)])
+def test_with_tier1_merge_a_tier_1_path_merges_by_the_rules_of_tiers_2_and_3(
+    confirm: tuple[int, ...], tmp_path: Path
+) -> None:
+    """``run.tier1 = "merge"``: pushed, opened and merged, on a typed yes only if 1 is listed."""
+    world = _world()
+    world.paths = ("src/core/x.py",)
+    run = Run(tier1="merge", merge_tiers=(1, 2, 3), confirm_tiers=confirm)
+    assert _run(world, tmp_path, run).kind == "done"
+    head = world.prs[1].head
+    assert world.prs[1].state == "merged" and _count(world, "merged") == 1
+    asked = [e for e in world.log if e[0] == "confirm"]
+    assert asked == ([("confirm", 1, "a", head, "yes")] if 1 in confirm else [])
+
+
+def test_a_tier_merged_with_no_yes_is_said_at_every_start(tmp_path: Path) -> None:
+    """Every run says which tiers merge with no yes while sessions are not isolated."""
+    world = _world()
+    world.answer = "no"  # never asked: tier 2 needs no yes here
+    run = Run(confirm_tiers=(1,))
+    assert _run(world, tmp_path, run).kind == "done"
+    _run(world, tmp_path, run)
+    said = (
+        "tier(s) 2, 3 merge with no typed yes, and sessions are not isolated: an agent's "
+        "change in those tiers can merge with no human check"
+    )
+    assert [e for e in world.log if e[0] == "warn"] == [("warn", 1, said), ("warn", 2, said)]
+    assert _count(world, "confirm") == 0 and _count(world, "merged") == 1
+
+
+def test_by_default_nothing_is_said_and_every_merge_is_asked(tmp_path: Path) -> None:
+    world = _world()
+    assert _run(world, tmp_path).kind == "done"
+    assert _count(world, "warn") == 0 and _count(world, "confirm") == 1
+
+
+@pytest.mark.parametrize(
+    ("rules", "tier"),
+    [
+        (CONFIG, 1),
+        # Rules that [run]'s validation refuses, built here directly: the merge still holds.
+        (Run(tier1="pr", merge_tiers=(1, 2, 3)), 1),
+        (Run(tier1="hold", merge_tiers=(1, 2, 3)), 1),
+        (Run(merge_tiers=(2,)), 3),
+    ],
+)
+def test_the_merge_itself_never_merges_a_tier_it_may_not(
+    rules: Run, tier: int, tmp_path: Path
+) -> None:
     """The merge's own guard, whatever path led there: even a typed yes is not asked for."""
     world = _world()
     world.prs[1] = FakePR("a", "c0")
-    run = Machine(CONFIG, TIERS, (1,), world, Ledger(tmp_path / "l.jsonl"))
+    run = Machine(rules, TIERS, (1,), world, Ledger(tmp_path / "l.jsonl"))
     run.judged["a"] = "c0"
-    assert run._merge(world.tasks_[0], PullRequest(1, "open", "c0"), "c0", 1) is None
-    assert run.waiting == {"a": "#1 is tier 1: you merge it"}
+    assert run._merge(world.tasks_[0], PullRequest(1, "open", "c0"), "c0", tier) is None
+    assert run.waiting == {"a": f"#1 is tier {tier}: you merge it"}
     assert world.prs[1].state == "open" and _count(world, "confirm") == 0
