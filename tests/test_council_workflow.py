@@ -439,3 +439,27 @@ def test_a_caller_that_skips_drafts_must_run_when_one_is_made_ready(tmp_path: Pa
     unskipped = caller.replace("ready_for_review, ", "").replace("pull_request.draft", "x")
     (flows / "c.yml").write_text(unskipped, encoding="utf-8")
     assert caller_warnings(tmp_path) == []  # no skip, no need for the event
+
+
+@pytest.mark.parametrize(
+    "skip",
+    [
+        "${{ !github.event['pull_request']['draft'] }}",
+        "${{ github.event.pull_request.draft == false }}",
+    ],
+)
+def test_any_spelling_of_a_draft_skip_needs_ready_for_review(tmp_path: Path, skip: str) -> None:
+    from devloop.council import caller_warnings
+
+    flows = tmp_path / ".github" / "workflows"
+    flows.mkdir(parents=True)
+    caller = (WORKFLOWS / "council-trusted.yml").read_text(encoding="utf-8")
+    caller = caller.replace("ready_for_review, ", "")
+    head, _, tail = caller.partition("jobs:\n")
+    gate = f"  ready:\n    if: {skip}\n    runs-on: ubuntu-24.04\n    steps: [{{run: 'true'}}]\n"
+    unskipped = tail.replace("!github.event.pull_request.draft", "true").replace(
+        "  council:\n", "  council:\n    needs: ready\n", 1
+    )
+    (flows / "c.yml").write_text(head + "jobs:\n" + gate + unskipped, encoding="utf-8")
+    (warning,) = caller_warnings(tmp_path)
+    assert "skips drafts" in warning

@@ -729,6 +729,23 @@ def _callers(root: Path, workflow: str) -> list[tuple[str, str, str]]:
     return found
 
 
+#: A test of a pull request's draft flag, in any spelling an expression allows:
+#: ``pull_request.draft``, ``['pull_request']['draft']``, ``pull_request ['draft']``.
+_DRAFT = re.compile(r"""pull_request['"\]]{0,2}\s*(?:\.|\[\s*['"])\s*draft\b""")
+
+
+def _skips_drafts(path: Path) -> bool:
+    """Return whether the workflow at ``path`` tests the draft flag anywhere outside comments.
+
+    The whole file, not only the calling job: a job the call ``needs`` can skip it too.
+    """
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return False
+    return bool(_DRAFT.search("\n".join(line.split("#", 1)[0] for line in lines)))
+
+
 def caller_warnings(root: Path) -> list[str]:
     """Return a warning for each caller of ``council.yml`` that misses an event it needs.
 
@@ -750,8 +767,8 @@ def caller_warnings(root: Path) -> list[str]:
     # request never gets a Council review status.
     never = [
         n
-        for n, types, job in callers
-        if "pull_request.draft" in job and not re.search(r"\bready_for_review\b", types)
+        for n, types, _ in callers
+        if _skips_drafts(root / n) and not re.search(r"\bready_for_review\b", types)
     ]
     found += [
         f"{name} skips drafts but has no `ready_for_review` event: a pull request made ready "
