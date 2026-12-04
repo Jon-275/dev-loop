@@ -32,7 +32,7 @@ are there: sessions are not yet isolated from you, so nothing merges until you t
 1. Fetches the base branch from `origin`. Its commit is the *trusted* commit: the task
    file, `devloop.toml` and the role cards are read there, never from a work tree.
 2. A task with an open pull request goes first, to its review (step 6), unless it waits
-   for you.
+   for you, or a task it depends on is not merged, fails on the base or waits for you.
 3. Runs the acceptance commands of the merged tasks in a fresh checkout of the trusted
    commit, so a regression is found before anything new.
 4. Chooses the next task whose dependencies are merged (`devloop tasks`), passing over
@@ -48,7 +48,9 @@ are there: sessions are not yet isolated from you, so nothing merges until you t
    review threads are written to a file the agent reads as data, the agent writes its
    replies to another file, and the loop posts only replies labelled `accepted:` or
    `rejected:` to the threads that session was given, with `@` and `#` quoted and links
-   dropped. It resolves an accepted thread unless a maintainer started it.
+   dropped, once per session: at once when it made no commit, else once its commit is
+   pushed. It resolves an accepted thread unless a maintainer started it. No review
+   session starts while an open thread holds a `rejected:` reply.
 7. When the gate is green, no open review thread holds a `rejected:` reply (read on
    GitHub, so a reply posted just before a crash still counts), the tier allows it and,
    where `council.require_status` names the tier, `Council review` has passed (both
