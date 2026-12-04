@@ -1,6 +1,6 @@
 # 0017: `devloop run` is in scope, opens pull requests with the owner's token, merges tiers 2 and 3, and runs attended
 
-Status: accepted, 2026-12-03.
+Status: accepted, 2026-12-03. Answer 1 is changed for pushes by [decision 0023](0023-session-isolation.md).
 
 ## Decision
 
@@ -69,8 +69,6 @@ decision.
 - The loop runs on the owner's machine, never in GitHub Actions.
 - The wait for reviewers, the run-wide session cap and the gates' time limit are the
   builder's defaults.
-- On 4 December 2026 the owner answered "No, open PR, hold merge" to whether the loop
-  should stop opening pull requests for tier-1 tasks.
 
 ## Scope
 

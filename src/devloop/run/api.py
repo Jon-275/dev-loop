@@ -194,6 +194,10 @@ class World(Protocol):
         """Record the task's pull request, and ``merged`` once it merged."""
         ...
 
+    def warn(self, text: str) -> None:
+        """Say ``text`` to the owner at once, plainly, where the run is watched."""
+        ...
+
     def note(self, task: str | None, stop: Stop) -> None:
         """Write the stop to the hand-off notes of the task's branch (or the checkout's)."""
         ...
