@@ -184,20 +184,26 @@ added to read runs). In the strict lane, once every other review has passed, the
 3. passes on a trusted run that passed; waits on one still running; fails on one that
    failed, timed out or was cancelled (a person re-runs its failed jobs, so a flaky test
    stays visible); and otherwise asks for a run, which a job holding only
-   `actions: write` starts on the default branch. A run whose `bind` job failed (the pull
-   request had moved on) is not counted; after two such runs the gate fails and says so.
+   `actions: write` starts on the default branch. Starts for one pull request go one at
+   a time, and each first looks for an unfinished run of the same name, so two gate runs
+   that both asked start one run. A start that fails posts a failure on the head (re-run
+   the gate), never leaves it waiting. A run whose `bind` job failed (the pull request had
+   moved on) is not counted; after two such runs the gate fails and says so.
 
 A push gives a new head, and a move of the default branch a new test-merge tree, so an
-earlier run stops counting. The full run starts the gate again when it has reported
-(`gate-workflow`), and
+earlier run stops counting. The full run starts the gate again when it has reported:
+[`gate-wake.yml`](https://github.com/Jon-275/dev-loop/blob/main/.github/workflows/gate-wake.yml),
+the last job of the full-checks caller (the snippet in `full-checks.yml`), is the one job
+there that holds `actions: write`, so a caller without the gate grants none. And
 [`gate-refresh.yml`](https://github.com/Jon-275/dev-loop/blob/main/.github/workflows/gate-refresh.yml),
 on each push to the default branch, starts the gate again for every open pull request
 whose gate is a strict-lane success or waits only on full checks; run it on a schedule
-too, so a gate left waiting for GitHub's test merge is judged again. Each refresh reads
-the open pull requests and one status listing per pull request, and starts a gate run
-only where the gate is a strict-lane success or waits only on full checks. The cost, as the
+too, where it starts the gate again only for those that wait, so a gate left waiting for
+GitHub's test merge is judged again. Each refresh reads the open pull requests and each
+one's combined status (the newest status of each name, every page). The cost, as the
 design reads it: one full run per ready pull request each time the default branch's tree
-changes under it, and none for a stacked merge that keeps the tree.
+changes under it, and none for a stacked merge that keeps the tree. A push refresh that
+fails fails its run: re-run it, since the schedule does not look at a success again.
 
 **An accepted limit.** Between a merge and the refresh there is a short window in which
 a pull request can merge on its earlier result: with `strict` off in branch protection
