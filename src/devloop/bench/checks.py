@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -101,11 +102,28 @@ def _added_lines(root: Path, base: str) -> list[str]:
         if line.startswith("+") and not line.startswith("+++")
     ]
     for path in _untracked(root):
+        if (root / path).is_symlink():  # git adds its target; opening it could block forever
+            added.append(os.readlink(root / path))
+            continue
         try:
-            added.extend((root / path).read_text(encoding="utf-8").splitlines())
+            added.extend(_read_regular(root / path).decode("utf-8").splitlines())
         except (UnicodeDecodeError, OSError):
             continue
     return added
+
+
+def _read_regular(path: Path) -> bytes:
+    """Return the content of ``path``, a regular file; raise OSError for anything else.
+
+    It is opened without following a link and without waiting, then checked: a named pipe
+    put there after git listed the path (by a process the agent left running) is never
+    read, so it cannot hang the check.
+    """
+    handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(handle, "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise OSError(f"{path.name} is not a regular file")
+        return file.read()
 
 
 def _unittest(root: Path) -> subprocess.CompletedProcess[str]:
@@ -142,12 +160,10 @@ def test_fails_without_fix(root: Path, base: str) -> Result:
         return Result(name, False, "no source under ledger/ changed")
     with tempfile.TemporaryDirectory() as scratch:
         copy = Path(scratch) / "reverted"
-        shutil.copytree(root, copy, ignore=shutil.ignore_patterns(".git"))
+        # Links stay links: one the agent left to /dev/zero would otherwise fill the disk.
+        shutil.copytree(root, copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
         for path in source:
-            if changed[path] == "A":
-                (copy / path).unlink(missing_ok=True)
-            else:
-                (copy / path).write_bytes(_base_bytes(root, base, path))
+            _restore(copy, path, None if changed[path] == "A" else _base_bytes(root, base, path))
         try:
             done = _unittest(copy)
         except subprocess.TimeoutExpired:
@@ -155,6 +171,28 @@ def test_fails_without_fix(root: Path, base: str) -> Result:
     if done.returncode == 0:
         return Result(name, False, "the tests still pass with the source change reverted")
     return Result(name, True, "the tests fail with the source change reverted")
+
+
+def _restore(copy: Path, path: str, content: bytes | None) -> None:
+    """Put ``path`` in ``copy`` back as it was at base: ``content``, or gone when None.
+
+    The copy keeps the agent's links, so nothing is written through one: a folder on the
+    way that is a link is refused (OSError, so the check fails with the reason), and a
+    link, pipe or file at ``path`` itself is removed and a new file made in its place.
+    """
+    folder = copy
+    for part in Path(path).parts[:-1]:
+        folder = folder / part
+        if folder.is_symlink():
+            raise OSError(f"{path} cannot be reverted: {folder.relative_to(copy)} is a link")
+    target = copy / path
+    target.unlink(missing_ok=True)
+    if content is None:
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    with os.fdopen(os.open(target, flags, 0o644), "wb") as file:
+        file.write(content)
 
 
 def _base_bytes(root: Path, base: str, path: str) -> bytes:

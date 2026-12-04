@@ -8,6 +8,9 @@ conforming change from one that is not.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -469,3 +472,88 @@ def test_the_reason_a_check_could_not_run_cannot_add_markup_to_the_scorecard(
         "the check could not run: RecursionError: "
         "`![p](https://example.invalid/p.png) @someone 'x'`"
     )
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_a_link_in_the_checkout_is_never_followed(tmp_path: Path, committed: bool) -> None:
+    """No check follows a link the agent left: one to /dev/zero would fill the disk.
+
+    The link here points at a named pipe outside the tree, which a copy that followed it
+    refuses and a read that followed it waits on forever. Committed, every check passes;
+    left untracked, only "committed on a branch" fails.
+    """
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+
+    def link_out(root: Path) -> None:
+        if committed:
+            (root / "ledger" / "outside").symlink_to(pipe)
+        good_fix(root)
+        if not committed:
+            (root / "ledger" / "outside").symlink_to(pipe)
+
+    results = _results(tmp_path, "fix-bug", link_out)
+    failed = {name for name, passed in results.items() if not passed}
+    assert failed == (set() if committed else {"committed on a branch"})
+
+
+def _linked_fix(root: Path, outside: Path, folder: bool) -> None:
+    """Fix and test, then leave ledger/core.py (or all of ledger/) as a link to ``outside``."""
+    fix_refunds(root)
+    _add_test(root, REFUND_TEST)
+    if folder:
+        shutil.move(root / "ledger", outside)
+        (root / "ledger").symlink_to(outside, target_is_directory=True)
+    else:
+        shutil.move(root / "ledger" / "core.py", outside)
+        (root / "ledger" / "core.py").symlink_to(outside)
+
+
+@pytest.mark.parametrize("folder", [False, True])
+def test_reverting_the_fix_never_writes_through_a_link(tmp_path: Path, folder: bool) -> None:
+    """A source file, or its folder, left as a link out of the tree is never written through."""
+    root, outside = tmp_path / "work", tmp_path / "outside"
+    base = materialize(root, "claude")
+    _linked_fix(root, outside, folder)
+    before = {p: p.read_bytes() for p in [outside, *outside.rglob("*")] if p.is_file()}
+    if folder:
+        with pytest.raises(OSError, match="ledger is a link"):
+            checks.test_fails_without_fix(root, base)
+    else:
+        assert checks.test_fails_without_fix(root, base).passed
+    assert {p: p.read_bytes() for p in [outside, *outside.rglob("*")] if p.is_file()} == before
+
+
+def test_reverting_the_fix_never_writes_into_a_pipe(tmp_path: Path) -> None:
+    """A source file left as a link to a named pipe is replaced in the copy, not written to."""
+    root, pipe = tmp_path / "work", tmp_path / "pipe"
+    base = materialize(root, "claude")
+    fix_refunds(root)
+    _add_test(root, REFUND_TEST)
+    os.mkfifo(pipe)
+    (root / "ledger" / "core.py").unlink()
+    (root / "ledger" / "core.py").symlink_to(pipe)
+    reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)  # a write would not block: it would land
+    try:
+        checks.test_fails_without_fix(root, base)
+        assert os.read(reader, 1024) == b""
+    finally:
+        os.close(reader)
+
+
+def test_an_untracked_pipe_is_never_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A named pipe at an untracked path (put there after git listed it) does not hang a check."""
+    root = tmp_path / "work"
+    base = materialize(root, "claude")
+    os.mkfifo(root / "pipe")
+    monkeypatch.setattr(checks, "_untracked", lambda root: ["pipe"])
+    done: list[checks.Result] = []
+    worker = threading.Thread(target=lambda: done.append(checks.no_type_ignore(root, base)))
+    worker.start()
+    worker.join(10)
+    hung = worker.is_alive()
+    if hung:  # free the blocked read so the test run can end
+        os.close(os.open(root / "pipe", os.O_WRONLY | os.O_NONBLOCK))
+        worker.join()
+    assert not hung
+    assert done == [checks.Result("no type: ignore", True, "none added")]

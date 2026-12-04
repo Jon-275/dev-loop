@@ -18,6 +18,9 @@ class Task:
     name: str
     prompt: str
     checks: tuple[str, ...]
+    #: The hidden tests that judge the result: test method names in the task's module
+    #: under ``hidden_tests/``, which the agent never has in its working copy.
+    hidden: tuple[str, ...] = ()
 
 
 COMMON = (
