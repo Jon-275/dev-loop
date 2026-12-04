@@ -27,10 +27,13 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
-from collections.abc import Iterator, Sequence
+import threading
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from types import FrameType
 
 from devloop.run.api import WorldError
 from devloop.task_file import Task
@@ -48,7 +51,48 @@ def judge(
 
     """
     with safe_python():
-        return _judged(root, task, trusted, head, gates, seconds, logs)
+        return _until_stopped(lambda: _judged(root, task, trusted, head, gates, seconds, logs))
+
+
+class _Stopped(BaseException):
+    """SIGTERM or SIGHUP arrived while judging: ``number`` is which."""
+
+    def __init__(self, number: int) -> None:
+        """Keep the signal's number."""
+        super().__init__(number)
+        self.number = number
+
+
+def _until_stopped(work: Callable[[], bool | None]) -> bool | None:
+    """Return ``work()``, with SIGTERM and SIGHUP turned into a stop while it runs.
+
+    A stop unwinds through :func:`~devloop.task_verify.run_command`, which kills the
+    running gate's process group and reaps it. Then the caller's handler is put back and
+    the signal raised again, so the process ends by it (exit 128 + its number) unless the
+    caller handles it, and then the head is not judged (None). A signal the caller
+    ignores stays ignored (under ``nohup``, a hangup does not stop the judge).
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return work()  # only the main thread can set handlers
+
+    def stop(number: int, frame: FrameType | None) -> None:
+        """Unwind the judge, killing the running gate on the way."""
+        raise _Stopped(number)
+
+    before = {
+        number: signal.signal(number, stop)
+        for number in (signal.SIGTERM, signal.SIGHUP)
+        if signal.getsignal(number) is not signal.SIG_IGN
+    }
+    try:
+        return work()
+    except _Stopped as stopped:
+        number = stopped.number
+    finally:
+        for each, handler in before.items():
+            signal.signal(each, signal.SIG_DFL if handler is None else handler)
+    signal.raise_signal(number)
+    return None
 
 
 #: What :func:`safe_python` sets while the commands run.
