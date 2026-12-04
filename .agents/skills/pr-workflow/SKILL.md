@@ -25,8 +25,11 @@ gets a change through them first time.
    exits 3 when it skipped a gate (not a pass) and 0 only when nothing was skipped and
    every gate passed. Run it in full before you push. Exit 3 is never a pass: read which
    gate was not judged. In a stack, add `--base <the branch below>` so the size is this
-   branch's own. Without `devloop verify`, run each gate listed under "Commands"
-   in `AGENTS.md` so you see its own exit code. Do not pipe a gate through a filter and
+   branch's own. If `[verify]` in `devloop.toml` lists no commands, `devloop verify`
+   always exits 3, because the project's own gates were not run: list them there
+   (`commands`, see the configuration docs' `[verify]` section). Until then, and
+   without `devloop verify`, run each gate listed under "Commands" in `AGENTS.md` one
+   by one so you see its own exit code. Do not pipe a gate through a filter and
    trust the last line: `pytest | tail -3` exits 0 when the tests fail.
 5. **Add a changelog fragment** under the changelog folder (`changes/` by default), named
    `<slug>.<section>.md`, and check it with `devloop changelog check`.
