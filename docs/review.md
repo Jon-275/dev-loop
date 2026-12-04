@@ -7,7 +7,7 @@ finding is fixed or answered.
 
 ## Reviewers
 
-Built in: `gemini`, `reflection` (an OpenAI-compatible API) and `anthropic`
+Built in: `gemini` and `anthropic`
 (`claude-opus-5-5`, through the official SDK: install `dev-loop[anthropic]`). Any other
 OpenAI-compatible API is a table of its own. Its status is the name capitalised, plus
 "review" (`Mine review`):
