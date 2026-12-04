@@ -49,7 +49,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Literal
 
-State = Literal["exited", "signalled", "timed_out", "interrupted"]
+State = Literal["exited", "signalled", "timed_out", "stalled", "interrupted"]
 #: The variables a session inherits by default; none of them is a login or a token.
 MINIMAL = (
     "PATH",
@@ -161,6 +161,9 @@ class Request:
     environment: Environment
     #: The command that prints the CLI's version; empty when there is none to ask.
     version_argv: tuple[str, ...] = ()
+    #: The watchdog: seconds the log may go without a new byte before the session is
+    #: stopped as ``stalled``. None: no watchdog, only the time limit.
+    idle_timeout: float | None = None
 
 
 @dataclass(frozen=True)
@@ -477,6 +480,7 @@ def request(
     out: Path,
     binary: str | None = None,
     environment: Environment | None = None,
+    idle_timeout: float | None = None,
 ) -> Request:
     """Return the request that runs ``tool`` on ``prompt`` in ``cwd``, files under ``out``.
 
@@ -507,6 +511,7 @@ def request(
         record=out / "session.json",
         environment=environment,
         version_argv=tuple(TOOLS[tool].version(path)),
+        idle_timeout=idle_timeout,
     )
 
 
@@ -586,6 +591,14 @@ def _check(request: Request) -> None:
         raise ValueError(f"a session needs a time limit in seconds, not {limit!r}")
     if limit <= 0:
         raise ValueError(f"a session needs a time limit above 0 seconds, not {limit!r}")
+    idle = request.idle_timeout
+    if idle is not None and (
+        isinstance(idle, bool)
+        or not isinstance(idle, int | float)
+        or not math.isfinite(idle)
+        or not 0 < idle < limit
+    ):
+        raise ValueError(f"a silence limit must be above 0 and below the time limit, not {idle!r}")
     if not request.argv:
         raise ValueError("a session needs a command line")
     cwd = request.cwd.resolve()
@@ -657,6 +670,7 @@ def _facts(request: Request, ignored: tuple[int, ...] | None) -> dict[str, objec
         "cwd": str(request.cwd),
         "log": str(request.log),
         "timeout_seconds": request.timeout,
+        "idle_seconds": request.idle_timeout,
         "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "harness_signals": signals,
         "environment": {
@@ -739,10 +753,11 @@ def _run(request: Request, sink: int, pending: list[int], facts: dict[str, objec
         _write(request.record, {**facts, "state": "not_started", "reason": reason})
         raise
     code: int | None = None
-    ended, reason = "interrupted", ""
+    ended: State | Literal["ended"] = "interrupted"
+    reason = ""
     try:
         _write(request.record, {**facts, "state": "running", "pgid": agent.pid})
-        ended, code = _wait(agent, request.timeout, pending)
+        ended, code = _wait(agent, request.timeout, pending, sink, request.idle_timeout)
         reason = f"signal {pending[0]} to the harness" if pending else ""
     except BaseException as error:
         reason = f"{type(error).__name__} in the harness"
@@ -750,7 +765,11 @@ def _run(request: Request, sink: int, pending: list[int], facts: dict[str, objec
     finally:
         children_killed, confirmed = _stop(agent)
         size = os.fstat(sink).st_size  # what the session wrote; later writes are not its
-        state: State = "interrupted" if ended == "interrupted" else "timed_out"
+        state: State = "timed_out"
+        if ended == "interrupted" or ended == "stalled":
+            state = ended
+        if ended == "stalled":
+            reason = reason or f"no output for {request.idle_timeout} seconds: the watchdog"
         if ended == "ended" and code is not None:
             state = "exited" if code >= 0 else "signalled"
         reported = _reported(request, sink, size, version, pending)
@@ -926,14 +945,31 @@ def _lines(
 
 
 def _wait(
-    agent: subprocess.Popen[bytes], timeout: float, pending: Sequence[int]
-) -> tuple[str, int | None]:
-    """Wait in slices; return ``ended`` and the exit code, ``timed_out`` or ``interrupted``."""
-    deadline = time.monotonic() + timeout
+    agent: subprocess.Popen[bytes],
+    timeout: float,
+    pending: Sequence[int],
+    sink: int,
+    idle: float | None = None,
+) -> tuple[State | Literal["ended"], int | None]:
+    """Wait in slices; return ``ended`` and the exit code, or how the wait was cut short.
+
+    With ``idle``, the watchdog: once the log (``sink``) has had no new byte for ``idle``
+    seconds, the session is ``stalled``. It looks at the log's size each slice, so a
+    session that keeps writing, whatever it writes, is not stalled.
+    """
+    started = time.monotonic()
+    deadline = started + timeout
+    size, grew = os.fstat(sink).st_size, started
     while not pending:
-        left = deadline - time.monotonic()
+        now = time.monotonic()
+        left = deadline - now
         if left <= 0:
             return "timed_out", None
+        if idle is not None:
+            if os.fstat(sink).st_size != size:
+                size, grew = os.fstat(sink).st_size, now
+            elif now - grew >= idle:
+                return "stalled", None
         try:
             return "ended", agent.wait(timeout=min(_SLICE, left))
         except subprocess.TimeoutExpired:

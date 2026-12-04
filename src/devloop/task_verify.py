@@ -51,6 +51,9 @@ STOPPING = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 SLICE = 0.1
 #: The stopping signals noted while ``verify`` runs (see :func:`_noting`).
 _stops: list[int] = []
+#: The stops a caller's own handler noted (:func:`note_stop`): kept until the caller
+#: forgets them, so a stop noted before ``verify`` began still starts nothing.
+_held: list[int] = []
 #: What a runner returns: the command's exit code, or why there is none.
 Ran = int | str
 Runner = Callable[[Task, Path, Path], Ran]
@@ -305,9 +308,29 @@ def _start(task: Task, root: Path, output: int) -> subprocess.Popen[bytes]:
     )
 
 
+def note_stop(number: int) -> None:
+    """Note a stopping signal from a caller's own handler (``devloop run``'s judge).
+
+    The running command's group is killed at its next look, and nothing more is
+    started, until the caller calls :func:`forget_stops`. Unlike :func:`_noting`'s own
+    stops, these are not cleared when ``verify`` begins or ends.
+    """
+    _held.append(number)
+
+
+def forget_stops() -> None:
+    """Forget the stops a caller's own handler noted, once the caller has acted on them."""
+    _held.clear()
+
+
+def _stopped() -> bool:
+    """Return whether a stop is noted, by :func:`_noting` or by a caller's own handler."""
+    return bool(_stops or _held)
+
+
 def _stop_if_noted() -> None:
     """Raise KeyboardInterrupt if a stop is noted, so nothing more is started."""
-    if _stops:
+    if _stopped():
         raise KeyboardInterrupt
 
 
@@ -319,7 +342,7 @@ def _wait(child: subprocess.Popen[bytes], timeout: float) -> int:
     subprocess.TimeoutExpired at the time limit.
     """
     deadline = time.monotonic() + timeout
-    while not _stops:
+    while not _stopped():
         try:
             code = child.wait(timeout=max(0.0, min(SLICE, deadline - time.monotonic())))
         except subprocess.TimeoutExpired:
@@ -547,7 +570,7 @@ def verify(
     stopped = ""
     with _noting():
         for task in order:
-            if _stops and not stopped:  # noted between commands: nothing more is run
+            if _stopped() and not stopped:  # noted between commands: nothing more is run
                 stopped = "interrupted"
             if stopped:
                 outcomes.append(Outcome(task.id, "not judged", f"not run: {stopped}"))
