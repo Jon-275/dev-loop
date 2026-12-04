@@ -1,7 +1,7 @@
 # Session isolation: invariants
 
-`devloop run` will run each agent session, and each judgment, in an isolated box
-([decision 0023](decisions/0023-session-isolation.md)). Isolation is not built yet. These
+`devloop run` can run each agent session, and each judgment, in an isolated box
+([decision 0023](decisions/0023-session-isolation.md)); unattended runs must (answer 8). Isolation is not built yet. These
 are the invariants it must keep, each written as a test. Isolation relaxes nothing (no
 unattended session or judgment) until every one holds and its test passes.
 
