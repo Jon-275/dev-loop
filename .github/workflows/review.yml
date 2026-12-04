@@ -56,7 +56,7 @@ on:
   workflow_call:
     inputs:
       provider:
-        description: The reviewer to run (gemini, reflection, or one in [review.reviewers])
+        description: The reviewer to run (gemini, anthropic, or one in [review.reviewers])
         required: true
         type: string
       devloop:

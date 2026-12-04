@@ -256,3 +256,125 @@ def test_the_summary_rule_is_read_from_the_config() -> None:
         '[framework]\nversion = "0.3"\n[review.reviewers.reflection]\nsummary = "summary: s."\n'
     )
     assert config.review.reviewers["reflection"].summary == "summary: s."
+
+
+REFLECTION_URL = "https://api.reflection.ai/openai/v1"
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta"
+
+
+@pytest.mark.parametrize(
+    ("name", "table", "resolved"),
+    [
+        ("reflection", "", ("openai", "Beam-1.0-501B-A23B", REFLECTION_URL, "REFLECTION_API_KEY")),
+        (
+            "reflection",
+            'kind = "openai"\nmodel = "my-model"\nkey = "MY_KEY"',
+            ("openai", "my-model", REFLECTION_URL, "MY_KEY"),
+        ),
+        (
+            "reflection",
+            'dimensions = { D1 = "x" }',
+            ("openai", "Beam-1.0-501B-A23B", REFLECTION_URL, "REFLECTION_API_KEY"),
+        ),
+        (
+            "reflection",
+            'key = "REFLECTION_KEY"\ndimensions = { D1 = "x" }',
+            ("openai", "Beam-1.0-501B-A23B", REFLECTION_URL, "REFLECTION_KEY"),
+        ),
+        (
+            "reflection",
+            'model = "my-model"\nkey = "MY_KEY"',
+            ("openai", "my-model", REFLECTION_URL, "MY_KEY"),
+        ),
+        (
+            "gemini",
+            'key = "GOOGLE_API_KEY"',
+            ("gemini", "gemini-4-hydrogen", GEMINI_URL, "GOOGLE_API_KEY"),
+        ),
+        (
+            "gemini",
+            'model = "gemini-2.5-pro"\nkey = "GOOGLE_API_KEY"',
+            ("gemini", "gemini-2.5-pro", GEMINI_URL, "GOOGLE_API_KEY"),
+        ),
+        (
+            "gemini",
+            'summary = "s"\nkey = "GOOGLE_API_KEY"',
+            ("gemini", "gemini-4-hydrogen", GEMINI_URL, "GOOGLE_API_KEY"),
+        ),
+        ("anthropic", 'key = "CLAUDE_KEY"', ("anthropic", "claude-opus-5-5", "", "CLAUDE_KEY")),
+        (
+            "anthropic",
+            'model = "claude-x"\nkey = "CLAUDE_KEY"',
+            ("anthropic", "claude-x", "", "CLAUDE_KEY"),
+        ),
+    ],
+)
+def test_built_in_reviewers_resolve_as_they_always_have(
+    name: str, table: str, resolved: tuple[str, str, str, str]
+) -> None:
+    """Decision 0021: a project that names a built-in keeps what it had, key renames too."""
+    text = '[framework]\nversion = "0.14"\n'
+    if table:
+        text += f"[review.reviewers.{name}]\n{table}\n"
+    found = providers.resolve(name, cfg.parse_config(text).review.reviewers)
+    assert (found.kind, found.model, found.base_url, found.key) == resolved
+
+
+def test_a_built_in_switched_to_another_api_with_no_endpoint_is_refused() -> None:
+    text = '[framework]\nversion = "0.14"\n[review.reviewers.gemini]\n'
+    text += 'kind = "openai"\nmodel = "m"\nkey = "MY_KEY"\n'
+    with pytest.raises(ReviewError, match="base_url"):
+        providers.resolve("gemini", cfg.parse_config(text).review.reviewers)
+
+
+@pytest.mark.parametrize(
+    ("table", "warned"),
+    [
+        ('[review.reviewers.reflection]\nkind = "openai"\nmodel = "m"\nkey = "MY_KEY"\n', True),
+        ('[review.reviewers.reflection]\nkey = "REFLECTION_KEY"\n', True),
+        (
+            '[review.reviewers.reflection]\nkey = "MY_KEY"\nbase_url = "https://x.example/v1"\n',
+            False,
+        ),
+        (
+            '[review.reviewers.reflection]\nkey = "MY_KEY"\n'
+            'base_url = "https://api.reflection.ai/openai/v1"\n',
+            False,
+        ),
+        ('[review.reviewers.reflection]\nkind = "gemini"\nkey = "MY_KEY"\n', False),
+        ('[review.reviewers.reflection]\ndimensions = { D1 = "x" }\n', False),
+        ('[review.reviewers.reflection]\nkey = "REFLECTION_API_KEY"\n', False),
+        ('[review.reviewers.gemini]\nkey = "GOOGLE_API_KEY"\n', False),
+        (
+            '[review.reviewers.reflection]\nkind = "anthropic"\n'
+            'model = "claude-x"\nkey = "MY_KEY"\n',
+            False,
+        ),
+        ("", False),
+    ],
+)
+def test_doctor_warns_when_a_reflection_reviewer_sends_its_own_key_to_reflection(
+    table: str, warned: bool
+) -> None:
+    from devloop.council import reviewer_warnings
+
+    config = cfg.parse_config('[framework]\nversion = "0.14"\n' + table)
+    found = reviewer_warnings(config)
+    assert bool(found) is warned
+    if warned:
+        assert "api.reflection.ai" in found[0] and "base_url" in found[0]
+
+
+def test_devloop_doctor_prints_the_reflection_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from devloop.cli import main
+
+    table = '[review.reviewers.reflection]\nkind = "openai"\nmodel = "m"\nkey = "MY_KEY"\n'
+    (tmp_path / "devloop.toml").write_text(
+        '[framework]\nversion = "0.14"\n' + table, encoding="utf-8"
+    )
+    main(["doctor", "--root", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert "warning: [review.reviewers.reflection] sets key 'MY_KEY'" in out
+    assert "api.reflection.ai" in out

@@ -37,7 +37,7 @@ to `[pr]`, `[docs]` or `[changelog]` therefore takes effect from the next pull r
 
 | Key | Default | Meaning |
 |---|---|---|
-| `providers` | `{}` | Reviewers per tier, such as `{ 1 = ["gemini", "reflection"], 2 = ["gemini"] }`. Empty: every reviewer reviews every tier. |
+| `providers` | `{}` | Reviewers per tier, such as `{ 1 = ["gemini", "anthropic"], 2 = ["gemini"] }`. Empty: every reviewer reviews every tier. |
 | `blocking_severities` | `["P1", "P2"]` | Severities posted as threads that block the merge; the rest go in the summary. |
 | `lenses_dir` | `"devloop/lenses"` | Folder of extra review instructions, one Markdown file per reviewer. |
 | `files` | code and config types | Globs of the files a model reviews. |
