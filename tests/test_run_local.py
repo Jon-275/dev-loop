@@ -388,3 +388,88 @@ def test_the_settings_are_read_as_the_clone_s_folder_would_read_them(
     monkeypatch.chdir(tmp_path)
     clone.snapshot()
     assert clone.git(clone.root, "config", "foo.where").strip() == "clone"
+
+
+def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settings: str) -> None:
+    """Give the owner a global settings file holding ``settings``."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text(settings)
+    monkeypatch.setenv("HOME", str(home))
+
+
+def test_the_clone_s_own_settings_rank_above_the_saved_global_ones(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As in git: a repository's ``user.email`` or ``remote.origin.url`` wins over global."""
+    _home(
+        tmp_path, monkeypatch, '[user]\n\temail = global@x\n[remote "origin"]\n\turl = /nowhere\n'
+    )
+    git(clone.root, "config", "user.email", "local@x")
+    clone.snapshot()
+    assert clone.git(clone.root, "config", "user.email").strip() == "local@x"
+    assert clone.trusted() == git(clone.root, "rev-parse", "origin/main").strip()
+
+
+def test_a_setting_with_no_value_stays_true(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``[foo] flag`` with no ``=`` is true to git, so it is true to the loop's git too."""
+    _home(tmp_path, monkeypatch, "[foo]\n\tflag\n")
+    clone.snapshot()
+    assert clone.git(clone.root, "config", "--type=bool", "foo.flag").strip() == "true"
+
+
+def test_merged_work_that_is_not_judged_stops_the_run(clone: Clone) -> None:
+    """Its old record would stand for a check that did not happen."""
+    clone.record(TASK, 1, merged=True)
+    plan = {"id": "a", "title": "A", "tier": 2, "files": ["src/*"], "acceptance": "touch stray"}
+    (clone.root / ".devloop" / "tasks.json").write_text(json.dumps({"version": 1, "tasks": [plan]}))
+    _commit(clone.root)
+    git(clone.root, "push", "-q", "origin", "main")
+    with pytest.raises(WorldError, match="merged work not judged"):
+        clone.verify_merged(clone.trusted(), ["a"])
+
+
+def test_a_stop_is_not_noted_with_settings_changed_during_the_run(
+    clone: Clone, tmp_path: Path
+) -> None:
+    """Noting runs ``git status``, which would run an ``fsmonitor`` a session set."""
+    clone.snapshot()
+    ran = tmp_path / "ran"
+    monitor = tmp_path / "monitor.sh"
+    monitor.write_text(f"#!/bin/sh\ntouch {ran}\n")
+    monitor.chmod(0o755)
+    git(clone.root, "config", "core.fsmonitor", str(monitor))
+    with pytest.raises(WorldError, match="not noted"):
+        clone.note(None, Stop("owner", "the clone's git configuration or hooks changed"))
+    assert not ran.exists()
+
+
+def test_a_removed_submodule_is_reported_whatever_diff_ignore_submodules_says(
+    clone: Clone,
+) -> None:
+    trusted = clone.trusted()
+    clone.prepare(TASK, trusted)
+    path = clone.worktree("a")
+    sub = git(path, "rev-parse", "HEAD").strip()
+    git(path, "update-index", "--add", "--cacheinfo", f"160000,{sub},vendor/sub")
+    git(path, "commit", "-q", "-m", "sub")
+    added = clone.head(TASK)
+    git(path, "rm", "-q", "--cached", "vendor/sub")
+    git(path, "commit", "-q", "-m", "no sub")
+    git(clone.root, "config", "diff.ignoreSubmodules", "all")
+    changes = clone.changes(added, clone.head(TASK))
+    assert changes.submodules == {"vendor/sub"} and "vendor/sub" in changes.paths
+
+
+def test_the_design_is_read_without_replacement_objects(clone: Clone) -> None:
+    """A replacement of the trusted commit made by a session neither hides nor adds one."""
+    trusted = clone.trusted()
+    assert clone.design(TASK, trusted) is None
+    before = clone.fingerprint()
+    (clone.root / ".devloop" / "designs" / "a.md").unlink()
+    other = _commit(clone.root)
+    git(clone.root, "replace", trusted, other)
+    assert clone.design(TASK, trusted) is None  # the fetched commit's design, still
+    assert clone.fingerprint() != before  # and the run stops on the new replacement

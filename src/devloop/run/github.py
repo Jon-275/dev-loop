@@ -247,9 +247,11 @@ class GitHub:
             comments = thread["comments"]["nodes"]
             if body not in [c.get("body") for c in comments]:
                 self._mutate(REPLY, thread["id"], body)
+                comments.append({"body": body})  # the same reply twice is posted once
             started = comments[0].get("authorAssociation") if comments else None
-            if label == "accepted" and started not in MAINTAINERS:
+            if label == "accepted" and started not in MAINTAINERS and not thread["isResolved"]:
                 self._mutate(RESOLVE, thread["id"])
+                thread["isResolved"] = True  # and its thread resolved once
             rejected = rejected or label == "rejected"
         return not rejected
 

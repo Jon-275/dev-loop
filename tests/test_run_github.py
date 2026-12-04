@@ -264,3 +264,21 @@ def test_a_thread_longer_than_one_page_of_comments_is_not_judged() -> None:
     long["comments"] = {"pageInfo": {"hasNextPage": True}, "nodes": []}
     with pytest.raises(WorldError, match="more than 50 comments"):
         GitHub("main", "o/r", FakeGh(threads=_threads(long))).rejected(PR)
+
+
+def test_the_same_reply_twice_in_one_file_is_posted_once(tmp_path: Path) -> None:
+    """A thread gets one copy of a reply, and is resolved once, however often it is listed."""
+    fake = FakeGh(
+        threads=_threads(_thread("T1", "finding"), _thread("T2", "finding")), mutation="{}"
+    )
+    replies = [
+        {"thread": "T1", "reply": "rejected: it is right as it is"},
+        {"thread": "T1", "reply": "rejected: it is right as it is"},
+        {"thread": "T2", "reply": "accepted: fixed"},
+        {"thread": "T2", "reply": "accepted: fixed"},
+    ]
+    (tmp_path / "replies.json").write_text(json.dumps(replies))
+    handed = frozenset({"T1", "T2"})
+    assert GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", handed) is False
+    sent = [c[5].removeprefix("thread=") for c in fake.calls if "mutation" in str(c)]
+    assert sent == ["T1", "T2", "T2"]  # T1's reply; T2's reply and its resolution
