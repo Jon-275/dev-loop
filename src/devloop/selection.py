@@ -172,6 +172,24 @@ def _no_doctests(files: Iterable[str], read: Callable[[str], str]) -> None:
                 raise Doubt(f"{name} has pytest collect doctests, which are not selected")
 
 
+#: The pytest hooks by which a ``conftest.py`` collects tests from files of its choosing.
+COLLECT_HOOKS = re.compile(r"\bdef\s+pytest_collect_(file|directory)\b")
+
+
+def _no_collect_hooks(files: Iterable[str], read: Callable[[str], str]) -> None:
+    """Refuse a selection when a ``conftest.py`` collects tests the selector never names."""
+    for path in files:
+        if PurePosixPath(path).name != "conftest.py":
+            continue
+        try:
+            text = read(path)
+        except (OSError, UnicodeDecodeError) as error:
+            raise Doubt(f"{path} could not be read: {type(error).__name__}") from None
+        hook = COLLECT_HOOKS.search(text)
+        if hook is not None:
+            raise Doubt(f"{path} collects tests itself (pytest_collect_{hook.group(1)})")
+
+
 def _forces_full(path: str, checks: Checks) -> str | None:
     """Return why a change to ``path`` runs everything, or ``None``."""
     name = PurePosixPath(path).name.lower()
@@ -222,6 +240,7 @@ def _select(
         raise Doubt("no test file matches checks.tests")
     _no_stray_tests(files, tests, checks, read, _pytest_files(files, read))
     _no_doctests(files, read)
+    _no_collect_hooks(files, read)
     graph = build(files, tests, checks, read)
     changed_tests: set[str] = set()
     changed_modules: set[str] = set()

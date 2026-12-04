@@ -109,9 +109,18 @@ such a test to `checks.always`:
 - a path built from parts (`Path("src") / "p" / "b.py"`) rather than written whole;
 - a package walked at run time (`pkgutil.walk_packages`, `importlib.resources` reading a
   module's text);
-- `os` under another name (`import os as o; o.system(...)`, `getattr(o, "system")`,
+- `os` under another name, by a string or a mapping (`getattr(o, "system")`,
   `vars(os)["system"]`);
-- a module name built at run time (`"p." + name`) and imported or patched by it.
+- a module name built at run time (`"p." + name`) and imported or patched by it;
+- a `pytest.ini` (or other settings file) below the root that turns on doctests;
+- tests collected by a hook of a plugin, rather than a `conftest.py` here.
+
+These are one kind of limit: pytest can be told to collect more than devloop reads, and
+code can reach other code in more ways than the import graph sees. Some ways are caught
+(pytest's `python_files`, doctests set at the root, a `conftest.py` that defines
+`pytest_collect_file` or `pytest_collect_directory`, all of which run everything); the
+rest are not. That is why the full run before merge exists: a selection can miss a test,
+and the full run never does (decision 0020).
 
 In dev-loop itself every change selects every test: `tests/conftest.py` starts `git`
 through `subprocess`, and every test reaches it, so every test always runs. That is the

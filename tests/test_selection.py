@@ -356,3 +356,10 @@ def test_pytest_s_own_file_names_are_read_from_its_settings(settings: str, text:
 def test_settings_pytest_cannot_read_run_everything() -> None:
     scope = _scope(dict(TREE, **{"pyproject.toml": "[tool.pytest\n"}), "src/p/b.py")
     assert scope.kind == "full" and "pyproject.toml could not be read" in scope.reason
+
+
+@pytest.mark.parametrize("hook", ["pytest_collect_file", "pytest_collect_directory"])
+def test_a_conftest_that_collects_tests_itself_runs_everything(hook: str) -> None:
+    tree = dict(TREE, **{"tests/sub/conftest.py": f"def {hook}(file_path, parent):\n    pass\n"})
+    scope = _scope(tree, "src/p/b.py")
+    assert scope.kind == "full" and hook in scope.reason
