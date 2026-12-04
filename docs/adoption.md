@@ -81,7 +81,7 @@ without `--callers`.
   and name it, so they need `--default-branch`, up to 100 characters. It has no
   default, because a wrong name is a check that never runs
   ([decision 0016](decisions/0016-init-callers-refusals.md)).
-- **The reviewers.** `--reviewers gemini,reflection=REFLECTION_KEY` names each model
+- **The reviewers.** `--reviewers gemini,mine=MINE_KEY` names each model
   reviewer and, after `=`, the secret that holds its key (`<NAME>_API_KEY` when left
   out). Each gets one job, which is passed that one secret by name. A reviewer's name is
   up to 90 characters and a secret's up to 100. A reviewer cannot be named like one of
