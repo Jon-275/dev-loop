@@ -211,18 +211,16 @@ jobs:
             echo "The head or the test merge has moved since this run started: nothing is posted."
             exit 0
           fi
-          # A job cancelled because a newer run for the same head and test merge started:
-          # that run reports, and this one posts nothing.
-          if printf '%s' "$NEEDS" | jq -e 'to_entries | any(.value.result == "cancelled")' > /dev/null; then
-            mine="$(gh_api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" \
-              --jq '"\(.display_title)\t\(.workflow_id)"')"
-            IFS=$'\t' read -r title flow <<< "$mine"
-            newer="$(gh_api "repos/${GITHUB_REPOSITORY}/actions/workflows/${flow}/runs?event=workflow_dispatch&per_page=100" \
-              --jq ".workflow_runs[] | select(.id > ${RUN_ID}) | .display_title" | grep -Fxc -- "$title" || true)"
-            if [ "${newer:-0}" -gt 0 ]; then
-              echo "A newer run for this head and test merge reports: nothing is posted."
-              exit 0
-            fi
+          # A newer run for the same head and test merge reports, and this one posts nothing,
+          # whatever its own jobs did: an older report must never replace a newer result.
+          mine="$(gh_api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" \
+            --jq '"\(.display_title)\t\(.workflow_id)"')"
+          IFS=$'\t' read -r title flow <<< "$mine"
+          newer="$(gh_api "repos/${GITHUB_REPOSITORY}/actions/workflows/${flow}/runs?event=workflow_dispatch&per_page=100" \
+            --jq ".workflow_runs[] | select(.id > ${RUN_ID}) | .display_title" | grep -Fxc -- "$title" || true)"
+          if [ "${newer:-0}" -gt 0 ]; then
+            echo "A newer run for this head and test merge reports: nothing is posted."
+            exit 0
           fi
           # Success only when the bind job and the test job both ran and passed: a skipped, failed
           # or missing job is a failure, never a pass.
