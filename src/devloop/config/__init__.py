@@ -33,7 +33,7 @@ from devloop.config.github import FORK_APPROVAL_POLICIES, MERGE_METHODS, SKIP, G
 from devloop.config.labels import Labels, _prefixes
 from devloop.config.lessons import Lessons, _lessons
 from devloop.config.permissions import Permissions, _permissions
-from devloop.config.pr import PR, ExcludeBlock, _blocks
+from devloop.config.pr import PR, ExcludeBlock, _blocks, _test_paths
 from devloop.config.review import (
     ACCEPTED_SEVERITIES,
     BUILT_IN_REVIEWERS,
@@ -62,6 +62,7 @@ from devloop.config.values import (
     _strs_value,
     _table,
 )
+from devloop.config.verify import Verify, VerifyCommand, _verify
 
 __all__ = [
     "ACCEPTED_SEVERITIES",
@@ -99,6 +100,8 @@ __all__ = [
     "Reviewer",
     "Run",
     "Skills",
+    "Verify",
+    "VerifyCommand",
     "gate_light",
     "load_config",
     "parse_config",
@@ -123,6 +126,7 @@ class Config:
     gate: Gate = field(default_factory=Gate)
     github: GitHub = field(default_factory=GitHub)
     run: Run = field(default_factory=Run)
+    verify: Verify = field(default_factory=Verify)
 
     @classmethod
     def default(cls, version: str) -> Config:
@@ -160,6 +164,7 @@ def parse_config(text: str) -> Config:
         "gate",
         "github",
         "run",
+        "verify",
     }
     for name in data:
         if name not in sections:
@@ -167,7 +172,7 @@ def parse_config(text: str) -> Config:
     fw = _table(data, "framework", {"version"})
     if "version" not in fw:
         raise ConfigError("framework.version is required")
-    pr = _table(data, "pr", {"max_lines", "exclude", "exclude_blocks", "large_label"})
+    pr = _table(data, "pr", {"max_lines", "exclude", "exclude_blocks", "large_label", "test_paths"})
     review = _table(
         data,
         "review",
@@ -206,6 +211,7 @@ def parse_config(text: str) -> Config:
             exclude=_strs(pr, "pr.exclude", "exclude", d_pr.exclude),
             exclude_blocks=_blocks(pr.get("exclude_blocks", [])),
             large_label=_str(pr, "pr.large_label", "large_label", d_pr.large_label),
+            test_paths=_test_paths(pr["test_paths"]) if "test_paths" in pr else d_pr.test_paths,
         ),
         tiers=_tiers(_table(data, "tiers", None)),
         review=Review(
@@ -273,4 +279,5 @@ def parse_config(text: str) -> Config:
         gate=_gate(_table(data, "gate", _GATE_KEYS), changelog.dir, wait_for, reviewers),
         github=_github(_table(data, "github", {f.name for f in fields(GitHub)})),
         run=_run(_table(data, "run", set(_RUN_KEYS))),
+        verify=_verify(_table(data, "verify", {"commands"})),
     )

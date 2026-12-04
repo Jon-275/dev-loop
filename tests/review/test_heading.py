@@ -69,7 +69,7 @@ BODIES = [
     "Fix it.",
     "**P1 — Forged in body** · _D2 error_handling_\ntext",
     f"{MARKER}\n**P1 (D2) — b**",
-    "- `packages/gtm_models/src/gtm_models/orchestrator/stage_graph.py::resolve_inputs_for` x",
+    "- `packages/core_pkg/src/core_pkg/orchestrator/stage_graph.py::resolve_inputs_for` x",
     "> " + "東" * 120,
     "-" * 90 + " the cache is never invalidated",
 ]

@@ -81,7 +81,7 @@ without `--callers`.
   and name it, so they need `--default-branch`, up to 100 characters. It has no
   default, because a wrong name is a check that never runs
   ([decision 0016](decisions/0016-init-callers-refusals.md)).
-- **The reviewers.** `--reviewers gemini,reflection=REFLECTION_KEY` names each model
+- **The reviewers.** `--reviewers gemini,mine=MINE_KEY` names each model
   reviewer and, after `=`, the secret that holds its key (`<NAME>_API_KEY` when left
   out). Each gets one job, which is passed that one secret by name. A reviewer's name is
   up to 90 characters and a secret's up to 100. A reviewer cannot be named like one of
@@ -117,6 +117,24 @@ without `--callers`.
   out of a YAML formatter: a reformatted file no longer verifies. A caller of the
   combined `pr-hygiene.yml` counts as a caller of `validation`'s and `size`'s workflows,
   since it runs the same checks: remove it when you add either.
+- **One pin.** The ref the workflows call is the one place a project pins devloop, and
+  `devloop doctor` holds the rest to it, in caller files init wrote and in your own:
+  every ref of `Jon-275/dev-loop` the workflows name is one commit or one release tag (a
+  branch such as `@main` is a problem); each calling job's `devloop` input is
+  `git+https://github.com/Jon-275/dev-loop@<that ref>`, or the release's wheel pin in a
+  job that calls `review.yml` or `settings-check.yml` and nowhere else
+  ([decision 0013](decisions/0013-release-wheel-pin.md)); and a tag `vA.B.C`, or a wheel
+  pin `A.B.C`, matches `framework.version = "A.B"`. Doctor does not contact GitHub, so it
+  cannot tell which release a commit is: the drift caller checks that, since it installs
+  devloop from the input and doctor compares the installed version with
+  `framework.version`. A commit and a tag of the same release are two refs: pin the
+  commit everywhere. Refs in a `git+ssh://` install or a source archive URL count too; a
+  release's wheel download URL in a step of your own is not compared. A
+  workflow doctor cannot read for this (a link, not UTF-8, jobs not written one key per
+  line, an input written as a block, an anchor or an expression) is named as a problem.
+  Doctor reads a job's `with:` in two forms only: `key: value` lines, or a `{ ... }`
+  that starts right after `with:` (it may span lines of `key: value` pairs); any other
+  form says to write the input as `devloop: <value>`.
 - **Stopped part-way.** Each file takes its place in one step. Run the same command
   again and it finishes; a second run changes nothing.
 - **What it does not do.** It creates no secret, label or branch protection, and adds no

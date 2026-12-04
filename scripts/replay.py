@@ -1,7 +1,8 @@
-"""Replay one pull request through gtm_toolkit's reviewers and devloop's, and compare them.
+"""Replay one pull request through a source project's own reviewers and devloop's, and compare.
 
-Phase 3 of the devloop plan is done when gtm_toolkit's reviewer workflows are thin
-callers of ``review.yml`` with "same findings on a replayed PR". This script checks that:
+A project whose reviewer scripts devloop's review was ported from can move to thin
+callers of ``review.yml`` once a replayed pull request gets the same findings from both.
+This script checks that:
 
 - the prompt each implementation sends must be identical, byte for byte: that part is
   deterministic, so any difference is a porting gap;
@@ -9,10 +10,11 @@ callers of ``review.yml`` with "same findings on a replayed PR". This script che
   within five lines) and listed side by side.
 
 Nothing is posted: both sides run with no known threads, no earlier review and a post
-step that only records. Run it from a checkout of the pull request's head, with gtm's
-review scripts and data copied from its ``main`` into ``--gtm`` (``scripts/``, ``data/``):
+step that only records. Run it from a checkout of the pull request's head, with the
+source project's review scripts and data copied from its ``main`` into ``--source``
+(``scripts/``, ``data/``):
 
-    python scripts/replay.py --gtm DIR --base SHA --providers gemini --out DIR
+    python scripts/replay.py --source DIR --base SHA --providers gemini --out DIR
 
 ``--fake`` answers every request with an empty review and uses no key, so the prompt
 comparison runs with no model at all. ``--public`` reports only counts and prompt hashes
@@ -62,7 +64,7 @@ class Side:
 
 
 def _load(path: Path) -> ModuleType:
-    """Import one of gtm_toolkit's review scripts by its path."""
+    """Import one of the source project's review scripts by its path."""
     spec = importlib.util.spec_from_file_location(path.stem, path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load {path}")
@@ -83,9 +85,9 @@ def _recording(side: Side, ask: Callable[[str, Effort], str]) -> Callable[[str, 
     return record
 
 
-def gtm_side(name: str, gtm: Path, base: str, head: str, key: str, fake: bool) -> Side:
-    """Run gtm_toolkit's reviewer ``name`` over the pull request, posting nothing."""
-    module = _load(gtm / "scripts" / f"{SCRIPTS[name]}.py")
+def source_side(name: str, source: Path, base: str, head: str, key: str, fake: bool) -> Side:
+    """Run the source project's reviewer ``name`` over the pull request, posting nothing."""
+    module = _load(source / "scripts" / f"{SCRIPTS[name]}.py")
     core = module.core
     side, usage = Side(), core.Usage()
     config = module.ReviewConfig(key, "", "replay/replay", "0", base, head)
@@ -116,10 +118,10 @@ def _keep(side: Side, body: str, comments: list[dict[str, Any]]) -> None:
     side.body, side.comments = body, list(comments)
 
 
-def devloop_toml(gtm: Path) -> str:
-    """Return a ``devloop.toml`` that sets devloop up as gtm_toolkit's reviewers are."""
-    core = _load(gtm / "scripts" / "review_core.py")
-    reflection = _load(gtm / "scripts" / "reflection_pr_review.py")
+def devloop_toml(source: Path) -> str:
+    """Return a ``devloop.toml`` that sets devloop up as the source project's reviewers are."""
+    core = _load(source / "scripts" / "review_core.py")
+    reflection = _load(source / "scripts" / "reflection_pr_review.py")
     files = ", ".join(json.dumps(p) for p in core.REVIEWED_PATHSPECS)
     effort = ", ".join(json.dumps(f"*{hint}*") for hint in core.CORE_LOGIC_HINTS)
     dims = ", ".join(f"{tag} = {json.dumps(text)}" for tag, text in reflection.DIMENSIONS.items())
@@ -140,18 +142,18 @@ summary = {json.dumps(reflection.SUMMARY_RULE)}
 """
 
 
-def write_trusted(gtm: Path, trusted: Path) -> None:
-    """Write devloop's trusted side: the config, gtm's lenses, and gtm's review data."""
+def write_trusted(source: Path, trusted: Path) -> None:
+    """Write devloop's trusted side: the config, and the source project's lenses and data."""
     (trusted / "lenses").mkdir(parents=True, exist_ok=True)
     (trusted / "data").mkdir(exist_ok=True)
-    (trusted / "devloop.toml").write_text(devloop_toml(gtm), encoding="utf-8")
+    (trusted / "devloop.toml").write_text(devloop_toml(source), encoding="utf-8")
     for name, script in SCRIPTS.items():
-        lens = _load(gtm / "scripts" / f"{script}.py").LENS
+        lens = _load(source / "scripts" / f"{script}.py").LENS
         (trusted / "lenses" / f"{name}.md").write_text(lens, encoding="utf-8")
     for data in ("review_feedback.json", "review_lessons.json"):
-        source = gtm / "data" / data
-        if source.is_file():
-            (trusted / "data" / data).write_bytes(source.read_bytes())
+        found = source / "data" / data
+        if found.is_file():
+            (trusted / "data" / data).write_bytes(found.read_bytes())
 
 
 def devloop_side(name: str, trusted: Path, base: str, head: str, key: str, fake: bool) -> Side:
@@ -213,51 +215,51 @@ def _digest(side: Side) -> str:
     return hashlib.sha256(joined.encode()).hexdigest()[:16]
 
 
-def compare(name: str, gtm: Side, dev: Side, public: bool = False) -> tuple[bool, list[str]]:
+def compare(name: str, src: Side, dev: Side, public: bool = False) -> tuple[bool, list[str]]:
     """Return whether the prompts are identical, and the report's lines for ``name``.
 
     A ``public`` report holds counts and hashes only.
     """
-    same = [g == d for g, d in zip(gtm.prompts, dev.prompts, strict=False)]
-    identical = len(gtm.prompts) == len(dev.prompts) and all(same)
+    same = [g == d for g, d in zip(src.prompts, dev.prompts, strict=False)]
+    identical = len(src.prompts) == len(dev.prompts) and all(same)
     lines = [f"## {name}", ""]
     lines.append(
-        f"- Prompts: {len(gtm.prompts)} from gtm_toolkit, {len(dev.prompts)} from devloop; "
+        f"- Prompts: {len(src.prompts)} from the source, {len(dev.prompts)} from devloop; "
         + ("**identical**." if identical else "**different**.")
     )
-    lines.append(f"- Prompt hashes: gtm_toolkit `{_digest(gtm)}`, devloop `{_digest(dev)}`.")
-    for label, side in (("gtm_toolkit", gtm), ("devloop", dev)):
+    lines.append(f"- Prompt hashes: the source `{_digest(src)}`, devloop `{_digest(dev)}`.")
+    for label, side in (("the source", src), ("devloop", dev)):
         if side.error:
             shown = side.error.split(":", 1)[0] if public else side.error[:300]
             lines.append(f"- {label} failed: `{shown}`")
         else:
             lines.append(f"- {label}: " + ("completed." if public else side.log))
     if not identical and not public:
-        g = gtm.prompts[0] if gtm.prompts else ("", "")
+        g = src.prompts[0] if src.prompts else ("", "")
         d = dev.prompts[0] if dev.prompts else ("", "")
         diff = difflib.unified_diff(
             f"effort: {g[0]}\n{g[1]}".splitlines(),
             f"effort: {d[0]}\n{d[1]}".splitlines(),
-            "gtm_toolkit",
+            "source",
             "devloop",
             lineterm="",
             n=1,
         )
         lines += [
             "",
-            "First prompt, gtm_toolkit to devloop:",
+            "First prompt, the source to devloop:",
             "",
             "```diff",
             *list(diff)[:120],
             "```",
         ]
-    ours, theirs = findings(gtm), findings(dev)
+    ours, theirs = findings(src), findings(dev)
     lines += [
         "",
-        f"- Findings posted as threads: gtm_toolkit {len(ours)}, devloop {len(theirs)}; "
-        f"{matched(ours, theirs)} of gtm_toolkit's have a devloop finding of the same severity "
+        f"- Findings posted as threads: the source {len(ours)}, devloop {len(theirs)}; "
+        f"{matched(ours, theirs)} of the source's have a devloop finding of the same severity "
         f"and file within five lines, and {matched(theirs, ours)} of devloop's have one of "
-        "gtm_toolkit's.",
+        "the source's.",
         "",
     ]
     if public:
@@ -265,7 +267,7 @@ def compare(name: str, gtm: Side, dev: Side, public: bool = False) -> tuple[bool
     lines += [
         "| Side | Severity | Place | Title |",
         "|---|---|---|---|",
-        *(f"| gtm_toolkit | {s} | `{p}:{n}` | {t} |" for s, p, n, t in ours),
+        *(f"| source | {s} | `{p}:{n}` | {t} |" for s, p, n, t in ours),
         *(f"| devloop | {s} | `{p}:{n}` | {t} |" for s, p, n, t in theirs),
         "",
     ]
@@ -275,7 +277,9 @@ def compare(name: str, gtm: Side, dev: Side, public: bool = False) -> tuple[bool
 def main(argv: list[str] | None = None) -> int:
     """Replay the pull request; return 0 when every prompt matched and no side failed."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--gtm", type=Path, required=True, help="gtm_toolkit's scripts/ and data/")
+    parser.add_argument(
+        "--source", type=Path, required=True, help="the source project's scripts/ and data/"
+    )
     parser.add_argument("--base", required=True, help="the pull request's base commit")
     parser.add_argument("--providers", default="gemini")
     parser.add_argument("--out", type=Path, required=True, help="where the report goes")
@@ -290,9 +294,9 @@ def main(argv: list[str] | None = None) -> int:
     base = run_git(["rev-parse", args.base]).strip()
     args.out.mkdir(parents=True, exist_ok=True)
     trusted = args.out / "trusted"
-    write_trusted(args.gtm.resolve(), trusted)
+    write_trusted(args.source.resolve(), trusted)
     report = [
-        "# Replay of gtm_toolkit's reviewers through devloop",
+        "# Replay of a source project's reviewers through devloop",
         "",
         f"Base `{base}`, head `{head}`.",
     ]
@@ -305,12 +309,12 @@ def main(argv: list[str] | None = None) -> int:
         quiet = io.StringIO()
         with contextlib.redirect_stdout(quiet if args.public else sys.stdout):
             with contextlib.redirect_stderr(quiet if args.public else sys.stderr):
-                gtm = gtm_side(name, args.gtm.resolve(), base, head, key, args.fake)
+                src = source_side(name, args.source.resolve(), base, head, key, args.fake)
                 dev = devloop_side(name, trusted, base, head, key, args.fake)
-        identical, lines = compare(name, gtm, dev, args.public)
-        ok &= identical and not gtm.error and not dev.error
+        identical, lines = compare(name, src, dev, args.public)
+        ok &= identical and not src.error and not dev.error
         report += lines
-        raw[name] = {"gtm_toolkit": gtm.__dict__, "devloop": dev.__dict__}
+        raw[name] = {"source": src.__dict__, "devloop": dev.__dict__}
     (args.out / "replay.md").write_text("\n".join(report) + "\n", encoding="utf-8")
     if not args.public:
         (args.out / "replay.json").write_text(json.dumps(raw, indent=2), encoding="utf-8")

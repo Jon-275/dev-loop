@@ -14,7 +14,7 @@ to `[pr]`, `[docs]` or `[changelog]` therefore takes effect from the next pull r
 
 | Key | Default | Meaning |
 |---|---|---|
-| `version` | (required) | The devloop minor version the project is pinned to: the first two numbers of the devloop version, as a string, such as `"0.7"` for 0.7.2. `devloop doctor` reports a problem when it is written any other way (`"0.7.2"`, `"v0.7"`), and when the installed devloop (`devloop --version`) is another minor version. No other command judges it. |
+| `version` | (required) | The devloop minor version the project is pinned to: the first two numbers of the devloop version, as a string, such as `"0.7"` for 0.7.2. Written any other way (`"0.7.2"`, `"v0.7"`), the file does not load: every command that reads the settings refuses it, and `devloop doctor` reports it. Doctor also reports a problem when the installed devloop (`devloop --version`) is another minor version, and when the workflows call a release tag or wheel pin of another ([one pin](adoption.md#let-devloop-init-write-the-callers)). |
 
 ## [pr]
 
@@ -24,6 +24,7 @@ to `[pr]`, `[docs]` or `[changelog]` therefore takes effect from the next pull r
 | `exclude` | `[]` | Globs of files left out of the count, such as lock files. Skill copies are always left out. |
 | `exclude_blocks` | `[]` | Generated blocks inside hand-written files, each `{ path, start, end }` (such as `<!-- BEGIN SYNC:INPUTS -->` to `<!-- END SYNC:INPUTS -->` around a synced parameter table): the lines from `start` to `end` are left out. |
 | `large_label` | `"large-pr-approved"` | The label that lets a pull request over the limit pass. |
+| `test_paths` | `["tests/*"]` | Globs of test files, the same syntax as `exclude`. Their lines count half toward `max_lines`: the figure judged is the other lines plus half the test lines, rounded up once ([decision 0019](decisions/0019-tests-count-half.md)). `devloop size` prints both parts and the raw total. A file is halved by its path alone, whatever it holds. Each pattern must start with a folder's own name (`tests/*`, `packages/*/tests/*`); one ending in `/` means everything in that folder (`tests/` is `tests/*`); one that starts with a wildcard (`*`, `*.py`) is refused, as it would halve every file or every source file. `[]` counts every line in full. This is not `docs.tests`, which names the tests that read documents. |
 
 ## [tiers]
 
@@ -36,7 +37,7 @@ to `[pr]`, `[docs]` or `[changelog]` therefore takes effect from the next pull r
 
 | Key | Default | Meaning |
 |---|---|---|
-| `providers` | `{}` | Reviewers per tier, such as `{ 1 = ["gemini", "reflection"], 2 = ["gemini"] }`. Empty: every reviewer reviews every tier. |
+| `providers` | `{}` | Reviewers per tier, such as `{ 1 = ["gemini", "anthropic"], 2 = ["gemini"] }`. Empty: every reviewer reviews every tier. |
 | `blocking_severities` | `["P1", "P2"]` | Severities posted as threads that block the merge; the rest go in the summary. |
 | `lenses_dir` | `"devloop/lenses"` | Folder of extra review instructions, one Markdown file per reviewer. |
 | `files` | code and config types | Globs of the files a model reviews. |
@@ -201,7 +202,7 @@ silence limit and the merge authority are the owner's (decision
 | Key | Default | Meaning |
 |---|---|---|
 | `base` | `"main"` | The branch every task branches from and merges into. |
-| `tool` | `"claude"` | The agent CLI each session starts; `claude` is the only one so far. |
+| `tool` | `"claude"` | The agent CLI each session starts. Only `claude`: devloop passes `allowed_tools`, `max_turns` and its pre-tool hook only to Claude Code sessions. `devloop bench` can also start `gemini`. |
 | `sessions` | `3` | The most sessions, build and review together, one task may have. |
 | `tokens` | `2000000` | No new session starts once a task's sessions have reported this many tokens, counted as input + output + cache writes + 0.1 × cache reads. It is checked between sessions, so one session can go past it. A session that reported none stops the task: the cap cannot be judged. |
 | `no_progress` | `2` | Stop a task after this many sessions in a row that left no new commit whose tree differs from the head before the session. |
@@ -215,3 +216,16 @@ silence limit and the merge authority are the owner's (decision
 | `gate_minutes` | `20` | Each gate's time limit. |
 | `allowed_tools` | read, edit, `git` status, diff, log, add and commit, and `devloop status`, `notes` and `tasks` | What a session asks its tool to allow. The tool applies it; devloop enforces nothing. |
 | `max_turns` | `200` | The most turns a session may take. |
+
+## [verify]
+
+The project's own gates, which `devloop verify` runs in order before devloop's own
+(`devloop doctor --check`, `devloop changelog check`, `devloop size --base`). No other
+command reads this section, and nothing here runs in CI: CI runs its own workflows.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `commands` | `[]` | The gates, each `{ name, run, slow, timeout }`. `run` is the program and its arguments as a list, never shell text. `slow = true` (default `false`) marks a gate `devloop verify --quick` skips, such as the tests. `timeout` (default `1800`) is the seconds after which the gate is stopped and reported not judged. Each name is used once. Empty: `devloop verify` runs only devloop's gates and exits 3, because the project's own were not judged. |
+
+Write each command as CI runs it. For a docs build, use `mkdocs build --strict` without
+`-q`: `-q` hides the strict warning, and nothing here checks the arguments.

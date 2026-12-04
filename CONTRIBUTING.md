@@ -21,7 +21,8 @@ uv sync
   suppressed.
 - A changelog entry as a file in `changes/`; [changes/README.md](changes/README.md) has
   the format.
-- The checks pass:
+- The checks pass. `.venv/bin/devloop verify` runs them all and prints one line per
+  check; one by one, they are:
 
   ```sh
   .venv/bin/ruff check . && .venv/bin/ruff format --check .

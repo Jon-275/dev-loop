@@ -14,7 +14,7 @@ project's own text, which devloop never touches.
   Prefer the simplest change that works.
 - **Tests first.** Every fix comes with a test that fails when the fix is reverted.
 - **Small PRs.** One concern per PR, about 800 changed lines or fewer (generated and
-  lock files excluded). Split larger work into a stack of PRs that each merge on their own;
+  lock files excluded, test lines counting half). Split larger work into a stack of PRs that each merge on their own;
   `large-pr-approved` is for a change that cannot be split, and the PR says why.
 - **Types on every function, docstrings on every source function**; never suppress a
   type error, fix its cause.
@@ -67,6 +67,9 @@ Never break this: sync never changes a file it did not write, and it writes noth
 any source is invalid.
 
 ## Commands
+
+`devloop verify` runs every gate below the way CI does and prints one result line per
+gate (`--quick` skips pytest and then exits 3, not a pass); the commands are its `[verify]` list in `devloop.toml`.
 
 ```bash
 uv sync                          # install
