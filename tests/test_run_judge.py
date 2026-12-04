@@ -8,7 +8,10 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import FrameType
+from typing import Any
 
 import pytest
 from conftest import git
@@ -250,6 +253,25 @@ def test_a_stop_during_a_gate_kills_the_gate_and_its_child(
                 os.kill(int(text), signal.SIGKILL)
 
 
+@pytest.fixture
+def stops_at_default() -> Iterator[None]:
+    """Put SIGTERM, SIGHUP and Ctrl-C at their defaults, as in a terminal; then back.
+
+    Under ``nohup`` this process ignores a hangup itself, which the judge leaves alone.
+    """
+    defaults: dict[signal.Signals, signal.Handlers | Callable[[int, FrameType | None], Any]] = {
+        signal.SIGTERM: signal.SIG_DFL,
+        signal.SIGHUP: signal.SIG_DFL,
+        signal.SIGINT: signal.default_int_handler,
+    }
+    before = {number: signal.signal(number, handler) for number, handler in defaults.items()}
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
 def _plan(repo: Repo, acceptance: str) -> None:
     """Give the task ``acceptance`` as its command, at a new trusted commit."""
     plan = {"id": "a", "title": "A", "tier": 2, "files": ["done"], "acceptance": acceptance}
@@ -261,7 +283,7 @@ def _plan(repo: Repo, acceptance: str) -> None:
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
 @pytest.mark.parametrize("where", ["acceptance", "gate"])
 def test_a_stop_while_a_command_runs_interrupts_the_judge(
-    repo: Repo, where: str, number: int
+    repo: Repo, where: str, number: int, stops_at_default: None
 ) -> None:
     """Never "not judged" (None), which would start another session: the run must stop.
 
