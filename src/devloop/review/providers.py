@@ -132,12 +132,6 @@ def resolve(name: str, overrides: Mapping[str, cfg.Reviewer]) -> Reviewer:
         base = Reviewer(
             name, name.capitalize(), "", "", "", base.key if base else key, max_output_tokens=limit
         )
-    redefined = own is not None and bool(own.model or own.dimensions or own.summary)
-    if own is not None and redefined and own.key and own.key != base.key and not own.base_url:
-        # A reviewer of the project's own under a built-in's name (its own model or lens
-        # settings and its own key) never sends that key to the built-in's host: it needs
-        # an endpoint of its own. A plain rename of a built-in's key keeps the endpoint.
-        base = replace(base, base_url="")
     if own is not None:
         base = replace(
             base,

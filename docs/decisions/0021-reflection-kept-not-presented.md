@@ -24,6 +24,9 @@ change without a new decision.
 - `reflection` stays in `BUILT_IN_REVIEWERS` (`src/devloop/config/review.py`), so a
   `devloop.toml` that names it, in `review.providers` or elsewhere, loads and runs as
   before. No default lists it: a project that sets nothing runs no reviewer by that name.
+- `devloop doctor` warns when `[review.reviewers.reflection]` sets a key of its own and
+  no `base_url`: that key goes to Reflection's built-in endpoint, which is right for a
+  renamed Reflection key and a trap for a reviewer of one's own under that name.
 - The documents and examples no longer offer it: the list of built-in reviewers in
   `docs/review.md`, the examples in `docs/configuration.md` and `docs/adoption.md`, the
   `init` docstring, and the `reviewer` input's description in `review.yml`.
