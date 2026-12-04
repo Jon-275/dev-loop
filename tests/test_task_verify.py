@@ -608,6 +608,19 @@ def test_a_caller_s_stop_inside_the_start_is_handed_back_after_the_kill(
     assert_gone(pid.read_text().strip())
 
 
+def test_a_caller_s_own_handler_gets_the_stop_exactly_once(world: World) -> None:
+    """The stop handed back to a caller's handler reaches it once, never twice."""
+    world.plan({"a": {"acceptance": "kill -TERM $PPID; sleep 1"}})
+    calls: list[int] = []
+    before = signal.signal(signal.SIGTERM, lambda number, frame: calls.append(number))
+    try:
+        report = tv.verify(world.root, rev="HEAD", ids=["a"])
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert causes(report) == {"a": "not judged: interrupted"}
+    assert calls == [signal.SIGTERM]
+
+
 def test_the_command_line(
     world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
