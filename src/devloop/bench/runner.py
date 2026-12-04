@@ -56,7 +56,33 @@ DEFAULT_TIMEOUT = 900
 MAX_TRIALS = 10
 #: The most agentic turns one task may take.
 MAX_TURNS = 50
-INSTALL = {"claude": "install Claude Code and sign in: https://code.claude.com/docs"}
+INSTALL = {name: tool.install for name, tool in session.TOOLS.items()}
+#: Where a command line names the policy file the run writes beside its log (Gemini).
+POLICY = "{policy}"
+#: Gemini's file tools allowed without asking, as Claude's Read, Edit, Write, Glob, Grep.
+GEMINI_FILE_TOOLS = (
+    "read_file",
+    "read_many_files",
+    "list_directory",
+    "glob",
+    "grep_search",
+    "replace",
+    "write_file",
+)
+#: Gemini's tools that reach the network or start another agent: denied, as for Claude.
+GEMINI_DENIED = ("web_fetch", "google_web_search", "invoke_agent")
+#: Set for Gemini CLI: no sandbox, and the working folder trusted when its settings load
+#: (0.72.0 loads them before it reads ``--skip-trust``, so the flag alone is too late).
+GEMINI_SET = {"GEMINI_SANDBOX": "false", "GEMINI_CLI_TRUST_WORKSPACE": "true"}
+#: The variables Gemini CLI reads to sign in, passed when set; its cached login is in HOME.
+GEMINI_LOGIN = (
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+)
 #: Why a task is not judged when its killed agent was still there after the wait.
 STILL_RUNNING = "the agent was still running after it was killed, so its files could still change"
 
@@ -147,7 +173,64 @@ def claude_command(binary: str) -> AgentCommand:
 
 
 #: The agents the benchmark can run, by tool name: binary -> command.
-AGENTS: dict[str, Callable[[str], AgentCommand]] = {"claude": claude_command}
+def gemini_policy() -> str:
+    """Return the policy file Gemini runs under: Claude's allow rules, in Gemini's terms.
+
+    Shell commands are allowed only for the programs ``ALLOWED_TOOLS`` names; in headless
+    mode Gemini denies any other call its policy would ask about. Its network tools and
+    subagents are denied outright, above its own defaults that allow them, and every
+    other shell command is denied below the allowed ones, above what user settings allow.
+    """
+    programs = [
+        rule[len("Bash(") : -len(" *)")] for rule in ALLOWED_TOOLS if rule.startswith("Bash(")
+    ]
+    quoted = ", ".join(json.dumps(name) for name in programs)
+    return (
+        f"[[rule]]\ntoolName = {json.dumps(list(GEMINI_FILE_TOOLS))}\n"
+        'decision = "allow"\npriority = 900\n\n'
+        f'[[rule]]\ntoolName = "run_shell_command"\ncommandPrefix = [{quoted}]\n'
+        'decision = "allow"\npriority = 900\n\n'
+        f"[[rule]]\ntoolName = {json.dumps(list(GEMINI_DENIED))}\n"
+        'decision = "deny"\npriority = 950\n\n'
+        '[[rule]]\ntoolName = "run_shell_command"\ndecision = "deny"\npriority = 800\n'
+    )
+
+
+def gemini_env_files(start: Path) -> list[Path]:
+    """Return the ``.env`` files Gemini CLI would load for a run under ``start``.
+
+    In a trusted folder it walks up from its working folder to the first
+    ``.gemini/.env`` or ``.env``, then takes ``~/.gemini/.env`` or ``~/.env``, and copies
+    every key into the environment of the commands it runs. Each one found is named.
+    """
+    home = Path.home()
+    folders = [start, *start.parents]
+    candidates = [d / name for d in folders for name in (".gemini/.env", ".env")]
+    candidates += [home / ".gemini" / ".env", home / ".env"]
+    return [path for path in dict.fromkeys(candidates) if os.path.lexists(path)]
+
+
+def _no_env_files(start: Path) -> None:
+    """Raise ValueError naming every ``.env`` Gemini CLI would load under ``start``."""
+    found = gemini_env_files(start)
+    if found:
+        names = ", ".join(str(path) for path in found)
+        raise ValueError(f"Gemini CLI would load these into the agent's commands: {names}")
+
+
+def gemini_command(binary: str) -> AgentCommand:
+    """Return how to run Gemini CLI headless on a prompt, under the run's policy file."""
+
+    def argv(prompt: str) -> list[str]:
+        return session.gemini_argv(binary, prompt, Path(POLICY))
+
+    return argv
+
+
+AGENTS: dict[str, Callable[[str], AgentCommand]] = {
+    "claude": claude_command,
+    "gemini": gemini_command,
+}
 
 
 def run_task(
@@ -173,15 +256,23 @@ def run_task(
     work, log = folder / "work", folder / "agent.log"
     folder.mkdir(parents=True, exist_ok=True)
     base = materialize(work, tool)
+    argv = command(task.prompt)
+    if tool == "gemini":  # an earlier trial's agent could have left one above this one
+        _no_env_files(work)
+    if POLICY in argv:  # written for this trial, outside the agent's folder, never reused
+        policy = folder / "policy.toml"
+        with os.fdopen(os.open(policy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(gemini_policy())
+        argv = [str(policy) if part == POLICY else part for part in argv]
     request = session.Request(
         tool=tool,
-        argv=tuple(command(task.prompt)),
+        argv=tuple(argv),
         prompt=task.prompt,
         cwd=work,
         timeout=timeout,
         log=log,
         record=folder / "session.json",
-        environment=environment(),
+        environment=environment(tool),
         version_argv=tuple(version),
     )
     ended = session.launch(request)
@@ -196,8 +287,14 @@ def run_task(
     return Run(task.name, results, ended.seconds, agent_exit, log, None, trial, said)
 
 
-def environment() -> session.Environment:
-    """Return what the agent starts with: the caller's environment (docs/benchmark.md)."""
+def environment(tool: str) -> session.Environment:
+    """Return what the agent starts with (docs/benchmark.md).
+
+    Claude Code gets the caller's environment, as before. Gemini CLI gets the minimal
+    one, with only the variables it signs in with, when set, and :data:`GEMINI_SET`.
+    """
+    if tool == "gemini":
+        return session.minimal_env(inherit=GEMINI_LOGIN, extra=GEMINI_SET)
     return session.inherited_env()
 
 
@@ -216,7 +313,7 @@ def scorecard(
     hidden_tests: Mapping[str, str] | None = None,
 ) -> str:
     """Return the Markdown scorecard of ``runs`` out of ``planned`` (default: those that ran)."""
-    scored = card(runs, tool, planned, interrupted, hidden_tests, environment().mode)
+    scored = card(runs, tool, planned, interrupted, hidden_tests, environment(tool).mode)
     return markdown(scored)
 
 
@@ -238,7 +335,9 @@ def _save(
     only SIGKILL or a crash between the two renames could leave them apart.
     """
     with _held():
-        scored = card(runs, tool, planned, interrupted, hidden_tests, environment().mode, errors)
+        scored = card(
+            runs, tool, planned, interrupted, hidden_tests, environment(tool).mode, errors
+        )
         parts = [
             (_part(out / "scorecard.json", json.dumps(as_json(scored), indent=2) + "\n"), "json"),
             (_part(out / "scorecard.md", markdown(scored)), "md"),
@@ -290,6 +389,12 @@ def main(argv: Sequence[str]) -> int:
     except (OSError, ValueError, SyntaxError) as error:
         print(f"devloop bench: the hidden tests cannot be read: {error}", file=sys.stderr)
         return 2
+    if args.tool == "gemini":
+        try:
+            _no_env_files((args.out or default_out()).resolve())
+        except ValueError as error:
+            print(f"devloop bench: {error}; move them away first", file=sys.stderr)
+            return 2
     found = shutil.which(args.command or args.tool)
     if found is None:
         hint = INSTALL.get(args.tool, "install it")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from pathlib import Path
@@ -76,6 +77,21 @@ def _fill_sections(agents_md: Path) -> None:
     agents_md.write_text(text.replace(PLACEHOLDERS, ABOUT), encoding="utf-8")
 
 
+#: What the fixture adds to the Gemini CLI settings devloop renders (keys of Gemini CLI
+#: 0.72.0's settings schema): commands it runs get tokens redacted from their
+#: environment, and an ``.env`` file in the folders above is not loaded.
+GEMINI_GUARDS = {
+    "security": {"environmentVariableRedaction": {"enabled": True}},
+    "advanced": {"ignoreLocalEnv": True},
+}
+
+
+def _guard_gemini(settings: Path) -> None:
+    """Add :data:`GEMINI_GUARDS` to the fixture's Gemini settings, keeping what is there."""
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    settings.write_text(json.dumps({**data, **GEMINI_GUARDS}, indent=2) + "\n", encoding="utf-8")
+
+
 def materialize(dest: Path, tool: str) -> str:
     """Write the fixture to ``dest`` for ``tool``, commit it on main, and return the commit.
 
@@ -88,6 +104,8 @@ def materialize(dest: Path, tool: str) -> str:
     init(dest)
     _fill_sections(dest / "AGENTS.md")
     apply(dest, load_config(dest / CONFIG_FILE))
+    if tool == "gemini":
+        _guard_gemini(dest / ".gemini" / "settings.json")
     git(dest, "init", "-q", "-b", "main")
     git(dest, "add", "-A")
     git(dest, *IDENTITY, "commit", "-q", "-m", "chore: the fixture project")

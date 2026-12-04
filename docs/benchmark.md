@@ -18,6 +18,7 @@ devloop bench                       # every task, with Claude Code
 devloop bench --task fix-bug        # one task (repeat --task for more)
 devloop bench --trials 3            # each task three times (default 1, at most 10)
 devloop bench --command /path/to/claude --timeout 600   # seconds, at least 1
+devloop bench --tool gemini          # Gemini CLI instead (gemini on the PATH, signed in)
 ```
 
 Before the first session it prints how many it will start (tasks times trials).
@@ -43,9 +44,11 @@ agent CLI's version with the trials that reported it, the devloop version, the a
 environment, the trials per task and the sha256 of each task's hidden tests); per task,
 its trials passed out of those asked, never its best trial, with the trials that failed,
 were not judged, were stopped, ended in an error or were not run counted apart; a row
-per trial with its checks, hidden tests, model, tokens and ending; the tokens summed by
-kind over the trials that reported them, and each trial whose tokens are not known, with
-the reason (never 0; a stopped trial's session spent tokens that were not read); and
+per trial with its checks, hidden tests, model, tokens and ending; each kind of token
+(input, output, cache read, cache write) summed over the trials that reported that kind,
+and each trial with a kind not known, with the kinds and the reason (never 0: an agent
+CLI may not report every kind, and a stopped trial's session spent tokens that were not
+read); and
 every trial not judged, stopped, ended in an error or not run, and every failed check.
 Only Ctrl-C, SIGTERM or SIGHUP to the benchmark counts as stopped: any other error in a
 trial (a full disk, a bug) is saved with its message and then ends the run. Both files
@@ -57,10 +60,11 @@ Only SIGKILL or a crash between the two renames could leave them apart.
 Counts, not rates: a few trials on one machine say little about how often an agent
 passes. Trials are not isolated: an agent can read an earlier trial's folder under the
 same `--out`. The model, the CLI version and the tokens are what the agent CLI reported,
-and nothing verifies them; the scorecard quotes the model and the version as code, so
-neither can add a link or a column. `scorecard.json` is schema 2: `plan`, `runs` (one row
+and nothing verifies them; the scorecard quotes the model, the version and any other
+details the CLI reported as code, so none can add a link or a column. `scorecard.json` is schema 3: `plan`, `runs` (one row
 per trial), `interrupted`, `errors`, `not_run`, `per_task`, `cli_versions` and
-`tokens_total`.
+`tokens_total`, which holds for each kind its `total` (`null` when no trial reported
+that kind, never 0), `trials_counted` and `left_out`.
 
 The agent runs in print mode (`claude -p`) with file edits accepted and pre-approved to
 run only `git`, Python and `devloop`; any other command is denied, since print mode
@@ -105,6 +109,64 @@ log's first 256 MiB are read, and only up to its size when the session ended; fo
 longer log, or one cut after the session ended, the tokens are not known either. The model
 name and the version keep printable characters only, 100 at most. These three are what the tool printed. Nothing
 checks them, and the agent can write the log, so do not use them as a limit.
+
+## Gemini CLI
+
+`--tool gemini` runs `gemini -p <prompt> -o stream-json --approval-mode auto_edit
+--skip-trust -e none --allowed-mcp-server-names none --policy <trial>/policy.toml`, with
+the same tasks, checks and hidden tests as Claude Code. The command line and the events
+it reads were checked against `gemini --help` and the code of Gemini CLI 0.72.0; no run
+with a signed-in `gemini` has checked them yet. Gemini CLI was replaced by Antigravity CLI
+on 2026-06-18 for unpaid and Google One users.
+
+To run it, sign in first: run `gemini` once in a terminal and choose a login (the login
+is cached under `~/.gemini`), or export `GEMINI_API_KEY` in the shell you run the
+benchmark from. Then `devloop bench --tool gemini --trials 1`.
+
+- **Approvals.** File edits are approved (`auto_edit`). Each trial writes a policy file
+  beside its log that allows shell commands only for `git`, Python and `devloop`, as
+  Claude's allow rules do; denies every other shell command, Gemini's own read-only
+  ones (`cat`, `ls`, `grep`, `echo`) included; and denies Gemini's web fetch, web search
+  and subagents. In headless mode Gemini also denies every other call its policy would
+  ask about. The policy is asked of Gemini, not enforced by devloop. It replaces your own
+  `~/.gemini/policies`; your user settings still load, and their `tools.allowed` can
+  allow a tool the policy does not name, but not a denied one. Gemini also denies a shell
+  command that uses redirection or `$(...)`, which Claude Code's rules allow, so the two
+  are not judged under the same rules.
+- **Extensions and MCP.** `-e none` loads no extension. The MCP allow list names only
+  `none`, so no MCP server is allowed (an empty list would allow every one): a server you
+  named `none` would still load.
+- **No sandbox.** `GEMINI_SANDBOX=false`, as Claude Code has none; the record says
+  `"sandbox": "none"`.
+- **The fixture's settings apply.** Gemini CLI 0.72.0 loads its settings before it reads
+  `--skip-trust`, so devloop also sets `GEMINI_CLI_TRUST_WORKSPACE=true`. The trial
+  folder is then trusted when the settings load, and the fixture's
+  `.gemini/settings.json` applies: `AGENTS.md` as a context file, redaction on, and
+  `ignoreLocalEnv`. A test checks all three with the installed Gemini CLI's own settings
+  loader, no prompt and no sign-in (skipped without `gemini` and `node`).
+- **Environment.** Gemini starts with the minimal environment, plus `GEMINI_API_KEY`,
+  `GOOGLE_API_KEY`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`,
+  `GOOGLE_APPLICATION_CREDENTIALS` and `GOOGLE_GENAI_USE_VERTEXAI` when they are set.
+  Gemini also loads an `.env` file on its own: the first `.gemini/.env` or `.env` in the
+  folders above the trial, else `~/.gemini/.env` or `~/.env`. devloop refuses to start
+  when any of these exists, naming it, and checks again before each trial. The fixture's
+  settings also turn on Gemini's redaction of tokens from the commands it runs and its
+  `ignoreLocalEnv` (see above). The sign-in key, if you use one, reaches Gemini itself; with
+  the redaction on, Gemini removes it from the commands it runs, which no signed-in run
+  has checked yet.
+- **Bounds.** No turn limit is passed: the time limit is the only bound.
+- **What it reports.** The model is the one asked for, which may be an alias. Tokens come
+  from the one `result` event, summed over every model that answered, routing and utility
+  calls included: input (not cached), output and cache read. Its output leaves out its
+  thinking, and it reports no cache write, which is "not known", never 0. Its status, the
+  models used and its own total are shown apart and added to no total. A log with no
+  `result` event or more than one has no tokens. Its kinds and scores do not compare with
+  Claude Code's.
+- **Not verified.** Whether your user settings and `~/.gemini/GEMINI.md` load in a run;
+  whether Gemini keeps the session under `~/.gemini`; and whether it reads the
+  workspace's `.gemini/settings.json` again during a run once its 10-second settings
+  cache expires, so that an agent editing that file could change later decisions (its
+  policy rules are built once, at the start, so the denies hold either way).
 
 ## The fixture
 
