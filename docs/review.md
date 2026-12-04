@@ -275,14 +275,16 @@ Under that sentence is a hidden marker for scripts, which `devloop metrics` read
 - The marker is not the last line of the summary: the review's summary marker comes
   after it.
 
-## Replaying gtm_toolkit's reviews
+## Replaying a source project's reviews
 
-`scripts/replay.py` runs one gtm_toolkit pull request through gtm_toolkit's own
-reviewers and devloop's, with nothing posted. The prompts must be identical byte for
-byte; the findings are matched by severity, file and line within five. With `--fake` it
-compares prompts only and calls no model. In CI, run the "Replay a gtm_toolkit pull
-request" workflow by hand; it needs the `GTM_READ_TOKEN` secret and reports counts and
-prompt hashes only, since this repository's logs are public.
+`scripts/replay.py` runs one pull request of a source project (one whose own reviewer
+scripts devloop's review was ported from) through that project's reviewers and
+devloop's, with nothing posted. The prompts must be identical byte for byte; the
+findings are matched by severity, file and line within five. With `--fake` it compares
+prompts only and calls no model. In CI, run the "Replay a source project's pull request"
+workflow by hand. Its `repository` input (owner/name) is required, with no default; it
+needs the `REPLAY_READ_TOKEN` secret, a token that can read that repository, and it
+reports counts and prompt hashes only, since this repository's logs are public.
 
 ## Labels and feedback
 

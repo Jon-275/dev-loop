@@ -98,6 +98,12 @@ copy the pin from the release's notes.
   session ([session status](status.md)). A project whose `devloop.toml` lists its skills
   in `[skills] include` (every project `devloop init` made does) gets it only once the
   list names it: add `"session-start"` to `[skills] include`, then run `devloop sync`.
+- **The replay (dev-loop's own, run by hand).** `replay.yml` now asks for the source
+  repository as its `repository` input and reads it with the `REPLAY_READ_TOKEN`
+  secret. Manual step: create that secret (a fine-grained token that can read the
+  source repository's contents and pull requests) before running the replay again;
+  `GTM_READ_TOKEN` is no longer read. `scripts/replay.py` takes `--source` in place of
+  `--gtm`.
 
 - **`framework.version` must be two numbers.** A `devloop.toml` whose
   `framework.version` is not written `"X.Y"` (such as `"0.14.0"`, `"v0.14"` or
