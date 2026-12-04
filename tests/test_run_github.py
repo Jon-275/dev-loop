@@ -157,33 +157,6 @@ def test_a_review_session_gets_only_the_open_threads(tmp_path: Path) -> None:
     assert written[0]["comments"][0]["body"] == "x"
 
 
-def test_only_labelled_replies_to_open_threads_are_posted_once(tmp_path: Path) -> None:
-    threads = _threads(
-        _thread("T1", "finding"),
-        _thread("T2", "finding", "accepted: done before"),
-        _thread("T3", "finding", resolved=True),
-        _thread("T4", "an owner's thread opened after the session began"),
-    )
-    fake = FakeGh(repo_view=REPO, threads=threads, mutation="{}")
-    replies = [
-        {"thread": "T1", "reply": "accepted: fixed, @someone"},
-        {"thread": "T2", "reply": "accepted: done before"},
-        {"thread": "T3", "reply": "accepted: on a resolved thread"},
-        {"thread": "T9", "reply": "accepted: on a thread it was not given"},
-        {"thread": "T1", "reply": "fixed it"},
-        {"thread": "T1", "reply": "rejected"},  # no colon: not a label rejected() reads
-        {"thread": "T1", "reply": "accepted: " + "x" * 2000},
-        {"thread": "T4", "reply": "accepted: done"},
-    ]
-    (tmp_path / "replies.json").write_text(json.dumps(replies))
-    handed = frozenset({"T1", "T2", "T3"})
-    assert GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", handed) is True
-    sent = [(c[5].removeprefix("thread="), c[3][6:14]) for c in fake.calls if "mutation" in str(c)]
-    assert sent == [("T1", "mutation"), ("T1", "mutation"), ("T2", "mutation")]
-    bodies = [c[7] for c in fake.calls if len(c) > 7 and c[6] == "-f" and c[7].startswith("body=")]
-    assert bodies == ["body=accepted: fixed, `@`someone"]
-
-
 def test_a_rejected_finding_is_posted_left_open_and_waits_for_the_owner(tmp_path: Path) -> None:
     fake = FakeGh(repo_view=REPO, threads=_threads(_thread("T1", "finding")), mutation="{}")
     (tmp_path / "replies.json").write_text(json.dumps([{"thread": "T1", "reply": "rejected: no"}]))
@@ -268,24 +241,6 @@ def test_a_thread_longer_than_one_page_of_comments_is_not_judged() -> None:
         GitHub("main", "o/r", FakeGh(threads=_threads(long))).rejected(PR)
 
 
-def test_the_same_reply_twice_in_one_file_is_posted_once(tmp_path: Path) -> None:
-    """A thread gets one copy of a reply, and is resolved once, however often it is listed."""
-    fake = FakeGh(
-        threads=_threads(_thread("T1", "finding"), _thread("T2", "finding")), mutation="{}"
-    )
-    replies = [
-        {"thread": "T1", "reply": "rejected: it is right as it is"},
-        {"thread": "T1", "reply": "rejected: it is right as it is"},
-        {"thread": "T2", "reply": "accepted: fixed"},
-        {"thread": "T2", "reply": "accepted: fixed"},
-    ]
-    (tmp_path / "replies.json").write_text(json.dumps(replies))
-    handed = frozenset({"T1", "T2"})
-    assert GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", handed) is False
-    sent = [c[5].removeprefix("thread=") for c in fake.calls if "mutation" in str(c)]
-    assert sent == ["T1", "T2", "T2"]  # T1's reply; T2's reply and its resolution
-
-
 def test_an_ssh_host_alias_for_github_is_resolved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -304,26 +259,6 @@ def test_an_ssh_host_alias_for_github_is_resolved(
     assert clone.find_pr(TASK) is None and asked == [["ssh", "-G", "--", "github-work"]]
 
 
-def test_one_reply_per_thread_and_a_rejected_thread_is_never_resolved(tmp_path: Path) -> None:
-    """A rejection anywhere in the file wins its thread; only the first reply is posted."""
-    fake = FakeGh(
-        threads=_threads(_thread("T1", "finding"), _thread("T2", "finding")), mutation="{}"
-    )
-    replies = [
-        {"thread": "T1", "reply": "accepted: fixed"},
-        {"thread": "T1", "reply": "rejected: it is right as it is"},
-        {"thread": "T2", "reply": "accepted: fixed"},
-        {"thread": "T2", "reply": "accepted: fixed, and more"},
-    ]
-    (tmp_path / "replies.json").write_text(json.dumps(replies))
-    handed = frozenset({"T1", "T2"})
-    assert GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", handed) is False
-    bodies = [c[7] for c in fake.calls if len(c) > 7 and c[7].startswith("body=")]
-    assert bodies == ["body=rejected: it is right as it is", "body=accepted: fixed"]
-    resolved = [c[5] for c in fake.calls if "resolveReviewThread" in str(c)]
-    assert resolved == ["thread=T2"]
-
-
 def test_an_overlong_rejection_is_cut_and_still_rejects(tmp_path: Path) -> None:
     """Never dropped and read as no rejection at all; an overlong acceptance is dropped."""
     fake = FakeGh(
@@ -339,3 +274,52 @@ def test_an_overlong_rejection_is_cut_and_still_rejects(tmp_path: Path) -> None:
     bodies = [c[7] for c in fake.calls if len(c) > 7 and c[7].startswith("body=")]
     assert len(bodies) == 1 and bodies[0].endswith(" (cut)") and len(bodies[0]) == 5 + 2000
     assert not [c for c in fake.calls if "resolveReviewThread" in str(c)]
+
+
+def test_only_labelled_replies_to_open_threads_are_posted_once(tmp_path: Path) -> None:
+    threads = _threads(
+        _thread("T1", "finding"),
+        _thread("T2", "finding", "accepted: done before"),
+        _thread("T3", "finding", resolved=True),
+        _thread("T5", "finding"),
+    )
+    fake = FakeGh(repo_view=REPO, threads=threads, mutation="{}")
+    replies = [
+        {"thread": "T1", "reply": "accepted: fixed, @someone"},
+        {"thread": "T2", "reply": "accepted: done before"},  # there already: not again
+        {"thread": "T3", "reply": "accepted: on a resolved thread"},
+        {"thread": "T5", "reply": "rejected"},  # no colon: not a label rejected() reads
+    ]
+    (tmp_path / "replies.json").write_text(json.dumps(replies))
+    handed = frozenset({"T1", "T2", "T3", "T5"})
+    assert GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", handed) is True
+    sent = [(c[5].removeprefix("thread="), c[3][6:14]) for c in fake.calls if "mutation" in str(c)]
+    assert sent == [("T1", "mutation"), ("T1", "mutation"), ("T2", "mutation")]
+    bodies = [c[7] for c in fake.calls if len(c) > 7 and c[6] == "-f" and c[7].startswith("body=")]
+    assert bodies == ["body=accepted: fixed, `@`someone"]
+
+
+@pytest.mark.parametrize(
+    ("replies", "said"),
+    [
+        (
+            [
+                {"thread": "T1", "reply": "accepted: fixed"},
+                {"thread": "T1", "reply": "rejected: no"},
+            ],
+            "two replies to 'T1'",
+        ),
+        ([{"thread": "T9", "reply": "accepted: done"}], "replies to 'T9', not handed to it"),
+        ([{"thread": "T1"}], "not a thread and a text"),
+        ([["T1", "accepted: done"]], "not a thread and a text"),
+    ],
+)
+def test_a_replies_file_with_a_stray_or_a_second_reply_is_refused_whole(
+    tmp_path: Path, replies: list[object], said: str
+) -> None:
+    """Nothing is posted: an acceptance would resolve a thread a rejection then misses."""
+    fake = FakeGh(threads=_threads(_thread("T1", "finding")), mutation="{}")
+    (tmp_path / "replies.json").write_text(json.dumps(replies))
+    with pytest.raises(WorldError, match=said):
+        GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", frozenset({"T1"}))
+    assert not [c for c in fake.calls if "mutation" in str(c)]
