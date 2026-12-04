@@ -209,12 +209,11 @@ def test_a_harness_stop_ends_the_run(ended: Ended, reason: str, tmp_path: Path) 
 def test_a_tier_1_task_waits_alone_and_is_not_judged_again_next_run(tmp_path: Path) -> None:
     world = _world(_task("a", 1), _task("b", 2, ("a",)), _task("c", 3))
     stop = _run(world, tmp_path)
-    assert stop.reason == (
-        "nothing more can be done: a waits for you: c1 is tier 1: the loop never pushes it, "
-        "you push and merge it; b waits for a"
+    assert (
+        stop.reason
+        == "nothing more can be done: a waits for you: #1 is tier 1: you merge it; b waits for a"
     )
-    assert world.records["c"].state == "merged" and "a" not in world.remote
-    assert [pr.task for pr in world.prs.values()] == ["c"]
+    assert world.records["c"].state == "merged" and world.prs[1].state == "open"
     judged = _count(world, "judge")
     assert _run(world, tmp_path).reason == stop.reason
     assert _count(world, "judge") == judged
@@ -427,25 +426,37 @@ def test_every_stop_lists_the_tasks_that_wait(tmp_path: Path) -> None:
     world = _world(_task("a", 1), _task("c", 3))
     stop = _run(world, tmp_path, Run(sessions=3, run_sessions=1))
     assert stop.reason == "this run started its 1 sessions"
-    assert stop.waiting == ("a: c1 is tier 1: the loop never pushes it, you push and merge it",)
+    assert stop.waiting == ("a: #1 is tier 1: you merge it",)
 
 
-def test_a_session_that_adds_a_workflow_is_never_pushed(tmp_path: Path) -> None:
-    """A workflow with ``on: push`` would run with the repository's secrets once pushed.
+def test_a_session_that_adds_a_workflow_is_pushed_and_its_merge_held(tmp_path: Path) -> None:
+    """A workflow file is tier 1: its pull request is opened, its merge is the owner's.
 
-    The task's files allow ``.github/``, so the change is judged a pass; it is tier 1
-    all the same, so the loop holds it for the owner and nothing leaves the machine.
+    The task's files allow ``.github/``, so the change is judged a pass, pushed and its
+    pull request opened (the owner's answer to decision 0017: "No, open PR, hold
+    merge"); the loop never merges it, and the owner is not even asked.
     """
     task = Task("a", "T", 2, ("src/*", ".github/*"), "make check")
     world = _world(task)
     world.paths = (".github/workflows/x.yml",)
     stop = _run(world, tmp_path)
     head = world.branches["a"]
-    assert stop.waiting == (
-        f"a: {head} is tier 1: the loop never pushes it, you push and merge it",
-    )
+    assert stop.waiting == ("a: #1 is tier 1: you merge it",)
     assert _count(world, "judge") == 1 and world.commits[head].good
-    assert not world.remote and not world.prs and _count(world, "pushed") == 0
+    assert world.remote == {"a": head} and world.prs[1].head == head
+    assert world.prs[1].state == "open" and _count(world, "merged") == 0
+    assert _count(world, "confirm") == 0
+
+
+def test_the_merge_itself_never_merges_a_tier_1_head(tmp_path: Path) -> None:
+    """The merge's own guard, whatever path led there: even a typed yes is not asked for."""
+    world = _world()
+    world.prs[1] = FakePR("a", "c0")
+    run = Machine(CONFIG, TIERS, (1,), world, Ledger(tmp_path / "l.jsonl"))
+    run.judged["a"] = "c0"
+    assert run._merge(world.tasks_[0], PullRequest(1, "open", "c0"), "c0", 1) is None
+    assert run.waiting == {"a": "#1 is tier 1: you merge it"}
+    assert world.prs[1].state == "open" and _count(world, "confirm") == 0
 
 
 def test_a_rejection_a_crash_left_unposted_is_posted_by_the_next_run(tmp_path: Path) -> None:

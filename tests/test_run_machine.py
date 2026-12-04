@@ -138,10 +138,6 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
             # The owner is never asked twice about one head in one run.
             assert entry[1:4] not in confirmed, entry
             confirmed.add(entry[1:4])
-        if kind == "pushed":
-            # I13: nothing tier 1 leaves the machine, a protected path included.
-            pushed = world._paths(str(entry[4]), str(entry[3]))
-            assert _expected_tier(by_task[str(entry[2])], pushed) != 1, ("pushed", at, pushed)
         if kind == "session":
             task = str(entry[2])
             kinds[task], prs[task], unseen = entry[3], entry[4], False
@@ -222,7 +218,8 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
             # The last statuses read at this head: a green gate, and the council if needed.
             checks = [e[4] for e in log[:at] if e[0] == "checks" and e[3] == head]
             assert checks and isinstance(checks[-1], Checks) and checks[-1].gate == "success"
-            # I2, by hand: never a tier-1 change; every path inside the task's files.
+            # I2, by hand: never a tier-1 change (a tier-1 task, path or protected path,
+            # .github/ included), even after a typed yes; every path inside the task's files.
             paths = world._paths(base, head)
             tier = _expected_tier(by_task[task], paths)
             assert tier in (2, 3), (task, tier, paths)
