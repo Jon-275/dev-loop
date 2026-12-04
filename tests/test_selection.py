@@ -365,3 +365,12 @@ def test_a_conftest_that_collects_tests_itself_runs_everything(hook: str) -> Non
     tree = dict(TREE, **{"tests/sub/conftest.py": f"def {hook}(file_path, parent):\n    pass\n"})
     scope = _scope(tree, "src/p/b.py")
     assert scope.kind == "full" and hook in scope.reason
+
+
+@pytest.mark.parametrize(
+    "path", ["docs/schema.md", "AGENTS.md", ".github/PULL_REQUEST_TEMPLATE.md"]
+)
+def test_a_document_that_is_also_a_full_path_runs_everything_on_its_own(path: str) -> None:
+    tree = dict(TREE, **{path: "# x\n"})
+    scope = _scope(tree, path, full=("docs/schema.md",))
+    assert scope.kind == "full", path
