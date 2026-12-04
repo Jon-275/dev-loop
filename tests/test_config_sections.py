@@ -33,6 +33,7 @@ from devloop.config import (
     Permissions,
     Review,
     Reviewer,
+    Run,
     Skills,
     load_config,
     parse_config,
@@ -50,6 +51,7 @@ PUBLIC_NAMES = {
     "FORK_APPROVAL_POLICIES",
     "GATE_DOCUMENTS",
     "GATE_FRONT_PAGES",
+    "MERGEABLE_TIERS",
     "MERGE_METHODS",
     "OTHER_STATUSES",
     "PR",
@@ -74,6 +76,7 @@ PUBLIC_NAMES = {
     "Permissions",
     "Review",
     "Reviewer",
+    "Run",
     "Skills",
     "gate_light",
     "load_config",
@@ -94,6 +97,7 @@ SECTIONS = (
     "docs",
     "gate",
     "github",
+    "run",
 )
 
 #: The configuration of a project that sets only the version, every value written out.
@@ -225,6 +229,37 @@ DEFAULTS = Config(
         delete_branch_on_merge=True,
         merge_methods=("merge",),
     ),
+    run=Run(
+        base="main",
+        tool="claude",
+        sessions=3,
+        tokens=2_000_000,
+        no_progress=2,
+        run_sessions=10,
+        session_minutes=60,
+        idle_minutes=20,
+        review_wait_minutes=60,
+        poll_seconds=60,
+        merge_tiers=(2, 3),
+        gates=(),
+        gate_minutes=20,
+        allowed_tools=(
+            "Read",
+            "Edit",
+            "Write",
+            "Glob",
+            "Grep",
+            "Bash(git status:*)",
+            "Bash(git diff:*)",
+            "Bash(git log:*)",
+            "Bash(git add:*)",
+            "Bash(git commit:*)",
+            "Bash(devloop status:*)",
+            "Bash(devloop notes:*)",
+            "Bash(devloop tasks:*)",
+        ),
+        max_turns=200,
+    ),
 )
 
 #: A file that sets every key of every section to something other than its default.
@@ -334,6 +369,23 @@ push_protection = false
 private_vulnerability_reporting = false
 delete_branch_on_merge = false
 merge_methods = ["squash", "rebase"]
+
+[run]
+base = "trunk"
+tool = "claude"
+sessions = 5
+tokens = 500000
+no_progress = 3
+run_sessions = 4
+session_minutes = 30
+idle_minutes = 5
+review_wait_minutes = 20
+poll_seconds = 30
+merge_tiers = [3]
+gates = ["make lint"]
+gate_minutes = 10
+allowed_tools = ["Read"]
+max_turns = 50
 """
 
 EVERY_KEY_READ = Config(
@@ -423,6 +475,23 @@ EVERY_KEY_READ = Config(
         delete_branch_on_merge=False,
         merge_methods=("squash", "rebase"),
     ),
+    run=Run(
+        base="trunk",
+        tool="claude",
+        sessions=5,
+        tokens=500_000,
+        no_progress=3,
+        run_sessions=4,
+        session_minutes=30,
+        idle_minutes=5,
+        review_wait_minutes=20,
+        poll_seconds=30,
+        merge_tiers=(3,),
+        gates=("make lint",),
+        gate_minutes=10,
+        allowed_tools=("Read",),
+        max_turns=50,
+    ),
 )
 
 
@@ -462,7 +531,7 @@ def test_a_project_that_sets_only_the_version_gets_these_defaults(section: str) 
     assert getattr(Config.default("0.1"), section) == getattr(DEFAULTS, section)
 
 
-def test_the_sections_are_the_thirteen() -> None:
+def test_the_sections_are_the_fourteen() -> None:
     """``Config`` has one field per section, in the order the file documents them."""
     assert tuple(f.name for f in fields(Config)) == SECTIONS
 
@@ -478,7 +547,8 @@ def test_every_key_differs_from_its_default() -> None:
     for section in (name for name in SECTIONS if name not in ("framework", "tiers")):
         read, default = getattr(EVERY_KEY_READ, section), getattr(DEFAULTS, section)
         same = [f.name for f in fields(read) if getattr(read, f.name) == getattr(default, f.name)]
-        assert same == [], section
+        # run.tool has one value it may take while devloop knows one agent CLI.
+        assert same == ([] if section != "run" else ["tool"]), section
 
 
 def test_a_github_setting_can_be_skipped() -> None:
@@ -505,3 +575,25 @@ def test_a_file_on_disk_is_read_the_same_way(tmp_path: Path) -> None:
     path = tmp_path / "devloop.toml"
     path.write_text(EVERY_KEY, encoding="utf-8")
     assert load_config(path) == EVERY_KEY_READ
+
+
+def test_the_run_tools_are_the_ones_a_session_can_start() -> None:
+    from devloop import session
+    from devloop.config.run import TOOLS
+
+    assert set(TOOLS) == set(session.TOOLS)
+
+
+@pytest.mark.parametrize(
+    "path", ["src/devloop/run/machine.py", "src/devloop/session.py", "src/devloop/task_verify.py"]
+)
+def test_the_loop_s_own_code_is_tier_1_here_and_summons_the_harness_role(path: str) -> None:
+    """The loop must never merge a change to its own rules (decision 0017)."""
+    from devloop import council
+    from devloop.review.run import pr_tier
+
+    root = Path(__file__).resolve().parents[1]
+    config = load_config(root / "devloop.toml")
+    assert pr_tier([path], config.tiers) == 1
+    cards = council.load_cards(root / config.council.roles_dir)
+    assert "agent-harness" in {card.name for card in council.plan(cards, [path], 1).roles}

@@ -18,6 +18,7 @@ large_label = "large-pr-approved"
     "src/devloop/repo_*", "src/devloop/tools.py", "src/devloop/agents_md.py", "src/devloop/agent.py",
     "src/devloop/bench/*", "src/devloop/templates/*", "src/devloop/skills/*", "src/devloop/hook/**",
     "src/devloop/github_client.py", "src/devloop/errors.py",
+    "src/devloop/run/*", "src/devloop/session.py", "src/devloop/task_*.py",
     "devloop/council/*", "docs/decisions/*",
 ]
 3 = ["docs/**", "*.md"]

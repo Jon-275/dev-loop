@@ -45,6 +45,7 @@ from devloop.config.review import (
     _reviewers,
     _severities,
 )
+from devloop.config.run import _RUN_KEYS, MERGEABLE_TIERS, Run, _run
 from devloop.config.skills import DEFAULT_SKILLS, Skills
 from devloop.config.tiers import TIERS, _tier_map, _tiers
 from devloop.config.values import (
@@ -71,6 +72,7 @@ __all__ = [
     "FORK_APPROVAL_POLICIES",
     "GATE_DOCUMENTS",
     "GATE_FRONT_PAGES",
+    "MERGEABLE_TIERS",
     "MERGE_METHODS",
     "OTHER_STATUSES",
     "PR",
@@ -95,6 +97,7 @@ __all__ = [
     "Permissions",
     "Review",
     "Reviewer",
+    "Run",
     "Skills",
     "gate_light",
     "load_config",
@@ -119,6 +122,7 @@ class Config:
     docs: Docs = field(default_factory=Docs)
     gate: Gate = field(default_factory=Gate)
     github: GitHub = field(default_factory=GitHub)
+    run: Run = field(default_factory=Run)
 
     @classmethod
     def default(cls, version: str) -> Config:
@@ -155,6 +159,7 @@ def parse_config(text: str) -> Config:
         "docs",
         "gate",
         "github",
+        "run",
     }
     for name in data:
         if name not in sections:
@@ -268,4 +273,5 @@ def parse_config(text: str) -> Config:
         ),
         gate=_gate(_table(data, "gate", _GATE_KEYS), changelog.dir, wait_for, reviewers),
         github=_github(_table(data, "github", {f.name for f in fields(GitHub)})),
+        run=_run(_table(data, "run", set(_RUN_KEYS))),
     )
