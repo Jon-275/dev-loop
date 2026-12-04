@@ -176,13 +176,28 @@ def test_a_path_cannot_make_markup_in_the_summary() -> None:
     assert "](" not in summary(scope) and "\\[Re\\-run here\\]" in summary(scope)
     picked = Scope("selected", "x", ("tests/test_[a](b).py",), (), ())
     assert "](" not in summary(picked)
+    linked = summary(Scope("full", "see www.example.com and https://example.com"))
+    assert "www." not in linked and "://" not in linked
 
 
 def test_the_local_preview_is_refused_in_ci(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    for path, text in BASE.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text, encoding="utf-8")
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-q", "-m", "base")
+    (tmp_path / "src/p/b.py").write_text("y = 2\n", encoding="utf-8")
+    argv = ["changes", "--root", str(tmp_path), "--local", "--base", "main"]
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    assert main(argv) == 0
+    out = capsys.readouterr().out
+    assert "Run: python -m pytest tests/test_b.py" in out and "\\" not in out  # plain text
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    assert main(["changes", "--root", str(tmp_path), "--local", "--base", "main"]) == 2
+    assert main(argv) == 2
+    assert "--local is a preview" in capsys.readouterr().err
 
 
 def test_rules_that_cannot_be_read_write_scope_full(

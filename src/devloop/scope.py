@@ -129,21 +129,27 @@ _MARKUP = re.compile(r"([\\`*_{}\[\]()<>#+!|~-])")
 
 
 def markdown(text: str) -> str:
-    """Return ``text`` on one line with every Markdown character escaped."""
-    return _MARKUP.sub(r"\\\1", one_line(text))
+    """Return ``text`` on one line with every Markdown character escaped.
+
+    GitHub also makes links of bare ``www.`` and ``scheme://`` text: both are broken up.
+    """
+    escaped = _MARKUP.sub(r"\\\1", one_line(text))
+    return escaped.replace("www.", "www\\.").replace("://", ":\\/\\/")
 
 
-def summary(scope: Scope) -> str:
+def summary(scope: Scope, *, plain: bool = False) -> str:
     """Return the scope as Markdown: counts first, then every file and why.
 
     Paths and reasons are escaped: a file name cannot make a link or other markup.
+    ``plain`` leaves them as they are, for a terminal.
     """
+    show = one_line if plain else markdown
     if scope.kind != "selected":
-        return f"Scope: {scope.kind}. {markdown(scope.reason)}.\n"
+        return f"Scope: {scope.kind}. {show(scope.reason)}.\n"
     always = dict(scope.always)
     selected, total = len(scope.selected), scope.total
     lines = [
-        f"Scope: selected, {selected} of {total} test files ({markdown(scope.reason)}).",
+        f"Scope: selected, {selected} of {total} test files ({show(scope.reason)}).",
         f"Not run here: {len(scope.deselected)} test file(s); all run in Full checks.",
         f"Coverage and the time budget: not judged (partial run: {selected} of {total} "
         "test files).",
@@ -151,9 +157,9 @@ def summary(scope: Scope) -> str:
         f"Selected ({selected}), of which {len(always)} always run:",
     ]
     lines += [
-        f"- {markdown(path)}" + (f" (always: {markdown(always[path])})" if path in always else "")
+        f"- {show(path)}" + (f" (always: {show(always[path])})" if path in always else "")
         for path in scope.selected
     ]
     lines += ["", f"Deselected ({len(scope.deselected)}), each because it {UNRELATED}:"]
-    lines += [f"- {markdown(path)}" for path in scope.deselected]
+    lines += [f"- {show(path)}" for path in scope.deselected]
     return "\n".join(lines) + "\n"
