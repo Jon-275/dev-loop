@@ -17,16 +17,21 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import sys
-from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from types import FrameType
 
 from devloop import session
 
 from . import checks, hidden
 from .fixture import materialize
+from .scorecard import Run as Run  # runner.Run, as before the scorecard moved
+from .scorecard import Slot, as_json, card, markdown, plan
 from .tasks import TASKS, Task
 
 AgentCommand = Callable[[str], list[str]]
@@ -54,6 +59,45 @@ INSTALL = {"claude": "install Claude Code and sign in: https://code.claude.com/d
 STILL_RUNNING = "the agent was still running after it was killed, so its files could still change"
 
 
+#: The signals that stop the benchmark besides Ctrl-C (which raises KeyboardInterrupt).
+STOPS = (signal.SIGTERM, signal.SIGHUP)
+
+
+class Stopped(BaseException):
+    """SIGTERM or SIGHUP stopped the benchmark (a BaseException, so never an error)."""
+
+    def __init__(self, number: int) -> None:
+        """Note the signal ``number`` that stopped the benchmark."""
+        super().__init__(f"signal {number} stopped the benchmark")
+        self.number = number
+
+
+@contextmanager
+def _stopping() -> Iterator[None]:
+    """Make SIGTERM and SIGHUP raise :class:`Stopped`, so the stopped trial is saved.
+
+    A running session delivers the signal here once its agent is stopped. An ignored
+    signal stays ignored; the caller's handlers come back after. Main thread only.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(number: int, frame: FrameType | None) -> None:
+        """Raise :class:`Stopped` for the signal ``number``."""
+        raise Stopped(number)
+
+    before = {number: signal.getsignal(number) for number in STOPS}
+    for number, handler in before.items():
+        if handler != signal.SIG_IGN:
+            signal.signal(number, stop)
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+
+
 def claude_command(binary: str) -> AgentCommand:
     """Return how to run Claude Code headless on a prompt, allowed only ``ALLOWED_TOOLS``.
 
@@ -72,20 +116,6 @@ def claude_command(binary: str) -> AgentCommand:
 AGENTS: dict[str, Callable[[str], AgentCommand]] = {"claude": claude_command}
 
 
-@dataclass(frozen=True)
-class Run:
-    """One task's run: the checks' verdicts and how the agent ended."""
-
-    task: str
-    results: list[checks.Result]
-    seconds: float
-    #: The agent's exit code, or None when it was stopped at the time limit.
-    agent_exit: int | None
-    log: Path
-    #: Why the task was not judged (then ``results`` is empty), or None when it was.
-    not_judged: str | None = None
-
-
 def run_task(
     task: Task,
     tool: str,
@@ -93,6 +123,7 @@ def run_task(
     out: Path,
     timeout: int = DEFAULT_TIMEOUT,
     version: Sequence[str] = (),
+    trial: int = 1,
     *,
     tests: hidden.Hidden,
 ) -> Run:
@@ -100,12 +131,13 @@ def run_task(
 
     ``version`` is the command that prints the agent CLI's version, for the session's record.
     ``tests`` is the task's hidden tests, read before any agent started.
+    The trial's files go to ``<out>/<task>/trial-<trial>/``.
     A task whose agent was not confirmed stopped is not judged, since its files could
     still change. Raises FileNotFoundError when the agent's binary does not exist.
     """
-    work = out / task.name / "work"
-    log = out / task.name / "agent.log"
-    work.parent.mkdir(parents=True, exist_ok=True)
+    folder = out / task.name / f"trial-{trial}"
+    work, log = folder / "work", folder / "agent.log"
+    folder.mkdir(parents=True, exist_ok=True)
     base = materialize(work, tool)
     request = session.Request(
         tool=tool,
@@ -114,19 +146,25 @@ def run_task(
         cwd=work,
         timeout=timeout,
         log=log,
-        record=out / task.name / "session.json",
-        environment=session.inherited_env(),
+        record=folder / "session.json",
+        environment=environment(),
         version_argv=tuple(version),
     )
     ended = session.launch(request)
     if ended.state == "interrupted":
-        raise InterruptedError(f"{task.name}: the benchmark was stopped; the task is not judged")
+        raise InterruptedError(f"{task.name}: the benchmark was stopped; the trial is not judged")
     # As before the launcher moved: a negative exit is the signal that ended the agent.
     agent_exit = -ended.signal if ended.signal is not None else ended.exit_code
+    said = ended.reported
     if not ended.kill_confirmed:
-        return Run(task.name, [], ended.seconds, agent_exit, log, STILL_RUNNING)
+        return Run(task.name, [], ended.seconds, agent_exit, log, STILL_RUNNING, trial, said)
     results = checks.run(task, work, base, tests)
-    return Run(task.name, results, ended.seconds, agent_exit, log)
+    return Run(task.name, results, ended.seconds, agent_exit, log, None, trial, said)
+
+
+def environment() -> session.Environment:
+    """Return what the agent starts with: the caller's environment (docs/benchmark.md)."""
+    return session.inherited_env()
 
 
 def default_out() -> Path:
@@ -136,82 +174,34 @@ def default_out() -> Path:
     return Path(cache) / "devloop" / "bench" / stamp
 
 
-def _ending(run: Run) -> str:
-    """Say how the agent's run ended."""
-    if run.agent_exit is None:
-        return f"timed out after {run.seconds:.0f}s"
-    return f"exit {run.agent_exit}, {run.seconds:.0f}s"
+def scorecard(
+    runs: Sequence[Run],
+    tool: str,
+    planned: Sequence[Slot] | None = None,
+    interrupted: Sequence[Slot] = (),
+    hidden_tests: Mapping[str, str] | None = None,
+) -> str:
+    """Return the Markdown scorecard of ``runs`` out of ``planned`` (default: those that ran)."""
+    scored = card(runs, tool, planned, interrupted, hidden_tests, environment().mode)
+    return markdown(scored)
 
 
-def _not_run(runs: Sequence[Run], chosen: Sequence[str] | None) -> list[str]:
-    """Return the chosen tasks that have no run, in the order they were chosen."""
-    ran = {run.task for run in runs}
-    return [name for name in (chosen or ()) if name not in ran]
-
-
-def scorecard(runs: Sequence[Run], tool: str, chosen: Sequence[str] | None = None) -> str:
-    """Return the Markdown scorecard: a row per task, then each unjudged task and failed check.
-
-    ``chosen`` names the tasks the run was asked for. A task among them with no run (the
-    benchmark was stopped first) is counted and named, and the headline says the figures
-    cover only the tasks that ran: a part of a run never reads as the whole.
-    """
-    total = sum(len(run.results) for run in runs)
-    passed = sum(result.passed for run in runs for result in run.results)
-    missing = _not_run(runs, chosen)
-    unjudged = [run for run in runs if run.not_judged is not None]
-    lines = [f"## Conformance benchmark: {tool}", ""]
-    if missing:
-        lines += [
-            f"Incomplete: {len(missing)} of {len(chosen or ())} tasks not run: "
-            f"{', '.join(missing)}.",
-            "",
-            f"{passed} of {total} checks passed in the {len(runs)} task(s) that ran.",
-        ]
-    else:
-        lines.append(f"{passed} of {total} checks passed.")
-    if unjudged:
-        lines[-1] = f"{lines[-1][:-1]}; {len(unjudged)} of {len(runs)} tasks not judged."
-    lines += ["", "| Task | Checks passed | Agent |", "|---|---|---|"]
-    for run in runs:
-        ok = sum(result.passed for result in run.results)
-        judged = "not judged" if run.not_judged else f"{ok} of {len(run.results)}"
-        lines.append(f"| {run.task} | {judged} | {_ending(run)} |")
-    lines += [f"| {name} | not run | not run |" for name in missing]
-    if unjudged:
-        lines += ["", f"Not judged ({len(unjudged)}):", ""]
-        lines += [f"- {run.task}: {run.not_judged}" for run in unjudged]
-    failed = [(run.task, r) for run in runs for r in run.results if not r.passed]
-    if failed:
-        lines += ["", f"Failed ({len(failed)}):", ""]
-        lines += [f"- {task}: {result.name}: {result.detail}" for task, result in failed]
-    return "\n".join(lines) + "\n"
-
-
-def _save(runs: Sequence[Run], tool: str, out: Path, chosen: Sequence[str]) -> None:
+def _save(
+    runs: Sequence[Run],
+    tool: str,
+    out: Path,
+    planned: Sequence[Slot],
+    interrupted: Sequence[Slot] = (),
+    hidden_tests: Mapping[str, str] | None = None,
+) -> None:
     """Write the scorecard as Markdown and JSON next to the runs.
 
-    The JSON names the tasks chosen and those not run yet, as the Markdown does.
-    Each file is replaced in one step (:func:`_replace`), so a save that stops never
-    damages what an earlier save wrote.
+    Both name the planned trials that were stopped or not run yet. Each file is replaced
+    in one step (:func:`_replace`), so a save that stops never damages an earlier one.
     """
-    data = {
-        "tool": tool,
-        "chosen": list(chosen),
-        "not_run": _not_run(runs, chosen),
-        "tasks": [
-            {
-                "task": run.task,
-                "agent_exit": run.agent_exit,
-                "seconds": round(run.seconds, 1),
-                "not_judged": run.not_judged,
-                "checks": [asdict(result) for result in run.results],
-            }
-            for run in runs
-        ],
-    }
-    _replace(out / "scorecard.json", json.dumps(data, indent=2) + "\n")
-    _replace(out / "scorecard.md", scorecard(runs, tool, chosen))
+    scored = card(runs, tool, planned, interrupted, hidden_tests, environment().mode)
+    _replace(out / "scorecard.json", json.dumps(as_json(scored), indent=2) + "\n")
+    _replace(out / "scorecard.md", markdown(scored))
 
 
 def _replace(path: Path, text: str) -> None:
@@ -235,6 +225,7 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--task", action="append", help="a task to run (default: all)")
     parser.add_argument("--out", type=Path, help="where runs and the scorecard go")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="seconds per task")
+    parser.add_argument("--trials", type=int, default=1, help="runs of each task (default 1)")
     args = parser.parse_args(list(argv))
     names = list(dict.fromkeys(args.task or TASKS))
     unknown = sorted(set(names) - set(TASKS))
@@ -243,6 +234,9 @@ def main(argv: Sequence[str]) -> int:
         return 2
     if args.timeout < 1:
         print("devloop bench: --timeout must be at least 1 second", file=sys.stderr)
+        return 2
+    if args.trials < 1:
+        print("devloop bench: --trials must be at least 1", file=sys.stderr)
         return 2
     try:  # before any agent starts, which could change devloop's own files
         tests = {name: hidden.load(TASKS[name]) for name in names}
@@ -268,14 +262,37 @@ def main(argv: Sequence[str]) -> int:
     out.mkdir(parents=True, exist_ok=True)
     command = AGENTS[args.tool](binary)
     version = session.TOOLS[args.tool].version(binary)
+    planned = plan(names, args.trials)
+    digests = {name: tests[name].sha256 for name in names}
+    print(
+        f"devloop bench: {len(planned)} agent session(s): {len(names)} task(s) x "
+        f"{args.trials} trial(s), each up to {args.timeout}s",
+        flush=True,
+    )
     runs: list[Run] = []
-    for name in names:
-        task = TASKS[name]
-        runs.append(
-            run_task(task, args.tool, command, out, args.timeout, version, tests=tests[name])
-        )
-        _save(runs, args.tool, out, names)  # after each task: a stopped run keeps its results
-    print(scorecard(runs, args.tool), end="")
+    try:
+        with _stopping():
+            for name, trial in planned:
+                try:
+                    run = run_task(
+                        TASKS[name],
+                        args.tool,
+                        command,
+                        out,
+                        args.timeout,
+                        version,
+                        trial,
+                        tests=tests[name],
+                    )
+                except (KeyboardInterrupt, InterruptedError, Stopped):  # name this trial
+                    _save(runs, args.tool, out, planned, [(name, trial)], digests)
+                    raise
+                runs.append(run)
+                _save(runs, args.tool, out, planned, (), digests)  # a stop keeps the results
+    except Stopped as stop:  # saved: now end as the signal would have, 128 + its number
+        signal.raise_signal(stop.number)
+        return 128 + stop.number
+    print(scorecard(runs, args.tool, planned, (), digests), end="")
     print(f"Runs, agent logs and the scorecard: {out}")
     if not all(r.passed for run in runs for r in run.results):
         return 1

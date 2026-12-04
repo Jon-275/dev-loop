@@ -16,22 +16,42 @@ Install the agent's CLI first (Claude Code: `claude` on the `PATH`, signed in), 
 ```bash
 devloop bench                       # every task, with Claude Code
 devloop bench --task fix-bug        # one task (repeat --task for more)
+devloop bench --trials 3            # each task three times (default 1)
 devloop bench --command /path/to/claude --timeout 600   # seconds, at least 1
 ```
 
-Each task runs in a fresh copy of the fixture project under
-`~/.cache/devloop/bench/<time>/<task>/work` (`$XDG_CACHE_HOME` when set, or `--out`),
-outside any working tree, next to the agent's log (`agent.log`). If the agent is still
-running at the time limit (`--timeout`, 900 seconds), it and everything it started are
-stopped, and what it left is judged. The scorecard is printed, and saved as
-`scorecard.md` and `scorecard.json` after each task, so a run that is stopped keeps the
-tasks it finished. Such a scorecard says it is incomplete and names the chosen tasks that
-were not run. A check that cannot run, for example because the agent left
-`devloop.toml` unreadable, fails with the reason and the other checks still run. `--out`
-must be a folder that holds no earlier run: no scorecard, and no folder of a chosen task.
-Exit 0 means
-every check passed, 1 a check failed, 2 the benchmark could not run (for example, the
-agent CLI is missing), 3 no check failed but a task was not judged. The logs stay on your machine; do not paste them anywhere public.
+Before the first session it prints how many it will start (tasks times trials). Trials run
+trial by trial: every task once, then every task again, so a run that is stopped has
+tried every task before it repeats one. Each trial runs in a fresh copy of the fixture
+project under `~/.cache/devloop/bench/<time>/<task>/trial-<n>/work` (`$XDG_CACHE_HOME`
+when set, or `--out`), outside any working tree, next to the agent's log (`agent.log`)
+and its record (`session.json`). If the agent is still running at the time limit
+(`--timeout`, 900 seconds), it and everything it started are stopped, and what it left
+is judged. A check that cannot run, for example because the agent left `devloop.toml`
+unreadable, fails with the reason and the other checks still run. `--out` must be a
+folder that holds no earlier run: no scorecard, and no folder of a chosen task. Exit 0
+means every check passed in every trial, 1 a check failed in some trial, 2 the benchmark
+could not run (for example, the agent CLI is missing), 3 no check failed but a trial was
+not judged. The logs stay on your machine; do not paste them anywhere public.
+
+## The scorecard
+
+The scorecard is printed, and saved as `scorecard.md` and `scorecard.json` after each
+trial, so a run that is stopped keeps the trials it finished. It shows what ran (the
+agent CLI's version with the trials that reported it, the devloop version, the agent's
+environment, the trials per task and the sha256 of each task's hidden tests); per task,
+its trials passed out of those asked, never its best trial, with the trials that failed,
+were not judged, were stopped or were not run counted apart; a row per trial with its
+checks, hidden tests, model, tokens and ending; the tokens summed by kind over the
+trials that reported them, and each trial whose tokens are not known, with the reason
+(never 0); and every trial not judged, stopped or not run, and every failed check.
+
+Counts, not rates: a few trials on one machine say little about how often an agent
+passes. Trials are not isolated: an agent can read an earlier trial's folder under the
+same `--out`. The model, the CLI version and the tokens are what the agent CLI reported,
+and nothing verifies them; the scorecard quotes the model and the version as code, so
+neither can add a link or a column. `scorecard.json` is schema 2: `plan`, `runs` (one row per
+trial), `interrupted`, `not_run`, `per_task`, `cli_versions` and `tokens_total`.
 
 The agent runs in print mode (`claude -p`) with file edits accepted and pre-approved to
 run only `git`, Python and `devloop`; any other command is denied, since print mode
@@ -46,17 +66,19 @@ shell's whole environment except `GIT_*` and `VIRTUAL_ENV`, so a token exported 
 shell is readable by the agent: run the benchmark from a shell without them. Stopping
 the agent kills its process group; a process that put itself in a new session is not in
 the group and is not stopped. If the agent is still there five seconds after it was
-killed, its files could still change, so that task is not judged: the scorecard names it
+killed, its files could still change, so that trial is not judged: the scorecard names it
 with the reason.
 
-Next to each task's log is `session.json`, the session's record: how it ended (`exited`
+Next to each trial's log is `session.json`, the session's record: how it ended (`exited`
 with the exit code, `signalled`, `timed_out`, `interrupted`), the seconds, the command
 line without the prompt's text, and the names, never the values, of the variables the
 agent started with. It says `"sandbox": "none"`, because devloop enforces nothing: the
 allow rules are arguments to the agent CLI. The log and the record are readable only by
 you, but the agent runs as you and can write both, so they are a report, not evidence.
 If you stop the benchmark (Ctrl-C, or SIGTERM or SIGHUP to it), the agent's group is
-killed first, the record says `interrupted`, and that task is not judged. A second
+killed first, the record says `interrupted`, and that trial is saved as stopped and not judged.
+devloop then ends by that signal (exit 130, 143 or 129). An error that is not a stop,
+such as an agent binary that cannot start, is raised and never saved as a stop. A second
 stop while devloop reads the agent's log back ends that read too, and the tokens are then
 not known. If the
 benchmark itself is killed with SIGKILL, the agent keeps running until its own limits;
