@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from devloop.run.ledger import Ledger, LedgerError, Spent, weighted
+from devloop.run.ledger import Ledger, LedgerError, Pending, Spent, weighted
 
 
 def _session(ledger: Ledger, task: str, tokens: int | None, progress: bool) -> int:
@@ -205,3 +205,103 @@ def test_each_seal_and_the_new_ledger_reach_the_folder_in_order(
     seal = ["fsync seal.part", "replace ledger.jsonl.seal", folder]
     append = ["fsync ledger.jsonl"]
     assert calls == [*seal, *append, folder, *seal] + [*seal, *append, *seal]
+
+
+def _review(ledger: Ledger, task: str, committed: bool = True) -> int:
+    """Append one whole review session that left replies; return its number."""
+    number = ledger.next_number(task)
+    replies = {"pr": 7, "threads": ["T1", "T2"], "after": f"h{number}", "committed": committed}
+    ledger.append("start", task, n=number, kind="review")
+    ledger.append("end", task, n=number, ended="exited", tokens=10, progress=True, replies=replies)
+    return number
+
+
+def test_replies_stay_due_until_posted_and_a_later_session_supersedes_them(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "ledger.jsonl"
+    ledger = Ledger(path)
+    assert ledger.unposted("a") is None
+    first = _review(ledger, "a")
+    due = Ledger(path).unposted("a")  # read again, as a run after a crash does
+    assert due == Pending(first, 7, frozenset({"T1", "T2"}), "h1", True)
+    assert ledger.unposted("b") is None
+    _session(ledger, "a", 10, True)  # a later session: the first one's replies are dropped
+    assert ledger.unposted("a") is None
+    second = _review(ledger, "a", committed=False)
+    assert ledger.unposted("a") == Pending(second, 7, frozenset({"T1", "T2"}), "h3", False)
+    ledger.append("posted", "a", n=second)
+    assert Ledger(path).unposted("a") is None
+    assert ledger.next_number("a") == second + 1 and ledger.spent("a").sessions == 3
+
+
+def test_a_ledger_written_before_replies_were_kept_has_none_due(tmp_path: Path) -> None:
+    """A ledger written by an earlier devloop (no ``replies``, no ``posted``) still loads."""
+    lines = [
+        b'{"event": "start", "kind": "review", "n": 1, "task": "a", "v": 1}',
+        b'{"ended": "exited", "event": "end", "n": 1, "progress": true, "task": "a",'
+        b' "tokens": 5, "v": 1}',
+    ]
+    ledger = _sealed(tmp_path / "ledger.jsonl", b"\n".join(lines) + b"\n")
+    assert ledger.unposted("a") is None and ledger.spent("a").sessions == 1
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        b'{"event": "end", "n": 1, "task": "a", "v": 1, "replies": {"pr": 7}}',
+        b'{"event": "end", "n": 1, "task": "a", "v": 1, "replies": {"pr": 7, "threads": [1],'
+        b' "after": "h", "committed": true}}',
+        b'{"event": "end", "n": 1, "task": "a", "v": 1, "replies": {"pr": 7, "threads": [],'
+        b' "after": "h", "committed": "yes"}}',
+        b'{"event": "stop", "task": "a", "v": 1, "replies": {"pr": 7, "threads": [],'
+        b' "after": "h", "committed": true}}',
+        b'{"event": "posted", "task": "a", "v": 1}',
+    ],
+)
+def test_replies_not_as_the_loop_writes_them_make_the_ledger_unreadable(
+    line: bytes, tmp_path: Path
+) -> None:
+    ledger = _sealed(tmp_path / "ledger.jsonl", line + b"\n")
+    with pytest.raises(LedgerError, match="is not a run event"):
+        ledger.unposted("a")
+
+
+def test_a_post_for_a_session_that_left_no_replies_is_never_nothing_due(tmp_path: Path) -> None:
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    number = _session(ledger, "a", 10, True)
+    ledger.append("posted", "a", n=number)
+    with pytest.raises(LedgerError, match="session 1 left no replies"):
+        ledger.unposted("a")
+
+
+def test_a_replies_record_the_next_read_would_refuse_is_never_written(tmp_path: Path) -> None:
+    path = tmp_path / "ledger.jsonl"
+    ledger = Ledger(path)
+    ledger.append("start", "a", n=1, kind="review")
+    before = path.read_bytes()
+    replies = {"pr": 7, "threads": ["T" * 201], "after": "h", "committed": False}
+    with pytest.raises(LedgerError, match="the end event to append is not a run event"):
+        ledger.append("end", "a", n=1, ended="exited", tokens=1, progress=True, replies=replies)
+    assert path.read_bytes() == before and Ledger(path).spent("a").sessions == 1
+
+
+def test_a_release_after_a_wait_about_replies_drops_them_until_recorded(tmp_path: Path) -> None:
+    path = tmp_path / "ledger.jsonl"
+    ledger = Ledger(path)
+    number = _review(ledger, "a")
+    ledger.append("wait", "a", reason="other", n=number)
+    assert ledger.unposted("a") is not None and ledger.released_replies("a") is None
+    ledger.append("release", "a")
+    assert ledger.unposted("a") is None
+    assert ledger.released_replies("a") == Pending(number, 7, frozenset({"T1", "T2"}), "h1", True)
+    ledger.append("dropped", "a", n=number, pr=7)
+    assert Ledger(path).released_replies("a") is None and Ledger(path).unposted("a") is None
+
+
+def test_a_release_with_no_wait_about_replies_keeps_them_due(tmp_path: Path) -> None:
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    _review(ledger, "a")
+    ledger.append("wait", "a", reason="tier 1")
+    ledger.append("release", "a")
+    assert ledger.unposted("a") is not None and ledger.released_replies("a") is None

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import signal
 import subprocess
 import threading
 import time
@@ -399,7 +400,8 @@ def test_a_copier_that_cannot_start_leaves_nothing_open_or_running(
 
 def test_a_termination_signal_kills_the_command_and_nothing_more_is_judged(world: World) -> None:
     pid = world.ledger / "pid"
-    world.plan({"a": {"acceptance": f"sleep 60 & echo $! > {pid}; kill -TERM $PPID; wait"}})
+    # The shell does not wait for its child: only the group's kill can stop it in time.
+    world.plan({"a": {"acceptance": f"sleep 300 & echo $! > {pid}; kill -TERM $PPID; sleep 1"}})
     world.exit("b", 0)
     report = tv.verify(world.root, rev="HEAD")
     assert causes(report) == {
@@ -409,6 +411,214 @@ def test_a_termination_signal_kills_the_command_and_nothing_more_is_judged(world
     }
     assert store.read_records(world.root) == {} and report.exit_code == 3
     assert_gone(pid.read_text().strip())
+
+
+def test_a_stop_that_lands_while_the_command_starts_still_kills_its_group(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SIGTERM as the command starts, before the wait: the command's group is still killed.
+
+    Under load the signal can land inside ``Popen``; a handler that raised there
+    skipped the kill, and the command and its child kept running.
+    """
+    pid = world.ledger / "pid"
+    world.plan(
+        {"a": {"acceptance": f"sleep 300 & echo $! > {pid}.new; mv {pid}.new {pid}; sleep 1"}}
+    )
+    world.exit("b", 0)
+    real = tv._start
+
+    def starting(task: Task, root: Path, output: int) -> subprocess.Popen[bytes]:
+        child = real(task, root, output)
+        while not pid.exists():
+            time.sleep(0.01)
+        os.kill(os.getpid(), signal.SIGTERM)  # lands before the start has returned
+        return child
+
+    monkeypatch.setattr(tv, "_start", starting)
+    report = tv.verify(world.root, rev="HEAD")
+    assert causes(report)["a"] == "not judged: interrupted"
+    assert_gone(pid.read_text().strip())
+
+
+def _counting_starts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Count the commands started: return the list each start's task id is added to."""
+    started: list[str] = []
+    real = tv._start
+
+    def start(task: Task, root: Path, output: int) -> subprocess.Popen[bytes]:
+        started.append(task.id)
+        return real(task, root, output)
+
+    monkeypatch.setattr(tv, "_start", start)
+    return started
+
+
+def test_a_stop_noted_just_before_a_command_starts_starts_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop that lands while a task's records are read, before its command: no start."""
+    world.exit("a", 0)
+    started = _counting_starts(monkeypatch)
+    real, reads = store.read_records, [0]
+
+    def read(root: Path) -> dict[str, Record]:
+        reads[0] += 1
+        if reads[0] == 2:  # the first read inside the run, before task a's command
+            os.kill(os.getpid(), signal.SIGTERM)
+        return real(root)
+
+    monkeypatch.setattr(tv, "read_records", read)
+    report = tv.verify(world.root, rev="HEAD")
+    assert started == []
+    assert causes(report)["a"] == "not judged: interrupted"
+    assert causes(report)["b"] == "not judged: not run: interrupted"
+
+
+def test_a_stop_between_tasks_runs_nothing_more(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop noted after a task's command ended: that task is judged, the rest not run."""
+    world.exit("a", 0)
+    started = _counting_starts(monkeypatch)
+
+    def then_stop(task: Task, root: Path, log: Path) -> tv.Ran:
+        ran = tv.run_command(task, root, log)
+        os.kill(os.getpid(), signal.SIGTERM)
+        return ran
+
+    report = tv.verify(world.root, rev="HEAD", run=then_stop)
+    assert started == ["a"]
+    assert causes(report) == {
+        "a": "passed: ",
+        "b": "not judged: not run: interrupted",
+        "c": "not judged: not run: interrupted",
+    }
+
+
+@pytest.mark.parametrize(("number", "name"), [(signal.SIGHUP, "HUP"), (signal.SIGINT, "INT")])
+def test_a_signal_the_caller_ignores_stays_ignored(world: World, number: int, name: str) -> None:
+    """Under nohup, or a background job's ignored Ctrl-C, the signal does not stop the run."""
+    world.plan({"a": {"acceptance": f"kill -{name} $PPID; sleep 1"}})  # $PPID: this process
+    before = signal.signal(number, signal.SIG_IGN)
+    try:
+        report = tv.verify(world.root, rev="HEAD", ids=["a"])
+    finally:
+        signal.signal(number, before)
+    assert causes(report) == {"a": "passed: "}
+
+
+class _CallerStop(Exception):
+    """What a caller's own SIGTERM handler raises (as ``devloop run``'s judge does)."""
+
+
+def test_a_caller_s_own_handler_gets_its_stop_and_the_command_is_still_killed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller's SIGTERM handler is left in place, and the command is still killed.
+
+    Its exception comes out of verify, and the command's group is killed and reaped on the
+    way out.
+    """
+    pid, go = world.ledger / "pid", world.ledger / "go"
+    command = (
+        f"sleep 300 & echo $! > {pid}.new; mv {pid}.new {pid}; "
+        f"while [ ! -e {go} ]; do sleep 0.01; done; kill -TERM $PPID; sleep 1"
+    )
+    world.plan({"a": {"acceptance": command}})
+    real = tv._wait
+
+    def waiting(child: subprocess.Popen[bytes], timeout: float) -> int:
+        go.touch()  # the command sends its SIGTERM only once the wait has begun
+        return real(child, timeout)
+
+    def stop(number: int, frame: object) -> None:
+        raise _CallerStop
+
+    monkeypatch.setattr(tv, "_wait", waiting)
+    before = signal.signal(signal.SIGTERM, stop)
+    try:
+        with pytest.raises(_CallerStop):
+            tv.verify(world.root, rev="HEAD")
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert_gone(pid.read_text().strip())
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_command_that_ends_just_after_a_stop_is_not_judged(world: World, code: int) -> None:
+    """A stop noted while the command was ending is never saved as a pass or a failure."""
+    world.plan({"a": {"acceptance": f"kill -TERM $PPID; exit {code}"}})
+    report = tv.verify(world.root, rev="HEAD", ids=["a"])
+    assert causes(report) == {"a": "not judged: interrupted"} and report.exit_code == 3
+    assert store.read_records(world.root) == {}
+
+
+def test_a_stop_during_the_setup_starts_nothing_and_leaves_nothing_open(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop that lands while the log and the pipe are set up: no start, no open file."""
+    started = _counting_starts(monkeypatch)
+    real = os.pipe
+
+    def pipe() -> tuple[int, int]:
+        os.kill(os.getpid(), signal.SIGTERM)  # lands after run_command's first check
+        return real()
+
+    task = Task("a", "A task", 2, ("src/*",), "exit 0")
+    opened = sorted(os.listdir("/dev/fd"))
+    with tv._noting():
+        monkeypatch.setattr(os, "pipe", pipe)
+        with pytest.raises(KeyboardInterrupt):
+            tv.run_command(task, world.root, world.ledger / "setup.log")
+        monkeypatch.setattr(os, "pipe", real)
+    assert started == [] and sorted(os.listdir("/dev/fd")) == opened
+
+
+def test_a_caller_s_stop_inside_the_start_is_handed_back_after_the_kill(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller's raising handler, with the signal inside the start: the group is killed.
+
+    Then the caller's own exception comes out of verify.
+    """
+    pid = world.ledger / "pid"
+    world.plan(
+        {"a": {"acceptance": f"sleep 300 & echo $! > {pid}.new; mv {pid}.new {pid}; sleep 1"}}
+    )
+    real = tv._start
+
+    def starting(task: Task, root: Path, output: int) -> subprocess.Popen[bytes]:
+        child = real(task, root, output)
+        while not pid.exists():
+            time.sleep(0.01)
+        os.kill(os.getpid(), signal.SIGTERM)  # lands before the start has returned
+        return child
+
+    def stop(number: int, frame: object) -> None:
+        raise _CallerStop
+
+    monkeypatch.setattr(tv, "_start", starting)
+    before = signal.signal(signal.SIGTERM, stop)
+    try:
+        with pytest.raises(_CallerStop):
+            tv.verify(world.root, rev="HEAD")
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert_gone(pid.read_text().strip())
+
+
+def test_a_caller_s_own_handler_gets_the_stop_exactly_once(world: World) -> None:
+    """The stop handed back to a caller's handler reaches it once, never twice."""
+    world.plan({"a": {"acceptance": "kill -TERM $PPID; sleep 1"}})
+    calls: list[int] = []
+    before = signal.signal(signal.SIGTERM, lambda number, frame: calls.append(number))
+    try:
+        report = tv.verify(world.root, rev="HEAD", ids=["a"])
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert causes(report) == {"a": "not judged: interrupted"}
+    assert calls == [signal.SIGTERM]
 
 
 def test_the_command_line(
