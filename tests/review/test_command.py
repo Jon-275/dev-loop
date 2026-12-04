@@ -142,3 +142,70 @@ def test_the_workflow_passes_every_key_by_one_name(
     env = {command.SHARED_KEY: "shared"}
     assert command.review("gemini", branch, local=True, base="main", env=env) == 0
     assert asked == ["shared"]
+
+
+def _records(repo: Path) -> list[Path]:
+    """Return every local review record in the repository's git folder."""
+    return sorted((repo / ".git" / "devloop" / "local-reviews").glob("*/*"))
+
+
+def test_a_completed_local_review_is_recorded_without_its_key_or_findings(
+    branch: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _fake_model(monkeypatch, [])
+    env = {"GEMINI_API_KEY": "canary-key-5d1"}
+    assert command.review("gemini", branch, local=True, base="main", env=env) == 0
+    head = run(branch, "rev-parse", "HEAD").strip()
+    assert _records(branch) == [branch / ".git" / "devloop" / "local-reviews" / head / "gemini"]
+    text = _records(branch)[0].read_text(encoding="utf-8")
+    assert "canary-key-5d1" not in text and "Leak" not in text and "Fix." not in text
+    assert json.loads(text)["findings"] == 1
+    assert f"recorded the gemini review of {head[:12]} (1 finding thread(s))" in (
+        capsys.readouterr().out
+    )
+
+
+def test_a_local_review_that_failed_records_nothing(
+    branch: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert command.review("gemini", branch, local=True, base="main", env={}) == 1
+    assert _records(branch) == []
+    assert "no local review recorded" in capsys.readouterr().out
+
+
+def test_a_local_review_that_sent_nothing_to_the_model_records_nothing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A branch that changes no reviewed file type passes without a model: not a review."""
+    asked: list[str] = []
+    _fake_model(monkeypatch, asked)
+    (repo / "devloop.toml").write_text(TOML)
+    commit(repo, "config")
+    run(repo, "checkout", "-q", "-b", "docs")
+    (repo / "README.md").write_text("more\n")
+    commit(repo, "docs")
+    env = {"GEMINI_API_KEY": "k"}
+    assert command.review("gemini", repo, local=True, base="main", env=env) == 0
+    assert asked == [] and _records(repo) == []
+
+
+def test_a_review_whose_model_answer_failed_records_nothing(
+    branch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The model was asked, but the review did not complete: no record."""
+    asked: list[str] = []
+
+    def asker(reviewer: Reviewer, provider: object, api_key: str, usage: Usage) -> Ask:
+        """Return a model whose answer is not a review."""
+
+        def ask(prompt: str, effort: Effort) -> str:
+            """Answer with text that is not JSON."""
+            asked.append(api_key)
+            return "not a review"
+
+        return ask
+
+    monkeypatch.setattr(command, "asker", asker)
+    env = {"GEMINI_API_KEY": "k"}
+    assert command.review("gemini", branch, local=True, base="main", env=env) == 1
+    assert asked and _records(branch) == []

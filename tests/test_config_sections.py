@@ -35,6 +35,8 @@ from devloop.config import (
     Reviewer,
     Run,
     Skills,
+    Verify,
+    VerifyCommand,
     load_config,
     parse_config,
 )
@@ -78,6 +80,8 @@ PUBLIC_NAMES = {
     "Reviewer",
     "Run",
     "Skills",
+    "Verify",
+    "VerifyCommand",
     "gate_light",
     "load_config",
     "parse_config",
@@ -98,6 +102,7 @@ SECTIONS = (
     "gate",
     "github",
     "run",
+    "verify",
 )
 
 #: The configuration of a project that sets only the version, every value written out.
@@ -260,6 +265,7 @@ DEFAULTS = Config(
         ),
         max_turns=200,
     ),
+    verify=Verify(commands=()),
 )
 
 #: A file that sets every key of every section to something other than its default.
@@ -272,6 +278,7 @@ max_lines = 400
 exclude = ["uv.lock"]
 exclude_blocks = [{ path = "docs/./table.md", start = "<!-- a -->", end = "<!-- b -->" }]
 large_label = "big"
+test_paths = ["packages/*/tests/*"]
 
 [tiers]
 1 = ["src/billing/**"]
@@ -385,6 +392,9 @@ gates = ["make lint"]
 gate_minutes = 10
 allowed_tools = ["Read"]
 max_turns = 50
+
+[verify]
+commands = [{ name = "tests", run = ["pytest", "-q"], slow = true, timeout = 60 }]
 """
 
 EVERY_KEY_READ = Config(
@@ -394,6 +404,7 @@ EVERY_KEY_READ = Config(
         exclude=("uv.lock",),
         exclude_blocks=(ExcludeBlock("docs/table.md", "<!-- a -->", "<!-- b -->"),),
         large_label="big",
+        test_paths=("packages/*/tests/*",),
     ),
     tiers={1: ("src/billing/**",), 3: ("docs/**",)},
     review=Review(
@@ -490,6 +501,7 @@ EVERY_KEY_READ = Config(
         allowed_tools=("Read",),
         max_turns=50,
     ),
+    verify=Verify(commands=(VerifyCommand("tests", ("pytest", "-q"), slow=True, timeout=60),)),
 )
 
 
@@ -529,7 +541,7 @@ def test_a_project_that_sets_only_the_version_gets_these_defaults(section: str) 
     assert getattr(Config.default("0.1"), section) == getattr(DEFAULTS, section)
 
 
-def test_the_sections_are_the_fourteen() -> None:
+def test_the_sections_are_the_fifteen() -> None:
     """``Config`` has one field per section, in the order the file documents them."""
     assert tuple(f.name for f in fields(Config)) == SECTIONS
 
@@ -575,11 +587,22 @@ def test_a_file_on_disk_is_read_the_same_way(tmp_path: Path) -> None:
     assert load_config(path) == EVERY_KEY_READ
 
 
-def test_the_run_tools_are_the_ones_a_session_can_start() -> None:
+def test_the_run_tools_are_ones_a_session_can_start() -> None:
+    """Every tool the loop may start is one a session can start; the loop starts only Claude."""
     from devloop import session
     from devloop.config.run import TOOLS
 
-    assert set(TOOLS) == set(session.TOOLS)
+    assert set(TOOLS) <= set(session.TOOLS)
+    assert TOOLS == ("claude",)
+
+
+def test_a_cli_a_session_can_start_but_the_loop_cannot_is_refused() -> None:
+    """A Gemini session can run a benchmark, but the loop refuses gemini as run.tool."""
+    from devloop import session
+
+    assert "gemini" in session.TOOLS
+    with pytest.raises(ConfigError, match="run.tool 'gemini' is not one of claude"):
+        parse_config(BASE + '[run]\ntool = "gemini"\n')
 
 
 @pytest.mark.parametrize(

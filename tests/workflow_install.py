@@ -84,7 +84,7 @@ fi
 """
 #: The drift check, which runs devloop without installing it.
 DRIFT_CHECK = f'{WRITE}uvx {FLAGS} --from "$DEVLOOP" devloop doctor --check\n'
-#: The replay, which installs devloop from a checkout beside gtm_toolkit's packages.
+#: The replay, which installs devloop from a checkout beside the source project's packages.
 REPLAY = (
     f"{WRITE}uv venv -q venv\n"
     f"uv pip install -q --python venv {FLAGS} ./devloop \\\n"

@@ -34,6 +34,10 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/devloop"]
 
+# `devloop upgrade` prints the steps between two versions from the upgrading notes.
+[tool.hatch.build.targets.wheel.force-include]
+"docs/upgrading.md" = "devloop/upgrading.md"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q --import-mode=importlib"

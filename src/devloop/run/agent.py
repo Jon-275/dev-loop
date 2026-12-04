@@ -85,8 +85,19 @@ def start(
         raise WorldError(f"session {number} of {task.id} cannot start: {error}") from error
     except OSError:
         return SessionOutcome("not_started", None)
-    tokens = result.reported.tokens
-    total = None
-    if tokens is not None:
-        total = weighted(tokens.input, tokens.output, tokens.cache_read, tokens.cache_write)
-    return SessionOutcome(result.state, total)
+    return SessionOutcome(result.state, _total(result.reported.tokens))
+
+
+def _total(tokens: session.Tokens | None) -> int | None:
+    """Return the session's weighted tokens; None when any kind of them is not known.
+
+    An unknown kind never counts as zero: with the total not known, the loop starts no
+    more sessions for the task and stops, naming why (its token cap cannot be judged).
+    """
+    if tokens is None:
+        return None
+    kinds = (tokens.input, tokens.output, tokens.cache_read, tokens.cache_write)
+    if any(kind is None for kind in kinds):
+        return None
+    input_, output, cache_read, cache_write = (kind or 0 for kind in kinds)
+    return weighted(input_, output, cache_read, cache_write)

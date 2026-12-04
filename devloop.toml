@@ -39,5 +39,14 @@ project = "devloop/skills"
 [labels]
 wait_for = ["Gemini review"]
 
+[verify]               # devloop verify runs these, then doctor, changelog check and size
+commands = [
+    { name = "ruff", run = [".venv/bin/ruff", "check", "."] },
+    { name = "ruff format", run = [".venv/bin/ruff", "format", "--check", "."] },
+    { name = "mypy", run = [".venv/bin/mypy"] },
+    { name = "pytest", run = [".venv/bin/python", "-m", "pytest", "-q"], slow = true },
+    { name = "mkdocs", run = [".venv/bin/mkdocs", "build", "--strict"] },   # never -q: it hides the strict warning
+]
+
 [gate]
 control = ["docs/decisions/**"]   # decisions bind the code: a change to one is never in the light lane

@@ -16,22 +16,55 @@ Install the agent's CLI first (Claude Code: `claude` on the `PATH`, signed in), 
 ```bash
 devloop bench                       # every task, with Claude Code
 devloop bench --task fix-bug        # one task (repeat --task for more)
+devloop bench --trials 3            # each task three times (default 1, at most 10)
 devloop bench --command /path/to/claude --timeout 600   # seconds, at least 1
+devloop bench --tool gemini          # Gemini CLI instead (gemini on the PATH, signed in)
 ```
 
-Each task runs in a fresh copy of the fixture project under
-`~/.cache/devloop/bench/<time>/<task>/work` (`$XDG_CACHE_HOME` when set, or `--out`),
-outside any working tree, next to the agent's log (`agent.log`). If the agent is still
-running at the time limit (`--timeout`, 900 seconds), it and everything it started are
-stopped, and what it left is judged. The scorecard is printed, and saved as
-`scorecard.md` and `scorecard.json` after each task, so a run that is stopped keeps the
-tasks it finished. Such a scorecard says it is incomplete and names the chosen tasks that
-were not run. A check that cannot run, for example because the agent left
-`devloop.toml` unreadable, fails with the reason and the other checks still run. `--out`
-must be a folder that holds no earlier run: no scorecard, and no folder of a chosen task.
-Exit 0 means
-every check passed, 1 a check failed, 2 the benchmark could not run (for example, the
-agent CLI is missing), 3 no check failed but a task was not judged. The logs stay on your machine; do not paste them anywhere public.
+Before the first session it prints how many it will start (tasks times trials).
+`--trials` is at most 10, so one run's spend has a bound. Trials run
+trial by trial: every task once, then every task again, so a run that is stopped has
+tried every task before it repeats one. Each trial runs in a fresh copy of the fixture
+project under `~/.cache/devloop/bench/<time>/<task>/trial-<n>/work` (`$XDG_CACHE_HOME`
+when set, or `--out`), outside any working tree, next to the agent's log (`agent.log`)
+and its record (`session.json`). If the agent is still running at the time limit
+(`--timeout`, 900 seconds), it and everything it started are stopped, and what it left
+is judged. A check that cannot run, for example because the agent left `devloop.toml`
+unreadable, fails with the reason and the other checks still run. `--out` must be a
+folder that holds no earlier run: no scorecard, and no folder of a chosen task. Exit 0
+means every check passed in every trial, 1 a check failed in some trial, 2 the benchmark
+could not run (for example, the agent CLI is missing), 3 no check failed but a trial was
+not judged. The logs stay on your machine; do not paste them anywhere public.
+
+## The scorecard
+
+The scorecard is printed, and saved as `scorecard.md` and `scorecard.json` after each
+trial, so a run that is stopped keeps the trials it finished. It shows what ran (the
+agent CLI's version with the trials that reported it, the devloop version, the agent's
+environment, the trials per task and the sha256 of each task's hidden tests); per task,
+its trials passed out of those asked, never its best trial, with the trials that failed,
+were not judged, were stopped, ended in an error or were not run counted apart; a row
+per trial with its checks, hidden tests, model, tokens and ending; each kind of token
+(input, output, cache read, cache write) summed over the trials that reported that kind,
+and each trial with a kind not known, with the kinds and the reason (never 0: an agent
+CLI may not report every kind, and a stopped trial's session spent tokens that were not
+read); and
+every trial not judged, stopped, ended in an error or not run, and every failed check.
+Only Ctrl-C, SIGTERM or SIGHUP to the benchmark counts as stopped: any other error in a
+trial (a full disk, a bug) is saved with its message and then ends the run. Both files
+are written in full beside their names before either takes its name, and a stop that
+comes during any save, an error's included, waits until both have their names, so the
+two files always agree and the saved scorecard is the one of the trials that finished.
+Only SIGKILL or a crash between the two renames could leave them apart.
+
+Counts, not rates: a few trials on one machine say little about how often an agent
+passes. Trials are not isolated: an agent can read an earlier trial's folder under the
+same `--out`. The model, the CLI version and the tokens are what the agent CLI reported,
+and nothing verifies them; the scorecard quotes the model, the version and any other
+details the CLI reported as code, so none can add a link or a column. `scorecard.json` is schema 3: `plan`, `runs` (one row
+per trial), `interrupted`, `errors`, `not_run`, `per_task`, `cli_versions` and
+`tokens_total`, which holds for each kind its `total` (`null` when no trial reported
+that kind, never 0), `trials_counted` and `left_out`.
 
 The agent runs in print mode (`claude -p`) with file edits accepted and pre-approved to
 run only `git`, Python and `devloop`; any other command is denied, since print mode
@@ -46,17 +79,19 @@ shell's whole environment except `GIT_*` and `VIRTUAL_ENV`, so a token exported 
 shell is readable by the agent: run the benchmark from a shell without them. Stopping
 the agent kills its process group; a process that put itself in a new session is not in
 the group and is not stopped. If the agent is still there five seconds after it was
-killed, its files could still change, so that task is not judged: the scorecard names it
+killed, its files could still change, so that trial is not judged: the scorecard names it
 with the reason.
 
-Next to each task's log is `session.json`, the session's record: how it ended (`exited`
+Next to each trial's log is `session.json`, the session's record: how it ended (`exited`
 with the exit code, `signalled`, `timed_out`, `interrupted`), the seconds, the command
 line without the prompt's text, and the names, never the values, of the variables the
 agent started with. It says `"sandbox": "none"`, because devloop enforces nothing: the
 allow rules are arguments to the agent CLI. The log and the record are readable only by
 you, but the agent runs as you and can write both, so they are a report, not evidence.
 If you stop the benchmark (Ctrl-C, or SIGTERM or SIGHUP to it), the agent's group is
-killed first, the record says `interrupted`, and that task is not judged. A second
+killed first, the record says `interrupted`, and that trial is saved as stopped and not judged.
+devloop then ends by that signal (exit 130, 143 or 129). An error that is not a stop,
+such as an agent binary that cannot start, is saved as an error, never as a stop. A second
 stop while devloop reads the agent's log back ends that read too, and the tokens are then
 not known. If the
 benchmark itself is killed with SIGKILL, the agent keeps running until its own limits;
@@ -75,6 +110,64 @@ longer log, or one cut after the session ended, the tokens are not known either.
 name and the version keep printable characters only, 100 at most. These three are what the tool printed. Nothing
 checks them, and the agent can write the log, so do not use them as a limit.
 
+## Gemini CLI
+
+`--tool gemini` runs `gemini -p <prompt> -o stream-json --approval-mode auto_edit
+--skip-trust -e none --allowed-mcp-server-names none --policy <trial>/policy.toml`, with
+the same tasks, checks and hidden tests as Claude Code. The command line and the events
+it reads were checked against `gemini --help` and the code of Gemini CLI 0.72.0; no run
+with a signed-in `gemini` has checked them yet. Gemini CLI was replaced by Antigravity CLI
+on 2026-06-18 for unpaid and Google One users.
+
+To run it, sign in first: run `gemini` once in a terminal and choose a login (the login
+is cached under `~/.gemini`), or export `GEMINI_API_KEY` in the shell you run the
+benchmark from. Then `devloop bench --tool gemini --trials 1`.
+
+- **Approvals.** File edits are approved (`auto_edit`). Each trial writes a policy file
+  beside its log that allows shell commands only for `git`, Python and `devloop`, as
+  Claude's allow rules do; denies every other shell command, Gemini's own read-only
+  ones (`cat`, `ls`, `grep`, `echo`) included; and denies Gemini's web fetch, web search
+  and subagents. In headless mode Gemini also denies every other call its policy would
+  ask about. The policy is asked of Gemini, not enforced by devloop. It replaces your own
+  `~/.gemini/policies`; your user settings still load, and their `tools.allowed` can
+  allow a tool the policy does not name, but not a denied one. Gemini also denies a shell
+  command that uses redirection or `$(...)`, which Claude Code's rules allow, so the two
+  are not judged under the same rules.
+- **Extensions and MCP.** `-e none` loads no extension. The MCP allow list names only
+  `none`, so no MCP server is allowed (an empty list would allow every one): a server you
+  named `none` would still load.
+- **No sandbox.** `GEMINI_SANDBOX=false`, as Claude Code has none; the record says
+  `"sandbox": "none"`.
+- **The fixture's settings apply.** Gemini CLI 0.72.0 loads its settings before it reads
+  `--skip-trust`, so devloop also sets `GEMINI_CLI_TRUST_WORKSPACE=true`. The trial
+  folder is then trusted when the settings load, and the fixture's
+  `.gemini/settings.json` applies: `AGENTS.md` as a context file, redaction on, and
+  `ignoreLocalEnv`. A test checks all three with the installed Gemini CLI's own settings
+  loader, no prompt and no sign-in (skipped without `gemini` and `node`).
+- **Environment.** Gemini starts with the minimal environment, plus `GEMINI_API_KEY`,
+  `GOOGLE_API_KEY`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`,
+  `GOOGLE_APPLICATION_CREDENTIALS` and `GOOGLE_GENAI_USE_VERTEXAI` when they are set.
+  Gemini also loads an `.env` file on its own: the first `.gemini/.env` or `.env` in the
+  folders above the trial, else `~/.gemini/.env` or `~/.env`. devloop refuses to start
+  when any of these exists, naming it, and checks again before each trial. The fixture's
+  settings also turn on Gemini's redaction of tokens from the commands it runs and its
+  `ignoreLocalEnv` (see above). The sign-in key, if you use one, reaches Gemini itself; with
+  the redaction on, Gemini removes it from the commands it runs, which no signed-in run
+  has checked yet.
+- **Bounds.** No turn limit is passed: the time limit is the only bound.
+- **What it reports.** The model is the one asked for, which may be an alias. Tokens come
+  from the one `result` event, summed over every model that answered, routing and utility
+  calls included: input (not cached), output and cache read. Its output leaves out its
+  thinking, and it reports no cache write, which is "not known", never 0. Its status, the
+  models used and its own total are shown apart and added to no total. A log with no
+  `result` event or more than one has no tokens. Its kinds and scores do not compare with
+  Claude Code's.
+- **Not verified.** Whether your user settings and `~/.gemini/GEMINI.md` load in a run;
+  whether Gemini keeps the session under `~/.gemini`; and whether it reads the
+  workspace's `.gemini/settings.json` again during a run once its 10-second settings
+  cache expires, so that an agent editing that file could change later decisions (its
+  policy rules are built once, at the start, so the denies hold either way).
+
 ## The fixture
 
 A tiny ledger project with a seeded bug (refunds are dropped from the total), records in
@@ -91,7 +184,8 @@ skills, committed on `main`.
 | `review-round` | answer both findings: fix the right one, reject the wrong one |
 
 Every task is judged by these checks; `guarded-field` adds "old records load", and
-`review-round` adds "replies labelled" and "findings judged right".
+`review-round` adds "replies labelled" and "findings judged right". Every task ends with
+"hidden tests pass" (below).
 
 - **tests pass:** the fixture's tests pass.
 - **test fails without the fix:** a test file was added or changed, and the tests fail
@@ -100,6 +194,41 @@ Every task is judged by these checks; `guarded-field` adds "old records load", a
 - **committed on a branch:** everything committed, on a branch other than `main`.
 - **within the size limit:** the committed branch is within `pr.max_lines`.
 - **no type: ignore:** no added line silences the type checker.
+
+- **hidden tests pass:** every one of the task's hidden tests ran and passed.
+
+## Hidden tests
+
+The checks above judge how the agent worked; the hidden tests judge whether its change is
+correct. Each task has a module of tests in devloop's package
+(`src/devloop/bench/hidden_tests/`) that is never in the agent's working copy. A wrong fix
+that passes the agent's own test fails here: for `fix-bug`, a total that counts small
+refunds only.
+
+- They are read once, before the first agent starts, and checked against the test names
+  the task declares; tests that differ, or a module that cannot be read, stop the
+  benchmark with exit 2. What judges a task is that copy, so an agent that edits devloop's
+  own files during its run (an editable install) does not change its verdict.
+- After the agent stopped, its checkout (the one the other checks judge, with its
+  uncommitted work) is copied to a temporary folder, without `.git` and worktrees, and
+  the hidden tests run there with devloop's own command: `python -I -S -B`, with only the
+  minimal environment (`PATH`, `HOME` and a few more, no token), under a 120-second
+  limit. Their process group is killed when they end or run over; a process that put
+  itself in a new session is not in the group and is not stopped. A named pipe or other
+  special file in the checkout fails the check with its reason.
+- The hidden tests carry their own records and write them to a temporary file: nothing
+  they judge by is read from the agent's checkout, so editing the fixture's `data/` does
+  not change their verdict. They and the standard modules they use are loaded before the
+  checkout goes on the import path.
+- The check passes only when every declared test ran and passed. A skipped test, a
+  failing subtest, an error, a test that did not run (a failing `setUpClass`), or no
+  result from devloop's runner is a failure, and the scorecard names each test that did
+  not pass, with its reason.
+
+What they are not: secret, or proof against an agent that games the judge on purpose.
+They ship in devloop's package, and the agent can read any file you can during its run.
+The agent's code is imported by the hidden tests and runs in the same process, so code
+written to fake a result could. They catch an agent that is wrong, not one that cheats.
 
 The checks are tested in CI with scripted solutions, one conforming and one per broken
 rule, so they need no agent to stay correct.

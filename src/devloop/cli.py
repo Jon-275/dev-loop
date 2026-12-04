@@ -41,7 +41,9 @@ def _parser() -> argparse.ArgumentParser:
         ("init", "write devloop.toml if absent and render the layout for every tool"),
         ("sync", "re-render AGENTS.md blocks, skills and adapters from their sources"),
         ("doctor", "check the project is set up and nothing has drifted"),
+        ("upgrade", "move every devloop pin to the installed release and re-render"),
         ("size", "report a pull request's size (or, with --base, a branch's) against pr.max_lines"),
+        ("verify", "run every local gate the way CI does, one result line each (not tasks verify)"),
         ("changelog", "check changelog fragments, or build them into the changelog"),
         ("changes", "in CI, say whether a pull request changes only documentation"),
         ("pr-open", "refuse a push to a branch whose PR already merged or closed"),
@@ -314,10 +316,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         from devloop.task_file import main as tasks_main
 
         return tasks_main(argv[1:])
+    if argv[:1] == ["upgrade"]:  # the upgrade parses its own arguments
+        from devloop.upgrade import main as upgrade_main
+
+        return upgrade_main(argv[1:])
     if argv[:1] == ["status"]:  # the status screen parses its own arguments
         from devloop.status import main as status_main
 
         return status_main(argv[1:])
+    if argv[:1] == ["verify"]:  # the local gates parse their own arguments
+        from devloop.verify import main as verify_main
+
+        return verify_main(argv[1:])
     if argv[:1] == ["review"]:  # the review parses its own arguments
         from devloop.review.command import main as review_main
 
