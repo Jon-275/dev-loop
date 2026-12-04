@@ -186,7 +186,7 @@ def installed_commit() -> str | None:
 def reviewers(spec: str) -> tuple[tuple[str, str], ...]:
     """Return the reviewers ``--reviewers`` names, each with the name of its key's secret.
 
-    ``gemini,reflection=REFLECTION_KEY``: a provider, and optionally the secret that
+    ``gemini,mine=MINE_KEY``: a provider, and optionally the secret that
     holds its key (``<PROVIDER>_API_KEY`` when left out). The workflow's own token is
     never a reviewer's key: it would be sent to the model's vendor.
 

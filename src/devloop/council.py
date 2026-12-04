@@ -611,6 +611,40 @@ def checks_warnings(config: Config) -> list[str]:
     ]
 
 
+def reviewer_warnings(config: Config) -> list[str]:
+    """Return a warning when a ``reflection`` reviewer sends a key of its own to Reflection.
+
+    ``reflection`` is a reserved built-in name (decision 0021): a
+    ``[review.reviewers.reflection]`` table that sets its own ``key`` can still resolve to
+    the built-in endpoint. That is right for a project that renamed its Reflection key,
+    and a trap for one that meant a reviewer of its own. The endpoint is the one
+    resolving the reviewer gives, so a table that switches to another API (and so to
+    another host) is not warned about; one that cannot resolve is reported when used. A
+    table that sets its own ``base_url``, even Reflection's, chose its endpoint on purpose.
+    """
+    from urllib.parse import urlparse
+
+    from devloop.review.model import ReviewError
+    from devloop.review.providers import BUILT_IN, resolve
+
+    own = config.review.reviewers.get("reflection")
+    built_in = BUILT_IN["reflection"]
+    if own is None or not own.key or own.key == built_in.key or own.base_url:
+        return []
+    try:
+        resolved = resolve("reflection", config.review.reviewers)
+    except ReviewError:
+        return []
+    if resolved.base_url != built_in.base_url:
+        return []
+    host = urlparse(built_in.base_url).hostname or built_in.base_url
+    return [
+        f"[review.reviewers.reflection] sets key {own.key!r} and no base_url, so that key "
+        f"is sent to Reflection's built-in endpoint ({host}). If this is a reviewer of "
+        "your own, set its base_url, or give it another name (decision 0021)"
+    ]
+
+
 def gate_warnings(config: Config) -> list[str]:
     """Return a warning when the merge gate is told to wait for the council's status.
 
@@ -895,6 +929,7 @@ def warnings(root: Path, config: Config | None = None) -> list[str]:
         return []  # a broken config is a problem, reported by diagnose()
     found = gate_warnings(config)  # needs no card, so a broken card does not hide it
     found += checks_warnings(config)
+    found += reviewer_warnings(config)
     found += base_caller_warnings(root)
     if config.council.require_status:
         found += caller_warnings(root)

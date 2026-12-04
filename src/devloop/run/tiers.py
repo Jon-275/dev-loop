@@ -142,6 +142,23 @@ def _package_init(name: str) -> bool:
     return name.startswith("__init__.") and name.endswith(_IMPORTABLE)
 
 
+def protected(path: str) -> bool:
+    """Return whether ``path`` is one of the loop's protected paths, whatever its case.
+
+    A control file (:data:`PROTECTED`, ``.github/`` included), a protected name or name
+    pattern, or a path in a protected folder: each is tier 1 in :func:`effective_tier`,
+    and a head that changes one is never pushed by the loop (decision 0024).
+    """
+    folded = path.casefold()
+    parts = folded.split("/")
+    return bool(
+        any(fnmatchcase(folded, glob.casefold()) for glob in PROTECTED)
+        or parts[-1] in PROTECTED_NAMES
+        or any(fnmatchcase(parts[-1], pattern) for pattern in PROTECTED_PATTERNS)
+        or PROTECTED_FOLDERS.intersection(parts[:-1])
+    )
+
+
 def effective_tier(
     task: Task,
     paths: Sequence[str],
@@ -180,17 +197,15 @@ def effective_tier(
     folded_named = {word.casefold() for word in named}
     modules = [word.split(".") for word in folded_named if _MODULE.fullmatch(word)]
     pointers = {path.casefold() for path in submodules}
-    control = [glob.casefold() for glob in (*PROTECTED, *tiers.get(1, ()))]
+    control = [glob.casefold() for glob in tiers.get(1, ())]
 
     def tier(path: str) -> int:
         """Return one path's tier."""
         folded = path.casefold()
         parts = folded.split("/")
         if (
-            any(fnmatchcase(folded, glob) for glob in control)
-            or parts[-1] in PROTECTED_NAMES
-            or any(fnmatchcase(parts[-1], pattern) for pattern in PROTECTED_PATTERNS)
-            or PROTECTED_FOLDERS.intersection(parts[:-1])
+            protected(path)
+            or any(fnmatchcase(folded, glob) for glob in control)
             or any(_module_file(parts, module) for module in modules)
             or (len(parts) == 1 and parts[0].endswith(_IMPORTABLE))
             or (len(parts) == 2 and _package_init(parts[1]))

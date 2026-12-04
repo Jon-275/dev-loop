@@ -7,7 +7,9 @@ not reset a task's sessions or tokens.
 
 A session's ``start`` is written and flushed to disk before the agent starts, so a
 harness that is killed still counts the session; with no ``end`` its tokens are not
-known. Within a run, the file must be exactly the bytes this process read and wrote: any
+known. A review session's ``end`` holds the threads it was handed and the head it left,
+until a ``posted`` event says its replies are on GitHub, so a crash does not lose them.
+Within a run, the file must be exactly the bytes this process read and wrote: any
 other byte, appended or changed, stops the run. Between runs, ``ledger.seal`` holds the
 length and hash of the last state the loop wrote, and a ledger that matches neither it
 nor the write it was about to make stops the next run.
@@ -27,7 +29,9 @@ from pathlib import Path
 from typing import TypeGuard
 
 VERSION = 1
-EVENTS = ("start", "end", "stop", "accept-unknown", "wait", "release")
+EVENTS = ("start", "end", "stop", "accept-unknown", "wait", "release", "posted", "dropped")
+#: The most thread ids one review session's replies may name in the ledger.
+MAX_THREADS = 1000
 #: Cache reads count this much of a token (decision 0017, answer 5).
 CACHE_READ_WEIGHT = 0.1
 
@@ -51,6 +55,36 @@ class Spent:
     last: str | None = None
 
 
+@dataclass(frozen=True)
+class Pending:
+    """A review session's replies, not yet posted: where to, and after which push."""
+
+    #: The session's number, its pull request and the threads it was handed.
+    n: int
+    pr: int
+    threads: frozenset[str]
+    #: The head the session left, and whether it made a commit (then it waits for a push).
+    after: str
+    committed: bool
+
+
+def _replies_ok(value: object) -> bool:
+    """Return whether ``value`` is an ``end`` event's ``replies`` field as the loop writes it."""
+    if not isinstance(value, dict) or set(value) != {"pr", "threads", "after", "committed"}:
+        return False
+    threads, after = value["threads"], value["after"]
+    return (
+        _number(value["pr"])
+        and isinstance(threads, list)
+        and len(threads) <= MAX_THREADS
+        and all(isinstance(t, str) and 0 < len(t) <= 200 for t in threads)
+        and isinstance(after, str)
+        and 0 < len(after) <= 100
+        and after.isprintable()
+        and isinstance(value["committed"], bool)
+    )
+
+
 def _state(data: bytes) -> dict[str, object]:
     """Return what the seal says about ``data``: its length and hash."""
     return {"length": len(data), "sha256": hashlib.sha256(data).hexdigest()}
@@ -59,6 +93,24 @@ def _state(data: bytes) -> dict[str, object]:
 def _number(value: object) -> TypeGuard[int]:
     """Return whether ``value`` is a whole number of zero or more (a bool is not)."""
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _replies_at_end(event: dict[str, object]) -> bool:
+    """Return whether an event's ``replies`` field is on an ``end`` and well formed."""
+    return event["event"] == "end" and _replies_ok(event["replies"])
+
+
+def _valid(event: object) -> bool:
+    """Return whether ``event`` is a run event as the loop writes it, read or about to be."""
+    return (
+        isinstance(event, dict)
+        and event.get("v") == VERSION
+        and event.get("event") in EVENTS
+        and isinstance(event.get("task"), str | None)
+        and ("n" not in event or _number(event["n"]))
+        and (event["event"] not in ("posted", "dropped") or _number(event.get("n")))
+        and ("replies" not in event or _replies_at_end(event))
+    )
 
 
 class Ledger:
@@ -150,13 +202,7 @@ class Ledger:
                 event = json.loads(line)
             except ValueError as error:
                 raise LedgerError(f"{self.path} line {number} is not JSON") from error
-            if (
-                not isinstance(event, dict)
-                or event.get("v") != VERSION
-                or event.get("event") not in EVENTS
-                or not isinstance(event.get("task"), str | None)
-                or ("n" in event and not _number(event["n"]))
-            ):
+            if not _valid(event):
                 raise LedgerError(f"{self.path} line {number} is not a run event")
             events.append(event)
         return events
@@ -190,7 +236,10 @@ class Ledger:
         """Append one event and flush it, and its seal, to disk before returning."""
         if event not in EVENTS:
             raise ValueError(f"unknown run event {event!r}")
-        line = json.dumps({"v": VERSION, "event": event, "task": task, **fields}, sort_keys=True)
+        record = {"v": VERSION, "event": event, "task": task, **fields}
+        if not _valid(record):  # never write what the next read would refuse
+            raise LedgerError(f"{self.path}: the {event} event to append is not a run event")
+        line = json.dumps(record, sort_keys=True)
         data = line.encode("ascii") + b"\n"
         before = self._current()
         try:
@@ -266,6 +315,55 @@ class Ledger:
             if event["task"] == task and event["event"] in ("wait", "release"):
                 last = event["event"]
         return last == "release"
+
+    def _replies(self, task: str) -> tuple[Pending | None, Pending | None]:
+        """Return the task's newest session's replies: due, and released but not dropped.
+
+        Only the newest session counts: a later session supersedes an earlier one's
+        replies. A ``wait`` naming a session (``n``) is about its replies; a ``release``
+        after it lets the owner go on without them, and they stay due until a
+        ``dropped`` event records it. A ``posted`` or ``dropped`` event for a session
+        whose ``end`` holds no replies makes the ledger unreadable, never "nothing due".
+        """
+        newest: int | None = None
+        replies: dict[int, Pending] = {}
+        done: set[int] = set()  # posted or dropped
+        released: set[int] = set()
+        waiting_on: int | None = None
+        for event in self.events():
+            number, found, kind = event.get("n"), event.get("replies"), event["event"]
+            if event["task"] != task:
+                continue
+            if kind == "release" and waiting_on is not None:
+                released.add(waiting_on)
+                waiting_on = None
+            if not isinstance(number, int):
+                continue
+            if kind == "start":
+                newest = number
+            elif kind == "end" and isinstance(found, dict):  # checked by events()
+                threads = frozenset(str(t) for t in found["threads"])
+                after, committed = str(found["after"]), found["committed"] is True
+                replies[number] = Pending(number, int(found["pr"]), threads, after, committed)
+            elif kind in ("posted", "dropped"):
+                if number not in replies:
+                    raise LedgerError(f"{self.path}: {task}'s session {number} left no replies")
+                done.add(number)
+            elif kind == "wait":
+                waiting_on = number
+        if newest is None or newest not in replies or newest in done:
+            return None, None
+        if newest in released:
+            return None, replies[newest]
+        return replies[newest], None
+
+    def unposted(self, task: str) -> Pending | None:
+        """Return the replies of the task's newest session, if they are due and not posted."""
+        return self._replies(task)[0]
+
+    def released_replies(self, task: str) -> Pending | None:
+        """Return the replies the owner released the task from, not yet recorded dropped."""
+        return self._replies(task)[1]
 
     def next_number(self, task: str) -> int:
         """Return the number the task's next session gets: one more than any so far."""
