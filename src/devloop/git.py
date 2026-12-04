@@ -11,6 +11,24 @@ from pathlib import Path
 #: branch's name.
 FULL_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
+#: A branch name devloop will ask GitHub about: what git itself allows in a branch's
+#: name, and no more than 255 bytes. Checked before the name is put, percent-encoded,
+#: in a URL.
+_BAD_REF = re.compile(
+    r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{|//|^/|/$|^\.|/\.|\.$|\.lock$|\.lock/|^@$|^-|^HEAD$"
+)
+
+
+def ref_ok(ref: object) -> bool:
+    """Return whether ``ref`` is a branch name as git allows one, in UTF-8."""
+    if not isinstance(ref, str):
+        return False
+    try:
+        size = len(ref.encode())
+    except UnicodeError:  # stray bytes from the environment: not a name to ask about
+        return False
+    return 0 < size <= 255 and not _BAD_REF.search(ref)
+
 
 def git(root: Path, *args: str) -> str:
     """Run git in ``root`` with no inherited ``GIT_*`` variables and return its output."""

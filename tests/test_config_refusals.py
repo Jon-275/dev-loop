@@ -327,6 +327,13 @@ REFUSED = [
     ('[run]\nbase = "-x"', "run.base '-x' is not a branch name devloop accepts"),
     ('[run]\ntool = "codex"', "run.tool 'codex' is not one of claude"),
     ('[run]\nbase = "a..b"', "run.base 'a..b' is not a branch name devloop accepts"),
+    ('[run]\nbase = "main.lock"', "run.base 'main.lock' is not a branch name devloop accepts"),
+    ('[run]\nbase = "main/"', "run.base 'main/' is not a branch name devloop accepts"),
+    ('[run]\nbase = "feature//x"', "run.base 'feature//x' is not a branch name devloop accepts"),
+    ('[run]\nbase = "a.lock/b"', "run.base 'a.lock/b' is not a branch name devloop accepts"),
+    ('[run]\nbase = "a/.b"', "run.base 'a/.b' is not a branch name devloop accepts"),
+    ('[run]\nbase = "a."', "run.base 'a.' is not a branch name devloop accepts"),
+    ('[run]\nbase = "HEAD"', "run.base 'HEAD' is not a branch name devloop accepts"),
 ]
 
 
