@@ -113,8 +113,17 @@ def _no_stray_tests(
                 raise Doubt(f"{path} defines tests but matches no checks.tests glob")
 
 
-#: The files pytest reads its options from, at the root.
-PYTEST_SETTINGS = ("pyproject.toml", "pytest.ini", "pytest.toml", "setup.cfg", "tox.ini")
+#: The files pytest reads its options from, at the root (pytest also reads the dot-prefixed
+#: ``.pytest.ini`` and ``.pytest.toml``).
+PYTEST_SETTINGS = (
+    "pyproject.toml",
+    "pytest.ini",
+    ".pytest.ini",
+    "pytest.toml",
+    ".pytest.toml",
+    "setup.cfg",
+    "tox.ini",
+)
 
 
 def _no_doctests(files: Iterable[str], read: Callable[[str], str]) -> None:
