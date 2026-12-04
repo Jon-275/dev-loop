@@ -342,6 +342,8 @@ def test_doctests_pytest_collects_run_everything(setting: str) -> None:
     ("settings", "text"),
     [
         ("pyproject.toml", '[tool.pytest.ini_options]\npython_files = ["check_*.py"]\n'),
+        ("pyproject.toml", '[tool.pytest]\npython_files = ["check_*.py"]\n'),
+        ("pytest.toml", '[pytest]\npython_files = ["check_*.py"]\n'),
         ("pytest.ini", "[pytest]\npython_files = check_*.py\n"),
         ("setup.cfg", "[tool:pytest]\npython_files = check_*.py\n"),
         ("tox.ini", "[pytest]\npython_files = check_*.py other_*.py\n"),

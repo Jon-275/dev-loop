@@ -100,11 +100,15 @@ def _pytest_files(files: Iterable[str], read: Callable[[str], str]) -> tuple[str
             text = read(name)
             if name.endswith(".toml"):
                 data = tomllib.loads(text)
-                table = data.get("tool", {}).get("pytest", {}).get("ini_options", {})
-                if name == "pytest.toml":
-                    table = data.get("pytest", {})
-                value = table.get("python_files") if isinstance(table, dict) else None
-                values = value.split() if isinstance(value, str) else list(value or [])
+                native = data.get("pytest", {}) if name == "pytest.toml" else {}
+                if name == "pyproject.toml":
+                    native = data.get("tool", {}).get("pytest", {})
+                # pytest 9 reads its native table; the ini_options table as before.
+                tables = [native, native.get("ini_options", {})]
+                values: list[str] = []
+                for table in tables:
+                    value = table.get("python_files") if isinstance(table, dict) else None
+                    values += value.split() if isinstance(value, str) else list(value or [])
             else:
                 parser = configparser.ConfigParser(interpolation=None)
                 parser.read_string(text)
