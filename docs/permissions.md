@@ -19,7 +19,7 @@ tools = ["mcp__docs__search"]
 |---|---|---|
 | `commands` | `[]` | The commands the agent may run. A command is allowed when its words start with one entry's words: `git status` allows `git status -s`, not `git push`. Words are compared exactly, so `git` and `/usr/bin/git` are different commands. An entry may hold only letters, digits and `_ . / : = @ % + , -`, and may not start with a word that runs other text (`sudo`, `env`, `timeout`, `xargs`, `bash`, `cd`, ...): list the command it would run instead. |
 | `network` | `false` | Whether the agent may use the network. When false the hook refuses `WebFetch` and `WebSearch`. |
-| `writable` | `["."]` | The paths, relative to the project root, that file tools and shell redirections may write. |
+| `writable` | `["."]` | The paths, relative to the project root, that file tools and shell redirections may write. With `.` (the default, [decision 0025](decisions/0025-writable-defaults-to-the-project.md)), a program run by its path is refused unless it is protected, such as `.venv/bin/ruff`: narrow `writable` to run `scripts/check.sh`. |
 | `tools` | `[]` | Other tools, by exact name (an MCP tool, say), that the hook lets through. |
 
 ## What the hook does
@@ -55,16 +55,33 @@ protected paths are:
 - files that run code later, outside any sandbox: `.git/` (its config and hooks),
   `.gitattributes` (its filters name commands git runs), `.pre-commit-config.yaml`,
   `.husky/`, `.envrc` (direnv), `.vscode/` and `.idea/` (tasks that run when the
-  folder is opened);
+  folder is opened), and `.venv/` (the virtual environment, whose programs path-named
+  commands run);
 - at any depth: a `.git` part (a nested repository, or a `.git` gitdir file, whose
   config runs code when git runs in that folder) and the instruction files `AGENTS.md`,
   `CLAUDE.md`, `GEMINI.md` and `.github/copilot-instructions.md`, which tools read in
   subfolders too. The sandbox cannot cover these, since `denyWrite` cannot list every
   folder: for a command the agent runs, only the root ones are closed.
 
+A program run by its path (`.venv/bin/ruff`, `./scripts/check.sh`, an absolute path) is
+refused from any folder but the project root. It is also refused when the file it leads
+to is one the agent may write: inside a `writable` path and not protected. Links are
+followed and case is ignored, so a link or a case variant does not change the answer.
+The refusal names the file and says to narrow `writable` so it does not cover it.
+
 A bare command (`git`, not `.venv/bin/ruff`) found on `PATH` inside the project is
 refused, since the agent could have written it. The hook looks it up on its own `PATH`,
 which may differ from the agent's shell (a shell that put `.venv/bin` first, say).
+
+### Upgrading: path-named programs under `writable`
+
+Before this check, an allowed program run by its path was accepted wherever it was. Now
+a project that leaves `writable` unset (so `.`, the whole project) and lists, say,
+`scripts/check.sh` or `node_modules/.bin/eslint` in `commands` sees those refused,
+since the agent could rewrite them and then run what it wrote. `.venv/bin/...` keeps
+working, because `.venv` is protected. To allow such a program, list `writable` so it
+does not cover the program's folder, for example
+`writable = ["src", "tests", "docs", ".devloop/notes"]` with the program in `scripts/`.
 
 ## It fails closed
 
@@ -101,7 +118,8 @@ When `claude` is in `agents.tools`, `devloop sync` merges the section into the p
 - `sandbox`: `enabled`, `failIfUnavailable` and not `allowUnsandboxedCommands`, so Bash
   runs in the operating system's sandbox or not at all; `autoAllowBashIfSandboxed`
   false unless the project set it; and the protected paths in `filesystem.denyWrite`,
-  so no allowed command rewrites the rules. The sandbox asks before any network host
+  so no allowed command rewrites the rules, except `.venv`, which `uv sync` and
+  `uv run` must write inside the sandbox. The sandbox asks before any network host
   that is not in `sandbox.network.allowedDomains`, and refuses in `dontAsk` mode.
 
 `.git` is in `denyWrite` whole. Git reads config and commands from many files in it
@@ -196,9 +214,18 @@ The hook limits what the agent types, not what runs. Know its limits:
   `.git` half. Until then, use the hook while you watch the session, not unattended.
 
 - **An allowed command can run code the agent wrote.** `uv run pytest` runs the
-  agent's `conftest.py`; `make` runs its `Makefile`. The allowlist is not a code
+  agent's `conftest.py`; `make` runs its `Makefile`. An interpreter given a writable
+  script (`python scripts/x.py`) runs it, since only the program is judged, and an
+  allowed `uv sync` or `pip install` rewrites `.venv`. The allowlist is not a code
   boundary. Claude Code's sandbox (`sandbox.enabled`, Bash only) is the boundary for
   what those commands can reach.
+- **A sandboxed command can still write `.venv`, and you run it later.** `.venv` stays
+  out of the sandbox's `denyWrite` so `uv sync` works, so an allowed command (a test
+  runner running the agent's `conftest.py`, say) can rewrite a program there. A program
+  you later run from `.venv` outside the sandbox then runs what was written, the
+  pre-push guard's `.venv/bin/devloop` included. Running each session in its own
+  isolated copy of the project ([decision 0023](decisions/0023-session-isolation.md))
+  closes it.
 - **`writable` limits file tools and redirections, not programs.** An allowed `cp` or
   `git checkout` writes wherever the operating system lets it.
 - **Option values are not paths to the hook.** `git diff --output=FILE` writes `FILE`.

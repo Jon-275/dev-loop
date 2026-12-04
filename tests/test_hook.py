@@ -436,3 +436,141 @@ def test_each_command_is_looked_up_on_path_once_per_call(
     monkeypatch.setattr(shutil, "which", which)
     judge(_bash("; ".join(["git status"] * 500), root), root, PERMS)
     assert calls == ["git"]
+
+
+def _programs(root: Path) -> Path:
+    """Write the small programs the path tests run, and return ``root``."""
+    for rel in ("scripts/check.sh", "src/check.sh", ".venv/bin/ruff", "bin/tool"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("#!/bin/sh\n", encoding="utf-8")
+        (root / rel).chmod(0o755)
+    return root
+
+
+def _runs(command: str, root: Path, allowed: str, writable: tuple[str, ...]) -> None:
+    """Judge ``command`` with ``allowed`` and ``git status`` as the allowed commands."""
+    perms = Permissions(commands=((allowed,), ("git", "status")), writable=writable)
+    judge(_bash(command, root), root, perms)
+
+
+@pytest.mark.parametrize("rel", [".venv/bin/ruff", ".VENV/bin/ruff", ".venv/new"])
+def test_the_virtual_environment_is_protected(rel: str, root: Path) -> None:
+    _programs(root)
+    perms = Permissions(writable=(".",))
+    for tool in ("Write", "Edit"):
+        with pytest.raises(Refused, match="protected"):
+            judge(_write_call(rel, root, tool), root, perms)
+    with pytest.raises(Refused, match="protected"):
+        judge(_bash(f"git status > {rel}", root), root, Permissions(commands=(("git",),)))
+
+
+def test_a_protected_program_runs_by_its_path_under_the_default(root: Path) -> None:
+    _programs(root)
+    _runs(".venv/bin/ruff check .", root, ".venv/bin/ruff", (".",))
+
+
+@pytest.mark.parametrize(
+    "name", ["scripts/check.sh", "./scripts/check.sh", "src/../scripts/check.sh", "ABS"]
+)
+def test_a_program_the_agent_may_write_is_refused(name: str, root: Path) -> None:
+    _programs(root)
+    name = f"{root}/scripts/check.sh" if name == "ABS" else name
+    with pytest.raises(Refused) as caught:
+        _runs(name, root, name, (".",))
+    assert "may write" in str(caught.value)
+    assert "narrow writable" in str(caught.value)
+    assert "scripts/check.sh" in str(caught.value)
+
+
+def test_narrowing_writable_lets_a_program_outside_it_run(root: Path) -> None:
+    _programs(root)
+    _runs("scripts/check.sh", root, "scripts/check.sh", ("src",))
+    with pytest.raises(Refused, match="may write"):
+        _runs("src/check.sh", root, "src/check.sh", ("src",))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "timeout 5 scripts/check.sh",
+        "nice -n 5 scripts/check.sh",
+        "nohup scripts/check.sh",
+        "env scripts/check.sh",
+        "time -p scripts/check.sh",
+        "sh -c 'scripts/check.sh'",
+        "bash -c 'timeout 5 scripts/check.sh'",
+        "git status && scripts/check.sh",
+    ],
+)
+def test_a_writable_program_is_refused_through_wrappers_and_shells(
+    command: str, root: Path
+) -> None:
+    _programs(root)
+    with pytest.raises(Refused, match="may write"):
+        _runs(command, root, "scripts/check.sh", (".",))
+
+
+def test_a_program_is_judged_by_where_its_links_lead(root: Path) -> None:
+    _programs(root)
+    (root / "bin/check").symlink_to("../src/check.sh")
+    with pytest.raises(Refused, match="may write") as caught:
+        _runs("bin/check", root, "bin/check", ("src",))
+    assert "bin/check is src/check.sh" in str(caught.value)
+    (root / "src/run").symlink_to("../bin/tool")
+    _runs("src/run", root, "src/run", ("src",))
+    (root / "tools").mkdir()
+    (root / "tools/ruff").symlink_to("../.venv/bin/ruff")
+    _runs("tools/ruff", root, "tools/ruff", (".",))
+
+
+@pytest.mark.parametrize(
+    ("rel", "writable", "expected"),
+    [
+        ("SRC/check.sh", ("src",), True),
+        ("Src/x", ("sRc",), True),
+        ("src", ("src",), True),
+        ("srcx/check.sh", ("src",), False),
+        ("scripts/check.sh", ("src",), False),
+        ("anything", (".",), True),
+        (".VENV/bin/ruff", (".",), False),
+        (".git/hooks/x", (".",), False),
+    ],
+)
+def test_who_may_write_a_program_ignores_case(
+    rel: str, writable: tuple[str, ...], expected: bool
+) -> None:
+    assert hook._agent_may_write(rel, writable) is expected
+
+
+@pytest.mark.parametrize("name", ["SRC/check.sh", "Src/check.sh"])
+def test_a_case_variant_of_a_writable_program_is_refused(name: str, root: Path) -> None:
+    _programs(root)
+    if not (root / "SRC").exists():
+        pytest.skip("this disk tells case apart, so SRC is not src")
+    with pytest.raises(Refused, match="may write"):
+        _runs(name, root, name, ("src",))
+
+
+def test_a_program_in_the_hand_off_notes_is_refused(root: Path) -> None:
+    notes = root / ".devloop/notes"
+    notes.mkdir(parents=True)
+    (notes / "run.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    with pytest.raises(Refused, match="may write"):
+        _runs(".devloop/notes/run.sh", root, ".devloop/notes/run.sh", (".",))
+
+
+def test_the_sandbox_still_lets_uv_write_the_virtual_environment() -> None:
+    denied = hook.deny_paths()
+    assert "./.venv" not in denied
+    assert all(f"./{p}" in denied for p in hook.PROTECTED if p not in (".devloop", ".venv"))
+
+
+def test_the_default_writable_refuses_a_path_named_program(root: Path) -> None:
+    _programs(root)
+    (root / "devloop.toml").write_text(
+        '[framework]\nversion = "0.14"\n\n[agents.permissions]\ncommands = ["scripts/check.sh"]\n',
+        encoding="utf-8",
+    )
+    stdin = json.dumps(_bash("scripts/check.sh", root)).encode()
+    with pytest.raises(Refused, match="narrow writable"):
+        hook.pre_tool(stdin, {"CLAUDE_PROJECT_DIR": str(root)})
