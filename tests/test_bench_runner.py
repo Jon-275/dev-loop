@@ -13,7 +13,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
@@ -273,28 +273,78 @@ sys.exit(main(["bench", "--command", sys.argv[1], "--task", "fix-bug", "--out", 
 """
 
 
+#: The stopping signals a bench child starts with, whatever the test run's parent did.
+STOPPING = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+
+
+def _default_stops() -> None:
+    """In the child, before it runs: take the stopping signals the default way.
+
+    A test run started with nohup or ``&`` ignores SIGHUP or SIGINT, and a child inherits
+    that, so a signal the test sends would be ignored and the test would wait it out.
+    """
+    for number in STOPPING:
+        signal.signal(number, signal.SIG_DFL)
+
+
+def _ignoring_sighup() -> None:
+    """In the child: the stopping signals the default way, but SIGHUP ignored (nohup)."""
+    _default_stops()
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+
+
+def _bench_until_started(
+    tmp_path: Path, preexec: Callable[[], None]
+) -> tuple[subprocess.Popen[bytes], Path]:
+    """Start ``devloop bench`` on a slow agent; return it and its output once the agent runs."""
+    script, out = tmp_path / "agent.py", tmp_path / "out"
+    script.write_text(f"#!{sys.executable}\n{SLOW_AGENT}", encoding="utf-8")
+    script.chmod(0o755)
+    bench = subprocess.Popen(
+        [sys.executable, "-c", BENCH, str(script), str(out)], preexec_fn=preexec
+    )
+    deadline = time.monotonic() + 60
+    while not (tmp_path / "started").exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert (tmp_path / "started").exists(), "the agent never started"
+    return bench, out
+
+
+def _saved_as_stopped(out: Path) -> None:
+    """Check the scorecard names the one trial as stopped, and nothing as run."""
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert saved["interrupted"] == [{"task": "fix-bug", "trial": 1}]
+    assert saved["runs"] == [] and saved["not_run"] == []
+
+
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP])
 def test_a_stopping_signal_saves_the_stopped_trial_then_ends_by_that_signal(
     tmp_path: Path, number: int
 ) -> None:
     """SIGTERM or SIGHUP to ``devloop bench`` saves the trial as stopped, then ends by it."""
-    script, out = tmp_path / "agent.py", tmp_path / "out"
-    script.write_text(f"#!{sys.executable}\n{SLOW_AGENT}", encoding="utf-8")
-    script.chmod(0o755)
-    bench = subprocess.Popen([sys.executable, "-c", BENCH, str(script), str(out)])
+    bench, out = _bench_until_started(tmp_path, _default_stops)
     try:
-        deadline = time.monotonic() + 60
-        while not (tmp_path / "started").exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert (tmp_path / "started").exists(), "the agent never started"
         bench.send_signal(number)
         assert bench.wait(60) == -number
     finally:
         bench.kill()
         bench.wait()
-    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
-    assert saved["interrupted"] == [{"task": "fix-bug", "trial": 1}]
-    assert saved["runs"] == [] and saved["not_run"] == []
+    _saved_as_stopped(out)
+
+
+def test_a_signal_the_caller_ignores_stays_ignored(tmp_path: Path) -> None:
+    """Under nohup, SIGHUP does not stop ``devloop bench``; SIGTERM still does, and saves."""
+    bench, out = _bench_until_started(tmp_path, _ignoring_sighup)
+    try:
+        bench.send_signal(signal.SIGHUP)
+        with pytest.raises(subprocess.TimeoutExpired):
+            bench.wait(2)
+        bench.send_signal(signal.SIGTERM)
+        assert bench.wait(60) == -signal.SIGTERM
+    finally:
+        bench.kill()
+        bench.wait()
+    _saved_as_stopped(out)
 
 
 def test_an_error_that_is_not_a_stop_is_never_saved_as_a_stop(
