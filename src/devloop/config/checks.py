@@ -59,10 +59,15 @@ def _checks(data: Mapping[str, Any]) -> Checks | None:
     tests = paths("tests", default.tests)
     if not tests:
         raise ConfigError("checks.tests may not be empty")
+    test_paths = paths("test_paths", default.test_paths)
+    if not test_paths:
+        raise ConfigError(
+            "checks.test_paths may not be empty: the tests' helpers would have no edges"
+        )
     return Checks(
         sources=sources,
         tests=tests,
-        test_paths=paths("test_paths", default.test_paths),
+        test_paths=test_paths,
         full=paths("full", default.full),
         always=paths("always", default.always),
     )

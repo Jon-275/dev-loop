@@ -646,6 +646,7 @@ def test_the_loop_s_own_code_is_tier_1_here_and_summons_the_harness_role(path: s
         ("[checks]\nsources = []\n", "checks.sources may not be empty"),
         ('[checks]\nsources = ["/abs"]\n', "relative path"),
         ('[checks]\nsources = ["src"]\ntests = []\n', "checks.tests may not be empty"),
+        ('[checks]\nsources = ["src"]\ntest_paths = []\n', "checks.test_paths may not be empty"),
         ('[checks]\nsources = ["src"]\nfull = ["../x"]\n', "relative path"),
         ('[checks]\nsources = ["src"]\ntiers = 1\n', "unknown key checks.tiers"),
     ],
