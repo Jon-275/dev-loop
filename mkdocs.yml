@@ -50,3 +50,4 @@ nav:
       - Test lines count half: decisions/0019-tests-count-half.md
       - Reflection kept, not presented: decisions/0021-reflection-kept-not-presented.md
       - The replay names no project: decisions/0022-replay-names-no-project.md
+      - Session isolation: decisions/0023-session-isolation.md
