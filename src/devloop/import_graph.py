@@ -140,7 +140,9 @@ def hidden_reach(tree: ast.AST, is_source: bool) -> str | None:
                     return f"import {module}"
             if isinstance(node, ast.ImportFrom):
                 for alias in node.names:
-                    if alias.name in names:
+                    if alias.name in names or (
+                        not is_source and alias.name.startswith(PROCESS_PREFIXES)
+                    ):
                         return alias.name
         if (
             not is_source
