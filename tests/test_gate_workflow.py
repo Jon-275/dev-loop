@@ -161,7 +161,8 @@ def test_the_workflow_never_marks_a_head_pending_or_passed_itself() -> None:
 def test_only_the_gate_workflow_posts_the_gates_status() -> None:
     """One writer: no other workflow names the status, but two that share or only read it.
 
-    gate-full.yml's gate job is gate.yml's word for word; gate-refresh.yml only reads it.
+    gate-full.yml's gate job is gate.yml's word for word, and its last job posts only a
+    failure, when a full run could not start; gate-refresh.yml only reads it.
     """
     named = sorted(
         path.name
