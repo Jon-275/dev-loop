@@ -237,6 +237,22 @@ GEMINI_API_KEY=... devloop review --provider gemini --local --base origin/main
 
 It prints the summary and each finding and posts nothing.
 
+When the review ran to a result and asked the model, it records that in the clone's git
+folder (`.git/devloop/local-reviews/<commit>/<reviewer>`, shared by every worktree,
+never committed): the reviewer, the base, the time and the number of finding threads,
+never the key, the diff or a finding's text. A review that failed, was refused, was
+partial or sent nothing to the model (not routed, or no reviewed file changed) records
+nothing, and says so.
+
+The pre-push guard (`devloop pr-open`) reads the records for a branch that has no pull
+request yet. It looks only at the branch's own commits, those no other remote branch
+holds (up to 50), so a review of a branch already merged never counts for a new one.
+With no record for any of them, it warns; with a record for an earlier one, it notes how
+many commits ago. A branch with no commits of its own (all already on another remote
+branch) gets nothing. It never refuses the push,
+calls no model and reads no key. The record is a note that a review ran, not proof:
+anyone can write the file.
+
 ## Token usage
 
 A review that sent a request to the model, or tried to, says near the end of its

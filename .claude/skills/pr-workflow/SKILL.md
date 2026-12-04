@@ -42,7 +42,9 @@ gets a change through them first time.
      test that still passes proves nothing.
    - Look at what a user would see, not only at the tests: render the page, run the
      command, open the report.
-8. **Review locally** with the `review-locally` skill and fix what it finds.
+8. **Review locally** with the `review-locally` skill and fix what it finds. Do not skip
+   it: `devloop pr-open` warns on the first push of a branch whose commit has no
+   recorded `devloop review --local`.
 9. **Commit** with a conventional message (`feat:`, `fix:`, `docs:`, `chore:`), then run
    `devloop pr-open` before pushing: never push to a branch whose PR already merged or
    closed. `devloop pr-open --install` makes git run it on every push.

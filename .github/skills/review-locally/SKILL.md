@@ -35,6 +35,12 @@ diff and the rules. When you ask an agent to review instead, start a fresh agent
 session and give it the diff and the rules, not your summary or your conclusion: a
 reviewer told why the change is right tends to agree.
 
+Each completed `devloop review --local` is recorded for the commit it reviewed, in the
+clone's git folder. The pre-push guard (`devloop pr-open`) warns when a branch with no
+pull request yet is pushed with no recorded review, and notes how many commits ago the
+last one was. The record is a note, not proof: it shows the step ran, not that its
+findings were handled.
+
 ## When not to use
 
 - Threads already posted on the PR: use `address-review`.
