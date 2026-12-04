@@ -40,15 +40,21 @@ Upgrade in its own pull request:
   `framework.version` is not written `"X.Y"` (such as `"0.14.0"`, `"v0.14"` or
   `"latest"`) no longer loads. Before, only `devloop doctor` reported it. Now every
   command that reads the settings refuses it with exit 2: `sync`, `size`, `changelog`,
-  `lessons`, `council`, and in CI the review, `Review labels`, merge gate and council
-  jobs, whose statuses then never arrive. `devloop doctor` reports it as a problem
-  (exit 1 with `--check`); the commit-msg hook adds no trailer and says why; `pr-open`
-  and `devloop base` (the `Base check` job) do not read it. The jobs that read the base branch's `devloop.toml` read the old
-  value, so fix it on the default branch first, while the old release is still
-  installed, in a pull request of its own, and only then move the pins. If the pins
-  moved first, the pull request that fixes the value gets none of those statuses: an
-  administrator merges it past the required statuses, and the next pull request is
-  judged again.
+  `lessons` and `council`. In CI that means:
+    - the review, labels, merge gate and council jobs post a failure on the head
+      (`<Name> review`, `Review labels`, `Merge gate`, `Council review`), each saying the
+      check could not run; none of them passes or stays missing;
+    - the hygiene, size and drift jobs fail (their check runs are red);
+    - the `Base check` job is unchanged: `devloop base` does not read the file.
+
+  `devloop doctor` reports the value as a problem (exit 1 with `--check`); the
+  commit-msg hook adds no trailer and says why; `pr-open` does not read it. The review,
+  labels, gate and council jobs read the base branch's `devloop.toml`, so fix the value
+  on the default branch first, while the old release is still installed, in a pull
+  request of its own, and only then move the pins. If the pins moved first, the pull
+  request that fixes the value gets those failures too, as its base still holds the
+  malformed value: an administrator merges it past the required statuses, and the next
+  pull request is judged again.
 
 - **`.devloop/.gitignore` gains `upgrade.json`** on the next `devloop sync`, so the record
   a stopped `devloop upgrade` leaves is never committed. Nothing to do but sync.
