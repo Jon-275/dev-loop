@@ -48,8 +48,9 @@ reading:
   until it sets these keys.
 - Whatever `tier1` says, the loop never pushes a head that changes a protected path
   (`.github/**` included) while it pushes with a token that can change workflows (answer
-  5). Today that is every push, so such a head waits for the owner. This keeps invariant
-  I13 of [Session isolation: invariants](../isolation.md).
+  5). Today that is every push, so such a head waits for the owner. This keeps the
+  protected-path half of invariant I13 in [Session isolation: invariants](../isolation.md);
+  its tier-1 half now follows the `tier1` setting (answer 1).
 - A configuration that contradicts itself is refused, for example a tier in
   `merge_tiers` that `tier1` does not let merge.
 - When any tier merges without a yes and sessions are not isolated

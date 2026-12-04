@@ -78,10 +78,12 @@ also checks that the target is unchanged.
 - **I12 fail closed.** With no backend, or with a backend that is not set up, unattended
   mode refuses (exit 2). Attended mode with `run.isolation = "none"` keeps today's
   behaviour and says on every start that sessions are not isolated.
-- **I13 nothing protected leaves the machine.** The loop never pushes a head whose
-  effective tier is 1 or that changes a protected path (`.github/**` included). Test: an
-  imported head that adds `.github/workflows/x.yml` is never pushed, and its task waits
-  for the owner.
+- **I13 nothing protected leaves the machine.** The loop never pushes a head that changes
+  a protected path (`.github/**` included) while it pushes with a token that can change
+  workflows. Whether it pushes any other tier-1 head follows the `tier1` setting
+  ([decision 0024](decisions/0024-loop-authority-is-configuration.md); `"hold"` never
+  pushes one). Test: an imported head that adds `.github/workflows/x.yml` is never
+  pushed, and its task waits for the owner.
 - **End-state property test** (written first, against a fake box). Take any sequence of
   sessions, reviews, judgments, crashes and restarts in which the fake box takes any
   subset of the hostile actions above. At the end:

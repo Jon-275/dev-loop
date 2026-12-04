@@ -1,6 +1,6 @@
 # 0023: Session isolation for `devloop run`
 
-Status: accepted, 2026-12-04. Answer 4 is made a project setting by [decision 0024](0024-loop-authority-is-configuration.md).
+Status: accepted, 2026-12-04. Answer 4, and the tier-1 half of invariant I13, are made project settings by [decision 0024](0024-loop-authority-is-configuration.md).
 
 ## Decision
 
