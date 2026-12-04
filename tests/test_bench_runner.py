@@ -9,6 +9,8 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import signal
+import subprocess
 import sys
 import time
 from collections.abc import Sequence
@@ -254,6 +256,82 @@ def test_the_scorecard_is_saved_after_each_task_so_a_stopped_run_keeps_its_resul
     )
     assert "checks passed in 1 of 2 trials." in report
     assert "| guarded-field | 1 | stopped | stopped |" in report
+
+
+SLOW_AGENT = """
+import pathlib, sys, time
+if "--version" not in sys.argv:
+    pathlib.Path(sys.argv[0]).with_name("started").touch()
+    time.sleep(120)
+"""
+BENCH = """
+import sys
+from devloop.bench import runner
+from devloop.cli import main
+runner.AGENTS["claude"] = lambda binary: lambda p: [sys.executable, binary, p]
+sys.exit(main(["bench", "--command", sys.argv[1], "--task", "fix-bug", "--out", sys.argv[2]]))
+"""
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP])
+def test_a_stopping_signal_saves_the_stopped_trial_then_ends_by_that_signal(
+    tmp_path: Path, number: int
+) -> None:
+    """SIGTERM or SIGHUP to ``devloop bench`` saves the trial as stopped, then ends by it."""
+    script, out = tmp_path / "agent.py", tmp_path / "out"
+    script.write_text(f"#!{sys.executable}\n{SLOW_AGENT}", encoding="utf-8")
+    script.chmod(0o755)
+    bench = subprocess.Popen([sys.executable, "-c", BENCH, str(script), str(out)])
+    try:
+        deadline = time.monotonic() + 60
+        while not (tmp_path / "started").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert (tmp_path / "started").exists(), "the agent never started"
+        bench.send_signal(number)
+        assert bench.wait(60) == -number
+    finally:
+        bench.kill()
+        bench.wait()
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert saved["interrupted"] == [{"task": "fix-bug", "trial": 1}]
+    assert saved["runs"] == [] and saved["not_run"] == []
+
+
+def test_an_error_that_is_not_a_stop_is_never_saved_as_a_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent binary that cannot start is an error: it is raised, never called stopped."""
+    real = runner.run_task
+
+    def missing_the_second(
+        task: Task,
+        tool: str,
+        command: runner.AgentCommand,
+        out: Path,
+        timeout: int,
+        version: Sequence[str],
+        trial: int = 1,
+        *,
+        tests: hidden.Hidden,
+    ) -> runner.Run:
+        if task.name != "fix-bug":
+            raise FileNotFoundError("no such agent")
+        return real(task, tool, command, out, timeout, version, trial, tests=tests)
+
+    script = tmp_path / "agent.py"
+    script.write_text("", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setitem(
+        runner.AGENTS, "claude", lambda binary: lambda p: [sys.executable, binary, p]
+    )
+    monkeypatch.setattr(runner, "run_task", missing_the_second)
+    out = tmp_path / "out"
+    args = ["bench", "--command", str(script), "--out", str(out)]
+    with pytest.raises(FileNotFoundError):
+        main([*args, "--task", "fix-bug", "--task", "guarded-field"])
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert [run["task"] for run in saved["runs"]] == ["fix-bug"]
+    assert saved["interrupted"] == []
 
 
 def test_a_finished_run_s_scorecard_names_its_tasks_and_none_as_not_run(
