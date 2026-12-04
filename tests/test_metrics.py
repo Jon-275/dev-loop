@@ -285,6 +285,7 @@ def test_the_report_names_every_figure_and_every_exclusion() -> None:
     assert data["over_max_lines"] == [7] and data["labelled_share"] == 1.0
     text = metrics.render(data, T0, T0 + timedelta(days=7))
     assert "only the first page counted): #7" in text
+    assert "every line in full, whatever `pr.test_paths` says): 1 (#7)" in text
     assert "Escaped defects: not measured." in text
     assert "CI minutes: not measured." in text
     assert "| Reflection | 0 | - | 0 | 0 | 0 | n/a |" in text

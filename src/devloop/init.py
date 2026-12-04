@@ -26,6 +26,7 @@ from pathlib import Path
 
 from devloop import __version__
 from devloop.config import CONFIG_FILE, DEFAULT_SKILLS, Agents, load_config
+from devloop.pins import refs
 from devloop.sync import (
     TEMPORARY_DIR,
     Change,
@@ -61,7 +62,6 @@ _SEAL = re.compile(
     rf"(?: reviewers=(?P<reviewers>{_REVIEWER}(?:,{_REVIEWER})*))?"
     r"(?P<hash> sha256:[0-9a-f]{64})"
 )
-_PINS = re.compile(rf"{re.escape(SOURCE)}(?:/{WORKFLOWS}/[a-z-]+\.yml)?@({_REF})(?![0-9A-Za-z.])")
 
 #: Each caller init can write, and the shared workflows it calls. A caller whose
 #: template names the default branch needs ``--default-branch``.
@@ -436,7 +436,7 @@ def _other_pins(root: Path, written: set[str], ref: str) -> list[str]:
         path = root / caller_path(name)
         if caller_path(name) in written or path.is_symlink() or not path.is_file():
             continue
-        pins = set(_PINS.findall(path.read_bytes().decode("utf-8", "replace"))) - {ref}
+        pins = refs(path.read_bytes().decode("utf-8", "replace")) - {ref}
         if pins:
             notes.append(
                 f"{caller_path(name)} is pinned to {', '.join(sorted(pins))}, not {ref}, and "

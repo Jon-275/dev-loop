@@ -14,7 +14,7 @@ to `[pr]`, `[docs]` or `[changelog]` therefore takes effect from the next pull r
 
 | Key | Default | Meaning |
 |---|---|---|
-| `version` | (required) | The devloop minor version the project is pinned to: the first two numbers of the devloop version, as a string, such as `"0.7"` for 0.7.2. `devloop doctor` reports a problem when it is written any other way (`"0.7.2"`, `"v0.7"`), and when the installed devloop (`devloop --version`) is another minor version. No other command judges it. |
+| `version` | (required) | The devloop minor version the project is pinned to: the first two numbers of the devloop version, as a string, such as `"0.7"` for 0.7.2. Written any other way (`"0.7.2"`, `"v0.7"`), the file does not load: every command that reads the settings refuses it, and `devloop doctor` reports it. Doctor also reports a problem when the installed devloop (`devloop --version`) is another minor version, and when the workflows call a release tag or wheel pin of another ([one pin](adoption.md#let-devloop-init-write-the-callers)). |
 
 ## [pr]
 
@@ -24,6 +24,7 @@ to `[pr]`, `[docs]` or `[changelog]` therefore takes effect from the next pull r
 | `exclude` | `[]` | Globs of files left out of the count, such as lock files. Skill copies are always left out. |
 | `exclude_blocks` | `[]` | Generated blocks inside hand-written files, each `{ path, start, end }` (such as `<!-- BEGIN SYNC:INPUTS -->` to `<!-- END SYNC:INPUTS -->` around a synced parameter table): the lines from `start` to `end` are left out. |
 | `large_label` | `"large-pr-approved"` | The label that lets a pull request over the limit pass. |
+| `test_paths` | `["tests/*"]` | Globs of test files, the same syntax as `exclude`. Their lines count half toward `max_lines`: the figure judged is the other lines plus half the test lines, rounded up once ([decision 0019](decisions/0019-tests-count-half.md)). `devloop size` prints both parts and the raw total. A file is halved by its path alone, whatever it holds. Each pattern must start with a folder's own name (`tests/*`, `packages/*/tests/*`); one ending in `/` means everything in that folder (`tests/` is `tests/*`); one that starts with a wildcard (`*`, `*.py`) is refused, as it would halve every file or every source file. `[]` counts every line in full. This is not `docs.tests`, which names the tests that read documents. |
 
 ## [tiers]
 
@@ -92,7 +93,9 @@ its check; the lessons page and the reviewers still get the rule.
 
 ### [agents.permissions]
 
-Opt-in: what a coding agent may run and write. Without this section nothing is limited.
+Opt-in: what a coding agent may run and write, enforced in Claude Code by
+`devloop hook pre-tool` ([Agent permissions](permissions.md)). Without this section
+nothing is limited.
 
 | Key | Default | Meaning |
 |---|---|---|
