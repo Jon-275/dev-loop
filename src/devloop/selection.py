@@ -113,6 +113,27 @@ def _no_stray_tests(
                 raise Doubt(f"{path} defines tests but matches no checks.tests glob")
 
 
+#: The files pytest reads its options from, at the root.
+PYTEST_SETTINGS = ("pyproject.toml", "pytest.ini", "pytest.toml", "setup.cfg", "tox.ini")
+
+
+def _no_doctests(files: Iterable[str], read: Callable[[str], str]) -> None:
+    """Refuse a selection when pytest is set to collect doctests, which it never names.
+
+    ``--doctest-modules`` or ``--doctest-glob`` turn every module or text file into tests
+    the import graph does not count: the scope is ``full``.
+    """
+    listed = set(files)
+    for name in PYTEST_SETTINGS:
+        if name in listed:
+            try:
+                text = read(name)
+            except (OSError, UnicodeDecodeError) as error:
+                raise Doubt(f"{name} could not be read: {type(error).__name__}") from None
+            if "doctest-modules" in text or "doctest-glob" in text:
+                raise Doubt(f"{name} has pytest collect doctests, which are not selected")
+
+
 def _forces_full(path: str, checks: Checks) -> str | None:
     """Return why a change to ``path`` runs everything, or ``None``."""
     name = PurePosixPath(path).name.lower()
@@ -162,6 +183,7 @@ def _select(
     if not tests:
         raise Doubt("no test file matches checks.tests")
     _no_stray_tests(files, tests, checks, read)
+    _no_doctests(files, read)
     graph = build(files, tests, checks, read)
     changed_tests: set[str] = set()
     changed_modules: set[str] = set()

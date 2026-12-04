@@ -329,3 +329,10 @@ def test_getattr_on_os_counts_as_starting_a_process() -> None:
     text = "import p.other\nimport os\ngetattr(os, 'system')('x')\n"
     scope = _scope(dict(TREE, **{"tests/test_os.py": text}), "src/p/b.py")
     assert dict(scope.always)["tests/test_os.py"] == "uses getattr(os, ...)"
+
+
+@pytest.mark.parametrize("setting", ["--doctest-modules", "--doctest-glob='*.md'"])
+def test_doctests_pytest_collects_run_everything(setting: str) -> None:
+    tree = dict(TREE, **{"pyproject.toml": f'[tool.pytest.ini_options]\naddopts = "{setting}"\n'})
+    scope = _scope(tree, "src/p/b.py")
+    assert scope.kind == "full" and "doctests" in scope.reason
