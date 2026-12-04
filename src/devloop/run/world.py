@@ -43,13 +43,19 @@ def ask(question: str) -> Answer:
     The question goes to ``/dev/tty``, not to standard input, so a pipe or a file cannot
     answer it; with no terminal the answer is ``no terminal``. Whatever was typed before
     the question was asked (during a long session, say) is thrown away first.
+
+    The terminal is opened twice, to read and to write, each unbuffered or line by line:
+    a terminal cannot seek, so one stream opened for both (``r+``) cannot be made.
     """
     try:
-        with open("/dev/tty", "r+", encoding="utf-8") as tty:
-            termios.tcflush(tty.fileno(), termios.TCIFLUSH)
-            tty.write(f"{question}\nType yes to merge: ")
-            tty.flush()
-            typed = tty.readline().strip()
+        with (
+            open("/dev/tty", "rb", buffering=0) as keys,
+            open("/dev/tty", "w", encoding="utf-8") as screen,
+        ):
+            termios.tcflush(keys.fileno(), termios.TCIFLUSH)
+            screen.write(f"{question}\nType yes to merge: ")
+            screen.flush()
+            typed = keys.readline().decode("utf-8", errors="replace").strip()
     except (OSError, termios.error):
         return "no terminal"
     return "yes" if typed == "yes" else "no"

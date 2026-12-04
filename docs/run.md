@@ -137,7 +137,7 @@ every task that waits for you, when:
 | Every task is merged. | 0 |
 | A task used its sessions (`run.sessions`) or its tokens (`run.tokens`), or its last `run.no_progress` sessions made no progress; this run started `run.run_sessions` sessions. | 1 |
 | Nothing more can be done (each task left is merged, waits for you or depends on one that does; the note lists each wait and its pull request), a pull request is ready but there is no terminal to ask on, a session's tokens are not known, or the clone's git settings or hooks changed during a session. | 3 |
-| Not judged: a read of git, GitHub, the records or the ledger failed, the ledger was changed outside the loop, the reviewers did not finish in time, the run was interrupted, or an error the loop did not expect (also raised). | 3 |
+| Not judged: a read of git, GitHub, the records or the ledger failed, the ledger was changed outside the loop, the reviewers did not finish in time, the run was interrupted, merged work that could not be judged on the base, or an error the loop did not expect (also raised). | 3 |
 | It could not start: in GitHub Actions, no `devloop.toml`, a checkout with changes, another `devloop run` in the clone. | 2 |
 
 The token cap counts input, output and cache-write tokens and a tenth of cache-read
@@ -173,12 +173,21 @@ Until then:
 - The loop's own git commands run with hooks, `core.fsmonitor` and the attributes file
   off, with no system or global settings file, and with your system and global settings
   as they were when the run started (the files they include read once, then), kept in
-  the loop's memory and passed in the environment, so no file a session could write is
-  read in their place. A change during
-  a session to the settings files your own git reads (including `config.worktree` and
-  included files), the hooks, `info/attributes`, `info/grafts`,
-  `objects/info/alternates` or `~/.config/git/attributes` stops the run; one made
-  between runs is not seen.
+  the loop's memory and passed in the environment, below the clone's own settings as
+  git ranks them, so no file a session could write is read in their place. It reads
+  commits with no replacement objects. A change during a session to the settings files
+  your own git reads (including `config.worktree` and included files), the default
+  hooks folder, `info/attributes`, `info/grafts`, `objects/info/alternates`,
+  `~/.config/git/attributes` or the replacement refs stops the run, and its stop is
+  then not noted (noting would run git with the changed settings); one made between
+  runs is not seen.
+- Your own git, after the run, still reads what a session may have changed and the loop
+  does not watch: hooks in a `core.hooksPath` folder or an attributes file named by
+  `core.attributesFile` (only the setting itself is watched, not the files), and the
+  clone's own settings (`.git/config`), which the loop's git also reads live. This is
+  one class: a session that runs as you can change what your git reads. Each round of
+  review has found another file in it; the loop does not chase them. Session isolation
+  (decision 0017) closes the class.
 - The ledger stops the run when it holds a byte the loop did not write, during a run or
   between runs (its seal). A session can still rewrite both the ledger and its seal, or
   delete them, which starts every budget again.
