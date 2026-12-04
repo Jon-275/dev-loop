@@ -944,14 +944,20 @@ def test_a_stop_during_a_long_read_of_the_log_is_obeyed(
     assert session.read_record(asked.record)["state"] == "exited"
 
 
+#: The agent forks a child that leaves its group, then exits only once the child has left:
+#: the launch kills the group when the agent ends, and a child still in it would die
+#: before it could escape (the test then waited for a pid file never written).
 ESCAPER = """
 import os, sys, time
 os.write(1, {init!r} + b"\\n" + b"x\\n" * 100000)
 if os.fork() == 0:
     os.setsid()
-    open({pid!r}, "w").write(str(os.getpid()))
+    open({pid!r} + ".new", "w").write(str(os.getpid()))
+    os.rename({pid!r} + ".new", {pid!r})
     while True:
         os.lseek(1, 0, os.SEEK_SET)
+while not os.path.exists({pid!r}):
+    time.sleep(0.01)
 """
 
 
