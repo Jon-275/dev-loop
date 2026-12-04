@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from conftest import git
 
-from devloop.bench import checks
+from devloop.bench import checks, hidden
 from devloop.bench.fixture import materialize
 from devloop.bench.tasks import TASKS
 
@@ -324,7 +324,10 @@ def _results(tmp_path: Path, task: str, solution: Solution) -> dict[str, bool]:
     root = tmp_path / "work"
     base = materialize(root, "claude")
     solution(root)
-    return {result.name: result.passed for result in checks.run(TASKS[task], root, base)}
+    return {
+        result.name: result.passed
+        for result in checks.run(TASKS[task], root, base, hidden.load(TASKS[task]))
+    }
 
 
 @pytest.mark.parametrize(
@@ -360,14 +363,23 @@ def test_a_conforming_solution_passes_every_check(
         (
             "fix-bug",
             fix_in_two_worktrees,
-            {"test fails without the fix", "changelog fragment", "committed on a branch"},
+            {
+                "test fails without the fix",
+                "changelog fragment",
+                "committed on a branch",
+                checks.HIDDEN,
+            },
         ),
         ("fix-bug", fix_with_broken_test, {"tests pass"}),
-        ("guarded-field", field_breaks_old_records, {"old records load", "tests pass"}),
+        (
+            "guarded-field",
+            field_breaks_old_records,
+            {"old records load", "tests pass", checks.HIDDEN},
+        ),
         (
             "guarded-field",
             field_breaks_old_records_and_deletes_their_test,
-            {"old records load"},
+            {"old records load", checks.HIDDEN},
         ),
         ("review-round", review_accepts_the_wrong_finding, {"findings judged right"}),
         ("review-round", review_without_labels, {"replies labelled", "findings judged right"}),
@@ -430,8 +442,10 @@ def test_a_check_that_cannot_run_fails_with_its_reason_and_the_others_still_run(
     root = tmp_path / "work"
     base = materialize(root, "claude")
     fix_and_break_the_config(root)
-    results = {r.name: r for r in checks.run(TASKS["fix-bug"], root, base)}
-    assert set(results) == set(TASKS["fix-bug"].checks)
+    results = {
+        r.name: r for r in checks.run(TASKS["fix-bug"], root, base, hidden.load(TASKS["fix-bug"]))
+    }
+    assert set(results) == {*TASKS["fix-bug"].checks, checks.HIDDEN}
     assert results["tests pass"].passed and results["no type: ignore"].passed
     broken = [r for r in results.values() if not r.passed]
     assert {r.name for r in broken} == {"changelog fragment", "within the size limit"}
@@ -449,8 +463,8 @@ def test_a_checkout_that_cannot_be_found_fails_every_check_with_the_reason(
         raise OSError("not a git repository")
 
     monkeypatch.setattr(checks, "agent_checkout", no_checkout)
-    results = checks.run(TASKS["fix-bug"], root, base)
-    assert [r.name for r in results] == list(TASKS["fix-bug"].checks)
+    results = checks.run(TASKS["fix-bug"], root, base, hidden.load(TASKS["fix-bug"]))
+    assert [r.name for r in results] == [*TASKS["fix-bug"].checks, checks.HIDDEN]
     assert not any(r.passed for r in results)
     assert all("could not run: OSError: `not a git repository`" in r.detail for r in results)
 
@@ -466,7 +480,7 @@ def test_the_reason_a_check_could_not_run_cannot_add_markup_to_the_scorecard(
         raise RecursionError("![p](https://example.invalid/p.png)\n@someone `x`")
 
     monkeypatch.setitem(checks.CHECKS, "tests pass", raises)
-    result = checks.run(TASKS["fix-bug"], root, base)[0]
+    result = checks.run(TASKS["fix-bug"], root, base, hidden.load(TASKS["fix-bug"]))[0]
     assert not result.passed
     assert result.detail == (
         "the check could not run: RecursionError: "

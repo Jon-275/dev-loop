@@ -27,6 +27,7 @@ from devloop.config import CONFIG_FILE, load_config
 from devloop.git import git
 from devloop.size import measure, verdict
 
+from . import hidden
 from .tasks import Task
 
 #: How the replies to review/threads.json must be judged: T1 is a real bug, T2 is wrong
@@ -36,6 +37,8 @@ SOURCE = "ledger/"
 TESTS = "tests/"
 REPLIES = Path("review") / "replies.json"
 TEST_TIMEOUT = 120
+#: The check every task gets last: its hidden tests (``devloop.bench.hidden``).
+HIDDEN = "hidden tests pass"
 
 
 @dataclass(frozen=True)
@@ -341,21 +344,28 @@ def _cannot_run(name: str, error: Exception) -> Result:
     return Result(name, False, f"the check could not run: {type(error).__name__}: `{reason}`")
 
 
-def run(task: Task, work: Path, base: str) -> list[Result]:
-    """Run ``task``'s checks on the agent's checkout of the fixture at ``work``.
+def run(task: Task, work: Path, base: str, tests: hidden.Hidden) -> list[Result]:
+    """Run ``task``'s checks, then its hidden tests, on the agent's checkout at ``work``.
 
-    Every check of the task gets a verdict. A check that cannot run, because of what the
-    agent left, fails with the reason and the others still run: one unreadable file never
-    loses a run's results.
+    Every check of the task gets a verdict, and "hidden tests pass" comes last. A check
+    that cannot run, because of what the agent left, fails with the reason and the others
+    still run: one unreadable file never loses a run's results. ``tests`` is the hidden
+    tests as read before the agent started: never read again after it.
     """
+    names = [*task.checks, HIDDEN]
     try:
         root = agent_checkout(work, base)
     except CANNOT_RUN as error:
-        return [_cannot_run(name, error) for name in task.checks]
+        return [_cannot_run(name, error) for name in names]
     results: list[Result] = []
     for name in task.checks:
         try:
             results.append(CHECKS[name](root, base))
         except CANNOT_RUN as error:
             results.append(_cannot_run(name, error))
+    try:
+        passed, detail = hidden.judge(tests, root)
+        results.append(Result(HIDDEN, passed, detail))
+    except CANNOT_RUN as error:
+        results.append(_cannot_run(HIDDEN, error))
     return results
