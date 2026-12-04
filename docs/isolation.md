@@ -93,7 +93,9 @@ also checks that the target is unchanged.
   - every verdict came from a box that reached `reaped`;
   - the only refs that changed are under `refs/devloop/import/*`, `refs/heads/run/*`
     and `refs/remotes/origin/*`;
-  - every push was of a head with tier 2 or 3 and no protected path;
-  - every merge had a recorded `yes`. Q4 relaxes sessions and judgments, never merges;
-    the design's "or met the unattended rule" applied only to answers the owner did not
-    choose.
+  - every push was of a head the `tier1` setting allows, and no push changed a protected
+    path while the token could change workflows;
+  - every merge was of a tier in `merge_tiers` that `tier1` lets merge, and every merge
+    of a tier in `confirm_tiers` had a recorded `yes`
+    ([decision 0024](decisions/0024-loop-authority-is-configuration.md)). With the default
+    settings, every merge has a recorded `yes`.
