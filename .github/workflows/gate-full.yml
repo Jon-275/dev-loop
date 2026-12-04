@@ -15,8 +15,9 @@
 # dispatch job holds only actions: write, checks out nothing, checks every value the gate
 # wrote, and starts the run on the default branch only, so the default branch's copy of
 # the full-checks workflow decides what runs. When the dispatch fails, a last job that
-# holds only statuses: write and checks out nothing posts a failure, so the gate's status
-# does not stay "waiting for Full checks".
+# holds only statuses: write and pull-requests: read and checks out nothing posts a
+# failure, so the gate's status does not stay "waiting for Full checks"; it posts only
+# while the gate's newest status on the head is still this run's own.
 name: Merge gate with full checks
 
 on:
@@ -257,13 +258,21 @@ jobs:
     name: Report a full run that could not start
     needs: [gate, dispatch]
     # Only a start that failed (a timeout is one); a cancelled or skipped start posts nothing.
+    # Not in the gate's queue: a waiting job there would replace a waiting evaluation.
+    # Instead it posts only while this run's status is the gate's newest on the head, so
+    # it never covers a later run's verdict however long it waited for a runner. The read
+    # and the post are two calls: a later gate run that posts its first status and then
+    # its verdict between them is covered, and the refresh starts the gate again on this
+    # failure, so that verdict comes back (gate-refresh.yml).
     if: ${{ always() && needs.dispatch.result == 'failure' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      pull-requests: read
       statuses: write
     env:
       GH_TOKEN: ${{ github.token }}
+      PR: ${{ needs.gate.outputs.full_pr }}
       HEAD: ${{ needs.gate.outputs.full_head }}
       CONTEXT: ${{ inputs.context }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -289,6 +298,20 @@ jobs:
           }
           case "$HEAD" in *[!0-9a-f]*|'') echo "::error::the head is not a commit id"; exit 1 ;; esac
           [ "${#HEAD}" -eq 40 ] || { echo "::error::the head is not a commit id"; exit 1; }
+          case "$PR" in ''|*[!0-9]*) echo "::error::the pull request number is not a number"; exit 1 ;; esac
+          now="$(gh_api "repos/${GITHUB_REPOSITORY}/pulls/${PR}" --jq .head.sha)"
+          if [ "$now" != "$HEAD" ]; then
+            echo "The head moved to ${now}; its own gate run judges it. Nothing posted."
+            exit 0
+          fi
+          # The newest status of the gate's name on the head, from the combined status.
+          listed="$(gh_api --paginate "repos/${GITHUB_REPOSITORY}/commits/${HEAD}/status?per_page=100" \
+            --jq '.statuses[] | "\(.context)\t\(.target_url)"')"
+          mine="$(awk -F '\t' -v c="$CONTEXT" '$1 == c && !seen { print $2; seen = 1 }' <<< "$listed")"
+          if [ "$mine" != "$RUN_URL" ]; then
+            echo "A later gate run has posted on ${HEAD} (${mine:-none}); its verdict stands. Nothing posted."
+            exit 0
+          fi
           gh_api "repos/${GITHUB_REPOSITORY}/statuses/${HEAD}" -f state=failure \
             -f "context=${CONTEXT}" -f "description=The full run could not be started; re-run the merge gate" \
             -f "target_url=${RUN_URL}"
