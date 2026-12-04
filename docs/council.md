@@ -277,7 +277,8 @@ jobs:
 
 A draft gets no `Council review` until it is marked ready (a draft cannot merge), and
 `ready_for_review` then judges its head. `devloop doctor` warns about a caller that skips
-drafts without that event: a pull request made ready would never get the status.
+drafts without that event: a pull request made ready would never get the status. It reads
+the job that calls `council.yml` and the jobs it needs, not the file's other jobs.
 
 `council.yml` ends every run with a status on the head or a failed job, never a passed
 job with nothing said: it passes only when devloop reports that a status was posted or

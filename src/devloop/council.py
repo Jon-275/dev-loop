@@ -730,20 +730,82 @@ def _callers(root: Path, workflow: str) -> list[tuple[str, str, str]]:
 
 
 #: A test of a pull request's draft flag, in any spelling an expression allows:
-#: ``pull_request.draft``, ``['pull_request']['draft']``, ``pull_request ['draft']``.
-_DRAFT = re.compile(r"""pull_request['"\]]{0,2}\s*(?:\.|\[\s*['"])\s*draft\b""")
+#: ``pull_request.draft``, ``['pull_request']['draft']``, ``['pull_request' ][ 'draft' ]``.
+_DRAFT = re.compile(r"""pull_request\s*['"]?\s*\]?\s*(?:\.|\[\s*['"])\s*draft\b""")
+#: A job's key, at the indent of the jobs under ``jobs:``.
+_JOB_KEY = re.compile(r"""\s*["']?([A-Za-z_][\w-]*)["']?\s*:""")
 
 
-def _skips_drafts(path: Path) -> bool:
-    """Return whether the workflow at ``path`` tests the draft flag anywhere outside comments.
+def _jobs(lines: Sequence[str]) -> dict[str, str]:
+    """Return the text of each job under ``jobs:``, by name; empty when there is none."""
+    top = next((i for i, line in enumerate(lines) if re.match(r"jobs\s*:\s*$", line)), None)
+    if top is None:
+        return {}
+    found: dict[str, list[str]] = {}
+    indent, name = -1, ""
+    for line in lines[top + 1 :]:
+        if not line.strip():
+            continue
+        depth = len(line) - len(line.lstrip())
+        if depth == 0:
+            break
+        if indent < 0:
+            indent = depth
+        key = _JOB_KEY.match(line)
+        if depth == indent and key:
+            name = key.group(1)
+            found[name] = []
+        if name:
+            found[name].append(line)
+    return {key: "\n".join(text) for key, text in found.items()}
 
-    The whole file, not only the calling job: a job the call ``needs`` can skip it too.
+
+def _needs(job: str) -> list[str]:
+    """Return the names a job's text lists under ``needs:`` (one name, a list, or a block)."""
+    lines = job.splitlines()
+    for at, line in enumerate(lines):
+        said = re.match(r"(\s*)needs\s*:\s*(.*?)\s*$", line)
+        if not said:
+            continue
+        value = said.group(2)
+        if value:
+            names = value.strip("[]").split(",")
+        else:
+            depth = len(said.group(1))
+            names = []
+            for item in lines[at + 1 :]:
+                if item.strip() and len(item) - len(item.lstrip()) <= depth:
+                    break
+                names.append(item.strip().removeprefix("-"))
+        return [name.strip().strip("'\"") for name in names if name.strip()]
+    return []
+
+
+def _skips_drafts(path: Path, job: str) -> bool:
+    """Return whether the calling ``job``, or a job it needs, tests the draft flag.
+
+    The jobs it needs, at any depth, count: one of them can skip or fail on a draft, and
+    the call is then skipped too. Another job of the file does not. When the jobs cannot
+    be told apart (no ``jobs:`` block, or a need of a name not found), the whole file is
+    read: a warning too many, never one too few.
     """
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError):
         return False
-    return bool(_DRAFT.search("\n".join(line.split("#", 1)[0] for line in lines)))
+    bare = [line.split("#", 1)[0] for line in lines]
+    jobs = _jobs(bare)
+    texts, todo, seen = [job], _needs(job), set()
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        if name not in jobs:
+            return bool(_DRAFT.search("\n".join(bare)))
+        texts.append(jobs[name])
+        todo.extend(_needs(jobs[name]))
+    return bool(_DRAFT.search("\n".join(texts)))
 
 
 def caller_warnings(root: Path) -> list[str]:
@@ -767,8 +829,8 @@ def caller_warnings(root: Path) -> list[str]:
     # request never gets a Council review status.
     never = [
         n
-        for n, types, _ in callers
-        if _skips_drafts(root / n) and not re.search(r"\bready_for_review\b", types)
+        for n, types, job in callers
+        if _skips_drafts(root / n, job) and not re.search(r"\bready_for_review\b", types)
     ]
     found += [
         f"{name} skips drafts but has no `ready_for_review` event: a pull request made ready "
