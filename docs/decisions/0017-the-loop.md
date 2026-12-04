@@ -58,7 +58,8 @@ decision.
   Which changes count as tier 1 beyond the task's own tier and `[tiers]` (the loop's
   control files, the test runner's settings, the files the acceptance command and the
   gates name, a change outside the task's `files`) is the builder's and the council's
-  rule, not the owner's; `docs/run.md` lists it.
+  rule, not the owner's. The page for the `devloop run` command, `docs/run.md`, lists
+  it; that page arrives with the command.
 - A pass is the acceptance command's and the gates' exit status. Code the change adds
   can set that status itself, and no tier rule can see it: the typed yes rests on the
   owner reading the change, whose paths the question lists.
