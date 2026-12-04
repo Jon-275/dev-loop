@@ -4,6 +4,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from devloop.verify import (
     PASS,
     Gate,
     Result,
+    _reap,
     builtin_gates,
     main,
     run_all,
@@ -187,6 +189,11 @@ def _gone(pid: int) -> bool:
     return state.stdout.strip().startswith("Z") or not state.stdout.strip()
 
 
+def _default_sigint() -> None:
+    """In the child, before it runs: take SIGINT the default way, whatever the parent did."""
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+
 def test_sigint_stops_the_running_gate_and_its_child_and_the_rest_are_not_run(
     tmp_path: Path,
 ) -> None:
@@ -215,6 +222,7 @@ def test_sigint_stops_the_running_gate_and_its_child_and_the_rest_are_not_run(
         stderr=subprocess.STDOUT,
         text=True,
         env=env,
+        preexec_fn=_default_sigint,  # a parent started with nohup or & ignores SIGINT
     )
     while not ready.exists():  # the gate is running and has started its child
         assert verify.poll() is None, verify.communicate()[0]
@@ -231,6 +239,52 @@ def test_sigint_stops_the_running_gate_and_its_child_and_the_rest_are_not_run(
     while not (_gone(gate) and _gone(child)) and time.monotonic() < deadline:
         time.sleep(0.1)
     assert _gone(gate) and _gone(child)
+
+
+class _LeakyWait(subprocess.Popen[bytes]):
+    """A gate whose timed wait is interrupted with Popen's internal lock left held."""
+
+    started: list[int] = []
+    _waitpid_lock: threading.Lock  # Popen's own, set in its __init__; typeshed omits it
+
+    def wait(self, timeout: float | None = None) -> int:
+        """Leave the lock held and raise, as an interruption inside ``Popen.wait`` can."""
+        if timeout is not None:
+            _LeakyWait.started.append(self.pid)
+            self._waitpid_lock.acquire()
+            raise KeyboardInterrupt
+        return super().wait(timeout)
+
+
+def test_an_interruption_that_leaves_popens_lock_held_never_hangs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The killed gate is reaped without Popen's lock, so run_gate still returns."""
+    monkeypatch.setattr(subprocess, "Popen", _LeakyWait)
+    _LeakyWait.started.clear()
+    gate = Gate(VerifyCommand("gate", (PY, "-c", "import time; time.sleep(600)")))
+    raised: list[BaseException] = []
+
+    def call() -> None:
+        try:
+            run_gate(gate, tmp_path)
+        except BaseException as error:  # noqa: BLE001 - the interruption is what we expect
+            raised.append(error)
+
+    worker = threading.Thread(target=call, daemon=True)
+    worker.start()
+    worker.join(timeout=120)  # a hang would last forever; this only bounds the test
+    assert not worker.is_alive(), "run_gate hung reaping the gate"
+    assert [type(e) for e in raised] == [KeyboardInterrupt]
+    assert _gone(_LeakyWait.started[0])
+
+
+def test_a_gate_reaped_already_is_left_as_it_is() -> None:
+    """The interrupted wait may have reaped the gate before it could record its code."""
+    child = subprocess.Popen([PY, "-c", "pass"])
+    os.waitpid(child.pid, 0)  # reaped behind Popen's back: its returncode is still None
+    _reap(child)
+    assert child.returncode is None
 
 
 def test_run_all_returns_each_result_in_order(tmp_path: Path) -> None:

@@ -26,7 +26,8 @@ gets a change through them first time.
    every gate passed. Run it in full before you push. Exit 3 is never a pass: read which
    gate was not judged. In a stack, add `--base <the branch below>` so the size is this
    branch's own. If `[verify]` in `devloop.toml` lists no commands, `devloop verify`
-   always exits 3, because the project's own gates were not run: list them there
+   never exits 0 (3 at best, 1 if a built-in gate fails), because the project's own
+   gates were not run: list them there
    (`commands`, see the configuration docs' `[verify]` section). Until then, and
    without `devloop verify`, run each gate listed under "Commands" in `AGENTS.md` one
    by one so you see its own exit code. Do not pipe a gate through a filter and

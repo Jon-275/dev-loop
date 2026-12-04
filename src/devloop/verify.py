@@ -119,8 +119,22 @@ def run_gate(gate: Gate, root: Path) -> Result:
             os.killpg(child.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
-        child.wait()
+        _reap(child)
     return judge(gate, code, time.monotonic() - start)
+
+
+def _reap(child: subprocess.Popen[bytes]) -> None:
+    """Reap the killed gate with ``os.waitpid``, never with ``Popen.wait``.
+
+    An interruption inside ``Popen.wait`` can leave its internal lock held, and a second
+    ``Popen.wait`` would then block forever. A gate already reaped is left as it is.
+    """
+    if child.returncode is not None:
+        return
+    try:
+        os.waitpid(child.pid, 0)
+    except ChildProcessError:  # reaped already, by the interrupted wait
+        pass
 
 
 def run_all(
