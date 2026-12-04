@@ -296,3 +296,12 @@ def test_only_a_newer_run_for_the_same_head_and_tree_silences_a_cancelled_one(
     newer = json.dumps([{"id": 40, "display_title": title}, {"id": 60, "display_title": title}])
     code, asked, _ = _report(tmp_path, cancelled, runs=newer)
     assert (code, asked) == (0, "")
+
+
+@pytest.mark.parametrize("test", ["success", "failure"])
+def test_a_finished_run_a_newer_one_replaced_posts_nothing(tmp_path: Path, test: str) -> None:
+    """A delayed older report never replaces the newer run's result, pass or fail."""
+    title = full_run.title(7, HEAD, TREE)
+    newer = json.dumps([{"id": 60, "display_title": title}])
+    code, asked, _ = _report(tmp_path, {"bind": "success", "test": test}, runs=newer)
+    assert (code, asked) == (0, "")
