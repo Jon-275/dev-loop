@@ -240,9 +240,9 @@ class GitHub:
             reply = item.get("reply") if isinstance(item, dict) else None
             if thread is None or not isinstance(reply, str) or len(reply) > REPLY_CAP:
                 continue
-            label = reply.split(":", 1)[0]
-            if label not in ("accepted", "rejected"):
-                continue
+            label, colon, _ = reply.partition(":")
+            if not colon or label not in ("accepted", "rejected"):
+                continue  # only a labelled reply, as rejected() reads it: "rejected:"
             body = _LINK.sub("(link removed)", reply).replace("@", "`@`").replace("#", "`#`")
             comments = thread["comments"]["nodes"]
             if body not in [c.get("body") for c in comments]:
