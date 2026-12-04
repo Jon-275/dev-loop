@@ -34,14 +34,14 @@ def test_identical_prompts_pass_and_different_ones_fail() -> None:
 
 
 def test_a_public_report_holds_no_prompt_path_or_title() -> None:
-    gtm = _side("SECRET PROMPT", ("private/app.py", 3))
+    src = _side("SECRET PROMPT", ("private/app.py", 3))
     dev = _side(
         "OTHER SECRET", ("private/app.py", 4), error="ReviewError: private/app.py was not reviewed"
     )
-    _, lines = replay.compare("gemini", gtm, dev, public=True)
+    _, lines = replay.compare("gemini", src, dev, public=True)
     text = "\n".join(lines)
     assert "SECRET" not in text and "private/app.py" not in text and "Secret title" not in text
-    assert "1 of gtm_toolkit's have a devloop finding" in text
+    assert "1 of the source's have a devloop finding" in text
     assert "devloop failed: `ReviewError`" in text
     assert "Posted." not in text  # a side's log line stays out of a public report
 
@@ -62,5 +62,14 @@ def test_an_unknown_reviewer_is_an_argument_error(tmp_path: Path) -> None:
 
     with pytest.raises(SystemExit):
         replay.main(
-            ["--gtm", str(tmp_path), "--base", "x", "--out", str(tmp_path), "--providers", " gpt"]
+            [
+                "--source",
+                str(tmp_path),
+                "--base",
+                "x",
+                "--out",
+                str(tmp_path),
+                "--providers",
+                " gpt",
+            ]
         )
