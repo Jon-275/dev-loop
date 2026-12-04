@@ -1,0 +1,186 @@
+"""What ``devloop run`` decides over: the world it reads and changes, and what it reads.
+
+:class:`World` is every read and write the loop makes (git, the task records, the agent's
+sessions, GitHub, the owner, the notes). The rules (``devloop.run.machine``) see only
+this, so they are tested with fakes; ``devloop.run.world`` is the real one.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal, Protocol
+
+from devloop.task_file import Task
+from devloop.task_records import TaskFile
+
+#: How a session ended, as ``devloop.session`` reports it, or ``not_started``.
+Ended = Literal["exited", "signalled", "timed_out", "stalled", "interrupted", "not_started"]
+#: A status as the loop reads it at one head: a missing status is ``pending``.
+Status = Literal["success", "failure", "pending"]
+
+
+class WorldError(Exception):
+    """A read or a write the loop needs failed: what follows is not judged."""
+
+
+@dataclass(frozen=True)
+class SessionOutcome:
+    """How one session ended and the tokens it reported (None: not known)."""
+
+    ended: Ended
+    tokens: int | None
+
+
+@dataclass(frozen=True)
+class PullRequest:
+    """A pull request as GitHub shows it: only the task's own branch is ever read as one."""
+
+    number: int
+    state: Literal["open", "merged", "closed"]
+    head: str
+
+
+@dataclass(frozen=True)
+class Checks:
+    """The statuses at one head that decide a merge."""
+
+    gate: Status
+    council: Status
+
+
+@dataclass(frozen=True)
+class Changes:
+    """What a head changes against its merge base with the trusted base."""
+
+    #: Every path, both sides of a rename.
+    paths: tuple[str, ...]
+    #: Paths that are new.
+    added: frozenset[str] = frozenset()
+    #: Submodule pointers that changed.
+    submodules: frozenset[str] = frozenset()
+
+
+#: The owner's answer to a merge: typed ``yes``, anything else, or no terminal to ask on.
+Answer = Literal["yes", "no", "no terminal"]
+
+
+@dataclass(frozen=True)
+class Stop:
+    """Why the run stopped. ``kind`` picks the exit code (:data:`EXIT`)."""
+
+    kind: Literal["done", "budget", "owner", "not_judged"]
+    reason: str
+    task: str | None = None
+    #: Why the stop could not be written to the ledger, or to a note; empty when it was.
+    ledger_error: str = ""
+    note_error: str = ""
+    #: Every task set aside for the owner when the run stopped, with why.
+    waiting: tuple[str, ...] = ()
+
+
+#: 0 every task merged; 1 a task spent its budget or made no progress; 3 the run waits
+#: for the owner or something could not be judged.
+EXIT = {"done": 0, "budget": 1, "owner": 3, "not_judged": 3}
+
+
+class World(Protocol):
+    """Everything the loop reads and changes. Each method raises WorldError on failure."""
+
+    def trusted(self) -> str:
+        """Fetch the base branch and return its commit: the text every rule is read from."""
+        ...
+
+    def tasks(self, trusted: str) -> TaskFile:
+        """Return the tasks defined at ``trusted`` with their records."""
+        ...
+
+    def verify_merged(self, trusted: str, ids: Sequence[str]) -> None:
+        """Run the acceptance commands of ``ids`` at ``trusted``: regressions first."""
+        ...
+
+    def design(self, task: Task, trusted: str) -> str | None:
+        """Return why the task's design is missing at ``trusted``, or None when it is there."""
+        ...
+
+    def prepare(self, task: Task, trusted: str) -> str:
+        """Make the task's branch and worktree (from ``trusted`` when new); return its head."""
+        ...
+
+    def head(self, task: Task) -> str:
+        """Return the head of the task's branch."""
+        ...
+
+    def progressed(self, before: str, after: str) -> bool:
+        """Return whether ``after`` is a new commit whose tree differs from ``before``'s."""
+        ...
+
+    def fingerprint(self) -> str:
+        """Return a hash of the clone's git configuration and hooks."""
+        ...
+
+    def session(self, task: Task, kind: str, number: int, pr: int | None) -> SessionOutcome:
+        """Start one agent session (``build`` or ``review``) and wait for it to end."""
+        ...
+
+    def judge(self, task: Task, trusted: str, head: str) -> bool | None:
+        """Run the acceptance command and the local gates at ``head``; None: not judged."""
+        ...
+
+    def changes(self, trusted: str, head: str) -> Changes:
+        """Return what ``head`` changes against its merge base with ``trusted``."""
+        ...
+
+    def contains(self, head: str, commit: str) -> bool:
+        """Return whether ``commit`` is in ``head``'s history."""
+        ...
+
+    def catch_up(self, task: Task, trusted: str) -> str | None:
+        """Merge ``trusted`` into the task's branch; return the new head, None on a conflict."""
+        ...
+
+    def find_pr(self, task: Task) -> PullRequest | None:
+        """Return the pull request from the task's branch to the base, if there is one."""
+        ...
+
+    def push(self, task: Task, head: str) -> None:
+        """Push ``head`` to the task's branch on GitHub, never forced."""
+        ...
+
+    def open_pr(self, task: Task, head: str) -> None:
+        """Open the task's pull request."""
+        ...
+
+    def checks(self, pr: PullRequest, head: str) -> Checks:
+        """Return the gate's and the council's statuses at ``head``."""
+        ...
+
+    def wait(self, seconds: float) -> None:
+        """Wait ``seconds`` before looking again."""
+        ...
+
+    def replies(self, task: Task, pr: PullRequest) -> bool:
+        """Post the replies a review session left, once; False when one rejects a finding."""
+        ...
+
+    def rejected(self, pr: PullRequest) -> bool:
+        """Return whether an open review thread of ``pr`` holds a ``rejected:`` reply."""
+        ...
+
+    def confirm(
+        self, task: Task, pr: PullRequest, head: str, tier: int, paths: Sequence[str]
+    ) -> Answer:
+        """Ask the owner on the terminal whether to merge; only a typed ``yes`` is yes."""
+        ...
+
+    def merge(self, pr: PullRequest, head: str) -> None:
+        """Merge the pull request, only if its head is still ``head``."""
+        ...
+
+    def record(self, task: Task, pr: int, merged: bool) -> None:
+        """Record the task's pull request, and ``merged`` once it merged."""
+        ...
+
+    def note(self, task: str | None, stop: Stop) -> None:
+        """Write the stop to the hand-off notes of the task's branch (or the checkout's)."""
+        ...
