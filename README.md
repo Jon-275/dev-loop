@@ -115,6 +115,8 @@ Shared workflows run the checks, so every project's CI calls the same code:
 - [`gate-full.yml`](.github/workflows/gate-full.yml): `gate.yml`'s gate with the
   full-run requirement (`[gate] full_workflow`): it reads the full-checks runs and starts
   one when due ([quick and full checks](docs/checks.md)).
+- [`gate-wake.yml`](.github/workflows/gate-wake.yml): the last job of a full-checks
+  caller, with `gate-full.yml`: starts the gate again once the full run has reported.
 - [`gate-refresh.yml`](.github/workflows/gate-refresh.yml): on a push to the default
   branch, starts the gate again for pull requests whose full run's tree may have changed.
 - [`drift-check.yml`](.github/workflows/drift-check.yml): the standalone doctor check for branch protection,
