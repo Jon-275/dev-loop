@@ -180,6 +180,22 @@ def test_a_module_named_by_a_string_brings_its_parent_packages() -> None:
     assert {"src/p/__init__.py", "src/p/b.py"} <= closure(graph, "tests/test_m.py")
 
 
+@pytest.mark.parametrize("is_source", [True, False])
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("run = exec\nrun('from p import b')\n", "exec()"),
+        ("def call(f):\n    return f('1')\nX = call(eval)\n", "eval()"),
+        ("import re\nX = re.compile('x')\n", None),
+        ("def f(m):\n    return m.eval('x')\n", None),
+    ],
+)
+def test_any_use_of_the_builtins_that_run_text_is_hidden_reach(
+    text: str, want: str | None, is_source: bool
+) -> None:
+    assert hidden_reach(ast.parse(text), is_source=is_source) == want
+
+
 def test_running_code_from_text_is_hidden_reach_in_sources_too_but_only_the_builtins() -> None:
     assert hidden_reach(ast.parse("exec('from p import b')\n"), is_source=True) == "exec()"
     for text in ("import re\nX = re.compile('x')\n", "def f(m):\n    return m.eval()\n"):
@@ -214,6 +230,9 @@ def test_a_star_import_of_an_unreadable_all_is_a_doubt() -> None:
         "__all__ = ['b']\n__all__.append('c')\n",
         "__all__ = ['b']\nif FLAG:\n    __all__ = ['b', 'c']\n",
         "if FLAG:\n    __all__ = ['b']\n",
+        "from ._names import __all__\n",
+        "for __all__ in [['b']]:\n    pass\n",
+        "__all__ = ['b']\n__all__[0] = 'c'\n",
     ],
 )
 def test_an_all_changed_after_it_is_set_is_a_doubt(init: str) -> None:
