@@ -331,9 +331,9 @@ def markdown(scored: Card) -> str:
         lines += [f"| {task} | {trial} | {word} | {word} | | | |" for task, trial in slots]
     totals, ended = _tokens(scored)
     lines += ["", "Tokens, each kind summed over the trials that reported it:", ""]
-    for kind, (total, gaps) in totals.items():
+    for kind, (summed, gaps) in totals.items():
         counted = ended - len(gaps)
-        figure = "not known" if total is None else str(total)
+        figure = "not known" if summed is None else str(summed)
         lines.append(f"- {kind.replace('_', ' ')}: {figure} ({counted} of {ended} trials)")
     unknown: dict[tuple[Slot, str], list[str]] = {}
     for kind, (_, gaps) in totals.items():
