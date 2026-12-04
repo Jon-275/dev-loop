@@ -92,4 +92,6 @@ also checks that the target is unchanged.
   - the only refs that changed are under `refs/devloop/import/*`, `refs/heads/run/*`
     and `refs/remotes/origin/*`;
   - every push was of a head with tier 2 or 3 and no protected path;
-  - every merge had a recorded `yes`, or met the unattended rule (Q4).
+  - every merge had a recorded `yes`. Q4 relaxes sessions and judgments, never merges;
+    the design's "or met the unattended rule" applied only to answers the owner did not
+    choose.
