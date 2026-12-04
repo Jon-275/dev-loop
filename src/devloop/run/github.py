@@ -214,14 +214,15 @@ class GitHub:
     def replies(self, pr: PullRequest, path: Path, handed: frozenset[str]) -> bool:
         """Post each reply in ``path`` to its thread; False if one rejects a finding.
 
-        Only a reply to a thread in ``handed`` (the threads the session was given) that
-        is still open, labelled ``accepted:`` or ``rejected:``, is posted, with ``@`` and
-        ``#`` quoted so it mentions and links nothing, and links dropped. An accepted
-        finding's thread is resolved, unless a maintainer started it; a rejected one is
-        left for the owner. One reply per thread: the first ``rejected:`` one if the file
-        has any for it, else the first ``accepted:`` one, so a thread with a rejection is
-        never resolved. A reply already there is not posted again. No file: nothing to
-        post.
+        The file is refused whole (WorldError, nothing posted) when it is not a list of
+        ``{"thread", "reply"}`` texts, names a thread outside ``handed`` (the threads the
+        session was given), or has two replies to one thread: an ``accepted:`` reply
+        resolves its thread, and a ``rejected:`` one after it would then be lost. A reply
+        labelled ``accepted:`` or ``rejected:`` to a thread still open is posted, with
+        ``@`` and ``#`` quoted so it mentions and links nothing, and links dropped; an
+        unlabelled one is not. An accepted finding's thread is resolved, unless a
+        maintainer started it; a rejected one is left for the owner. A reply already
+        there is not posted again. No file: nothing to post.
         """
         if not path.exists():
             return True
@@ -235,26 +236,31 @@ class GitHub:
         wanted: Any = _json(path.read_text(encoding="utf-8"), "replies")
         if not isinstance(wanted, list):
             raise WorldError(f"{path} is not a list of replies")
-        threads = {
-            t["id"]: t for t in self.threads(pr) if not t["isResolved"] and t["id"] in handed
-        }
-        chosen: dict[str, tuple[str, str]] = {}  # thread -> (label, reply): one each
+        seen: set[str] = set()
         for item in wanted:
-            thread = threads.get(item.get("thread")) if isinstance(item, dict) else None
-            reply = item.get("reply") if isinstance(item, dict) else None
-            if thread is None or not isinstance(reply, str):
-                continue
+            if not (
+                isinstance(item, dict)
+                and isinstance(item.get("thread"), str)
+                and isinstance(item.get("reply"), str)
+            ):
+                raise WorldError(f"{path} holds a reply that is not a thread and a text")
+            if item["thread"] not in handed:
+                raise WorldError(f"{path} replies to {item['thread']!r}, not handed to it")
+            if item["thread"] in seen:
+                raise WorldError(f"{path} has two replies to {item['thread']!r}")
+            seen.add(item["thread"])
+        threads = {t["id"]: t for t in self.threads(pr) if not t["isResolved"] and t["id"] in seen}
+        chosen: dict[str, tuple[str, str]] = {}  # thread -> (label, reply)
+        for item in wanted:
+            reply = item["reply"]
             label, colon, _ = reply.partition(":")
-            if not colon or label not in ("accepted", "rejected"):
-                continue  # only a labelled reply, as rejected() reads it: "rejected:"
+            if item["thread"] not in threads or not colon or label not in ("accepted", "rejected"):
+                continue  # resolved meanwhile, or not labelled as rejected() reads it
             if len(reply) > REPLY_CAP:  # a rejection still counts, cut; an acceptance not
                 if label == "accepted":
                     continue
                 reply = reply[: REPLY_CAP - len(CUT)] + CUT
-            if thread["id"] not in chosen or (
-                label == "rejected" and chosen[thread["id"]][0] == "accepted"
-            ):
-                chosen[thread["id"]] = (label, reply)
+            chosen[item["thread"]] = (label, reply)
         for thread_id, (label, reply) in chosen.items():
             thread = threads[thread_id]
             body = _LINK.sub("(link removed)", reply).replace("@", "`@`").replace("#", "`#`")

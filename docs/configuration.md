@@ -211,11 +211,44 @@ silence limit and the merge authority are the owner's (decision
 | `idle_minutes` | `20` | The watchdog: a session whose log has not grown for this long is killed, and is not judged. Less than `session_minutes`. |
 | `review_wait_minutes` | `60` | How long the loop waits for the reviewers on one head before it stops. |
 | `poll_seconds` | `60` | How often it looks while it waits. |
-| `merge_tiers` | `[2, 3]` | The tiers the loop may merge once you type yes; a tier-1 change waits for you to merge it. It may be narrowed; it cannot name tier 1. |
+| `merge_tiers` | `[2, 3]`, or `[1, 2, 3]` with `tier1 = "merge"` | The tiers the loop may merge at all. A tier not listed waits for you to merge it. It names tier 1 exactly when `tier1 = "merge"`; either without the other is refused. |
 | `gates` | `[]` | Local gates, each a shell command, run on the session's clean head after its acceptance command. |
 | `gate_minutes` | `20` | Each gate's time limit. |
 | `allowed_tools` | read, edit, `git` status, diff, log, add and commit, and `devloop status`, `notes` and `tasks` | What a session asks its tool to allow. The tool applies it; devloop enforces nothing. |
 | `max_turns` | `200` | The most turns a session may take. |
+| `tier1` | `"pr"` | What the loop does with a head whose effective tier is 1 (a tier-1 task, a tier-1 path, or a file a gate or the acceptance command names). `"pr"`: push it and open its pull request; the loop never merges it. `"hold"`: never push it; the task waits for you to push and merge it. `"merge"`: treat it as tiers 2 and 3 are treated, within `merge_tiers` and `confirm_tiers`. Any other value is refused. |
+| `confirm_tiers` | `[1, 2, 3]` | The tiers whose merge needs your typed yes on the terminal. A tier in `merge_tiers` and not listed here merges, once judged and its checks pass, with no yes. Any subset, `[]` included. |
+
+These three keys are decision 0024; their defaults are the behaviour before it: tiers 2
+and 3 merge on your typed yes, and a tier-1 change gets a pull request whose merge waits
+for you.
+
+Whatever they say, the loop never pushes a head that changes a protected path (the
+loop's control files, `.github/` included, the test runner's and build's settings, and
+the names `effective_tier` protects). The task waits for you with "<head> changes a
+protected path; the loop pushes it only with a token that cannot change workflows". That
+stays so until the loop pushes with a token that cannot change workflows (decision 0023,
+answer 9).
+
+| `tier1` | `merge_tiers` | `confirm_tiers` | A tier-1 head | Tiers 2 and 3 |
+|---|---|---|---|---|
+| `"pr"` | `[2, 3]` | `[1, 2, 3]` | pushed, pull request opened, never merged by the loop | merged on your yes |
+| `"hold"` | `[2, 3]` | `[1, 2, 3]` | never pushed: the task waits for you | merged on your yes |
+| `"merge"` | `[1, 2, 3]` | `[1, 2, 3]` | merged on your yes, as tiers 2 and 3 | merged on your yes |
+| `"merge"` | `[1, 2, 3]` | `[]` | merged with no yes | merged with no yes |
+
+When any tier merges with no yes, every `devloop run` says so when it starts, naming the
+tiers: sessions are not isolated, so an agent's change in those tiers can merge with no
+human check.
+
+The author's reading, not the owner's: until sessions are isolated (decision
+[0023](decisions/0023-session-isolation.md)), every mergeable tier you leave out of
+`confirm_tiers` lets a change an agent wrote reach your base branch with no human check:
+a session runs as you, and a pass is its own commands' exit status. Tier 1 under
+`"merge"` still needs your typed yes while `confirm_tiers` includes 1. `tier1 = "hold"` is the safer choice for tier 1 until the push token without the
+`workflow` scope exists, because a pushed head runs that tree's workflows with your
+token. With the defaults the loop keeps the attended rule of decision
+[0017](decisions/0017-the-loop.md): every merge waits for your typed yes.
 
 ## [verify]
 

@@ -1,7 +1,7 @@
 ---
 name: agent-harness
 title: Agent Harness Engineer
-summoned_by: ["src/devloop/skills/*", "src/devloop/templates/*", "src/devloop/tools.py", "src/devloop/agents_md.py", "src/devloop/agent.py", "src/devloop/sync.py", "src/devloop/bench/*", "src/devloop/hook/**", "src/devloop/council*", "devloop/council/*", "src/devloop/run/*", "src/devloop/session.py", "src/devloop/task_*.py"]
+summoned_by: ["src/devloop/skills/*", "src/devloop/templates/*", "src/devloop/tools.py", "src/devloop/agents_md.py", "src/devloop/agent.py", "src/devloop/sync.py", "src/devloop/bench/*", "src/devloop/hook/**", "src/devloop/council*", "devloop/council/*", "src/devloop/run/*", "src/devloop/session.py", "src/devloop/task_*.py", "src/devloop/git.py"]
 tiers: [1]
 reviewer: domain
 ---
