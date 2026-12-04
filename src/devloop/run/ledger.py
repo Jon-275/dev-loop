@@ -176,6 +176,15 @@ class Ledger:
             out.flush()
             os.fsync(out.fileno())
         os.replace(temporary, self.seal)
+        self._sync_folder()  # the seal's new name is durable only once its folder is
+
+    def _sync_folder(self) -> None:
+        """Flush the ledger's folder to disk, so a name just made or replaced there stays."""
+        folder = os.open(self.path.parent, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
 
     def append(self, event: str, task: str | None, **fields: object) -> None:
         """Append one event and flush it, and its seal, to disk before returning."""
@@ -194,11 +203,7 @@ class Ledger:
                     raise LedgerError(f"{self.path}: an event was cut short")
                 os.fsync(out.fileno())
             if created:  # the new file's name is durable only once its folder is
-                folder = os.open(self.path.parent, os.O_RDONLY)
-                try:
-                    os.fsync(folder)
-                finally:
-                    os.close(folder)
+                self._sync_folder()
             self._seen = before + data
             self._seal_as(self._seen, None)
         except OSError as error:
