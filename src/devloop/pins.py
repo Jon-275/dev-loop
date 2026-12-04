@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 #: Where the shared workflows come from. GitHub reads an owner's and a name's any case.
@@ -42,7 +43,7 @@ _GIT = re.compile(rf"git\+https://github\.com/{_OWN}(?:\.git)?@({_ANY_REF})")
 #: A git install over ssh, and a source archive: their refs count as the others do.
 _SSH = re.compile(rf"git\+ssh://git@github\.com/{_OWN}(?:\.git)?@({_ANY_REF})")
 _ARCHIVE = re.compile(
-    rf"github\.com/{_OWN}/archive/(?:refs/(?:heads|tags)/)?({_ANY_REF}?)\.(?:tar\.gz|zip)\b"
+    rf"github\.com/{_OWN}/archive/((?:refs/(?:heads|tags)/)?({_ANY_REF}?))\.(?:tar\.gz|zip)\b"
 )
 _INSTALL = re.compile(
     rf"(?:dev-loop(?:\[[a-z0-9,-]+\])? ?@ ?)?git\+https://github\.com/{_OWN}(?:\.git)?@({_ANY_REF})"
@@ -115,8 +116,9 @@ def refs(text: str) -> set[str]:
     """
     plain = _decoded(uncommented(text))
     found = {m[2] for m in _CALL.finditer(plain)}
-    for pattern in (_GIT, _SSH, _ARCHIVE):
+    for pattern in (_GIT, _SSH):
         found |= {m[1] for m in pattern.finditer(plain)}
+    found |= {m[2] for m in _ARCHIVE.finditer(plain)}
     return found
 
 
@@ -327,35 +329,91 @@ def _job_problems(rel: str, job: Job, version: str) -> list[str]:
     return []
 
 
+def file_problems(rel: str, text: str, version: str) -> list[str]:
+    """Return what is wrong with the calls and installs of one workflow, read alone."""
+    calling = jobs(text)
+    if isinstance(calling, str):
+        return [f"{rel!r} calls dev-loop's shared workflows but {calling}"]
+    return [problem for job in calling for problem in _job_problems(rel, job, version)]
+
+
+def has_wheel_pin(text: str) -> bool:
+    """Return whether a workflow installs devloop by a release's wheel pin, outside comments."""
+    return _WHEEL.search(uncommented(text)) is not None
+
+
+def _moved(found: re.Match[str], group: int, ref: str) -> str:
+    """Return a match of a dev-loop ref with the ref in ``group`` replaced by ``ref``."""
+    start, end = found.start(group) - found.start(), found.end(group) - found.start()
+    return found[0][:start] + ref + found[0][end:]
+
+
+#: A release's label after a ref on the same line, such as ``# v0.13.0``.
+_LABEL = re.compile(r"[ \t]+#[ \t]*v[0-9]+\.[0-9]+\.[0-9]+[ \t]*$")
+
+
+def repinned(text: str, ref: str) -> str:
+    """Return ``text`` with every ref of dev-loop it names, comments too, moved to ``ref``.
+
+    On a line whose ref moved, a release label after it (``# v0.13.0``) names ``ref``
+    when it is a tag, and is dropped when it is a commit, whose release is not known here.
+    """
+    # An archive's path takes the ref's own form: refs/tags/ for a tag, none for a commit.
+    archive = f"refs/tags/{ref}" if re.fullmatch(TAG, ref) else ref
+    moved_lines = []
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        moved = body
+        for pattern, group in ((_CALL, 2), (_GIT, 1), (_SSH, 1)):
+            moved = pattern.sub(partial(_moved, group=group, ref=ref), moved)
+        moved = _ARCHIVE.sub(partial(_moved, group=1, ref=archive), moved)
+        if moved != body:
+            moved = _LABEL.sub(f"  # {ref}" if re.fullmatch(TAG, ref) else "", moved)
+        moved_lines.append(moved + line[len(body) :])
+    return "".join(moved_lines)
+
+
+def read_workflows(root: Path) -> tuple[dict[str, str], list[str]]:
+    """Return the text of each workflow, by project path, and each one that is not read.
+
+    A link (the folder or a file) and text that is not UTF-8 are never read: each is
+    named, never skipped.
+    """
+    folder = root / WORKFLOWS
+    if folder.is_symlink():
+        return {}, [f"{WORKFLOWS} is a link, not read for devloop pins"]
+    texts: dict[str, str] = {}
+    unread: list[str] = []
+    for path in sorted(folder.glob("*.y*ml")) if folder.is_dir() else []:
+        rel = path.relative_to(root).as_posix()
+        if path.is_symlink() or not path.is_file():
+            unread.append(f"{rel!r} is a link or not a file, not read for devloop pins")
+            continue
+        try:
+            texts[rel] = path.read_bytes().decode("utf-8")  # line endings kept
+        except UnicodeDecodeError:
+            unread.append(f"{rel!r} is not UTF-8 text, not read for devloop pins")
+    return texts, unread
+
+
 def problems(root: Path, version: str) -> list[str]:
     """Return every disagreement between the project's dev-loop pins; empty when they agree.
 
     ``version`` is ``framework.version``. A project that calls no shared workflow of
     dev-loop has nothing to compare.
     """
-    folder = root / WORKFLOWS
-    if folder.is_symlink() or not folder.is_dir():
-        return [f"{WORKFLOWS} is a link, not read for devloop pins"] if folder.is_symlink() else []
+    texts, unread = read_workflows(root)
+    return unread + text_problems(texts, version)
+
+
+def text_problems(texts: dict[str, str], version: str) -> list[str]:
+    """Return :func:`problems` for workflows given as text, by project path."""
     found: list[str] = []
     named: dict[str, set[str]] = {}
-    for path in sorted(folder.glob("*.y*ml")):
-        rel = path.relative_to(root).as_posix()
-        if path.is_symlink() or not path.is_file():
-            found.append(f"{rel!r} is a link or not a file, not read for devloop pins")
-            continue
-        try:
-            text = path.read_text("utf-8")
-        except UnicodeDecodeError:
-            found.append(f"{rel!r} is not UTF-8 text, not read for devloop pins")
-            continue
+    for rel, text in sorted(texts.items()):
         if here := refs(text):
             named[rel] = here
-        calling = jobs(text)
-        if isinstance(calling, str):
-            found.append(f"{rel!r} calls dev-loop's shared workflows but {calling}")
-            continue
-        for job in calling:
-            found += _job_problems(rel, job, version)
+        found += file_problems(rel, text, version)
     every = set().union(*named.values()) if named else set()
     for ref in sorted(every):
         if not is_pin(ref):

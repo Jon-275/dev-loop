@@ -11,7 +11,7 @@ import pytest
 from devloop import __version__
 from devloop.doctor import diagnose
 from devloop.init import CALLERS, Request, caller_path, init, init_callers
-from devloop.pins import NO_INPUT, TAKES_WHEEL, jobs, problems, refs
+from devloop.pins import NO_INPUT, TAKES_WHEEL, jobs, problems, refs, repinned
 
 REPO = Path(__file__).resolve().parents[1]
 MINOR = ".".join(__version__.split(".")[:2])
@@ -234,6 +234,15 @@ def test_a_tag_and_a_commit_say_to_pin_the_commit_everywhere(tmp_path: Path) -> 
     assert any("pin the commit everywhere" in p for p in problems(tmp_path, MINOR))
 
 
+def test_a_moved_ref_names_its_release_or_drops_the_label() -> None:
+    line = f"    uses: Jon-275/dev-loop/.github/workflows/x.yml@{A}  # v0.13.0\n"
+    kept = "    runs-on: ubuntu  # v0.13.0\n"
+    assert repinned(line + kept, TAG) == line.replace(A, TAG).replace("v0.13.0", TAG) + kept
+    assert repinned(line + kept, B) == line.replace(A, B).replace("  # v0.13.0", "") + kept
+    archive = f"https://github.com/Jon-275/dev-loop/archive/{A}.tar.gz\n"
+    assert repinned(archive, B) == archive.replace(A, B)
+
+
 @pytest.mark.parametrize("escape", ["\\x40", "\\u0040", "\\U00000040"])
 def test_an_escaped_call_in_a_double_quoted_value_is_read(tmp_path: Path, escape: str) -> None:
     """YAML decodes the escape, so GitHub calls the ref after it: doctor reads it too."""
@@ -254,6 +263,16 @@ def test_a_call_split_over_lines_by_an_escape_is_a_problem(tmp_path: Path) -> No
     )
     assert refs(text) == {"main"}
     assert isinstance(jobs(text), str)
+
+
+@pytest.mark.parametrize("prefix", ["", "refs/tags/", "refs/heads/"])
+def test_an_archive_url_takes_the_form_its_new_ref_needs(prefix: str) -> None:
+    """A commit's archive has no refs/ part; a tag's is under refs/tags/."""
+    old = f"https://github.com/Jon-275/dev-loop/archive/{prefix}main.tar.gz\n"
+    base = "https://github.com/Jon-275/dev-loop/archive/"
+    assert repinned(old, B) == f"{base}{B}.tar.gz\n"
+    assert repinned(old, TAG) == f"{base}refs/tags/{TAG}.tar.gz\n"
+    assert refs(repinned(old, B)) == {B}
 
 
 @pytest.mark.parametrize(
