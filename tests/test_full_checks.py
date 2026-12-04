@@ -206,11 +206,13 @@ def _report(
     head: str = HEAD,
     now: str = f"{HEAD}\\t{MERGE}",
     newer: str = "",
+    runs: str = "",
 ) -> tuple[int, str, str]:
     """Run the report step for these job results; return exit code, gh's calls, stdout.
 
     ``now`` is the pull request's head and test merge as GitHub answers them now, and
-    ``newer`` the titles of the workflow's runs newer than this one (run 50).
+    ``newer`` the titles of the workflow's runs newer than this one (run 50), or
+    ``runs`` the workflow's runs as JSON, which the step's own ``--jq`` then filters.
     """
     env = {
         "PR": "7",
@@ -226,6 +228,16 @@ def _report(
         f'*/actions/runs/50) printf "{full_run.title(7, HEAD, TREE)}\\t9\\n" ;; '
         f'*/workflows/9/runs*) printf "{newer}" ;; esac'
     )
+    if runs:
+        listing = json.dumps({"workflow_runs": json.loads(runs)})
+        gh = (
+            'jq_expr=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && jq_expr="$a"; '
+            'prev="$a"; done\n'
+            + gh.replace(
+                f'*/workflows/9/runs*) printf "{newer}" ;;',
+                f"*/workflows/9/runs*) printf '%s' '{listing}' | jq -r \"$jq_expr\" ;;",
+            )
+        )
     code, _, asked, out = _bash(tmp_path, _step("report", "Post the status on the head"), env, gh)
     statuses = "".join(line + "\n" for line in asked.splitlines() if "/statuses/" in line)
     return code, statuses, out
@@ -270,3 +282,17 @@ def test_a_run_a_newer_one_cancelled_for_the_same_head_and_tree_posts_nothing(
     other = full_run.title(7, HEAD, BASE)
     code, asked, _ = _report(tmp_path, cancelled, newer=f"{other}\\n")
     assert code == 0 and "state=failure" in asked
+
+
+def test_only_a_newer_run_for_the_same_head_and_tree_silences_a_cancelled_one(
+    tmp_path: Path,
+) -> None:
+    """An older run with the same name does not: a timed-out run still fails."""
+    title = full_run.title(7, HEAD, TREE)
+    cancelled = {"bind": "success", "test": "cancelled"}
+    older = json.dumps([{"id": 40, "display_title": title}])
+    code, asked, _ = _report(tmp_path, cancelled, runs=older)
+    assert code == 0 and "state=failure" in asked
+    newer = json.dumps([{"id": 40, "display_title": title}, {"id": 60, "display_title": title}])
+    code, asked, _ = _report(tmp_path, cancelled, runs=newer)
+    assert (code, asked) == (0, "")
