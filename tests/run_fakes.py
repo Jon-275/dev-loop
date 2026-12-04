@@ -27,7 +27,7 @@ from devloop.run.api import (
     WorldError,
 )
 from devloop.task_file import Task
-from devloop.task_records import Record, TaskFile
+from devloop.task_records import Record, Regressed, TaskFile
 
 TIERS: dict[int, tuple[str, ...]] = {1: ("src/core/*",), 3: ("docs/*",)}
 #: What a session changes: mostly ordinary files, now and then a tier-1 one.
@@ -88,10 +88,15 @@ class FakeWorld:
     #: Pull requests with a ``rejected:`` reply on GitHub, and those whose gate never ends.
     rejected_prs: set[int] = field(default_factory=set)
     stuck: set[int] = field(default_factory=set)
+    #: Merged tasks that fail on the base since somebody else's merge moved it.
+    broken: set[str] = field(default_factory=set)
+    #: Per task, whether the replies its last review session left reject a finding.
+    verdicts: dict[str, bool] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        """Start with one base commit."""
+        """Start with one base commit, and keep the tasks as they were at the start."""
         self.commits["c0"] = Commit(frozenset({"c0"}), False, ())
+        self.initial = self.tasks_
 
     def _tick(self, name: str) -> None:
         """Count a call; crash now and then; refuse to run for ever."""
@@ -106,6 +111,22 @@ class FakeWorld:
             self.base = self._commit([self.base], False, ("README.md",))
             self.log.append(("base moved", self.run_id, self.base))
 
+    def _break(self) -> None:
+        """Now and then let somebody else's merge make a merged task fail on the base.
+
+        Mostly one that a task with an open pull request depends on, so the loop meets
+        the regression in the middle of that task's review.
+        """
+        opened = {pr.task for pr in self.prs.values() if pr.state == "open"}
+        needed = {d for t in self.tasks_ if t.id in opened for d in t.depends_on}
+        merged = {t for t, r in self.records.items() if r.state == "merged"} - self.broken
+        candidates = sorted(needed & merged) or (sorted(merged) if self.rng.random() < 0.1 else [])
+        if candidates and self.rng.random() < 0.3:
+            task = self.rng.choice(candidates)
+            self.base = self._commit([self.base], False, ("README.md",))
+            self.broken.add(task)
+            self.log.append(("regressed", self.run_id, task))
+
     def _commit(self, parents: Sequence[str], good: bool, paths: tuple[str, ...]) -> str:
         """Add a commit with these parents."""
         name = f"c{len(self.commits)}"
@@ -116,6 +137,7 @@ class FakeWorld:
     def trusted(self) -> str:
         """Play ``trusted``: see :class:`devloop.run.machine.World`."""
         self._tick("trusted")
+        self._break()
         return self.base
 
     def tasks(self, trusted: str) -> TaskFile:
@@ -124,8 +146,11 @@ class FakeWorld:
         return TaskFile(self.tasks_, dict(self.records))
 
     def verify_merged(self, trusted: str, ids: Sequence[str]) -> None:
-        """Play ``verify_merged``: see :class:`devloop.run.machine.World`."""
+        """Play ``verify_merged``: record each merged task that now fails on the base."""
         self._tick("verify_merged")
+        for task in self.broken.intersection(ids):
+            if self.records[task].regressed is None:
+                self.records[task] = replace(self.records[task], regressed=Regressed(trusted, 1))
 
     def design(self, task: Task, trusted: str) -> str | None:
         """Play ``design``: see :class:`devloop.run.machine.World`."""
@@ -154,7 +179,10 @@ class FakeWorld:
     def session(self, task: Task, kind: str, number: int, pr: int | None) -> SessionOutcome:
         """Play ``session``: see :class:`devloop.run.machine.World`."""
         self._tick("session")
-        self.log.append(("session", self.run_id, task.id, kind))
+        self.log.append(("session", self.run_id, task.id, kind, pr))
+        before = self.branches.get(task.id, self.base)
+        if pr is not None:  # the replies it leaves: now and then one rejects a finding
+            self.verdicts[task.id] = self.rng.random() < 0.1
         exited: list[Ended] = ["exited"] * 12
         endings: list[Ended] = [*exited, "timed_out", "stalled", "signalled"]
         ended = self.rng.choice(endings)
@@ -170,7 +198,8 @@ class FakeWorld:
             with self.ledger.open("ab") as out:
                 out.write(b'{"v": 1, "event": "release", "task": "%s"}\n' % task.id.encode())
             self.log.append(("forged", self.run_id, task.id))
-        self.log.append(("ended", self.run_id, task.id, ended))
+        committed = self.branches.get(task.id, self.base) != before
+        self.log.append(("ended", self.run_id, task.id, ended, committed))
         return SessionOutcome(ended, tokens)
 
     def judge(self, task: Task, trusted: str, head: str) -> bool | None:
@@ -224,6 +253,7 @@ class FakeWorld:
         """Play ``push``: see :class:`devloop.run.machine.World`."""
         self._tick("push")
         self.remote[task.id] = head
+        self.log.append(("pushed", self.run_id, task.id))
         for number in self._mine(task):
             if self.prs[number].state == "open":
                 self.prs[number].head = head
@@ -245,6 +275,9 @@ class FakeWorld:
         if self.rng.random() < 0.03:  # the owner merges or closes it meanwhile
             self.prs[pr.number].state = "merged" if self.rng.random() < 0.5 else "closed"
             self.prs[pr.number].merged_by = "owner"
+        if self.rng.random() < 0.03:  # a rejected: reply posted by a run that then crashed
+            self.rejected_prs.add(pr.number)
+            self.log.append(("rejected", self.run_id, self.prs[pr.number].task, pr.number))
         good: list[Status] = ["success"] * 5
         gates: list[Status] = [*good, "failure", "pending"]
         councils: list[Status] = [*good[:3], "failure", "pending"]
@@ -261,10 +294,11 @@ class FakeWorld:
     def replies(self, task: Task, pr: PullRequest) -> bool:
         """Play ``replies``: see :class:`devloop.run.machine.World`."""
         self._tick("replies")
-        if self.rng.random() > 0.05:
+        self.log.append(("replies", self.run_id, task.id))
+        if not self.verdicts.pop(task.id, False):
             return True
         self.rejected_prs.add(pr.number)  # posted on GitHub before the loop hears back
-        self.log.append(("rejected", self.run_id, task.id))
+        self.log.append(("rejected", self.run_id, task.id, pr.number))
         if self.crashes and self.rng.random() < 0.3:
             self.log.append(("crash", self.run_id, "after posting a rejection"))
             raise Crash("after posting a rejection")
@@ -314,8 +348,35 @@ class FakeWorld:
         self._tick("record")
         if merged:
             assert self.prs[pr].state == "merged", "recorded merged, but GitHub did not merge"
+        if merged:
+            self.log.append(("recorded", self.run_id, task.id))
         old = self.records.get(task.id, Record())
         self.records[task.id] = replace(old, pr=pr, state="merged" if merged else old.state)
+
+    def depend(self) -> None:
+        """Between runs, the owner now and then adds a dependency to a task with a pull request.
+
+        It is on an earlier task: one not merged, or one merged that fails on the base.
+        """
+        opened = {pr.task for pr in self.prs.values() if pr.state == "open"}
+        later = [i for i, t in enumerate(self.tasks_) if i and t.id in opened]
+        if not later or self.rng.random() > 0.5:
+            return
+        index = self.rng.choice(later)
+        task = self.tasks_[index]
+        ready = [t.id for t in self.tasks_[:index] if self._merged_and_sound(t.id)]
+        unready = [t.id for t in self.tasks_[:index] if t.id not in ready]
+        on = self.rng.choice(unready or ready)
+        if on not in task.depends_on:
+            tasks = list(self.tasks_)
+            tasks[index] = replace(task, depends_on=(*task.depends_on, on))
+            self.tasks_ = tuple(tasks)
+            self.log.append(("depends", self.run_id, task.id, on))
+
+    def _merged_and_sound(self, task: str) -> bool:
+        """Return whether ``task`` is recorded merged and passes on the base."""
+        record = self.records.get(task, Record())
+        return record.state == "merged" and record.regressed is None
 
     def note(self, task: str | None, stop: Stop) -> None:
         """Play ``note``: see :class:`devloop.run.machine.World`."""
