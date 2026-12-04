@@ -45,6 +45,9 @@ def test_a_file_is_named_as_python_imports_it() -> None:
         ("from . import b\n", "p.a", False, {"p", "p.b"}),
         ("from .q import r\n", "p", True, {"p", "p.q", "p.q.r"}),
         ('pytest_plugins = ["plug", "p.fix"]\n', "conftest", False, {"plug", "p", "p.fix"}),
+        ('pytest_plugins: list[str] = ["plug"]\n', "conftest", False, {"plug"}),
+        ('pytest_plugins = ["plug"]\npytest_plugins += ("q",)\n', "conftest", False, {"plug", "q"}),
+        ('pytest_plugins = "plug"\n', "conftest", False, {"plug"}),
     ],
 )
 def test_every_import_is_an_edge_with_its_parent_packages(
@@ -66,6 +69,19 @@ def test_a_relative_import_above_the_top_package_is_a_doubt(
 ) -> None:
     with pytest.raises(Doubt):
         imported(ast.parse(text), name, package)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "pytest_plugins = make()\n",
+        'pytest_plugins: list[str] = ["plug", NAME]\n',
+        "pytest_plugins += EXTRA\n",
+    ],
+)
+def test_a_pytest_plugins_that_is_not_a_literal_list_is_a_doubt(text: str) -> None:
+    with pytest.raises(Doubt, match="pytest_plugins"):
+        imported(ast.parse(text), "conftest", False)
 
 
 def test_a_relative_import_outside_the_roots_is_a_doubt() -> None:
