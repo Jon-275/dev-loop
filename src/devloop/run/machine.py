@@ -138,21 +138,25 @@ class Machine:
         self.waiting[task.id] = reason
 
     def _turn(self) -> Stop | None:
-        """One turn: open pull requests first, then regressions, then the next task."""
+        """One turn: regressions checked, then open pull requests, then the next task.
+
+        Merged work is checked on this base first, so an open pull request never goes on
+        while a task it depends on fails here, unseen until a later turn.
+        """
         trusted = self.world.trusted()
         file = self.world.tasks(trusted)
-        aside = self._aside()
-        for task in file.tasks:
-            record = file.record(task.id)
-            if record.pr is not None and record.state != "merged" and task.id not in aside:
-                if not self._unmet(file, task, aside):
-                    return self._review(task, trusted)
         # Only merged work is checked on the base: a pass on a task's own branch is not
         # the base's, and running it here would record a false regression.
         merged = [t.id for t in file.tasks if file.record(t.id).state == "merged"]
         if merged:
             self.world.verify_merged(trusted, merged)
             file = self.world.tasks(trusted)
+        aside = self._aside()
+        for task in file.tasks:
+            record = file.record(task.id)
+            if record.pr is not None and record.state != "merged" and task.id not in aside:
+                if not self._unmet(file, task, aside):
+                    return self._review(task, trusted)
         records = dict(file.records)
         for task_id in aside:
             if any(task.id == task_id for task in file.tasks):
