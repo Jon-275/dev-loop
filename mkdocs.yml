@@ -17,6 +17,7 @@ nav:
   - Hand-off notes: notes.md
   - Security model: security.md
   - Agent permissions: permissions.md
+  - Session isolation: isolation.md
   - GitHub settings: github-settings.md
   - Cost model: cost.md
   - Upgrading: upgrading.md
@@ -48,4 +49,7 @@ nav:
       - The loop and its merge authority: decisions/0017-the-loop.md
       - Agent permissions: decisions/0018-agent-permissions.md
       - Test lines count half: decisions/0019-tests-count-half.md
+      - Reflection kept, not presented: decisions/0021-reflection-kept-not-presented.md
       - The replay names no project: decisions/0022-replay-names-no-project.md
+      - Session isolation: decisions/0023-session-isolation.md
+      - The loop's authority is configuration: decisions/0024-loop-authority-is-configuration.md

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from devloop.run.tiers import effective_tier
+from devloop.run.tiers import effective_tier, protected
 from devloop.task_file import Task
 
 TIERS: dict[int, tuple[str, ...]] = {1: ("src/core/*",), 3: ("docs/*",)}
@@ -243,3 +243,21 @@ def test_a_word_devloop_cannot_follow_as_a_path_makes_the_task_tier_1(acceptance
     """What a variable, an outside path or an expansion names is never guessed."""
     assert effective_tier(_task(acceptance=acceptance), ["docs/a.md"], TIERS) == 1
     assert effective_tier(_task(acceptance="pytest tests"), ["docs/a.md"], TIERS) == 3
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        (".github/workflows/x.yml", True),
+        (".GitHub/Workflows/X.yml", True),
+        ("devloop.toml", True),
+        ("pkg/CONFTEST.py", True),
+        ("deep/site.pth", True),
+        ("a/.claude/settings.json", True),
+        ("src/app.py", False),
+        ("docs/github.md", False),
+    ],
+)
+def test_a_protected_path_is_one_whatever_its_case(path: str, expected: bool) -> None:
+    """The set the loop never pushes (decision 0024) is the one that makes a path tier 1."""
+    assert protected(path) is expected
