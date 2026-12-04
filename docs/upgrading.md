@@ -56,6 +56,9 @@ Upgrade in its own pull request:
   malformed value: an administrator merges it past the required statuses, and the next
   pull request is judged again.
 
+- **`.devloop/.gitignore` gains `upgrade.json`** on the next `devloop sync`, so the record
+  a stopped `devloop upgrade` leaves is never committed. Nothing to do but sync.
+
 ## From 0.13 to 0.14
 
 `devloop sync` and `devloop doctor` now refuse some linked layouts they used to follow.
