@@ -230,9 +230,11 @@ def test_sigint_stops_the_running_gate_and_its_child_and_the_rest_are_not_run(
         assert verify.poll() is None, verify.communicate()[0]
         time.sleep(0.05)
     gate, child = (int(n) for n in pids.read_text(encoding="utf-8").split())
+    sent = time.monotonic()
     verify.send_signal(signal.SIGINT)
     out, _ = verify.communicate(timeout=120)  # to end of output: every holder has exited
     assert verify.returncode == 130, out
+    assert time.monotonic() - sent < 10, "the gate was not stopped at once, but waited out"
     assert "  NOT RUN  slow (interrupted)" in out
     assert "  NOT RUN  after (interrupted)" in out
     assert "  NOT RUN  devloop size (interrupted)" in out
@@ -301,6 +303,22 @@ def test_a_stop_during_the_flush_starts_no_gate(
     with _noting(), pytest.raises(KeyboardInterrupt):
         run_gate(gate, tmp_path)
     assert started == []
+
+
+def test_a_stop_after_a_gate_s_wait_runs_no_more_gates(tmp_path: Path) -> None:
+    """A stop noted after a gate's wait ended, before run_all goes on: the run stops there."""
+    ran: list[str] = []
+
+    def then_stop(gate: Gate, root: Path) -> Result:
+        ran.append(gate.command.name)
+        result = run_gate(gate, root)
+        os.kill(os.getpid(), signal.SIGTERM)
+        return result
+
+    gates = [Gate(VerifyCommand(name, tuple(_exits(0)))) for name in ("first", "second")]
+    results, stopped = run_all(gates, tmp_path, quick=False, runner=then_stop)
+    assert stopped and ran == ["first"]
+    assert [(r.name, r.verdict) for r in results] == [("first", "NOT RUN"), ("second", "NOT RUN")]
 
 
 class _LeakyWait(subprocess.Popen[bytes]):

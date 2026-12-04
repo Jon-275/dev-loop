@@ -575,6 +575,39 @@ def test_a_stop_during_the_setup_starts_nothing_and_leaves_nothing_open(
     assert started == [] and sorted(os.listdir("/dev/fd")) == opened
 
 
+def test_a_caller_s_stop_inside_the_start_is_handed_back_after_the_kill(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller's raising handler, with the signal inside the start: the group is killed.
+
+    Then the caller's own exception comes out of verify.
+    """
+    pid = world.ledger / "pid"
+    world.plan(
+        {"a": {"acceptance": f"sleep 300 & echo $! > {pid}.new; mv {pid}.new {pid}; sleep 1"}}
+    )
+    real = tv._start
+
+    def starting(task: Task, root: Path, output: int) -> subprocess.Popen[bytes]:
+        child = real(task, root, output)
+        while not pid.exists():
+            time.sleep(0.01)
+        os.kill(os.getpid(), signal.SIGTERM)  # lands before the start has returned
+        return child
+
+    def stop(number: int, frame: object) -> None:
+        raise _CallerStop
+
+    monkeypatch.setattr(tv, "_start", starting)
+    before = signal.signal(signal.SIGTERM, stop)
+    try:
+        with pytest.raises(_CallerStop):
+            tv.verify(world.root, rev="HEAD")
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert_gone(pid.read_text().strip())
+
+
 def test_the_command_line(
     world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
