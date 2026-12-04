@@ -9,6 +9,8 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import signal
+import subprocess
 import sys
 import time
 from collections.abc import Sequence
@@ -128,7 +130,7 @@ def test_bench_writes_the_scorecard_and_exits_by_its_verdict(
     assert code == 1
     assert "checks passed" in capsys.readouterr().out
     saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
-    assert saved["tool"] == "claude" and saved["tasks"][0]["task"] == "fix-bug"
+    assert saved["tool"] == "claude" and saved["runs"][0]["task"] == "fix-bug"
 
 
 def test_a_relative_command_is_run_from_where_bench_was_started(
@@ -148,7 +150,7 @@ def test_a_relative_command_is_run_from_where_bench_was_started(
     out = tmp_path / "out"
     main(["bench", "--command", "./agent", "--task", "fix-bug", "--out", str(out)])
     assert ran.exists()
-    record = json.loads((out / "fix-bug" / "session.json").read_text(encoding="utf-8"))
+    record = json.loads((out / "fix-bug" / "trial-1" / "session.json").read_text(encoding="utf-8"))
     assert record["reported"]["cli_version"] == "agent 9.9"
     assert record["command"][0] == str(script)
 
@@ -204,9 +206,9 @@ def test_runs_go_outside_the_project_by_default(
     )
     main(["bench", "--command", str(script), "--task", "fix-bug", "--task", "fix-bug"])
     assert list(project.iterdir()) == []
-    runs = list((tmp_path / "cache" / "devloop" / "bench").glob("*/fix-bug/agent.log"))
+    runs = list((tmp_path / "cache" / "devloop" / "bench").glob("*/fix-bug/trial-1/agent.log"))
     assert len(runs) == 1
-    assert str(runs[0].parents[1]) in capsys.readouterr().out
+    assert str(runs[0].parents[2]) in capsys.readouterr().out
 
 
 def test_the_scorecard_is_saved_after_each_task_so_a_stopped_run_keeps_its_results(
@@ -222,12 +224,13 @@ def test_the_scorecard_is_saved_after_each_task_so_a_stopped_run_keeps_its_resul
         out: Path,
         timeout: int,
         version: Sequence[str],
+        trial: int = 1,
         *,
         tests: hidden.Hidden,
     ) -> runner.Run:
         if task.name != "fix-bug":
             raise KeyboardInterrupt
-        return real(task, tool, command, out, timeout, version, tests=tests)
+        return real(task, tool, command, out, timeout, version, trial, tests=tests)
 
     script = tmp_path / "agent.py"
     script.write_text("", encoding="utf-8")
@@ -241,14 +244,94 @@ def test_the_scorecard_is_saved_after_each_task_so_a_stopped_run_keeps_its_resul
     with pytest.raises(KeyboardInterrupt):
         main([*args, "--task", "fix-bug", "--task", "guarded-field"])
     saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
-    assert [task["task"] for task in saved["tasks"]] == ["fix-bug"]
+    assert [run["task"] for run in saved["runs"]] == ["fix-bug"]
     # Never hide a figure: the part that ran never reads as the whole run.
-    assert saved["chosen"] == ["fix-bug", "guarded-field"]
-    assert saved["not_run"] == ["guarded-field"]
+    assert saved["plan"] == [{"task": "fix-bug", "trial": 1}, {"task": "guarded-field", "trial": 1}]
+    assert saved["interrupted"] == [{"task": "guarded-field", "trial": 1}]
+    assert saved["not_run"] == []
     report = (out / "scorecard.md").read_text(encoding="utf-8")
-    assert "Incomplete: 1 of 2 tasks not run: guarded-field." in report
-    assert "checks passed in the 1 task(s) that ran." in report
-    assert "| guarded-field | not run | not run |" in report
+    assert (
+        "Incomplete: 1 of 2 trials not run, stopped or ended in an error: guarded-field trial 1."
+        in report
+    )
+    assert "checks passed in 1 of 2 trials." in report
+    assert "| guarded-field | 1 | stopped | stopped |" in report
+
+
+SLOW_AGENT = """
+import pathlib, sys, time
+if "--version" not in sys.argv:
+    pathlib.Path(sys.argv[0]).with_name("started").touch()
+    time.sleep(120)
+"""
+BENCH = """
+import sys
+from devloop.bench import runner
+from devloop.cli import main
+runner.AGENTS["claude"] = lambda binary: lambda p: [sys.executable, binary, p]
+sys.exit(main(["bench", "--command", sys.argv[1], "--task", "fix-bug", "--out", sys.argv[2]]))
+"""
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP])
+def test_a_stopping_signal_saves_the_stopped_trial_then_ends_by_that_signal(
+    tmp_path: Path, number: int
+) -> None:
+    """SIGTERM or SIGHUP to ``devloop bench`` saves the trial as stopped, then ends by it."""
+    script, out = tmp_path / "agent.py", tmp_path / "out"
+    script.write_text(f"#!{sys.executable}\n{SLOW_AGENT}", encoding="utf-8")
+    script.chmod(0o755)
+    bench = subprocess.Popen([sys.executable, "-c", BENCH, str(script), str(out)])
+    try:
+        deadline = time.monotonic() + 60
+        while not (tmp_path / "started").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert (tmp_path / "started").exists(), "the agent never started"
+        bench.send_signal(number)
+        assert bench.wait(60) == -number
+    finally:
+        bench.kill()
+        bench.wait()
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert saved["interrupted"] == [{"task": "fix-bug", "trial": 1}]
+    assert saved["runs"] == [] and saved["not_run"] == []
+
+
+def test_an_error_that_is_not_a_stop_is_never_saved_as_a_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent binary that cannot start is an error: it is raised, never called stopped."""
+    real = runner.run_task
+
+    def missing_the_second(
+        task: Task,
+        tool: str,
+        command: runner.AgentCommand,
+        out: Path,
+        timeout: int,
+        version: Sequence[str],
+        trial: int = 1,
+        *,
+        tests: hidden.Hidden,
+    ) -> runner.Run:
+        if task.name != "fix-bug":
+            raise FileNotFoundError("no such agent")
+        return real(task, tool, command, out, timeout, version, trial, tests=tests)
+
+    script = tmp_path / "agent.py"
+    script.write_text("", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setitem(
+        runner.AGENTS, "claude", lambda binary: lambda p: [sys.executable, binary, p]
+    )
+    monkeypatch.setattr(runner, "run_task", missing_the_second)
+    out = tmp_path / "out"
+    args = ["bench", "--command", str(script), "--out", str(out)]
+    with pytest.raises(FileNotFoundError):
+        main([*args, "--task", "fix-bug", "--task", "guarded-field"])
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert [run["task"] for run in saved["runs"]] == ["fix-bug"]
+    assert saved["interrupted"] == []
 
 
 def test_a_finished_run_s_scorecard_names_its_tasks_and_none_as_not_run(
@@ -263,7 +346,8 @@ def test_a_finished_run_s_scorecard_names_its_tasks_and_none_as_not_run(
     out = tmp_path / "out"
     main(["bench", "--command", str(script), "--task", "fix-bug", "--out", str(out)])
     saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
-    assert saved["chosen"] == ["fix-bug"] and saved["not_run"] == []
+    assert saved["plan"] == [{"task": "fix-bug", "trial": 1}]
+    assert saved["not_run"] == [] and saved["interrupted"] == []
     assert "Incomplete" not in (out / "scorecard.md").read_text(encoding="utf-8")
 
 
@@ -297,8 +381,9 @@ def test_a_save_that_is_cut_short_leaves_the_earlier_scorecard_whole(
     """The scorecard is saved after every task; a later save must not damage an earlier one."""
     out = tmp_path / "out"
     out.mkdir()
+    planned = [("fix-bug", 1), ("guarded-field", 1)]
     first = [runner.Run("fix-bug", [], 1.0, 0, out / "agent.log")]
-    runner._save(first, "claude", out, ["fix-bug", "guarded-field"])
+    runner._save(first, "claude", out, planned)
     saved = {name: (out / name).read_text(encoding="utf-8") for name in SCORECARDS}
     write = Path.write_text
 
@@ -309,10 +394,10 @@ def test_a_save_that_is_cut_short_leaves_the_earlier_scorecard_whole(
     monkeypatch.setattr(Path, "write_text", cut_short)
     second = [*first, runner.Run("guarded-field", [], 1.0, 0, out / "agent.log")]
     with pytest.raises(OSError, match="disk full"):
-        runner._save(second, "claude", out, ["fix-bug", "guarded-field"])
+        runner._save(second, "claude", out, planned)
     monkeypatch.undo()
     assert {name: (out / name).read_text(encoding="utf-8") for name in SCORECARDS} == saved
-    assert json.loads(saved["scorecard.json"])["not_run"] == ["guarded-field"]
+    assert json.loads(saved["scorecard.json"])["not_run"] == [{"task": "guarded-field", "trial": 1}]
 
 
 def test_a_link_left_where_the_scorecard_is_written_is_not_written_through(tmp_path: Path) -> None:
@@ -321,7 +406,7 @@ def test_a_link_left_where_the_scorecard_is_written_is_not_written_through(tmp_p
     out.mkdir()
     for name in SCORECARDS:
         (out / f"{name}.part").symlink_to(outside)
-    runner._save([], "claude", out, ["fix-bug"])
+    runner._save([], "claude", out, [("fix-bug", 1)])
     assert not outside.exists()
     assert all((out / name).is_file() and not (out / name).is_symlink() for name in SCORECARDS)
 
@@ -389,8 +474,10 @@ def test_the_agent_runs_in_the_fixture_with_no_input_and_its_log_beside_it(tmp_p
     out = tmp_path / "out"
     run = _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), out)
     assert run.agent_exit == 0
-    assert Path(seen.read_text(encoding="utf-8")) == (out / "fix-bug" / "work").resolve()
-    assert run.log == out / "fix-bug" / "agent.log"
+    assert (
+        Path(seen.read_text(encoding="utf-8")) == (out / "fix-bug" / "trial-1" / "work").resolve()
+    )
+    assert run.log == out / "fix-bug" / "trial-1" / "agent.log"
 
 
 def test_what_a_stopped_agent_wrote_is_in_its_log_errors_too(tmp_path: Path) -> None:
@@ -445,7 +532,7 @@ def test_each_task_leaves_a_session_record_beside_its_log(tmp_path: Path) -> Non
     out = tmp_path / "out"
     code = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
     _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), out)
-    record = session.read_record(out / "fix-bug" / "session.json")
+    record = session.read_record(out / "fix-bug" / "trial-1" / "session.json")
     assert (record["state"], record["tool"]) == ("signalled", "claude")
     measured = record["measured"]
     assert isinstance(measured, dict)
@@ -459,7 +546,7 @@ def test_each_task_leaves_a_session_record_beside_its_log(tmp_path: Path) -> Non
     }
     environment = record["environment"]
     assert isinstance(environment, dict) and environment["mode"] == "inherited"
-    assert TASKS["fix-bug"].prompt not in (out / "fix-bug" / "session.json").read_text()
+    assert TASKS["fix-bug"].prompt not in (out / "fix-bug" / "trial-1" / "session.json").read_text()
 
 
 def test_a_task_whose_session_was_interrupted_is_not_judged(
@@ -513,7 +600,7 @@ def test_bench_records_the_cli_version_the_model_and_the_tokens_of_each_task(
     assert main(["bench", "--command", str(fake), "--task", "fix-bug", "--out", str(out)]) == 1
     prompt = TASKS["fix-bug"].prompt
     assert json.loads(argv.read_text(encoding="utf-8")) == runner.claude_command("x")(prompt)[1:]
-    record = session.read_record(out / "fix-bug" / "session.json")
+    record = session.read_record(out / "fix-bug" / "trial-1" / "session.json")
     reported = record["reported"]
     assert isinstance(reported, dict)
     assert (reported["cli_version"], reported["model"]) == ("9.9.9 (Fake Code)", "fake-model-1")
@@ -527,7 +614,7 @@ def test_an_agent_that_reports_nothing_is_recorded_as_not_known_never_as_zero(
     """No version command, no init line, no result line: each is None with its reason."""
     out = tmp_path / "out"
     _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, "print('plain text')"), out)
-    reported = session.read_record(out / "fix-bug" / "session.json")["reported"]
+    reported = session.read_record(out / "fix-bug" / "trial-1" / "session.json")["reported"]
     assert isinstance(reported, dict)
     assert (reported["cli_version"], reported["model"], reported["tokens"]) == (None, None, None)
     assert reported["not_known"] == {
@@ -556,9 +643,9 @@ def test_a_task_whose_agent_was_not_confirmed_stopped_is_not_judged(
     run = _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, ""), tmp_path / "out")
     assert run.results == [] and run.not_judged == runner.STILL_RUNNING
     report = runner.scorecard([run], "claude")
-    assert "| fix-bug | not judged |" in report
-    assert f"Not judged (1):\n\n- fix-bug: {runner.STILL_RUNNING}" in report
-    assert "0 of 0 checks passed; 1 of 1 tasks not judged." in report
+    assert "| fix-bug | 1 | not judged | not judged |" in report
+    assert f"Not judged (1):\n\n- fix-bug trial 1: {runner.STILL_RUNNING}" in report
+    assert "0 of 0 checks passed in 1 of 1 trials; 1 trials not judged." in report
 
 
 def test_bench_exits_3_and_saves_the_reason_when_a_task_is_not_judged(
@@ -576,8 +663,8 @@ def test_bench_exits_3_and_saves_the_reason_when_a_task_is_not_judged(
     assert main(["bench", "--command", str(script), "--task", "fix-bug", "--out", str(out)]) == 3
     assert runner.STILL_RUNNING in capsys.readouterr().out
     saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
-    assert saved["tasks"][0]["not_judged"] == runner.STILL_RUNNING
-    assert saved["tasks"][0]["checks"] == []
+    assert saved["runs"][0]["not_judged"] == runner.STILL_RUNNING
+    assert saved["runs"][0]["checks"] == []
 
 
 def test_bench_refuses_hidden_tests_it_cannot_read_before_any_agent_starts(
@@ -615,5 +702,5 @@ def test_an_agent_that_rewrites_the_hidden_tests_through_bench_is_judged_by_the_
     assert main(["bench", "--command", str(script), "--task", "fix-bug", "--out", str(out)]) == 1
     assert module.read_text(encoding="utf-8") == passing
     saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
-    [verdict] = [c for c in saved["tasks"][0]["checks"] if c["name"] == checks.HIDDEN]
+    [verdict] = [c for c in saved["runs"][0]["checks"] if c["name"] == checks.HIDDEN]
     assert verdict["detail"].startswith("1 of 4 hidden tests passed")

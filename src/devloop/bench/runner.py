@@ -17,16 +17,21 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import sys
-from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from types import FrameType
 
 from devloop import session
 
 from . import checks, hidden
 from .fixture import materialize
+from .scorecard import Run as Run  # runner.Run, as before the scorecard moved
+from .scorecard import Slot, as_json, card, markdown, plan
 from .tasks import TASKS, Task
 
 AgentCommand = Callable[[str], list[str]]
@@ -47,11 +52,110 @@ ALLOWED_TOOLS = (
     "Bash(devloop *)",
 )
 DEFAULT_TIMEOUT = 900
+#: The most trials of each task one run may ask for, so spend has a bound (owner, 2026-12-03).
+MAX_TRIALS = 10
 #: The most agentic turns one task may take.
 MAX_TURNS = 50
-INSTALL = {"claude": "install Claude Code and sign in: https://code.claude.com/docs"}
+INSTALL = {name: tool.install for name, tool in session.TOOLS.items()}
+#: Where a command line names the policy file the run writes beside its log (Gemini).
+POLICY = "{policy}"
+#: Gemini's file tools allowed without asking, as Claude's Read, Edit, Write, Glob, Grep.
+GEMINI_FILE_TOOLS = (
+    "read_file",
+    "read_many_files",
+    "list_directory",
+    "glob",
+    "grep_search",
+    "replace",
+    "write_file",
+)
+#: Gemini's tools that reach the network or start another agent: denied, as for Claude.
+GEMINI_DENIED = ("web_fetch", "google_web_search", "invoke_agent")
+#: Set for Gemini CLI: no sandbox, and the working folder trusted when its settings load
+#: (0.72.0 loads them before it reads ``--skip-trust``, so the flag alone is too late).
+GEMINI_SET = {"GEMINI_SANDBOX": "false", "GEMINI_CLI_TRUST_WORKSPACE": "true"}
+#: The variables Gemini CLI reads to sign in, passed when set; its cached login is in HOME.
+GEMINI_LOGIN = (
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+)
 #: Why a task is not judged when its killed agent was still there after the wait.
 STILL_RUNNING = "the agent was still running after it was killed, so its files could still change"
+
+
+#: The signals that stop the benchmark besides Ctrl-C (which raises KeyboardInterrupt).
+STOPS = (signal.SIGTERM, signal.SIGHUP)
+
+
+class Stopped(BaseException):
+    """SIGTERM or SIGHUP stopped the benchmark (a BaseException, so never an error)."""
+
+    def __init__(self, number: int) -> None:
+        """Note the signal ``number`` that stopped the benchmark."""
+        super().__init__(f"signal {number} stopped the benchmark")
+        self.number = number
+
+
+@contextmanager
+def _stopping() -> Iterator[None]:
+    """Make SIGTERM and SIGHUP raise :class:`Stopped`, so the stopped trial is saved.
+
+    A running session delivers the signal here once its agent is stopped. An ignored
+    signal stays ignored; the caller's handlers come back after. Main thread only.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(number: int, frame: FrameType | None) -> None:
+        """Raise :class:`Stopped` for the signal ``number``."""
+        raise Stopped(number)
+
+    before = {number: signal.getsignal(number) for number in STOPS}
+    for number, handler in before.items():
+        if handler != signal.SIG_IGN:
+            signal.signal(number, stop)
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+
+
+@contextmanager
+def _held() -> Iterator[None]:
+    """Hold Ctrl-C, SIGTERM and SIGHUP while the scorecard is saved; deliver the first after.
+
+    A stop that comes during a save only notes its signal, so the save finishes, both
+    files with it; then the signal goes to the handler that was in place, which stops the
+    run as it would have. A signal the caller ignores stays ignored. Off the main thread
+    nothing is installed.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    pending: list[int] = []
+
+    def note(number: int, frame: FrameType | None) -> None:
+        """Remember the signal ``number``; it is delivered once the save is done."""
+        pending.append(number)
+
+    numbers = (signal.SIGINT, *STOPS)
+    before = {number: signal.getsignal(number) for number in numbers}
+    for number, handler in before.items():
+        if handler != signal.SIG_IGN:
+            signal.signal(number, note)
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+        if pending:
+            signal.raise_signal(pending[0])
 
 
 def claude_command(binary: str) -> AgentCommand:
@@ -69,21 +173,64 @@ def claude_command(binary: str) -> AgentCommand:
 
 
 #: The agents the benchmark can run, by tool name: binary -> command.
-AGENTS: dict[str, Callable[[str], AgentCommand]] = {"claude": claude_command}
+def gemini_policy() -> str:
+    """Return the policy file Gemini runs under: Claude's allow rules, in Gemini's terms.
+
+    Shell commands are allowed only for the programs ``ALLOWED_TOOLS`` names; in headless
+    mode Gemini denies any other call its policy would ask about. Its network tools and
+    subagents are denied outright, above its own defaults that allow them, and every
+    other shell command is denied below the allowed ones, above what user settings allow.
+    """
+    programs = [
+        rule[len("Bash(") : -len(" *)")] for rule in ALLOWED_TOOLS if rule.startswith("Bash(")
+    ]
+    quoted = ", ".join(json.dumps(name) for name in programs)
+    return (
+        f"[[rule]]\ntoolName = {json.dumps(list(GEMINI_FILE_TOOLS))}\n"
+        'decision = "allow"\npriority = 900\n\n'
+        f'[[rule]]\ntoolName = "run_shell_command"\ncommandPrefix = [{quoted}]\n'
+        'decision = "allow"\npriority = 900\n\n'
+        f"[[rule]]\ntoolName = {json.dumps(list(GEMINI_DENIED))}\n"
+        'decision = "deny"\npriority = 950\n\n'
+        '[[rule]]\ntoolName = "run_shell_command"\ndecision = "deny"\npriority = 800\n'
+    )
 
 
-@dataclass(frozen=True)
-class Run:
-    """One task's run: the checks' verdicts and how the agent ended."""
+def gemini_env_files(start: Path) -> list[Path]:
+    """Return the ``.env`` files Gemini CLI would load for a run under ``start``.
 
-    task: str
-    results: list[checks.Result]
-    seconds: float
-    #: The agent's exit code, or None when it was stopped at the time limit.
-    agent_exit: int | None
-    log: Path
-    #: Why the task was not judged (then ``results`` is empty), or None when it was.
-    not_judged: str | None = None
+    In a trusted folder it walks up from its working folder to the first
+    ``.gemini/.env`` or ``.env``, then takes ``~/.gemini/.env`` or ``~/.env``, and copies
+    every key into the environment of the commands it runs. Each one found is named.
+    """
+    home = Path.home()
+    folders = [start, *start.parents]
+    candidates = [d / name for d in folders for name in (".gemini/.env", ".env")]
+    candidates += [home / ".gemini" / ".env", home / ".env"]
+    return [path for path in dict.fromkeys(candidates) if os.path.lexists(path)]
+
+
+def _no_env_files(start: Path) -> None:
+    """Raise ValueError naming every ``.env`` Gemini CLI would load under ``start``."""
+    found = gemini_env_files(start)
+    if found:
+        names = ", ".join(str(path) for path in found)
+        raise ValueError(f"Gemini CLI would load these into the agent's commands: {names}")
+
+
+def gemini_command(binary: str) -> AgentCommand:
+    """Return how to run Gemini CLI headless on a prompt, under the run's policy file."""
+
+    def argv(prompt: str) -> list[str]:
+        return session.gemini_argv(binary, prompt, Path(POLICY))
+
+    return argv
+
+
+AGENTS: dict[str, Callable[[str], AgentCommand]] = {
+    "claude": claude_command,
+    "gemini": gemini_command,
+}
 
 
 def run_task(
@@ -93,6 +240,7 @@ def run_task(
     out: Path,
     timeout: int = DEFAULT_TIMEOUT,
     version: Sequence[str] = (),
+    trial: int = 1,
     *,
     tests: hidden.Hidden,
 ) -> Run:
@@ -100,33 +248,54 @@ def run_task(
 
     ``version`` is the command that prints the agent CLI's version, for the session's record.
     ``tests`` is the task's hidden tests, read before any agent started.
+    The trial's files go to ``<out>/<task>/trial-<trial>/``.
     A task whose agent was not confirmed stopped is not judged, since its files could
     still change. Raises FileNotFoundError when the agent's binary does not exist.
     """
-    work = out / task.name / "work"
-    log = out / task.name / "agent.log"
-    work.parent.mkdir(parents=True, exist_ok=True)
+    folder = out / task.name / f"trial-{trial}"
+    work, log = folder / "work", folder / "agent.log"
+    folder.mkdir(parents=True, exist_ok=True)
     base = materialize(work, tool)
+    argv = command(task.prompt)
+    if tool == "gemini":  # an earlier trial's agent could have left one above this one
+        _no_env_files(work)
+    if POLICY in argv:  # written for this trial, outside the agent's folder, never reused
+        policy = folder / "policy.toml"
+        with os.fdopen(os.open(policy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(gemini_policy())
+        argv = [str(policy) if part == POLICY else part for part in argv]
     request = session.Request(
         tool=tool,
-        argv=tuple(command(task.prompt)),
+        argv=tuple(argv),
         prompt=task.prompt,
         cwd=work,
         timeout=timeout,
         log=log,
-        record=out / task.name / "session.json",
-        environment=session.inherited_env(),
+        record=folder / "session.json",
+        environment=environment(tool),
         version_argv=tuple(version),
     )
     ended = session.launch(request)
     if ended.state == "interrupted":
-        raise InterruptedError(f"{task.name}: the benchmark was stopped; the task is not judged")
+        raise InterruptedError(f"{task.name}: the benchmark was stopped; the trial is not judged")
     # As before the launcher moved: a negative exit is the signal that ended the agent.
     agent_exit = -ended.signal if ended.signal is not None else ended.exit_code
+    said = ended.reported
     if not ended.kill_confirmed:
-        return Run(task.name, [], ended.seconds, agent_exit, log, STILL_RUNNING)
+        return Run(task.name, [], ended.seconds, agent_exit, log, STILL_RUNNING, trial, said)
     results = checks.run(task, work, base, tests)
-    return Run(task.name, results, ended.seconds, agent_exit, log)
+    return Run(task.name, results, ended.seconds, agent_exit, log, None, trial, said)
+
+
+def environment(tool: str) -> session.Environment:
+    """Return what the agent starts with (docs/benchmark.md).
+
+    Claude Code gets the caller's environment, as before. Gemini CLI gets the minimal
+    one, with only the variables it signs in with, when set, and :data:`GEMINI_SET`.
+    """
+    if tool == "gemini":
+        return session.minimal_env(inherit=GEMINI_LOGIN, extra=GEMINI_SET)
+    return session.inherited_env()
 
 
 def default_out() -> Path:
@@ -136,95 +305,57 @@ def default_out() -> Path:
     return Path(cache) / "devloop" / "bench" / stamp
 
 
-def _ending(run: Run) -> str:
-    """Say how the agent's run ended."""
-    if run.agent_exit is None:
-        return f"timed out after {run.seconds:.0f}s"
-    return f"exit {run.agent_exit}, {run.seconds:.0f}s"
+def scorecard(
+    runs: Sequence[Run],
+    tool: str,
+    planned: Sequence[Slot] | None = None,
+    interrupted: Sequence[Slot] = (),
+    hidden_tests: Mapping[str, str] | None = None,
+) -> str:
+    """Return the Markdown scorecard of ``runs`` out of ``planned`` (default: those that ran)."""
+    scored = card(runs, tool, planned, interrupted, hidden_tests, environment(tool).mode)
+    return markdown(scored)
 
 
-def _not_run(runs: Sequence[Run], chosen: Sequence[str] | None) -> list[str]:
-    """Return the chosen tasks that have no run, in the order they were chosen."""
-    ran = {run.task for run in runs}
-    return [name for name in (chosen or ()) if name not in ran]
+def _save(
+    runs: Sequence[Run],
+    tool: str,
+    out: Path,
+    planned: Sequence[Slot],
+    interrupted: Sequence[Slot] = (),
+    hidden_tests: Mapping[str, str] | None = None,
+    errors: Mapping[Slot, str] | None = None,
+) -> None:
+    """Write the scorecard as Markdown and JSON next to the runs: every save goes here.
 
-
-def scorecard(runs: Sequence[Run], tool: str, chosen: Sequence[str] | None = None) -> str:
-    """Return the Markdown scorecard: a row per task, then each unjudged task and failed check.
-
-    ``chosen`` names the tasks the run was asked for. A task among them with no run (the
-    benchmark was stopped first) is counted and named, and the headline says the figures
-    cover only the tasks that ran: a part of a run never reads as the whole.
+    Both name the planned trials that were stopped, ended in an error or not run yet.
+    Both files are written in full beside their names first, and only then take them
+    (:func:`_part`), so a save that fails never damages an earlier one. A stop during the
+    save is held until both have their names (:func:`_held`), so the two always agree;
+    only SIGKILL or a crash between the two renames could leave them apart.
     """
-    total = sum(len(run.results) for run in runs)
-    passed = sum(result.passed for run in runs for result in run.results)
-    missing = _not_run(runs, chosen)
-    unjudged = [run for run in runs if run.not_judged is not None]
-    lines = [f"## Conformance benchmark: {tool}", ""]
-    if missing:
-        lines += [
-            f"Incomplete: {len(missing)} of {len(chosen or ())} tasks not run: "
-            f"{', '.join(missing)}.",
-            "",
-            f"{passed} of {total} checks passed in the {len(runs)} task(s) that ran.",
+    with _held():
+        scored = card(
+            runs, tool, planned, interrupted, hidden_tests, environment(tool).mode, errors
+        )
+        parts = [
+            (_part(out / "scorecard.json", json.dumps(as_json(scored), indent=2) + "\n"), "json"),
+            (_part(out / "scorecard.md", markdown(scored)), "md"),
         ]
-    else:
-        lines.append(f"{passed} of {total} checks passed.")
-    if unjudged:
-        lines[-1] = f"{lines[-1][:-1]}; {len(unjudged)} of {len(runs)} tasks not judged."
-    lines += ["", "| Task | Checks passed | Agent |", "|---|---|---|"]
-    for run in runs:
-        ok = sum(result.passed for result in run.results)
-        judged = "not judged" if run.not_judged else f"{ok} of {len(run.results)}"
-        lines.append(f"| {run.task} | {judged} | {_ending(run)} |")
-    lines += [f"| {name} | not run | not run |" for name in missing]
-    if unjudged:
-        lines += ["", f"Not judged ({len(unjudged)}):", ""]
-        lines += [f"- {run.task}: {run.not_judged}" for run in unjudged]
-    failed = [(run.task, r) for run in runs for r in run.results if not r.passed]
-    if failed:
-        lines += ["", f"Failed ({len(failed)}):", ""]
-        lines += [f"- {task}: {result.name}: {result.detail}" for task, result in failed]
-    return "\n".join(lines) + "\n"
+        for temporary, suffix in parts:
+            os.replace(temporary, out / f"scorecard.{suffix}")
 
 
-def _save(runs: Sequence[Run], tool: str, out: Path, chosen: Sequence[str]) -> None:
-    """Write the scorecard as Markdown and JSON next to the runs.
+def _part(path: Path, text: str) -> Path:
+    """Write ``text`` to a new file beside ``path`` and return it.
 
-    The JSON names the tasks chosen and those not run yet, as the Markdown does.
-    Each file is replaced in one step (:func:`_replace`), so a save that stops never
-    damages what an earlier save wrote.
-    """
-    data = {
-        "tool": tool,
-        "chosen": list(chosen),
-        "not_run": _not_run(runs, chosen),
-        "tasks": [
-            {
-                "task": run.task,
-                "agent_exit": run.agent_exit,
-                "seconds": round(run.seconds, 1),
-                "not_judged": run.not_judged,
-                "checks": [asdict(result) for result in run.results],
-            }
-            for run in runs
-        ],
-    }
-    _replace(out / "scorecard.json", json.dumps(data, indent=2) + "\n")
-    _replace(out / "scorecard.md", scorecard(runs, tool, chosen))
-
-
-def _replace(path: Path, text: str) -> None:
-    """Replace ``path`` with ``text`` in one step.
-
-    The scorecard is saved again after each task. Written in place, a save that was
-    stopped or failed would leave the earlier tasks' scorecard empty or cut short; so
-    the text goes to a file beside it, which then takes its name.
+    Written in place, a save that was stopped or failed would leave the earlier trials'
+    scorecard empty or cut short.
     """
     temporary = path.with_name(f"{path.name}.part")
     temporary.unlink(missing_ok=True)  # an earlier save's, or a link: never written through
     temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, path)
+    return temporary
 
 
 def main(argv: Sequence[str]) -> int:
@@ -235,6 +366,9 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--task", action="append", help="a task to run (default: all)")
     parser.add_argument("--out", type=Path, help="where runs and the scorecard go")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="seconds per task")
+    parser.add_argument(
+        "--trials", type=int, default=1, help=f"runs of each task (default 1, at most {MAX_TRIALS})"
+    )
     args = parser.parse_args(list(argv))
     names = list(dict.fromkeys(args.task or TASKS))
     unknown = sorted(set(names) - set(TASKS))
@@ -244,11 +378,23 @@ def main(argv: Sequence[str]) -> int:
     if args.timeout < 1:
         print("devloop bench: --timeout must be at least 1 second", file=sys.stderr)
         return 2
+    if args.trials < 1:
+        print("devloop bench: --trials must be at least 1", file=sys.stderr)
+        return 2
+    if args.trials > MAX_TRIALS:
+        print(f"devloop bench: --trials can be at most {MAX_TRIALS}", file=sys.stderr)
+        return 2
     try:  # before any agent starts, which could change devloop's own files
         tests = {name: hidden.load(TASKS[name]) for name in names}
     except (OSError, ValueError, SyntaxError) as error:
         print(f"devloop bench: the hidden tests cannot be read: {error}", file=sys.stderr)
         return 2
+    if args.tool == "gemini":
+        try:
+            _no_env_files((args.out or default_out()).resolve())
+        except ValueError as error:
+            print(f"devloop bench: {error}; move them away first", file=sys.stderr)
+            return 2
     found = shutil.which(args.command or args.tool)
     if found is None:
         hint = INSTALL.get(args.tool, "install it")
@@ -268,14 +414,45 @@ def main(argv: Sequence[str]) -> int:
     out.mkdir(parents=True, exist_ok=True)
     command = AGENTS[args.tool](binary)
     version = session.TOOLS[args.tool].version(binary)
+    planned = plan(names, args.trials)
+    digests = {name: tests[name].sha256 for name in names}
+    print(
+        f"devloop bench: {len(planned)} agent session(s): {len(names)} task(s) x "
+        f"{args.trials} trial(s), each up to {args.timeout}s",
+        flush=True,
+    )
     runs: list[Run] = []
-    for name in names:
-        task = TASKS[name]
-        runs.append(
-            run_task(task, args.tool, command, out, args.timeout, version, tests=tests[name])
-        )
-        _save(runs, args.tool, out, names)  # after each task: a stopped run keeps its results
-    print(scorecard(runs, args.tool), end="")
+    trying: Slot | None = None  # the trial whose agent runs, or None between trials
+    try:
+        with _stopping():
+            for name, trial in planned:
+                trying = (name, trial)
+                run = run_task(
+                    TASKS[name],
+                    args.tool,
+                    command,
+                    out,
+                    args.timeout,
+                    version,
+                    trial,
+                    tests=tests[name],
+                )
+                runs.append(run)
+                trying = None
+                _save(runs, args.tool, out, planned, (), digests)  # a stop keeps the results
+    except (KeyboardInterrupt, InterruptedError, Stopped) as stop:  # save, naming the trial
+        _save(runs, args.tool, out, planned, [trying] if trying else [], digests)
+        if not isinstance(stop, Stopped):
+            raise
+        signal.raise_signal(stop.number)  # end as the signal would have: 128 + its number
+        return 128 + stop.number
+    except Exception as error:  # not a stop: saved with the error, then raised
+        if trying is None:  # a save failed: the one before it stands
+            raise
+        why = " ".join(f"{type(error).__name__}: {error}".split())[:300].replace("`", "'")
+        _save(runs, args.tool, out, planned, (), digests, {trying: why})
+        raise
+    print(scorecard(runs, args.tool, planned, (), digests), end="")
     print(f"Runs, agent logs and the scorecard: {out}")
     if not all(r.passed for run in runs for r in run.results):
         return 1

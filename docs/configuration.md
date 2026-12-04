@@ -202,7 +202,7 @@ silence limit and the merge authority are the owner's (decision
 | Key | Default | Meaning |
 |---|---|---|
 | `base` | `"main"` | The branch every task branches from and merges into. |
-| `tool` | `"claude"` | The agent CLI each session starts; `claude` is the only one so far. |
+| `tool` | `"claude"` | The agent CLI each session starts. Only `claude`: devloop passes `allowed_tools`, `max_turns` and its pre-tool hook only to Claude Code sessions. `devloop bench` can also start `gemini`. |
 | `sessions` | `3` | The most sessions, build and review together, one task may have. |
 | `tokens` | `2000000` | No new session starts once a task's sessions have reported this many tokens, counted as input + output + cache writes + 0.1 × cache reads. It is checked between sessions, so one session can go past it. A session that reported none stops the task: the cap cannot be judged. |
 | `no_progress` | `2` | Stop a task after this many sessions in a row that left no new commit whose tree differs from the head before the session. |
