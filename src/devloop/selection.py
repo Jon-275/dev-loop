@@ -177,6 +177,10 @@ def _select(
     """Do :func:`select`'s work; every doubt is raised as :class:`Doubt`."""
     if not changes:
         raise Doubt("no changed file was read")
+    for change in changes:  # a control file or a checks.full path runs everything first
+        why = _forces_full(change.path, checks)
+        if why is not None:
+            raise Doubt(why)
     if all(is_document(change.path, docs, code_dirs) for change in changes):
         return Scope("docs", "every changed file is a document")
     tests = {path for path in files if any(fnmatchcase(path, p) for p in checks.tests)}

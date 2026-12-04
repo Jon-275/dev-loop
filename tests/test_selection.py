@@ -336,3 +336,12 @@ def test_doctests_pytest_collects_run_everything(setting: str) -> None:
     tree = dict(TREE, **{"pyproject.toml": f'[tool.pytest.ini_options]\naddopts = "{setting}"\n'})
     scope = _scope(tree, "src/p/b.py")
     assert scope.kind == "full" and "doctests" in scope.reason
+
+
+@pytest.mark.parametrize(
+    "path", ["docs/schema.md", "AGENTS.md", ".github/PULL_REQUEST_TEMPLATE.md"]
+)
+def test_a_document_that_is_also_a_full_path_runs_everything_on_its_own(path: str) -> None:
+    tree = dict(TREE, **{path: "# x\n"})
+    scope = _scope(tree, path, full=("docs/schema.md",))
+    assert scope.kind == "full", path
