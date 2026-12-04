@@ -33,20 +33,22 @@ class PR:
 def _test_paths(value: object) -> tuple[str, ...]:
     """Validate ``pr.test_paths``: globs of relative paths, each under a named folder.
 
-    The first part of each path must be a folder's own name, with no ``*``, ``?`` or
-    ``[``: a pattern such as ``*`` or ``*.py`` would halve every file, or every source
-    file, and so double the limit.
+    Each is kept in its normal form (``./tests/*`` is ``tests/*``), and one ending in
+    ``/`` means everything in that folder (``tests/`` is ``tests/*``). The first part
+    must be a folder's own name, with no ``*``, ``?`` or ``[``: a pattern such as ``*``
+    or ``*.py`` would halve every file, or every source file, and so double the limit.
     """
     where = "pr.test_paths"
-    paths = _strs_value(value, where)
-    for path in paths:
-        _rel_path(path, where)
+    paths = []
+    for raw in _strs_value(value, where):
+        path = _rel_path(raw, where) + ("/*" if raw.endswith("/") else "")
         first = path.split("/", 1)[0]
-        if "/" not in path or not first or any(c in first for c in "*?["):
+        if "/" not in path or not first or first == "." or any(c in first for c in "*?["):
             raise ConfigError(
-                f"{where}: {path!r} must start with a folder's own name, such as 'tests/*'"
+                f"{where}: {raw!r} must start with a folder's own name, such as 'tests/*'"
             )
-    return paths
+        paths.append(path)
+    return tuple(paths)
 
 
 def _blocks(value: object) -> tuple[ExcludeBlock, ...]:

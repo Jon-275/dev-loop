@@ -116,6 +116,8 @@ REFUSED = [
     ('[pr]\ntest_paths = ["?*/x"]', "pr.test_paths: '?*/x'" + FOLDER),
     ('[pr]\ntest_paths = ["[!.]*/x"]', "pr.test_paths: '[!.]*/x'" + FOLDER),
     ('[pr]\ntest_paths = ["tests"]', "pr.test_paths: 'tests'" + FOLDER),
+    ('[pr]\ntest_paths = ["./*"]', "pr.test_paths: './*'" + FOLDER),
+    ('[pr]\ntest_paths = ["./"]', "pr.test_paths: './'" + FOLDER),
     (
         '[pr]\nexclude_blocks = "x"',
         "pr.exclude_blocks must be a list of { path, start, end } tables",

@@ -5,9 +5,9 @@ Status: accepted, 2026-12-03.
 ## Decision
 
 Asked how test files should count toward the 800-line pull request limit, the owner
-answered "Tests count half (Recommended)" on 3 December 2026. The option read: lines in
-`tests/` count 0.5, source and docs count fully, and the limit stays 800, so big
-test-only PRs still get split.
+answered "Tests count half (Recommended)" on 3 December 2026. The option read: "Lines
+in tests/ count 0.5; source and docs count fully; limit stays 800. Big test-only PRs
+still get split."
 
 This changes how a reported figure is computed (decision 0005: "Changing how a reported
 figure is computed needs the owner's approval"), and the owner approved it with the
@@ -34,7 +34,9 @@ reading:
   example `Within the limit: 620 of 800 (source and docs 480 + tests 280 at half,
   rounded up).` Test files are marked `(tests, half)` in the largest-files list.
 - In CI the patterns, like the limit, come from the base's `devloop.toml`, so a pull
-  request cannot make its own files count half.
+  request cannot make its own files count half. In dev-loop itself the pull request's
+  own size code judges it ([security model](../security.md#a-pull-request-does-not-choose-its-own-rules)).
+- `tests/` means everything in that folder, the same as `tests/*`.
 - The `pr.large_label` label works as before: it waives the limit for the figure judged.
 - `pr.test_paths` refuses a pattern that does not start with a folder's own name
   (`*`, `**`, `*.py`), as it would halve every file or every source file.

@@ -83,6 +83,19 @@ def test_configured_test_paths_are_used(merge_repo: MergeRepo) -> None:
     assert "source and docs 10, tests 40 (pr.test_paths: packages/*/tests/*;" in out[0]
 
 
+@pytest.mark.parametrize("written", ["tests/", "./tests/*", "tests/*"])
+def test_the_owners_tests_folder_is_read_in_any_usual_spelling(
+    merge_repo: MergeRepo, written: str
+) -> None:
+    """`tests/`, as the owner wrote it, means the folder; it never halves nothing."""
+    from devloop.config import parse_config
+
+    pr = parse_config(f'[framework]\nversion = "0.1"\n[pr]\ntest_paths = ["{written}"]\n').pr
+    assert pr.test_paths == ("tests/*",)
+    out = _run(merge_repo({"tests/test_a.py": lines(40)}), replace(CFG, pr=pr))[1]
+    assert "source and docs 0, tests 40" in out[0]
+
+
 def test_no_test_paths_counts_every_line_in_full(merge_repo: MergeRepo) -> None:
     cfg = replace(CFG, pr=PR(max_lines=100, test_paths=()))
     out = _run(merge_repo({"tests/test_a.py": lines(150)}), cfg)[1]
