@@ -2,7 +2,7 @@
 
 What must hold: every required check ci.yml produces keeps its name and runs on every
 event (never skipped into success); the folded hygiene job runs what the shared
-``pr-validation.yml`` runs; a push to main restores no cache; and the tests run in
+``pr-validation.yml`` runs; no job restores or saves a cache; and the tests run in
 parallel.
 """
 
@@ -67,8 +67,11 @@ def test_the_folded_hygiene_job_runs_what_the_shared_workflow_runs() -> None:
     assert [run for run in _runs(hygiene) if run.startswith(".venv/bin/devloop")] == want
     assert hygiene["outputs"] == shared["changes"]["outputs"]
     assert hygiene["steps"][0]["with"]["fetch-depth"] == 2  # HEAD^1 is the base
+    (doctor,) = [step for step in hygiene["steps"] if "doctor" in str(step.get("run"))]
     (changelog,) = [step for step in hygiene["steps"] if "changelog" in str(step.get("run"))]
-    assert changelog["if"] == PR_ONLY == shared["changelog"]["if"]
+    # Each runs whatever the step before did, so one push shows every verdict.
+    assert doctor["if"] == "${{ !cancelled() }}"
+    assert changelog["if"] == "${{ !cancelled() && github.event_name == 'pull_request' }}"
     assert set(jobs) == {"check", "hygiene", "main-health"}  # one slot for all three
 
 
@@ -80,38 +83,14 @@ def test_the_tests_run_in_parallel_with_work_stealing() -> None:
     assert 'name = "pytest-xdist"' in (ROOT / "uv.lock").read_text(encoding="utf-8")
 
 
-def test_main_restores_no_cache_and_only_main_saves_one() -> None:
-    """A push to main is judged from scratch; a pull request reads what main saved.
+def test_no_job_restores_or_saves_a_cache() -> None:
+    """No job restores or saves a cache.
 
-    So main's own result never rests on a cache that other code could have written, and
-    no pull request saves a cache main would read.
+    A full run puts pull request code on the default branch, where it could write a cache
+    through the runner's credential: a run that restored one could be misled.
     """
+    text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    assert "actions/cache" not in text
     for job_id, job in _load("ci.yml")["jobs"].items():
         for step in _uses(job, "astral-sh/setup-uv"):
-            assert step["with"]["enable-cache"] == PR_ONLY, job_id
-    check = _load("ci.yml")["jobs"]["check"]
-    (restore,) = _uses(check, "actions/cache/restore")
-    (save,) = _uses(check, "actions/cache/save")
-    assert restore["if"] == PR_ONLY
-    assert save["if"] == "${{ github.event_name == 'push' }}"
-    assert not _uses(check, "actions/cache")  # the action that saves wherever it runs
-    order = [str(step.get("uses") or step.get("run")) for step in check["steps"]]
-    mypy = order.index(".venv/bin/mypy")
-    assert order.index(restore["uses"]) < mypy < order.index(save["uses"])
-
-
-def test_the_type_checker_s_cache_is_keyed_on_what_changes_its_answer() -> None:
-    """The lock, the mypy configuration (pyproject.toml), the Python that runs, the commit."""
-    check = _load("ci.yml")["jobs"]["check"]
-    (restore,) = _uses(check, "actions/cache/restore")
-    (save,) = _uses(check, "actions/cache/save")
-    prefix = (
-        "mypy-${{ steps.python.outputs.version }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}-"
-    )
-    assert restore["with"] == {
-        "path": ".mypy_cache",
-        "key": prefix + "${{ github.sha }}",
-        "restore-keys": prefix,
-    }
-    assert save["with"] == {"path": ".mypy_cache", "key": prefix + "${{ github.sha }}"}
-    assert any(step.get("id") == "python" for step in check["steps"])
+            assert step["with"]["enable-cache"] is False, job_id

@@ -14,8 +14,9 @@ concurrency:
   group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Caches: a pull request run restores what main saved; a push to main restores nothing
-# and saves afresh, so main's own result never rests on a cache anyone else could write.
+# No cache is restored or saved. A full run (full-checks.yml) runs pull request code on
+# the default branch, and code there can write the default branch's cache through the
+# runner's own credential; a run that restored from that scope could be misled by it.
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -29,27 +30,11 @@ jobs:
           # The version the shared workflows pin: the tests build devloop with it.
           version: "0.13.7"
           python-version: "3.12"
-          enable-cache: ${{ github.event_name == 'pull_request' }}
+          enable-cache: false
       - run: uv sync --locked
-      - name: Name the Python that runs, for the type checker's cache key
-        id: python
-        run: echo "version=$(.venv/bin/python -c 'import platform; print(platform.python_version())')" >> "$GITHUB_OUTPUT"
-      - name: Restore the type checker's cache (pull requests only)
-        if: ${{ github.event_name == 'pull_request' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .mypy_cache
-          key: mypy-${{ steps.python.outputs.version }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}-${{ github.sha }}
-          restore-keys: mypy-${{ steps.python.outputs.version }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}-
       - run: .venv/bin/ruff check .
       - run: .venv/bin/ruff format --check .
       - run: .venv/bin/mypy
-      - name: Save the type checker's cache (pushes to main only)
-        if: ${{ github.event_name == 'push' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .mypy_cache
-          key: mypy-${{ steps.python.outputs.version }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}-${{ github.sha }}
       - run: .venv/bin/python -m pytest -n auto --dist worksteal
       - run: .venv/bin/mkdocs build --strict --site-dir "$RUNNER_TEMP/site"
 
@@ -73,14 +58,16 @@ jobs:
         with:
           version: "0.13.7"
           python-version: "3.12"
-          enable-cache: ${{ github.event_name == 'pull_request' }}
+          enable-cache: false
       - run: uv sync --locked
       - id: changes
         run: .venv/bin/devloop changes --event "$GITHUB_EVENT_NAME" --config-from HEAD^1
       # Reads the pull request's own devloop.toml on purpose: the layout must match it.
-      - run: .venv/bin/devloop doctor --check
+      # Each check runs even when the one before failed, so one push shows every verdict.
+      - if: ${{ !cancelled() }}
+        run: .venv/bin/devloop doctor --check
       # Invalid changelog fragments fail; code with no fragment gets a note.
-      - if: ${{ github.event_name == 'pull_request' }}
+      - if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: .venv/bin/devloop changelog check --pr --config-from HEAD^1
 
   main-health:
