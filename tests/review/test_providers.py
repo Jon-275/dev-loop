@@ -256,3 +256,16 @@ def test_the_summary_rule_is_read_from_the_config() -> None:
         '[framework]\nversion = "0.3"\n[review.reviewers.reflection]\nsummary = "summary: s."\n'
     )
     assert config.review.reviewers["reflection"].summary == "summary: s."
+
+
+def test_a_reserved_name_with_a_key_of_its_own_needs_its_own_endpoint() -> None:
+    """The project's key never goes to a built-in host it did not name (decision 0021)."""
+    own = cfg.Reviewer("openai", "m", "", "MY_KEY", {}, "")
+    with pytest.raises(ReviewError, match="base_url"):
+        providers.resolve("reflection", {"reflection": own})
+    named = cfg.Reviewer("openai", "m", "https://models.example/v1", "MY_KEY", {}, "")
+    assert providers.resolve("reflection", {"reflection": named}).base_url == (
+        "https://models.example/v1"
+    )
+    kept = providers.resolve("reflection", {})
+    assert kept.base_url.startswith("https://") and kept.key == "REFLECTION_API_KEY"

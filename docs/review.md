@@ -8,7 +8,9 @@ finding is fixed or answered.
 ## Reviewers
 
 Built in: `gemini` and `anthropic`
-(`claude-opus-5-5`, through the official SDK: install `dev-loop[anthropic]`). Any other
+(`claude-opus-5-5`, through the official SDK: install `dev-loop[anthropic]`). The name
+`reflection` is reserved too: kept for projects that already use it (decision 0021), so a
+reviewer of your own needs another name. Any other
 OpenAI-compatible API is a table of its own. Its status is the name capitalised, plus
 "review" (`Mine review`):
 

@@ -132,6 +132,10 @@ def resolve(name: str, overrides: Mapping[str, cfg.Reviewer]) -> Reviewer:
         base = Reviewer(
             name, name.capitalize(), "", "", "", base.key if base else key, max_output_tokens=limit
         )
+    if own is not None and own.key and own.key != base.key and not own.base_url:
+        # A key of the project's own never goes to a built-in reviewer's host it did not
+        # name: a reserved name used for a reviewer of one's own needs its endpoint too.
+        base = replace(base, base_url="")
     if own is not None:
         base = replace(
             base,
