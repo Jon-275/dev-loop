@@ -1,6 +1,6 @@
 # 0017: `devloop run` is in scope, opens pull requests with the owner's token, merges tiers 2 and 3, and runs attended
 
-Status: accepted, 2026-12-03.
+Status: accepted, 2026-12-03. Answer 1 is changed for pushes by [decision 0023](0023-session-isolation.md).
 
 ## Decision
 
