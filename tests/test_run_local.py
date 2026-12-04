@@ -509,3 +509,75 @@ def test_the_settings_are_read_with_git_s_messages_in_english(
     monkeypatch.setattr("devloop.run.local.subprocess.run", spy)
     clone.snapshot()
     assert seen and all(env["LC_ALL"] == "C" for env in seen[:2])
+
+
+def test_a_global_and_a_local_credential_helper_are_both_asked_in_git_s_order(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git combines every scope's helpers, saved global first: the loop's git does too."""
+    import os
+    import subprocess
+
+    log = tmp_path / "asked"
+    helper = "!f() { echo %s >> " + str(log) + "; }; f"
+    _home(tmp_path, monkeypatch, f'[credential]\n\thelper = "{helper % "manager"}"\n')
+    git(clone.root, "config", "credential.helper", helper % "cache")
+    git(clone.root, "config", "user.name", "local")  # a single-valued key: the clone's wins
+    clone.snapshot()
+    passed = clone._passed(clone.root)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
+    env["GIT_CONFIG_COUNT"] = str(len(passed))
+    for number, (key, value) in enumerate(passed):
+        env[f"GIT_CONFIG_KEY_{number}"], env[f"GIT_CONFIG_VALUE_{number}"] = key, value
+    subprocess.run(
+        ["git", "-C", str(clone.root), "credential", "fill"],
+        input=b"protocol=https\nhost=example.invalid\n\n",
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+    assert log.read_text().split() == ["manager", "cache"]
+
+
+def test_a_merge_that_fails_to_commit_is_not_called_a_conflict(
+    clone: Clone, tmp_path: Path
+) -> None:
+    """Signing that fails is git's message, raised; the merge is undone, nothing left."""
+    trusted = clone.trusted()
+    clone.prepare(TASK, trusted)
+    path = clone.worktree("a")
+    _commit(path, "src/mine.py", "mine")
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(tmp_path / "origin.git"), str(other))
+    _commit(other, "README.md")
+    git(other, "push", "-q", "origin", "main")
+    git(clone.root, "config", "commit.gpgSign", "true")
+    git(clone.root, "config", "gpg.program", "false")
+    before = clone.head(TASK)
+    with pytest.raises(WorldError, match="could not be merged into run/a: git merge failed"):
+        clone.catch_up(TASK, clone.trusted())
+    assert clone.head(TASK) == before
+    assert git(path, "status", "--porcelain") == ""
+
+
+def test_origin_s_address_comes_from_the_clone_s_own_settings_only(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A global ``remote.origin.url`` is not the clone's origin, even where it would work."""
+    _home(tmp_path, monkeypatch, f'[remote "origin"]\n\turl = {tmp_path / "origin.git"}\n')
+    git(clone.root, "config", "--unset", "remote.origin.url")
+    clone.snapshot()
+    with pytest.raises(WorldError):
+        clone.trusted()
+
+
+def test_a_new_worktree_does_not_hide_settings_changed_before_it(
+    clone: Clone, tmp_path: Path
+) -> None:
+    """The start mark moves with the loop's own worktree only while nothing else changed."""
+    clone.snapshot()
+    git(clone.root, "config", "core.fsmonitor", str(tmp_path / "monitor.sh"))
+    clone.prepare(TASK, clone.trusted())
+    with pytest.raises(WorldError, match="not noted"):
+        clone.note("a", Stop("budget", "a used its 3 sessions", "a"))
