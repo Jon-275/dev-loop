@@ -69,6 +69,8 @@ def test_a_relative_import_above_the_top_package_is_a_doubt() -> None:
         ("from importlib import import_module\n", "import_module"),
         ("from pathlib import Path\nP = Path(__file__)\n", "__file__"),
         ("def test_x(pytester):\n    pass\n", "pytester"),
+        ("import p.a\ndef test_x():\n    exec('from p import b')\n", "exec"),
+        ("X = eval('1')\n", "eval"),
     ],
 )
 def test_a_test_that_reaches_past_its_imports_is_seen(text: str, sign: str) -> None:
@@ -133,3 +135,29 @@ def test_on_this_repository_the_graph_holds_every_module_a_test_really_imports()
     missed = json.loads(result.stdout)
     assert missed["checked"] > 50
     assert missed["missed"] == {}
+
+
+def test_files_given_once_as_an_iterator_still_give_every_edge() -> None:
+    tests = {path for path in TREE if "/test_" in path}
+    graph = build(iter(sorted(TREE)), tests, CHECKS, TREE.__getitem__)
+    seen = closure(graph, "tests/sub/test_s.py", conftests_above("tests/sub/test_s.py", TREE))
+    assert {"tests/sub/helper.py", "tests/conftest.py"} <= seen
+
+
+def test_a_helper_package_beside_a_test_and_what_it_imports_are_edges() -> None:
+    tree = {
+        "src/p/__init__.py": "",
+        "src/p/b.py": "x = 1\n",
+        "elsewhere/test_e.py": "import helpers.tools\n",
+        "elsewhere/helpers/__init__.py": "",
+        "elsewhere/helpers/tools.py": "import p.b\n",
+    }
+    graph = build(sorted(tree), {"elsewhere/test_e.py"}, CHECKS, tree.__getitem__)
+    seen = closure(graph, "elsewhere/test_e.py")
+    assert {"elsewhere/helpers/__init__.py", "elsewhere/helpers/tools.py", "src/p/b.py"} <= seen
+
+
+def test_a_module_named_by_a_string_brings_its_parent_packages() -> None:
+    tree = {"src/p/__init__.py": "", "src/p/b.py": "", "tests/test_m.py": "T = 'p.b.f'\n"}
+    graph = build(sorted(tree), {"tests/test_m.py"}, CHECKS, tree.__getitem__)
+    assert {"src/p/__init__.py", "src/p/b.py"} <= closure(graph, "tests/test_m.py")
