@@ -599,17 +599,26 @@ def reviewer_warnings(config: Config) -> list[str]:
     """Return a warning when a ``reflection`` reviewer sends a key of its own to Reflection.
 
     ``reflection`` is a reserved built-in name (decision 0021): a
-    ``[review.reviewers.reflection]`` table that sets its own ``key`` and no ``base_url``
-    still sends that key to the built-in endpoint. That is right for a project that
-    renamed its Reflection key, and a trap for one that meant a reviewer of its own.
+    ``[review.reviewers.reflection]`` table that sets its own ``key`` can still resolve to
+    the built-in endpoint. That is right for a project that renamed its Reflection key,
+    and a trap for one that meant a reviewer of its own. The endpoint is the one
+    resolving the reviewer gives, so a table that switches to another API (and so to
+    another host) is not warned about; one that cannot resolve is reported when used.
     """
     from urllib.parse import urlparse
 
-    from devloop.review.providers import BUILT_IN
+    from devloop.review.model import ReviewError
+    from devloop.review.providers import BUILT_IN, resolve
 
     own = config.review.reviewers.get("reflection")
     built_in = BUILT_IN["reflection"]
-    if own is None or not own.key or own.key == built_in.key or own.base_url:
+    if own is None or not own.key or own.key == built_in.key:
+        return []
+    try:
+        resolved = resolve("reflection", config.review.reviewers)
+    except ReviewError:
+        return []
+    if resolved.base_url != built_in.base_url:
         return []
     host = urlparse(built_in.base_url).hostname or built_in.base_url
     return [

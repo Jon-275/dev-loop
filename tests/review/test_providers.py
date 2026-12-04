@@ -339,6 +339,11 @@ def test_a_built_in_switched_to_another_api_with_no_endpoint_is_refused() -> Non
         ('[review.reviewers.reflection]\ndimensions = { D1 = "x" }\n', False),
         ('[review.reviewers.reflection]\nkey = "REFLECTION_API_KEY"\n', False),
         ('[review.reviewers.gemini]\nkey = "GOOGLE_API_KEY"\n', False),
+        (
+            '[review.reviewers.reflection]\nkind = "anthropic"\n'
+            'model = "claude-x"\nkey = "MY_KEY"\n',
+            False,
+        ),
         ("", False),
     ],
 )
@@ -352,3 +357,18 @@ def test_doctor_warns_when_a_reflection_reviewer_sends_its_own_key_to_reflection
     assert bool(found) is warned
     if warned:
         assert "api.reflection.ai" in found[0] and "base_url" in found[0]
+
+
+def test_devloop_doctor_prints_the_reflection_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from devloop.cli import main
+
+    table = '[review.reviewers.reflection]\nkind = "openai"\nmodel = "m"\nkey = "MY_KEY"\n'
+    (tmp_path / "devloop.toml").write_text(
+        '[framework]\nversion = "0.14"\n' + table, encoding="utf-8"
+    )
+    main(["doctor", "--root", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert "warning: [review.reviewers.reflection] sets key 'MY_KEY'" in out
+    assert "api.reflection.ai" in out
