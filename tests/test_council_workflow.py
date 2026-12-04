@@ -529,6 +529,7 @@ def test_a_need_that_cannot_be_read_reads_the_whole_file(tmp_path: Path, needs: 
         ("  c:\n    needs:\n      - a\n      - b\n    runs-on: x\n", ["a", "b"]),
         ('  c:\n    needs:\n    - a\n    - "b"\n    runs-on: x\n', ["a", "b"]),
         ("  c:\n    needs: [\n      a, b ]\n", None),
+        ("  c:\n    needs: [a,\n      b]\n", None),
         ("  c:\n    needs:\n    runs-on: x\n", None),
     ],
 )

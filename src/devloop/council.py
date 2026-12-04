@@ -772,6 +772,8 @@ def _needs(job: str) -> list[str] | None:
         if not said:
             continue
         value = said.group(2)
+        if value.startswith("[") and not value.endswith("]"):
+            return None  # a list over several lines
         if value:
             names = value.removeprefix("[").removesuffix("]").split(",")
         else:
