@@ -473,3 +473,39 @@ def test_the_design_is_read_without_replacement_objects(clone: Clone) -> None:
     git(clone.root, "replace", trusted, other)
     assert clone.design(TASK, trusted) is None  # the fetched commit's design, still
     assert clone.fingerprint() != before  # and the run stops on the new replacement
+
+
+def test_a_stop_is_noted_after_the_loop_makes_a_task_s_worktree(clone: Clone) -> None:
+    """The loop's own new worktree is not a change of settings."""
+    clone.snapshot()
+    clone.prepare(TASK, clone.trusted())
+    clone.note("a", Stop("budget", "a used its 3 sessions", "a"))
+    assert (clone.root / ".devloop" / "notes" / "run%2Fa.md").exists()
+
+
+def test_the_settings_are_read_with_git_s_messages_in_english(
+    clone: Clone, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing settings file is told by git's English words, whatever the locale."""
+    import subprocess
+
+    seen: list[dict[str, str]] = []
+    real = subprocess.run
+
+    def spy(
+        command: list[str],
+        *,
+        capture_output: bool,
+        check: bool,
+        env: dict[str, str],
+        cwd: Path | None = None,
+    ) -> subprocess.CompletedProcess[bytes]:
+        """Keep the environment of each ``git config`` call, then run it."""
+        if "config" in command:
+            seen.append(env)
+        return real(command, capture_output=capture_output, check=check, env=env, cwd=cwd)
+
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    monkeypatch.setattr("devloop.run.local.subprocess.run", spy)
+    clone.snapshot()
+    assert seen and all(env["LC_ALL"] == "C" for env in seen[:2])

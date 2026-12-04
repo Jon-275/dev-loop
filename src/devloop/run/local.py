@@ -100,7 +100,7 @@ class Clone:
                 ["git", "config", scope, "--includes", "--list", "-z"],
                 capture_output=True,
                 check=False,
-                env=_plain_env(),
+                env={**_plain_env(), "LC_ALL": "C"},  # its messages in English, to match
                 cwd=self.root,  # where an includeIf "gitdir:" is judged
             )
             missing = b"No such file" in done.stderr  # no settings file of this scope
@@ -255,12 +255,19 @@ class Clone:
         return None
 
     def prepare(self, task: Task, trusted: str) -> str:
-        """Make the task's worktree on ``run/<id>`` (new from ``trusted``); return its head."""
+        """Make the task's worktree on ``run/<id>`` (new from ``trusted``); return its head.
+
+        A new worktree is part of the fingerprint: the one the run started with is moved
+        on to include it, unless the settings had already changed (then it stays apart).
+        """
         path, name = self.worktree(task.id), branch(task.id)
+        unchanged = self.at_start is not None and self.fingerprint() == self.at_start
         if self.git(self.root, "branch", "--list", name).strip():
             self._checkout(path, str(path), name)
         else:
             self._checkout(path, "-b", name, str(path), trusted)
+        if unchanged:
+            self.at_start = self.fingerprint()
         return self.head(task)
 
     def head(self, task: Task) -> str:
