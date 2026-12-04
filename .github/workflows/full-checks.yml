@@ -216,9 +216,10 @@ jobs:
           mine="$(gh_api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" \
             --jq '"\(.display_title)\t\(.workflow_id)"')"
           IFS=$'\t' read -r title flow <<< "$mine"
+          # Read first, so a failed read fails the step rather than reading as "none newer".
           newer="$(gh_api "repos/${GITHUB_REPOSITORY}/actions/workflows/${flow}/runs?event=workflow_dispatch&per_page=100" \
-            --jq ".workflow_runs[] | select(.id > ${RUN_ID}) | .display_title" | grep -Fxc -- "$title" || true)"
-          if [ "${newer:-0}" -gt 0 ]; then
+            --jq ".workflow_runs[] | select(.id > ${RUN_ID}) | .display_title")"
+          if [ -n "$newer" ] && printf '%s\n' "$newer" | grep -Fxq -- "$title"; then
             echo "A newer run for this head and test merge reports: nothing is posted."
             exit 0
           fi
