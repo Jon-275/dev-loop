@@ -28,6 +28,7 @@ devloop doctor --check    # check nothing has drifted; run this in CI
 - `devloop init`: create `devloop.toml` and set up the project.
 - `devloop sync`: update every copy from its source. Edit the source, never a copy.
 - `devloop doctor [--check]`: list any problems. `--check` exits 1 if there are any.
+- `devloop upgrade [--dry-run]`: move every devloop pin to the installed release ([upgrading](docs/upgrading.md#devloop-upgrade)).
 - `devloop doctor --repo OWNER/NAME [--json]`: compare the repository's live GitHub
   settings with `[github]` in `devloop.toml`, read-only. Each setting is ok, differs or
   not judged; the exit code is 1, or 3 when something could not be judged

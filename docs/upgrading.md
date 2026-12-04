@@ -1,6 +1,7 @@
 # Upgrading
 
-Upgrade in its own pull request:
+Upgrade in its own pull request. After step 1, `devloop upgrade` does steps 2 to 4 for
+you (see [below](#devloop-upgrade)); the steps by hand are:
 
 1. Install the new version: `uv tool install --force git+https://github.com/Jon-275/dev-loop@v<version>`.
    `devloop --version` prints the one that is installed.
@@ -22,6 +23,56 @@ Upgrade in its own pull request:
    changes", and apply what they say.
 6. Run `devloop doctor --check` and the project's own gates, then commit everything
    together.
+
+## `devloop upgrade`
+
+Run it with the new release installed, from the project's root:
+
+```bash
+devloop upgrade --dry-run          # print what it would write
+devloop upgrade --ref <commit>     # the release's commit, when the install records none
+```
+
+It moves the project to the installed release, in this order: every caller
+`devloop init --callers` wrote is rendered again at the release's commit (the one the
+install records, as `init` takes it, or `--ref`), and in any other workflow that names
+`Jon-275/dev-loop` only the refs move (a `# vX.Y.Z` label after a moved ref names the
+new tag, or is dropped for a commit); `devloop sync` runs; the steps are printed; and
+last, `framework.version` becomes the release's minor version, the one line of
+`devloop.toml` that changes.
+
+The steps are each section of this page from the old release to the new one, which
+`upgrade` does not check. The old release is the lowest the project names:
+`framework.version` and any release tag the workflows call. Which release a commit is
+cannot be told offline: when the callers move from a commit and `framework.version` is
+already the new one (set by hand), the steps are "not judged", and so is a `## From`
+heading it cannot place. It exits 3 when it printed steps or something is not judged,
+0 when neither, 1 when it refused, and 2 when it could not run; `--dry-run` exits 0 or
+1. When the ref is the commit the install records, it notes that whether that commit is
+the release or a later one is not checked.
+
+It refuses, before it writes anything and naming each file:
+
+- a `--ref` that is not a 40-character commit or a release tag;
+- a release tag in the workflows newer than the installed release or than the target
+  tag (a downgrade), and a `framework.version` newer than the installed one;
+- a workflow init did not write, while the workflows name more than one old ref (or a
+  branch), while it installs by a wheel pin, or when, moved, it would fail doctor's
+  [pin checks](adoption.md#let-devloop-init-write-the-callers): point it at the new ref
+  by hand, or move it aside and write it with `devloop init --callers`;
+- any pin problem left in the workflows once moved;
+- a caller the new release's templates cannot render from what its first line records;
+- a `devloop.toml` that is a link, or whose version is not one line
+  `version = "X.Y"` under `[framework]`;
+- a layout `devloop sync` refuses.
+
+It reads nothing from the network and sends nothing. A run that stops part-way is
+finished by running the same command again, which prints the steps again: before its
+first write it records the old release in `.devloop/upgrade.json` (ignored by git),
+which the next run reads if it is a record of the same upgrade, and the version is written, and the record removed, only after the steps were
+printed. A workflow folder reached through a link (`.github` or `.github/workflows`) is
+refused before anything is written. It does not install devloop, commit, or update a wheel pin:
+copy the pin from the release's notes.
 
 ## From 0.14 to the next version
 
