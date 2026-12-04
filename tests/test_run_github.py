@@ -322,3 +322,20 @@ def test_one_reply_per_thread_and_a_rejected_thread_is_never_resolved(tmp_path: 
     assert bodies == ["body=rejected: it is right as it is", "body=accepted: fixed"]
     resolved = [c[5] for c in fake.calls if "resolveReviewThread" in str(c)]
     assert resolved == ["thread=T2"]
+
+
+def test_an_overlong_rejection_is_cut_and_still_rejects(tmp_path: Path) -> None:
+    """Never dropped and read as no rejection at all; an overlong acceptance is dropped."""
+    fake = FakeGh(
+        threads=_threads(_thread("T1", "finding"), _thread("T2", "finding")), mutation="{}"
+    )
+    replies = [
+        {"thread": "T1", "reply": "rejected: " + "x" * 3000},
+        {"thread": "T2", "reply": "accepted: " + "x" * 3000},
+    ]
+    (tmp_path / "replies.json").write_text(json.dumps(replies))
+    handed = frozenset({"T1", "T2"})
+    assert GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", handed) is False
+    bodies = [c[7] for c in fake.calls if len(c) > 7 and c[7].startswith("body=")]
+    assert len(bodies) == 1 and bodies[0].endswith(" (cut)") and len(bodies[0]) == 5 + 2000
+    assert not [c for c in fake.calls if "resolveReviewThread" in str(c)]

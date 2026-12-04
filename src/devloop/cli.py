@@ -14,6 +14,7 @@ import subprocess
 import sys
 import traceback
 from collections.abc import Mapping, Sequence
+from functools import partial
 from pathlib import Path
 
 from devloop import __version__, changelog, changes, job_log, main_health, pr_open
@@ -55,6 +56,7 @@ def _parser() -> argparse.ArgumentParser:
         ("base", "in CI, say whether a head's checks ran against a base the current one contains"),
         ("lessons", "rank the bug classes review found and write the lessons and rules"),
         ("metrics", "measure the review loop over the pull requests merged in a window"),
+        ("ci-time", "show how much of recent CI job time was waiting for a runner, not running"),
         ("agent", "add an opted-in commit trailer or install its commit-msg hook"),
         ("hook", "pre-tool: refuse a tool call [agents.permissions] does not allow"),
         ("council", "check the council's role cards, or plan which roles review a change"),
@@ -102,6 +104,10 @@ def _parser() -> argparse.ArgumentParser:
         if name == "metrics":
             sub.add_argument("--days", type=int, default=7, help="the window, in days")
             sub.add_argument("--json", type=Path, default=None, help="also write the figures")
+        if name == "ci-time":
+            sub.add_argument("--repo", help="owner/name (default: GITHUB_REPOSITORY or origin)")
+            sub.add_argument("--runs", type=int, default=20, help="completed runs to read")
+            sub.add_argument("--workflow", help="only this workflow file, such as ci.yml")
         if name == "release-notes":
             sub.add_argument("--version", help="X.Y.Z (default: the version in pyproject.toml)")
         if name == "release-due":
@@ -370,6 +376,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         from devloop.metrics import main as metrics_main
 
         return metrics_main(root, args.days, args.json, os.environ)
+    if args.command == "ci-time":
+        from devloop.ci_time import main as ci_time_main
+
+        say = partial(print, file=sys.stderr)
+        return ci_time_main(root, args.repo, args.runs, args.workflow, os.environ, err=say)
     if args.command == "doctor" and (args.repo is not None or args.json or args.informational):
         if args.repo is None:
             print("devloop doctor: --json and --informational need --repo", file=sys.stderr)

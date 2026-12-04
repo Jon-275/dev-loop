@@ -268,23 +268,37 @@ def _before_and_after(root: Path) -> Config:
     return replace(CFG, skills=Skills(include=()), pr=PR(max_lines=400))
 
 
+#: The sweeps that fail every step of a sync are split into this many cases (each takes
+#: every STRIDE-th step), so no single test holds up a parallel run.
+STRIDE = 4
+SWEEP = pytest.mark.parametrize(
+    ("half", "first"),
+    [(half, first) for half in (False, True) for first in range(STRIDE)],
+    ids=[
+        f"{'half' if half else 'whole'}-{first}"
+        for half in (False, True)
+        for first in range(STRIDE)
+    ],
+)
+
+
+@SWEEP
 def test_a_sync_stopped_at_any_step_is_finished_by_the_next_one(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, half: bool, first: int
 ) -> None:
     """End state: after any interruption, one more sync gives the uninterrupted result.
 
-    Every write and delete is failed in turn. Whatever the stopped sync left, the next
-    one must leave no rendered copy of a retired skill, no temporary file, and nothing
-    for ``plan`` to do.
+    Every write and delete is failed in turn (this case: every ``STRIDE``-th, from
+    ``first``; the cases together fail each one). Whatever the stopped sync left, the
+    next one must leave no rendered copy of a retired skill, no temporary file, and
+    nothing for ``plan`` to do.
     """
     reference = tmp_path / "reference"
     after = _before_and_after(reference)
     apply(reference, after)
     expected = _tree(reference)
     assert not any("old-skill" in path for path in expected if not path.startswith("devloop/"))
-
-    for half in (False, True):
-        _stop_at_each_step(tmp_path / f"half-{half}", expected, monkeypatch, half)
+    _stop_at_each_step(tmp_path / "stopped", expected, monkeypatch, half, first=first)
 
 
 def _stop_at_each_step(
@@ -293,8 +307,9 @@ def _stop_at_each_step(
     monkeypatch: pytest.MonkeyPatch,
     half: bool,
     prepare: Callable[[Path], None] | None = None,
+    first: int = 0,
 ) -> None:
-    """Fail each step of a sync in turn; one more sync must give ``expected``.
+    """Fail every ``STRIDE``-th step of a sync from ``first``; one more must give ``expected``.
 
     ``prepare`` lays the project out before its first sync (a linked skills folder).
 
@@ -302,7 +317,7 @@ def _stop_at_each_step(
     does: a file written in place would be left broken, and its own text lost.
     """
     replace_file, remove_file, write_file = os.replace, Path.unlink, Path.write_bytes
-    step = 0
+    step = first
     while True:
         root = tmp_path / f"run{step}"
         if prepare is not None:
@@ -335,8 +350,10 @@ def _stop_at_each_step(
         apply(root, config)
         assert _tree(root) == expected, f"stopped at step {step + 1}"
         assert plan(root, config) == []
-        step += 1
-    assert step > 10  # every kind of step was failed, not none
+        step += STRIDE
+    # The first step that did not stop the sync is past its last one, so a sync has more
+    # than ``step - STRIDE`` steps: every kind of step was failed, not none.
+    assert step - STRIDE >= 10
 
 
 def _synced_with_a_project_skill(root: Path) -> None:
@@ -840,8 +857,9 @@ def test_a_skills_target_inside_git_s_folder_is_refused(tmp_path: Path) -> None:
     assert _tree(tmp_path) == before
 
 
+@SWEEP
 def test_a_skills_target_linked_to_another_target_is_followed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, half: bool, first: int
 ) -> None:
     """The one linked layout sync supports: two targets that are one folder.
 
@@ -863,8 +881,7 @@ def test_a_skills_target_linked_to_another_target_is_followed(
     reference = tmp_path / "reference"
     linked(reference)
     apply(reference, _before_and_after(reference))
-    for half in (False, True):
-        _stop_at_each_step(tmp_path / f"linked-{half}", _tree(reference), monkeypatch, half, linked)
+    _stop_at_each_step(tmp_path / "linked", _tree(reference), monkeypatch, half, linked, first)
 
 
 def test_a_path_that_is_not_at_its_own_place_is_refused_even_with_no_link_to_name(

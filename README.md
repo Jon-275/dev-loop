@@ -75,6 +75,8 @@ devloop doctor --check    # check nothing has drifted; run this in CI
   status: whether a head's checks ran against a base the pull request's base contains.
 - `devloop metrics [--days N]`: the review loop's figures for the pull requests merged in
   a window, per authoring tool. `devloop agent --install` adds the `Agent:` trailer.
+- `devloop ci-time [--runs N] [--workflow FILE]`: how much of recent CI job time was spent
+  waiting for a runner rather than running ([cost model](docs/cost.md#waiting-or-running)).
 - `devloop council plan|check|library|add|report`: the council's role cards, and the
   `Council review` verdict for a change ([the council](docs/council.md);
   [skills](docs/skills.md): `council-design`, `council-build`, `council-review`).

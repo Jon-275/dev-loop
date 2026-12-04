@@ -81,7 +81,7 @@ def start(
         raise WorldError(f"session {number} of {task.id} cannot start: {error}") from error
     try:
         result = session.launch(request)
-    except FileExistsError as error:
+    except (FileExistsError, ValueError) as error:  # ValueError: a request out of bounds
         raise WorldError(f"session {number} of {task.id} cannot start: {error}") from error
     except OSError:
         return SessionOutcome("not_started", None)

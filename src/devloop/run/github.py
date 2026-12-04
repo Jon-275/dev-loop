@@ -37,8 +37,10 @@ _STATES: dict[str, Literal["open", "merged", "closed"]] = {
     "CLOSED": "closed",
 }
 _STATUS: dict[str, Status] = {"success": "success", "failure": "failure", "error": "failure"}
-#: The most characters of one reply; a longer one is not posted.
+#: The most characters of one reply; a longer acceptance is not posted, a rejection is cut.
 REPLY_CAP = 2000
+#: What ends a rejected reply cut to :data:`REPLY_CAP`.
+CUT = " (cut)"
 #: Who may start a thread the loop never resolves: the owner's side decides those.
 MAINTAINERS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 _LINK = re.compile(r"!?\[[^\]]*\]\([^)]*\)|<[^>]*>|[a-z][a-z0-9+.-]*://\S+|//\S+|www\.\S+", re.I)
@@ -240,11 +242,15 @@ class GitHub:
         for item in wanted:
             thread = threads.get(item.get("thread")) if isinstance(item, dict) else None
             reply = item.get("reply") if isinstance(item, dict) else None
-            if thread is None or not isinstance(reply, str) or len(reply) > REPLY_CAP:
+            if thread is None or not isinstance(reply, str):
                 continue
             label, colon, _ = reply.partition(":")
             if not colon or label not in ("accepted", "rejected"):
                 continue  # only a labelled reply, as rejected() reads it: "rejected:"
+            if len(reply) > REPLY_CAP:  # a rejection still counts, cut; an acceptance not
+                if label == "accepted":
+                    continue
+                reply = reply[: REPLY_CAP - len(CUT)] + CUT
             if thread["id"] not in chosen or (
                 label == "rejected" and chosen[thread["id"]][0] == "accepted"
             ):

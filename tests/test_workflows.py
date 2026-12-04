@@ -13,7 +13,8 @@ from workflow_retry import GH_API
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 FILES = sorted(WORKFLOWS.glob("*.yml"))
-PINNED = re.compile(r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$")
+#: owner/repo, or owner/repo/sub-action (actions/cache/restore), at a full commit sha.
+PINNED = re.compile(r"^[\w.-]+/[\w.-]+(/[\w.-]+)*@[0-9a-f]{40}$")
 
 
 def _load(name: str) -> dict[Any, Any]:
@@ -181,9 +182,8 @@ def test_ci_reports_main_after_every_other_job_whatever_they_did() -> None:
 
 def test_ci_uses_its_own_shared_workflows_from_this_checkout() -> None:
     jobs = _load("ci.yml")["jobs"]
-    assert jobs["hygiene"]["uses"] == "./.github/workflows/pr-validation.yml"
-    assert jobs["hygiene"]["with"] == {"devloop": "."}
     assert jobs["main-health"]["uses"] == "./.github/workflows/main-health.yml"
+    assert jobs["main-health"]["with"]["devloop"] == "."
 
 
 def test_main_pushes_never_cancel_each_other() -> None:

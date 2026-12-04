@@ -26,6 +26,10 @@ def clone(tmp_path: Path) -> Clone:
     origin, root = tmp_path / "origin.git", tmp_path / "clone"
     git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     git(tmp_path, "clone", "-q", str(origin), str(root))
+    # The loop's own git takes no identity from the environment: the clone's settings
+    # (or the owner's saved ones) must name one, as on a runner with none of its own.
+    git(root, "config", "user.name", "t")
+    git(root, "config", "user.email", "t@example.invalid")
     (root / ".devloop" / "designs").mkdir(parents=True)
     (root / "devloop" / "council").mkdir(parents=True)
     shutil.copy(CARDS / "architect.md", root / "devloop" / "council")
@@ -254,11 +258,11 @@ def test_the_owner_s_global_settings_are_copied_once_for_the_run(
 ) -> None:
     home = tmp_path / "home"
     home.mkdir()
-    (home / ".gitconfig").write_text("[user]\n\tname = Owner\n")
+    (home / ".gitconfig").write_text("[foo]\n\tname = Owner\n")
     monkeypatch.setenv("HOME", str(home))
     clone.snapshot()
-    (home / ".gitconfig").write_text("[user]\n\tname = Agent\n")
-    assert clone.git(clone.root, "config", "user.name").strip() == "Owner"
+    (home / ".gitconfig").write_text("[foo]\n\tname = Agent\n")
+    assert clone.git(clone.root, "config", "foo.name").strip() == "Owner"
 
 
 def test_a_checkout_with_changes_is_dirty(clone: Clone) -> None:
@@ -602,3 +606,54 @@ def test_a_stop_while_merged_work_is_checked_interrupts_the_run(clone: Clone, nu
     git(clone.root, "push", "-q", "origin", "main")
     with pytest.raises(Interrupted, match=signal.Signals(number).name):
         clone.verify_merged(clone.trusted(), ["a"])
+
+
+def test_the_loop_s_merge_commit_is_the_owner_s_saved_identity(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the owner's global settings name one; git may not make one up from the host."""
+    _home(
+        tmp_path, monkeypatch, "[user]\n\tname = Owner\n\temail = owner@x\n\tuseConfigOnly = true\n"
+    )
+    git(clone.root, "config", "--unset", "user.name")
+    git(clone.root, "config", "--unset", "user.email")
+    clone.snapshot()
+    head = clone.catch_up(TASK, _moved_base(clone, tmp_path))
+    assert head is not None
+    assert git(clone.root, "log", "-1", "--format=%cn <%ce>", head).strip() == "Owner <owner@x>"
+
+
+def test_a_key_the_saved_settings_list_twice_still_yields_to_the_clone_s_own(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Set in system and global, or twice through an include, ``user.email`` is one value."""
+    _home(tmp_path, monkeypatch, "[user]\n\temail = first@x\n\temail = second@x\n")
+    git(clone.root, "config", "user.email", "local@x")
+    clone.snapshot()
+    assert clone.git(clone.root, "config", "user.email").strip() == "local@x"
+
+
+def test_a_submodule_conflict_is_a_conflict_whatever_diff_ignore_submodules_says(
+    clone: Clone, tmp_path: Path
+) -> None:
+    """Both sides move one pointer: a conflict (None), not a failed merge to raise."""
+    sub = git(clone.root, "rev-parse", "HEAD").strip()
+    git(clone.root, "update-index", "--add", "--cacheinfo", f"160000,{sub},vendor/sub")
+    git(clone.root, "commit", "-q", "-m", "sub")
+    git(clone.root, "push", "-q", "origin", "main")
+    trusted = clone.trusted()
+    clone.prepare(TASK, trusted)
+    path = clone.worktree("a")
+    mine = _commit(path, "src/mine.py")
+    git(path, "update-index", "--cacheinfo", f"160000,{mine},vendor/sub")
+    git(path, "commit", "-q", "-m", "my pointer")
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(tmp_path / "origin.git"), str(other))
+    theirs = _commit(other, "README.md")
+    git(other, "update-index", "--cacheinfo", f"160000,{theirs},vendor/sub")
+    git(other, "commit", "-q", "-m", "their pointer")
+    git(other, "push", "-q", "origin", "main")
+    git(clone.root, "config", "diff.ignoreSubmodules", "all")
+    before = clone.head(TASK)
+    assert clone.catch_up(TASK, clone.trusted()) is None
+    assert clone.head(TASK) == before

@@ -122,3 +122,17 @@ def test_a_session_gets_only_the_minimal_environment_and_the_agent_s_login(
     }
     assert "GH_TOKEN" not in names and "SSH_AUTH_SOCK" not in names
     assert "CLAUDE_CODE_OAUTH_TOKEN" in names
+
+
+def test_a_session_request_out_of_bounds_cannot_start(
+    tool: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ValueError from launching is the session not starting, said as a WorldError."""
+
+    def refuse(request: object) -> object:
+        """Refuse the request as session.launch does when a bound is out of range."""
+        raise ValueError("timeout out of range")
+
+    monkeypatch.setattr(session, "launch", refuse)
+    with pytest.raises(WorldError, match="cannot start: timeout out of range"):
+        _start(tmp_path, Run(session_minutes=20, idle_minutes=10))

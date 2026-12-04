@@ -15,6 +15,23 @@ Every push to a pull request re-runs CI and every routed reviewer. Per push:
 So the number of pushes multiplies everything. Large pull requests cost most: they take
 more rounds, and each round re-reads more.
 
+### Waiting or running?
+
+`devloop ci-time [--runs N] [--workflow ci.yml] [--repo owner/name]` reads the newest
+completed workflow runs (read only, with `GITHUB_TOKEN`) and shows, per job, how long it
+waited before it started and how long it ran. Its last line says which case the project
+is in:
+
+- **Mostly waiting.** Each job queues for a runner of its own, so fewer, larger jobs
+  save the most.
+- **Mostly running.** The work itself is the cost, so running fewer tests on each push
+  saves the most.
+
+A wait includes time GitHub held the job back for a concurrency group, not only the wait
+for a runner. Skipped jobs, jobs without their times and runs whose jobs could not be
+read are counted and named, never dropped; a report with a run not read, or with no
+job measured, exits 3. Only each run's latest attempt is read.
+
 ## The levers
 
 | Lever | Setting | Effect |

@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 import yaml
+from test_council_workflow import DRAFT_AND_TITLE_SKIP
 
 import devloop.init as init_module
 from devloop import __version__, council, sync
@@ -140,6 +141,10 @@ def test_a_rendering_is_dev_loops_own_caller_with_the_call_pinned(name: str) -> 
     expected["jobs"]["drift" if name == "drift" else next(iter(expected["jobs"]))].setdefault(
         "permissions", {"contents": "read"}
     )
+    if name == "council":
+        # dev-loop's own caller skips drafts and edits that keep the base; the rendered
+        # caller does not, until the owner decides it for every project.
+        assert expected["jobs"]["council"].pop("if") == DRAFT_AND_TITLE_SKIP
     del expected["name"], got["name"]
     assert got == expected
 
