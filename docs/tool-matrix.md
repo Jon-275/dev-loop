@@ -39,6 +39,32 @@ So the default `skills_targets` are `.claude/skills`, `.agents/skills` and
   `name`: 1-64 lower-case letters, digits and single hyphens, matching the folder.
   Copilot in VS Code silently skips a skill that breaks them.
 
+## Permissions and hooks
+
+Whether each tool has, at project level (a file checked into the repository), the
+controls `[agents.permissions]` needs, and whether devloop renders them. Checked
+against each tool's own documentation on 2026-12-02. "User level" means the control
+exists only in a per-user file or a command-line flag, which devloop does not write.
+
+| Tool | Command allowlist | Blocking pre-tool hook | Network off | Writable paths | devloop enforces |
+|---|---|---|---|---|---|
+| Claude Code | Yes: `permissions.allow`/`deny` in `.claude/settings.json` | Yes: `hooks.PreToolUse`, exit 2 blocks | Yes: `sandbox` (Bash only) | Partly: `sandbox.filesystem` (Bash only) | Yes: `devloop hook pre-tool` |
+| Codex | Not verified: no allow/deny key in the config reference; its rules page was not read | Not verified: `hooks.PreToolUse` exists in `.codex/config.toml`, blocking not documented there | Yes: `sandbox_workspace_write.network_access` | Yes: `sandbox_mode`, `sandbox_workspace_write.writable_roots` | No |
+| Gemini CLI | User level only: project policy files are documented as not working yet | Yes: `hooks.BeforeTool` in `.gemini/settings.json`, `decision: "deny"` or exit 2 | Yes: `tools.sandboxNetworkAccess` | Yes: `tools.sandboxAllowedPaths` | No |
+| Antigravity CLI | User level only: `permissions` in the global settings file | Yes: `PreToolUse` in `.agents/hooks.json`, `decision: "deny"` | User level only | User level only | No |
+| Cursor | Not verified: its documentation site redirected elsewhere when checked | Not verified | Not verified | Not verified | No |
+| GitHub Copilot | User level only: `--allow-tool`/`--deny-tool` flags | Yes: `preToolUse` in `.github/hooks/*.json`, fails closed on a non-zero exit | User level only (the cloud agent's firewall is an organisation setting) | User level only | No |
+
+Only Claude Code is enforced today. For every other tool, `[agents.permissions]` is
+instruction only: the agent is not stopped. The hooks marked "Yes" are where devloop
+could add enforcement next; each needs its own adapter, checked against its docs.
+
+Claude Code details: a `PreToolUse` command hook that exits 2 blocks the call even when
+another hook allows it; any other failure, or a timeout, lets the call go on unless the
+hook sets `"onFailure": "block"` (Claude Code 2.1.295 and later). A hook's "allow" only
+skips the prompt: deny and ask rules still apply, in every settings scope. The sandbox
+covers Bash and its child processes, not the file tools, MCP servers or hooks.
+
 ## Sources
 
 - Claude Code: <https://code.claude.com/docs/en/memory>, <https://code.claude.com/docs/en/skills>
@@ -55,3 +81,17 @@ So the default `skills_targets` are `.claude/skills`, `.agents/skills` and
   <https://docs.github.com/en/copilot/concepts/agents/about-agent-skills>,
   <https://code.visualstudio.com/docs/copilot/customization/agent-skills>
 - Agent Skills specification: <https://agentskills.io/specification>
+
+Permissions and hooks:
+
+- Claude Code: <https://code.claude.com/docs/en/hooks>, <https://code.claude.com/docs/en/settings>,
+  <https://code.claude.com/docs/en/permissions>, <https://code.claude.com/docs/en/sandboxing>
+- Codex: <https://learn.chatgpt.com/docs/config-file/config-reference>
+- Gemini CLI: <https://geminicli.com/docs/cli/settings/>,
+  <https://geminicli.com/docs/reference/policy-engine/>, <https://geminicli.com/docs/hooks/reference/>
+- Antigravity CLI: <https://antigravity.google/docs/permissions/>,
+  <https://antigravity.google/docs/hooks/>
+- Cursor: not verified (<https://cursor.com/docs> redirected to another site on 2026-12-02)
+- GitHub Copilot: <https://docs.github.com/en/copilot/reference/hooks-reference>,
+  <https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/allowing-tools>,
+  <https://docs.github.com/en/copilot/how-tos/cloud-and-local-sandboxes/configuring-local-sandbox-settings>

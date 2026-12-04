@@ -283,6 +283,8 @@ def test_the_build_gives_the_same_wheel_from_another_folder_at_another_time(
     for name in ("pyproject.toml", "README.md", "LICENSE", ".gitignore"):
         shutil.copy(ROOT / name, copy / name)
     shutil.copytree(ROOT / "src", copy / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    (copy / "docs").mkdir()
+    shutil.copy(ROOT / "docs" / "upgrading.md", copy / "docs" / "upgrading.md")  # in the wheel
     for path in copy.rglob("*"):
         os.utime(path, (86400 * 9000, 86400 * 9000))
     assert _sha256(_build(copy, tmp_path / "dist")) == _sha256(wheel)
