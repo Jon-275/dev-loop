@@ -289,3 +289,10 @@ def test_a_refusal_at_the_start_prints_a_file_name_as_text(
     assert main(["run", "--root", str(root)]) == 2
     err = capsys.readouterr().err
     assert "\x1b" not in err and "\x07" not in err and "\\x1b]52" in err
+
+
+@pytest.mark.parametrize("flag", ["--release", "--accept-unknown-tokens"])
+def test_an_empty_task_id_fails_and_starts_no_run(root: Path, flag: str) -> None:
+    """An empty id is a mistake, never a request to start the loop."""
+    assert main(["run", "--root", str(root), flag, ""]) == 2
+    assert not (Clone(root, "main").home / "ledger.jsonl").exists()

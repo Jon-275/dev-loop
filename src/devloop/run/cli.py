@@ -54,6 +54,9 @@ def _fail(message: str) -> int:
 def main(argv: Sequence[str], environ: Mapping[str, str] | None = None) -> int:
     """Run ``devloop run``; return its exit code."""
     args = _parser().parse_args(argv)
+    for given in (args.accept_unknown_tokens, args.release):
+        if given is not None and not given.strip():
+            return _fail("--accept-unknown-tokens and --release each need a task's id")
     if (os.environ if environ is None else environ).get("GITHUB_ACTIONS") == "true":
         return _fail("the loop runs on your own machine only, never in GitHub Actions")
     try:
@@ -68,7 +71,7 @@ def main(argv: Sequence[str], environ: Mapping[str, str] | None = None) -> int:
         except BlockingIOError:
             return _fail("another devloop run holds this clone's lock")
         ledger = Ledger(clone.home / "ledger.jsonl")
-        if args.accept_unknown_tokens or args.release:
+        if args.accept_unknown_tokens is not None or args.release is not None:
             return _owner(ledger, args.accept_unknown_tokens, args.release)
         return _run(clone, here.base, ledger)
 
@@ -82,7 +85,7 @@ def _run(clone: Clone, base: str, ledger: Ledger) -> int:
         clone.snapshot()
         trusted = clone.trusted()
         rules = clone.rules(trusted).config
-        origin = clone.git(clone.root, "config", "--get", "remote.origin.url").strip()
+        origin = clone.git(clone.root, "config", "--local", "--get", "remote.origin.url").strip()
         github = for_clone(clone.root, base, origin)
     except WorldError as error:
         return _fail(str(error))
