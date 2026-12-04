@@ -336,6 +336,12 @@ def test_a_built_in_switched_to_another_api_with_no_endpoint_is_refused() -> Non
             '[review.reviewers.reflection]\nkey = "MY_KEY"\nbase_url = "https://x.example/v1"\n',
             False,
         ),
+        (
+            '[review.reviewers.reflection]\nkey = "MY_KEY"\n'
+            'base_url = "https://api.reflection.ai/openai/v1"\n',
+            False,
+        ),
+        ('[review.reviewers.reflection]\nkind = "gemini"\nkey = "MY_KEY"\n', False),
         ('[review.reviewers.reflection]\ndimensions = { D1 = "x" }\n', False),
         ('[review.reviewers.reflection]\nkey = "REFLECTION_API_KEY"\n', False),
         ('[review.reviewers.gemini]\nkey = "GOOGLE_API_KEY"\n', False),

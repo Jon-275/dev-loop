@@ -603,7 +603,8 @@ def reviewer_warnings(config: Config) -> list[str]:
     the built-in endpoint. That is right for a project that renamed its Reflection key,
     and a trap for one that meant a reviewer of its own. The endpoint is the one
     resolving the reviewer gives, so a table that switches to another API (and so to
-    another host) is not warned about; one that cannot resolve is reported when used.
+    another host) is not warned about; one that cannot resolve is reported when used. A
+    table that sets its own ``base_url``, even Reflection's, chose its endpoint on purpose.
     """
     from urllib.parse import urlparse
 
@@ -612,7 +613,7 @@ def reviewer_warnings(config: Config) -> list[str]:
 
     own = config.review.reviewers.get("reflection")
     built_in = BUILT_IN["reflection"]
-    if own is None or not own.key or own.key == built_in.key:
+    if own is None or not own.key or own.key == built_in.key or own.base_url:
         return []
     try:
         resolved = resolve("reflection", config.review.reviewers)
