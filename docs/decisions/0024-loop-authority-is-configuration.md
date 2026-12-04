@@ -6,7 +6,7 @@ a project can change.
 
 ## Decision
 
-On 4 December 2026 the owner gave four answers about what `devloop run` may push and
+On 4 December 2026 the owner gave five answers about what `devloop run` may push and
 merge.
 
 1. Asked "Should devloop run stop opening PRs for tier-1 tasks?", the owner answered:
@@ -68,4 +68,4 @@ status is required for the tiers `council.require_status` names.
 
 ## Date and source
 
-4 December 2026, in the owner's working session, in the four answers above.
+4 December 2026, in the owner's working session, in the five answers above.
