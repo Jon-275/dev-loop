@@ -336,3 +336,23 @@ def test_doctests_pytest_collects_run_everything(setting: str) -> None:
     tree = dict(TREE, **{"pyproject.toml": f'[tool.pytest.ini_options]\naddopts = "{setting}"\n'})
     scope = _scope(tree, "src/p/b.py")
     assert scope.kind == "full" and "doctests" in scope.reason
+
+
+@pytest.mark.parametrize(
+    ("settings", "text"),
+    [
+        ("pyproject.toml", '[tool.pytest.ini_options]\npython_files = ["check_*.py"]\n'),
+        ("pytest.ini", "[pytest]\npython_files = check_*.py\n"),
+        ("setup.cfg", "[tool:pytest]\npython_files = check_*.py\n"),
+        ("tox.ini", "[pytest]\npython_files = check_*.py other_*.py\n"),
+    ],
+)
+def test_pytest_s_own_file_names_are_read_from_its_settings(settings: str, text: str) -> None:
+    tree = dict(TREE, **{settings: text, "other/check_x.py": "def test_x():\n    pass\n"})
+    scope = _scope(tree, "src/p/b.py")
+    assert scope.kind == "full" and "other/check_x.py" in scope.reason
+
+
+def test_settings_pytest_cannot_read_run_everything() -> None:
+    scope = _scope(dict(TREE, **{"pyproject.toml": "[tool.pytest\n"}), "src/p/b.py")
+    assert scope.kind == "full" and "pyproject.toml could not be read" in scope.reason

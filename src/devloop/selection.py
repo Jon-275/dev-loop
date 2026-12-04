@@ -30,7 +30,9 @@ Invariants:
 from __future__ import annotations
 
 import ast
+import configparser
 import re
+import tomllib
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
@@ -82,14 +84,50 @@ class Scope:
         return len(self.selected) + len(self.deselected)
 
 
+def _pytest_files(files: Iterable[str], read: Callable[[str], str]) -> tuple[str, ...]:
+    """Return the file names pytest collects tests from: its ``python_files`` setting.
+
+    Read from each settings file at the root (``pyproject.toml``, ``pytest.toml``,
+    ``pytest.ini``, ``setup.cfg``, ``tox.ini``); with none set, pytest's defaults. A
+    settings file that cannot be read is a doubt.
+    """
+    listed = set(files)
+    found: list[str] = []
+    for name in PYTEST_SETTINGS:
+        if name not in listed:
+            continue
+        try:
+            text = read(name)
+            if name.endswith(".toml"):
+                data = tomllib.loads(text)
+                table = data.get("tool", {}).get("pytest", {}).get("ini_options", {})
+                if name == "pytest.toml":
+                    table = data.get("pytest", {})
+                value = table.get("python_files") if isinstance(table, dict) else None
+                values = value.split() if isinstance(value, str) else list(value or [])
+            else:
+                parser = configparser.ConfigParser(interpolation=None)
+                parser.read_string(text)
+                section = "tool:pytest" if name == "setup.cfg" else "pytest"
+                values = parser.get(section, "python_files", fallback="").split()
+        except (OSError, UnicodeDecodeError, ValueError, configparser.Error) as error:
+            raise Doubt(f"{name} could not be read: {type(error).__name__}") from None
+        found += [str(value) for value in values]
+    return tuple(found) or PYTEST_FILES
+
+
 def _no_stray_tests(
-    files: Iterable[str], tests: set[str], checks: Checks, read: Callable[[str], str]
+    files: Iterable[str],
+    tests: set[str],
+    checks: Checks,
+    read: Callable[[str], str],
+    patterns: tuple[str, ...] = PYTEST_FILES,
 ) -> None:
     """Refuse a file pytest would collect as tests that ``checks.tests`` misses.
 
     Such a file is never selected, counted or named, so its tests would go unseen: any
-    tracked Python file, anywhere, named as pytest names test files (``test_*.py``,
-    ``*_test.py``), or one under ``test_paths`` defining a ``test`` function or a
+    tracked Python file, anywhere, named as pytest names test files (``patterns``: its
+    ``python_files``), or one under ``test_paths`` defining a ``test`` function or a
     ``Test`` class, that no ``checks.tests`` glob matches.
     """
     roots = tuple(f"{root.rstrip('/')}/" for root in checks.test_paths)
@@ -97,7 +135,7 @@ def _no_stray_tests(
         if path in tests or not path.endswith(".py"):
             continue
         name = PurePosixPath(path).name
-        if any(fnmatchcase(name, pattern) for pattern in PYTEST_FILES):
+        if any(fnmatchcase(name, pattern) for pattern in patterns):
             raise Doubt(f"{path} is named as a test file but matches no checks.tests glob")
         if name == "conftest.py" or not path.startswith(roots):
             continue
@@ -182,7 +220,7 @@ def _select(
     tests = {path for path in files if any(fnmatchcase(path, p) for p in checks.tests)}
     if not tests:
         raise Doubt("no test file matches checks.tests")
-    _no_stray_tests(files, tests, checks, read)
+    _no_stray_tests(files, tests, checks, read, _pytest_files(files, read))
     _no_doctests(files, read)
     graph = build(files, tests, checks, read)
     changed_tests: set[str] = set()
