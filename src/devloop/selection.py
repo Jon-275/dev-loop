@@ -110,8 +110,9 @@ def _pytest_files(files: Iterable[str], read: Callable[[str], str]) -> tuple[str
     """Return every file name pytest may collect tests from.
 
     pytest's defaults, always, and every ``python_files`` any settings file at the root
-    sets (``pyproject.toml``, ``pytest.toml``, ``pytest.ini``, ``setup.cfg``,
-    ``tox.ini``): pytest reads only one of them, and a pattern too many only runs more.
+    sets (``pyproject.toml``, ``pytest.toml``, ``pytest.ini``, their dot-prefixed forms,
+    ``setup.cfg``, ``tox.ini``): pytest reads only one of them, and a pattern too many
+    only runs more.
     A settings file that cannot be read, or holds a value of the wrong kind, is a doubt.
     """
     listed = set(files)
@@ -123,7 +124,7 @@ def _pytest_files(files: Iterable[str], read: Callable[[str], str]) -> tuple[str
             text = read(name)
             if name.endswith(".toml"):
                 data = tomllib.loads(text)
-                where = ("pytest",) if name == "pytest.toml" else ("tool", "pytest")
+                where = ("pytest",) if name.endswith("pytest.toml") else ("tool", "pytest")
                 native = _table_of(data, name, *where)
                 # pytest 9 reads its native table; the ini_options table as before.
                 found += _names(native.get("python_files"), name)
@@ -174,8 +175,17 @@ def _no_stray_tests(
                 raise Doubt(f"{path} defines tests but matches no checks.tests glob")
 
 
-#: The files pytest reads its options from, at the root.
-PYTEST_SETTINGS = ("pyproject.toml", "pytest.ini", "pytest.toml", "setup.cfg", "tox.ini")
+#: The files pytest reads its options from, at the root (pytest also reads the dot-prefixed
+#: ``.pytest.ini`` and ``.pytest.toml``).
+PYTEST_SETTINGS = (
+    "pyproject.toml",
+    "pytest.ini",
+    ".pytest.ini",
+    "pytest.toml",
+    ".pytest.toml",
+    "setup.cfg",
+    "tox.ini",
+)
 
 
 def _no_doctests(files: Iterable[str], read: Callable[[str], str]) -> None:
