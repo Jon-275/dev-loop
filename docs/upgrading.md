@@ -6,8 +6,9 @@ Upgrade in its own pull request:
    `devloop --version` prints the one that is installed.
 2. Set `framework.version` in `devloop.toml` to its minor version: the first two
    numbers, so `"1.4"` for version 1.4.2.
-   `devloop doctor` reports a problem while the two differ, and when the value is
-   written any other way, such as `"1.4.2"`.
+   `devloop doctor` reports a problem while the two differ. A value written any other
+   way, such as `"1.4.2"`, does not load: every command that reads the settings refuses
+   it, and `devloop doctor` reports it.
 3. Point every shared workflow call at the new tag, and its `devloop` input with it.
    In the jobs that install by hash, the input is the new release's pin instead
    ([the release's wheel](security.md#the-releases-wheel)).
@@ -34,6 +35,26 @@ Upgrade in its own pull request:
   session ([session status](status.md)). A project whose `devloop.toml` lists its skills
   in `[skills] include` (every project `devloop init` made does) gets it only once the
   list names it: add `"session-start"` to `[skills] include`, then run `devloop sync`.
+
+- **`framework.version` must be two numbers.** A `devloop.toml` whose
+  `framework.version` is not written `"X.Y"` (such as `"0.14.0"`, `"v0.14"` or
+  `"latest"`) no longer loads. Before, only `devloop doctor` reported it. Now every
+  command that reads the settings refuses it with exit 2: `sync`, `size`, `changelog`,
+  `lessons` and `council`. In CI that means:
+    - the review, labels, merge gate and council jobs post a failure on the head
+      (`<Name> review`, `Review labels`, `Merge gate`, `Council review`), each saying the
+      check could not run; none of them passes or stays missing;
+    - the hygiene, size and drift jobs fail (their check runs are red);
+    - the `Base check` job is unchanged: `devloop base` does not read the file.
+
+  `devloop doctor` reports the value as a problem (exit 1 with `--check`); the
+  commit-msg hook adds no trailer and says why; `pr-open` does not read it. The review,
+  labels, gate and council jobs read the base branch's `devloop.toml`, so fix the value
+  on the default branch first, while the old release is still installed, in a pull
+  request of its own, and only then move the pins. If the pins moved first, the pull
+  request that fixes the value gets those failures too, as its base still holds the
+  malformed value: an administrator merges it past the required statuses, and the next
+  pull request is judged again.
 
 ## From 0.13 to 0.14
 
