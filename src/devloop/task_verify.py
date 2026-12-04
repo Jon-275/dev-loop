@@ -49,7 +49,7 @@ VERDICTS = ("passed", "failed", "regressed", "not judged", "not run")
 STOPPING = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 #: Seconds between looks, while a command runs, for a stopping signal noted meanwhile.
 SLICE = 0.1
-#: The stopping signals noted while ``verify`` runs (see :func:`_interruptible`).
+#: The stopping signals noted while ``verify`` runs (see :func:`_noting`).
 _stops: list[int] = []
 #: What a runner returns: the command's exit code, or why there is none.
 Ran = int | str
@@ -308,6 +308,25 @@ def _start(task: Task, root: Path, output: int) -> subprocess.Popen[bytes]:
 
 @contextmanager
 def _interruptible() -> Iterator[None]:
+    """Turn SIGTERM and SIGHUP into KeyboardInterrupt, so the command's group is killed."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(number: int, frame: FrameType | None) -> None:
+        """Raise the interruption in the main thread."""
+        raise KeyboardInterrupt
+
+    before = {number: signal.signal(number, stop) for number in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+
+
+@contextmanager
+def _noting() -> Iterator[None]:
     """Note SIGTERM, SIGHUP and Ctrl-C in ``_stops``; the run stops at the next safe point.
 
     A handler that raised could land anywhere: inside ``Popen`` or before the ``try`` whose
@@ -508,7 +527,7 @@ def verify(
         differs = {t.id for t in order if here.get(t.id) != tr.definition_hash(t)}
     outcomes: list[Outcome] = []
     stopped = ""
-    with _interruptible():
+    with _noting():
         for task in order:
             if _stops and not stopped:  # noted between commands: nothing more is run
                 stopped = "interrupted"
