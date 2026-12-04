@@ -587,11 +587,22 @@ def test_a_file_on_disk_is_read_the_same_way(tmp_path: Path) -> None:
     assert load_config(path) == EVERY_KEY_READ
 
 
-def test_the_run_tools_are_the_ones_a_session_can_start() -> None:
+def test_the_run_tools_are_ones_a_session_can_start() -> None:
+    """Every tool the loop may start is one a session can start; the loop starts only Claude."""
     from devloop import session
     from devloop.config.run import TOOLS
 
-    assert set(TOOLS) == set(session.TOOLS)
+    assert set(TOOLS) <= set(session.TOOLS)
+    assert TOOLS == ("claude",)
+
+
+def test_a_cli_a_session_can_start_but_the_loop_cannot_is_refused() -> None:
+    """A Gemini session can run a benchmark, but the loop refuses gemini as run.tool."""
+    from devloop import session
+
+    assert "gemini" in session.TOOLS
+    with pytest.raises(ConfigError, match="run.tool 'gemini' is not one of claude"):
+        parse_config(BASE + '[run]\ntool = "gemini"\n')
 
 
 @pytest.mark.parametrize(

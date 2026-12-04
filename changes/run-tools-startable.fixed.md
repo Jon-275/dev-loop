@@ -1,0 +1,1 @@
+- **The loop still starts only Claude Code.** `run.tool` stays `claude` now that `devloop bench` can also start `gemini`: the loop needs `allowed_tools` and the pre-tool hook, which only Claude Code takes. A test that required the two lists to be equal failed on main once the Gemini adapter merged.
