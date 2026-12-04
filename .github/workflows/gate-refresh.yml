@@ -5,13 +5,15 @@
 # request whose gate is a strict-lane success or waits only on full checks. The gate then
 # starts a new full run only when the tree changed and the reviews pass. Cost: one full
 # run per ready pull request each time the default branch's tree changes under it; none
-# for a stacked merge that keeps the tree (docs/checks.md).
+# for a stacked merge that keeps the tree (docs/checks.md). A scheduled run starts the
+# gate again only where it waits on full checks: the default branch has not moved, and a
+# success needs no second look (a failed push refresh fails its run, to be re-run).
 #
 #   name: Refresh the merge gate
 #   on:
 #     push: { branches: [main] }
 #     schedule: [{ cron: "*/30 * * * *" }]  # a gate left waiting on GitHub's test merge
-#     # Each run reads the open pull requests and one status listing per pull request.
+#     # Each run reads the open pull requests and each one's combined status.
 #   permissions: {}
 #   concurrency: { group: gate-refresh, cancel-in-progress: false }
 #   jobs:
@@ -84,12 +86,16 @@ jobs:
           started=0
           while IFS=$'\t' read -r number sha; do
             [ -n "$number" ] || continue
-            # The newest status of the gate's name on the head (GitHub lists the newest first).
-            line="$(gh_api "repos/${GITHUB_REPOSITORY}/commits/${sha}/statuses?per_page=100" \
-              --jq '.[] | "\(.context)\t\(.state)\t\(.description)"' | awk -F '\t' -v c="$CONTEXT" '$1 == c { print; exit }')"
+            # The combined status holds the newest status of each name, however many were
+            # posted; every page is read, and awk reads to the end so no writer is cut off.
+            listed="$(gh_api --paginate "repos/${GITHUB_REPOSITORY}/commits/${sha}/status?per_page=100" \
+              --jq '.statuses[] | "\(.context)\t\(.state)\t\(.description)"')"
+            line="$(awk -F '\t' -v c="$CONTEXT" '$1 == c && !seen { print; seen = 1 }' <<< "$listed")"
             IFS=$'\t' read -r _ state description <<< "$line"
-            case "${state}:${description}" in
-              "success:Strict lane"* | "pending:Strict lane"*"waiting for Full checks") ;;
+            case "${GITHUB_EVENT_NAME}:${state}:${description}" in
+              *":pending:Strict lane"*"waiting for Full checks") ;;
+              schedule:*) continue ;;  # nothing moved since the last refresh
+              *":success:Strict lane"*) ;;
               *) continue ;;
             esac
             gh_api -X POST "repos/${GITHUB_REPOSITORY}/actions/workflows/${FILE}/dispatches" \

@@ -95,7 +95,7 @@ def test_dev_loop_s_caller_runs_only_on_dispatch_and_names_what_it_tests() -> No
     (job,) = caller["jobs"].values()
     assert job["uses"] == "./.github/workflows/full-checks.yml"
     assert job["permissions"] == {
-        "actions": "write",
+        "actions": "read",
         "contents": "read",
         "pull-requests": "read",
         "statuses": "write",
