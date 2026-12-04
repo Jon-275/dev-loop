@@ -1,0 +1,135 @@
+"""The import graph: every edge a test can reach code by, and every sign it reaches past them.
+
+"More edges, never fewer": an edge too many only runs a test more; one too few lets a
+change skip a test that would fail. What cannot be read is a doubt, never "no edges".
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from devloop.config import Checks
+from devloop.import_graph import (
+    Doubt,
+    build,
+    closure,
+    conftests_above,
+    hidden_reach,
+    imported,
+    module_name,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+CHECKS = Checks(sources=("src",))
+
+
+def test_a_file_is_named_as_python_imports_it() -> None:
+    assert module_name("src/p/a.py", ["src"]) == "p.a"
+    assert module_name("src/p/__init__.py", ["src"]) == "p"
+    assert module_name("tests/helper.py", ["src", "tests"]) == "helper"
+    assert module_name("scripts/x.py", ["src"]) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "name", "package", "want"),
+    [
+        ("import a.b.c\n", "x", False, {"a", "a.b", "a.b.c"}),
+        ("from a.b import c\n", "x", False, {"a", "a.b", "a.b.c"}),
+        ("def f():\n    import a\n", "x", False, {"a"}),
+        ("from . import b\n", "p.a", False, {"p", "p.b"}),
+        ("from .q import r\n", "p", True, {"p", "p.q", "p.q.r"}),
+        ('pytest_plugins = ["plug", "p.fix"]\n', "conftest", False, {"plug", "p", "p.fix"}),
+    ],
+)
+def test_every_import_is_an_edge_with_its_parent_packages(
+    text: str, name: str, package: bool, want: set[str]
+) -> None:
+    assert imported(ast.parse(text), name, package) == want
+
+
+def test_a_relative_import_above_the_top_package_is_a_doubt() -> None:
+    with pytest.raises(Doubt):
+        imported(ast.parse("from ... import x\n"), "p.a", False)
+
+
+@pytest.mark.parametrize(
+    ("text", "sign"),
+    [
+        ("import subprocess\n", "import subprocess"),
+        ("import os\nos.system('x')\n", "system"),
+        ("import os\nos.posix_spawn('x', [], {})\n", "posix_spawn"),
+        ("import os\ngetattr(os, 'system')\n", "getattr(os, ...)"),
+        ("import sys\nX = sys.executable\n", "executable"),
+        ("from importlib import import_module\n", "import_module"),
+        ("from pathlib import Path\nP = Path(__file__)\n", "__file__"),
+        ("def test_x(pytester):\n    pass\n", "pytester"),
+    ],
+)
+def test_a_test_that_reaches_past_its_imports_is_seen(text: str, sign: str) -> None:
+    assert hidden_reach(ast.parse(text), is_source=False) == sign
+
+
+def test_a_source_module_counts_only_starting_python_or_importing_by_name() -> None:
+    assert hidden_reach(ast.parse("import subprocess\n"), is_source=True) is None
+    assert hidden_reach(ast.parse("import runpy\n"), is_source=True) == "import runpy"
+    text = "import pkgutil\npkgutil.resolve_name('p:x')\n"
+    assert hidden_reach(ast.parse(text), is_source=True) == "resolve_name"
+
+
+TREE = {
+    "src/p/__init__.py": "",
+    "src/p/a.py": "from p import b\n",
+    "src/p/b.py": "x = 1\n",
+    "tests/conftest.py": "import p.b\n",
+    "tests/sub/helper.py": "import p.a\n",
+    "tests/sub/test_s.py": "import helper\n",
+    "tests/test_str.py": "def test_x(mocker):\n    mocker.patch('p.b.x')\n",
+    "tests/test_path.py": "T = 'src/p/b.py'\n",
+}
+
+
+def test_a_test_reaches_through_helpers_beside_it_and_its_conftest() -> None:
+    tests = {path for path in TREE if "/test_" in path}
+    graph = build(sorted(TREE), tests, CHECKS, TREE.__getitem__)
+    seen = closure(graph, "tests/sub/test_s.py", conftests_above("tests/sub/test_s.py", TREE))
+    assert {"tests/sub/helper.py", "src/p/a.py", "src/p/b.py", "tests/conftest.py"} <= seen
+    assert "src/p/b.py" in closure(graph, "tests/test_str.py")  # named by a string
+    assert graph.reach["tests/test_path.py"] == "a path into the source tree"
+
+
+@pytest.mark.parametrize(
+    "extra", [{"src/p/c.py": "def ("}, {"tests/p/a.py": "x = 1\n"}, {"src/p/d.py": b"\xff"}]
+)
+def test_a_file_that_cannot_be_read_or_a_module_in_two_places_is_a_doubt(
+    extra: dict[str, object],
+) -> None:
+    tree: dict[str, object] = {**TREE, **extra}
+
+    def read(path: str) -> str:
+        """Return a file's text, as a checkout's would be decoded."""
+        value = tree[path]
+        return value.decode("utf-8") if isinstance(value, bytes) else str(value)
+
+    with pytest.raises(Doubt):
+        build(sorted(tree), set(), Checks(sources=("src",), test_paths=("tests",)), read)
+
+
+def test_on_this_repository_the_graph_holds_every_module_a_test_really_imports() -> None:
+    """The oracle: import each test file for real and compare with the graph's closure.
+
+    "More edges, never fewer": a first-party module a test file loads that its closure
+    misses would let a change to it go unselected.
+    """
+    script = ROOT / "tests" / "selection_oracle.py"
+    result = subprocess.run(
+        [sys.executable, str(script)], capture_output=True, text=True, check=True, cwd=ROOT
+    )
+    missed = json.loads(result.stdout)
+    assert missed["checked"] > 50
+    assert missed["missed"] == {}

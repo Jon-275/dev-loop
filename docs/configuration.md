@@ -136,6 +136,22 @@ nothing is limited.
 | `files` | Markdown and images in `docs/` | Globs of documentation files; a change to only these skips the code checks. |
 | `tests` | `["tests/*test_*.py"]` | Test files that still run on a docs-only change when they read a `.md` file. |
 
+## [checks]
+
+Which tests a pull request's push runs (`devloop changes`), read from the module import
+graph. Not to be confused with `[tiers]`, the council's risk tiers. With no `[checks]`
+table, `devloop changes` answers as before: documents only, or everything. The rules
+come from the base commit (`--config-from`), so a pull request cannot narrow its own
+selection.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `sources` | required | Folders that hold the project's packages, such as `["src"]`. |
+| `tests` | `test_*.py` and `*_test.py` under `tests/` | Globs of test files. A file under `test_paths` that pytest would collect and no glob matches runs every test. |
+| `test_paths` | `["tests"]` | Folders the tests import helpers from (pytest's `pythonpath`). |
+| `full` | `[]` | Globs of paths whose change runs every test, on top of the built-in list. |
+| `always` | `[]` | Globs of test files that run on every push that runs any test. |
+
 ## [gate]
 
 The merge gate: one commit status that says whether a pull request may merge, as far as
