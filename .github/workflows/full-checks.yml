@@ -18,7 +18,7 @@
 #   jobs:
 #     full:
 #       uses: Jon-275/dev-loop/.github/workflows/full-checks.yml@<sha>
-#       permissions: { contents: read, pull-requests: read, statuses: write }
+#       permissions: { actions: read, contents: read, pull-requests: read, statuses: write }
 #       with:
 #         pr: ${{ inputs.pr }}
 #         head: ${{ inputs.head }}
@@ -32,7 +32,7 @@
 # `test` checks out `merge` and runs `run` with only `contents: read`, no secret, no
 # OIDC token, and no cache restored or saved (the cache credential is also blanked in its
 # environment, which code with the runner's own rights can get around). `report` holds
-# `statuses: write`, `pull-requests: read` and no checkout: it posts the `Full checks`
+# `statuses: write`, `pull-requests: read`, `actions: read` and no checkout: it posts the `Full checks`
 # status on the head, success only when `bind` and `test` both passed. A run whose head
 # or test merge has moved posts nothing (a newer run reports); a job cancelled or timed
 # out otherwise is a failure. The status is for people: the merge gate checks the run
@@ -167,10 +167,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      actions: read
       pull-requests: read
       statuses: write
     env:
       GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ github.run_id }}
       PR: ${{ inputs.pr }}
       MERGE: ${{ needs.bind.outputs.merge }}
       HEAD: ${{ needs.bind.outputs.head }}
@@ -208,6 +210,19 @@ jobs:
           if [ "$head" != "$HEAD" ] || [ "$merge" != "$MERGE" ]; then
             echo "The head or the test merge has moved since this run started: nothing is posted."
             exit 0
+          fi
+          # A job cancelled because a newer run for the same head and test merge started:
+          # that run reports, and this one posts nothing.
+          if printf '%s' "$NEEDS" | jq -e 'to_entries | any(.value.result == "cancelled")' > /dev/null; then
+            mine="$(gh_api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" \
+              --jq '"\(.display_title)\t\(.workflow_id)"')"
+            IFS=$'\t' read -r title flow <<< "$mine"
+            newer="$(gh_api "repos/${GITHUB_REPOSITORY}/actions/workflows/${flow}/runs?event=workflow_dispatch&per_page=100" \
+              --jq ".workflow_runs[] | select(.id > ${RUN_ID}) | .display_title" | grep -Fxc -- "$title" || true)"
+            if [ "${newer:-0}" -gt 0 ]; then
+              echo "A newer run for this head and test merge reports: nothing is posted."
+              exit 0
+            fi
           fi
           # Success only when the bind job and the test job both ran and passed: a skipped, failed
           # or missing job is a failure, never a pass.

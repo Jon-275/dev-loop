@@ -52,7 +52,11 @@ def test_only_the_test_job_runs_pull_request_code_and_it_can_write_nothing() -> 
     jobs = flow["jobs"]
     assert jobs["bind"]["permissions"] == {"contents": "read", "pull-requests": "read"}
     assert jobs["test"]["permissions"] == {"contents": "read"}
-    assert jobs["report"]["permissions"] == {"pull-requests": "read", "statuses": "write"}
+    assert jobs["report"]["permissions"] == {
+        "actions": "read",
+        "pull-requests": "read",
+        "statuses": "write",
+    }
     for name in ("bind", "report"):
         assert not any("uses" in step for step in jobs[name]["steps"]), name  # no checkout
     checkout, setup, run = jobs["test"]["steps"]
@@ -90,7 +94,12 @@ def test_dev_loop_s_caller_runs_only_on_dispatch_and_names_what_it_tests() -> No
     }
     (job,) = caller["jobs"].values()
     assert job["uses"] == "./.github/workflows/full-checks.yml"
-    assert job["permissions"] == {"contents": "read", "pull-requests": "read", "statuses": "write"}
+    assert job["permissions"] == {
+        "actions": "read",
+        "contents": "read",
+        "pull-requests": "read",
+        "statuses": "write",
+    }
     assert "secrets" not in job
     assert ".venv/bin/python -m pytest" in job["with"]["run"]
 
@@ -192,11 +201,16 @@ def test_bind_asks_github_nothing_for_inputs_that_are_not_ids(
 
 
 def _report(
-    tmp_path: Path, needs: dict[str, str], head: str = HEAD, now: str = f"{HEAD}\\t{MERGE}"
+    tmp_path: Path,
+    needs: dict[str, str],
+    head: str = HEAD,
+    now: str = f"{HEAD}\\t{MERGE}",
+    newer: str = "",
 ) -> tuple[int, str, str]:
     """Run the report step for these job results; return exit code, gh's calls, stdout.
 
-    ``now`` is the pull request's head and test merge as GitHub answers them now.
+    ``now`` is the pull request's head and test merge as GitHub answers them now, and
+    ``newer`` the titles of the workflow's runs newer than this one (run 50).
     """
     env = {
         "PR": "7",
@@ -205,8 +219,13 @@ def _report(
         "NEEDS": json.dumps({name: {"result": result} for name, result in needs.items()}),
         "CONTEXT": "Full checks",
         "RUN_URL": "https://x/run",
+        "RUN_ID": "50",
     }
-    gh = f'case "$2" in */pulls/*) printf "{now}\\n" ;; esac'
+    gh = (
+        f'case "$2" in */pulls/*) printf "{now}\\n" ;; '
+        f'*/actions/runs/50) printf "{full_run.title(7, HEAD, TREE)}\\t9\\n" ;; '
+        f'*/workflows/9/runs*) printf "{newer}" ;; esac'
+    )
     code, _, asked, out = _bash(tmp_path, _step("report", "Post the status on the head"), env, gh)
     statuses = "".join(line + "\n" for line in asked.splitlines() if "/statuses/" in line)
     return code, statuses, out
@@ -239,3 +258,15 @@ def test_a_run_whose_head_or_test_merge_moved_posts_nothing(tmp_path: Path, now:
     assert (code, asked) == (0, "") and "has moved" in out
     code, asked, _ = _report(tmp_path, {"bind": "success", "test": "cancelled"})
     assert code == 0 and "state=failure" in asked and "test cancelled" in asked
+
+
+def test_a_run_a_newer_one_cancelled_for_the_same_head_and_tree_posts_nothing(
+    tmp_path: Path,
+) -> None:
+    title = full_run.title(7, HEAD, TREE)
+    cancelled = {"bind": "success", "test": "cancelled"}
+    code, asked, out = _report(tmp_path, cancelled, newer=f"{title}\\n")
+    assert (code, asked) == (0, "") and "newer run" in out
+    other = full_run.title(7, HEAD, BASE)
+    code, asked, _ = _report(tmp_path, cancelled, newer=f"{other}\\n")
+    assert code == 0 and "state=failure" in asked

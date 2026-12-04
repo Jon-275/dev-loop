@@ -144,11 +144,12 @@ tested. Three jobs:
 |---|---|---|---|
 | `bind` | `contents: read`, `pull-requests: read` | none | checks the inputs are a number and commit ids, and that the pull request is open, from a branch here, into the default branch, still at `head`, with `merge` its current test merge and `tree` that merge's tree |
 | `test` | `contents: read` | the test merge | runs your commands, with no secret and no OIDC token; it restores and saves no cache |
-| `report` | `statuses: write`, `pull-requests: read` | none | posts `Full checks` on the head |
+| `report` | `statuses: write`, `pull-requests: read`, `actions: read` | none | posts `Full checks` on the head |
 
 `Full checks` is success only when `bind` and `test` both passed. A run whose head or
-test merge has moved posts nothing: the newer run reports. A job cancelled or timed out
-on the current head and test merge is a failure. The status is for people. Any workflow
+test merge has moved posts nothing, and so does one a newer run for the same head and
+test merge cancelled: the newer run reports. A job cancelled or timed out otherwise is a
+failure. The status is for people. Any workflow
 in the repository can post a status of that name, so the merge gate will judge the run
 itself, never the status alone.
 
