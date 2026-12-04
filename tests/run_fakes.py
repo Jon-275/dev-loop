@@ -35,6 +35,7 @@ PATHS = (
     ("src/app.py",) * 6
     + ("docs/a.md",) * 3
     + ("tests/test_app.py", "src/core/x.py", "devloop.toml", "lib/util.py")
+    + (".github/workflows/ci.yml",)
 )
 CONFIG = Run(sessions=3, tokens=600, no_progress=2, run_sessions=4, review_wait_minutes=3)
 FILES = ("src/*", "docs/*", "tests/*")

@@ -37,7 +37,10 @@ def _tasks(rng: random.Random) -> tuple[Task, ...]:
         depends = (tasks[-1].id,) if tasks and rng.random() < 0.5 else ()
         accept = rng.choice(["pytest tests/test_app.py -q", "make check"])
         tier = rng.choice([1, 2, 2, 3, 3, 3])
-        tasks.append(Task(f"t{index}", "T", tier, FILES, accept, depends))
+        # Now and then a task whose files allow .github/: only the protected-path rule
+        # then keeps a workflow its session adds from being pushed.
+        files = (*FILES, ".github/*") if rng.random() < 0.5 else FILES
+        tasks.append(Task(f"t{index}", "T", tier, files, accept, depends))
     return tuple(tasks)
 
 
@@ -280,14 +283,16 @@ def test_the_random_cases_reach_every_ending(tmp_path: Path) -> None:
     heads held before their push.
     """
     kinds: set[str] = set()
-    merges = held = 0
+    merges = held = protected = 0
     for seed in range(400):
         world, _, stops = _play(seed, tmp_path)
         kinds |= {stop.kind for stop in stops}
         merges += sum(1 for e in world.log if e[0] == "merged")
         held += sum(1 for s in stops for w in s.waiting if "is tier 1: you merge it" in w)
+        protected += sum(1 for s in stops for w in s.waiting if "changes a protected path" in w)
     assert kinds == {"done", "budget", "owner", "not_judged"}
     assert merges > 50 and held > 20, (merges, held)
+    assert protected > 20, protected
     rules: set[str] = set()
     one = unasked = unpushed = 0
     for seed in range(400):
