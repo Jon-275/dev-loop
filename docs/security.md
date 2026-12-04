@@ -29,8 +29,14 @@ pull request's own copy. The checks that judge a pull request do not use that co
 - **Rules come from the base.** `devloop changes`, `devloop size` and
   `devloop changelog check` run with `--config-from HEAD^1` and read `devloop.toml` from
   the base commit. A pull request cannot widen `docs.files`, raise `pr.max_lines`, add
-  to `pr.exclude` or move `changelog.dir` for its own run. A change to these settings
-  takes effect from the next pull request.
+  to `pr.exclude` or `pr.test_paths`, or move `changelog.dir` for its own run. A change
+  to these settings takes effect from the next pull request.
+- **Except dev-loop's own size check.** In this repository `repository-pr-size.yml`
+  runs on `pull_request` and calls `pr-size.yml` with `devloop: .`, so a pull request's
+  own workflow files and its own `size.py` judge it: it could change how it is counted.
+  An adopter on a released devloop is not affected. Here `PR size` is advisory and not a
+  required check; what would close it is a `pull_request_target` caller that installs
+  devloop from the default branch and reads the pull request only through git.
 - **A change to `devloop.toml` is code.** Like a change under `.github/` or a skills
   folder, it never skips the caller's code checks.
 - **A base with no `devloop.toml`.** This is the pull request that adopts devloop. Its
@@ -326,3 +332,10 @@ Not covered:
 The git hooks devloop installs (`pre-push`, `commit-msg`) never replace another tool's
 hook, and the `commit-msg` hook never blocks a commit. They are fast feedback, not the
 gate: CI is.
+
+## Local gates
+
+`devloop verify` runs the commands in `[verify]` of this checkout's `devloop.toml`, with
+your environment (without `GIT_*`) and your files, in the project root. It is not a
+sandbox: running it on someone else's branch runs their commands, as running their tests
+would. Run it only on a checkout whose tests you would run. It never runs in CI.

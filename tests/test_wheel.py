@@ -23,6 +23,7 @@ def test_installed_wheel_initialises_a_doctor_clean_repo(tmp_path: Path) -> None
     assert "devloop/templates/hooks/pre-push" in names
     assert "devloop/templates/callers/council.yml" in names
     assert "devloop/council_library/architect.md" in names
+    assert "devloop/upgrading.md" in names  # what `devloop upgrade` prints
     env = tmp_path / "env"
     venv.create(env, with_pip=False)
     bin_dir = env / ("Scripts" if sys.platform == "win32" else "bin")

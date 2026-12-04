@@ -7,8 +7,10 @@ finding is fixed or answered.
 
 ## Reviewers
 
-Built in: `gemini`, `reflection` (an OpenAI-compatible API) and `anthropic`
-(`claude-opus-5-5`, through the official SDK: install `dev-loop[anthropic]`). Any other
+Built in: `gemini` and `anthropic`
+(`claude-opus-5-5`, through the official SDK: install `dev-loop[anthropic]`). The name
+`reflection` is reserved too: kept for projects that already use it (decision 0021), so a
+reviewer of your own needs another name. Any other
 OpenAI-compatible API is a table of its own. Its status is the name capitalised, plus
 "review" (`Mine review`):
 
@@ -237,6 +239,22 @@ GEMINI_API_KEY=... devloop review --provider gemini --local --base origin/main
 
 It prints the summary and each finding and posts nothing.
 
+When the review ran to a result and asked the model, it records that in the clone's git
+folder (`.git/devloop/local-reviews/<commit>/<reviewer>`, shared by every worktree,
+never committed): the reviewer, the base, the time and the number of finding threads,
+never the key, the diff or a finding's text. A review that failed, was refused, was
+partial or sent nothing to the model (not routed, or no reviewed file changed) records
+nothing, and says so.
+
+The pre-push guard (`devloop pr-open`) reads the records for a branch that has no pull
+request yet. It looks only at the branch's own commits, those no other remote branch
+holds (up to 50), so a review of a branch already merged never counts for a new one.
+With no record for any of them, it warns; with a record for an earlier one, it notes how
+many commits ago. A branch with no commits of its own (all already on another remote
+branch) gets nothing. It never refuses the push,
+calls no model and reads no key. The record is a note that a review ran, not proof:
+anyone can write the file.
+
 ## Token usage
 
 A review that sent a request to the model, or tried to, says near the end of its
@@ -257,14 +275,16 @@ Under that sentence is a hidden marker for scripts, which `devloop metrics` read
 - The marker is not the last line of the summary: the review's summary marker comes
   after it.
 
-## Replaying gtm_toolkit's reviews
+## Replaying a source project's reviews
 
-`scripts/replay.py` runs one gtm_toolkit pull request through gtm_toolkit's own
-reviewers and devloop's, with nothing posted. The prompts must be identical byte for
-byte; the findings are matched by severity, file and line within five. With `--fake` it
-compares prompts only and calls no model. In CI, run the "Replay a gtm_toolkit pull
-request" workflow by hand; it needs the `GTM_READ_TOKEN` secret and reports counts and
-prompt hashes only, since this repository's logs are public.
+`scripts/replay.py` runs one pull request of a source project (one whose own reviewer
+scripts devloop's review was ported from) through that project's reviewers and
+devloop's, with nothing posted. The prompts must be identical byte for byte; the
+findings are matched by severity, file and line within five. With `--fake` it compares
+prompts only and calls no model. In CI, run the "Replay a source project's pull request"
+workflow by hand. Its `repository` input (owner/name) is required, with no default; it
+needs the `REPLAY_READ_TOKEN` secret, a token that can read that repository, and it
+reports counts and prompt hashes only, since this repository's logs are public.
 
 ## Labels and feedback
 

@@ -135,6 +135,33 @@ SITES = {
         1,
         "old_records_load: the probe is a literal written just above, importing only ledger",
     ),
+    (
+        "bench/hidden.py",
+        'exec(compile(source, str(_path(name)), "exec"), module.__dict__)',
+        "exec(...)",
+    ): (
+        1,
+        "hidden._ids: runs a hidden-tests module of devloop's own package, read before any "
+        "agent starts, only to list its test names; no test runs and nothing connects",
+    ),
+    (
+        "bench/hidden.py",
+        'exec(compile(source, str(_path(name)), "exec"), module.__dict__)',
+        "compile(...)",
+    ): (
+        1,
+        "hidden._ids: compiles that same module of devloop's own package for the exec beside it",
+    ),
+    (
+        "bench/hidden.py",
+        'command = [sys.executable, *FLAGS, "-c", RUNNER, str(copy), str(source), str(out)]',
+        "runs python -c (code not read)",
+    ): (
+        1,
+        "hidden._run: RUNNER is a literal in the module, using only json, sys, unittest and "
+        "collections.abc; it runs the hidden tests on the agent's code under python -I -S -B "
+        "in the minimal environment, and opens no connection of its own",
+    ),
 }
 
 

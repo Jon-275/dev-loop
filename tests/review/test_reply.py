@@ -1,4 +1,4 @@
-"""Reading a reviewer's reply, and the summary concerns it posts nowhere (gtm_toolkit PR #229)."""
+"""Reading a reviewer's reply, and the summary concerns it posts nowhere (seen in a live review)."""
 
 from __future__ import annotations
 

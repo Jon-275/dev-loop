@@ -1,7 +1,7 @@
 """``devloop lessons``: turn accepted review findings into lessons every author reads first.
 
 So agents working on different parts learn from each other and from earlier mistakes.
-Ported from gtm_toolkit's ``scripts/review_lessons.py``.
+Ported from an earlier project's review-lessons script.
 
 Inputs:
 

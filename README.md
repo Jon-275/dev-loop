@@ -28,14 +28,24 @@ devloop doctor --check    # check nothing has drifted; run this in CI
 - `devloop init`: create `devloop.toml` and set up the project.
 - `devloop sync`: update every copy from its source. Edit the source, never a copy.
 - `devloop doctor [--check]`: list any problems. `--check` exits 1 if there are any.
+- `devloop upgrade [--dry-run]`: move every devloop pin to the installed release ([upgrading](docs/upgrading.md#devloop-upgrade)).
 - `devloop doctor --repo OWNER/NAME [--json]`: compare the repository's live GitHub
   settings with `[github]` in `devloop.toml`, read-only. Each setting is ok, differs or
   not judged; the exit code is 1, or 3 when something could not be judged
   ([GitHub settings](docs/github-settings.md)).
 - `devloop size`: in CI, count a pull request's changed lines and fail one over
   `pr.max_lines`, unless it has the `pr.large_label` label. Skill copies and the paths
-  in `pr.exclude` are not counted. `devloop size --base origin/main` measures the
-  committed branch locally, the same way.
+  in `pr.exclude` are not counted, and lines in `pr.test_paths` (default `tests/*`)
+  count half ([decision 0019](docs/decisions/0019-tests-count-half.md)); both parts and
+  the raw total are printed. `devloop size --base origin/main` measures the committed
+  branch locally, the same way.
+- `devloop verify [--quick] [--base REF]`: run every local gate the way CI runs it:
+  the project's commands in `[verify]` (lint, types, tests, the docs build), then
+  `devloop doctor --check`, `devloop changelog check` and `devloop size --base`. Each
+  gate prints its own output and one line with its real exit code; the exit is 1 if any
+  failed, 3 if none failed but one was not judged or skipped (`--quick` skips the gates
+  marked `slow`, so it exits 3 when it skipped one), 2 if `devloop.toml` cannot be read, 130 if interrupted, and 0 only
+  when every gate ran and passed. In a stack, pass `--base` the branch below.
 - `devloop changelog check|build`: check the changelog fragments in `changes/`, or add
   them to `CHANGELOG.md` (see [changes/README.md](changes/README.md)).
 - `devloop release-notes [--version X.Y.Z]`: print a version's section of `CHANGELOG.md`,
@@ -47,7 +57,9 @@ devloop doctor --check    # check nothing has drifted; run this in CI
   the code checks can be skipped.
 - `devloop pr-open [branch ...]`: refuse to push to a branch whose pull request has
   already merged or closed. Set `ALLOW_PUSH_TO_FINISHED_PR=1` to push anyway.
-  `devloop pr-open --install` makes it git's pre-push hook, once per clone.
+  `devloop pr-open --install` makes it git's pre-push hook, once per clone. For a
+  branch with no pull request yet it also warns, never refusing, when no
+  `devloop review --local` is recorded for the pushed commit ([local review](docs/review.md#locally)).
 - `devloop main-health`: after a push to main, open a "main is red" issue for a failing
   workflow and close it when the workflow passes again.
 - `devloop review --provider NAME`: review a pull request with a model and post each

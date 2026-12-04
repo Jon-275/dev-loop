@@ -2,10 +2,12 @@
 
 It counts added plus deleted lines on GitHub's merge ref (``HEAD^1..HEAD``), leaving
 out the paths in ``pr.exclude``, the marked blocks in ``pr.exclude_blocks`` and the
-skill copies ``devloop sync`` writes. Every excluded file is named. Over the limit it
-fails unless the PR has the ``pr.large_label`` label. The check is advisory: every
-doubt (another event, a head that is not a merge ref, a git error, unreadable labels)
-passes with a note.
+skill copies ``devloop sync`` writes. Every excluded file is named. Lines in files that
+match ``pr.test_paths`` count half: the figure judged is the other lines plus half the
+test lines, rounded up once on the total (decision 0019). Both parts and the raw total
+are printed. Over the limit it fails unless the PR has the ``pr.large_label`` label.
+The check is advisory: every doubt (another event, a head that is not a merge ref, a
+git error, unreadable labels) passes with a note.
 
 In CI the limit and the exclusions come from the base's ``devloop.toml``
 (``--config-from``, see :mod:`devloop.rules`), so a pull request cannot raise its own
@@ -15,10 +17,11 @@ limit; a base configuration that cannot be read is an error, not a pass.
 from __future__ import annotations
 
 import json
+import math
 import re
 import subprocess
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -37,12 +40,13 @@ MERGE_REF = ("HEAD^1", "HEAD")
 
 @dataclass(frozen=True)
 class FileCount:
-    """Lines one file adds and deletes, and why any of them are not counted."""
+    """Lines one file adds and deletes, why any are not counted, and whether they count half."""
 
     path: str
     added: int
     deleted: int
     reason: str = ""
+    test: bool = False
 
     @property
     def lines(self) -> int:
@@ -59,8 +63,26 @@ class Size:
 
     @property
     def total(self) -> int:
-        """Counted added plus deleted lines."""
+        """Counted added plus deleted lines, test lines in full: the raw total."""
         return sum(item.lines for item in self.counted)
+
+    @property
+    def full(self) -> int:
+        """Counted lines outside ``pr.test_paths``: source and docs, counted in full."""
+        return sum(item.lines for item in self.counted if not item.test)
+
+    @property
+    def tests(self) -> int:
+        """Counted lines in ``pr.test_paths``, before they are halved."""
+        return sum(item.lines for item in self.counted if item.test)
+
+    @property
+    def weighted(self) -> int:
+        """The figure judged against ``pr.max_lines``: full lines plus half the test lines.
+
+        Rounded up once, on the test total, so splitting tests into files never lowers it.
+        """
+        return self.full + math.ceil(self.tests / 2)
 
     @property
     def excluded_total(self) -> int:
@@ -156,6 +178,11 @@ def _split_block(
     return [part for part in parts if part.lines or not part.reason]
 
 
+def is_test(path: str, patterns: Sequence[str]) -> bool:
+    """Return whether ``path`` matches one of ``pr.test_paths`` (``*`` crosses ``/``)."""
+    return any(fnmatchcase(path, pattern) for pattern in patterns)
+
+
 def _reason(path: str, patterns: Sequence[str], synced: set[str]) -> str:
     """Return why ``path`` is not counted, or ``""`` when it is."""
     if path in synced:
@@ -181,23 +208,37 @@ def measure(root: Path, config: Config, revs: tuple[str, str] | None = None) -> 
     excluded: list[FileCount] = []
     for item in _numstat(root, revs):
         reason = _reason(item.path, config.pr.exclude, synced)
-        if reason:
+        if reason:  # an excluded file is left out, never halved
             excluded.append(FileCount(item.path, item.added, item.deleted, reason))
         elif item.path in blocks and item.lines:
             for part in _split_block(root, item, blocks[item.path], revs):
                 (excluded if part.reason else counted).append(part)
         else:
             counted.append(item)
+    tests = config.pr.test_paths
+    counted = [replace(item, test=is_test(item.path, tests)) for item in counted]
     return Size(tuple(counted), tuple(excluded))
 
 
-def report(size: Size) -> list[str]:
-    """Return the counted total, the largest files and every excluded file."""
-    lines = [f"Counted: {size.total} changed lines (added + deleted) in {len(size.counted)} files."]
+def _parts(size: Size) -> str:
+    """Return the two parts of the weighted figure, as the reader checks them."""
+    return f"source and docs {size.full} + tests {size.tests} at half, rounded up"
+
+
+def report(size: Size, test_paths: Sequence[str] = ()) -> list[str]:
+    """Return the counted total and its parts, the largest files and every excluded file."""
+    halved = f"pr.test_paths: {', '.join(test_paths)}; counted at half"
+    lines = [
+        f"Counted: {size.total} changed lines (added + deleted) in {len(size.counted)} files: "
+        f"source and docs {size.full}, tests {size.tests} "
+        f"({halved if test_paths else 'pr.test_paths is empty; nothing counted at half'})."
+    ]
     largest = sorted(size.counted, key=lambda i: (-i.lines, i.path))[:TOP_FILES]
     if largest:
         lines.append(f"Largest {len(largest)} files:")
-        lines += [f"  {i.lines:6d}  (+{i.added} -{i.deleted})  {i.path}" for i in largest]
+        for i in largest:
+            half = "  (tests, half)" if i.test else ""
+            lines.append(f"  {i.lines:6d}  (+{i.added} -{i.deleted})  {i.path}{half}")
     lines.append(f"Excluded: {size.excluded_total} lines in {len(size.excluded)} files.")
     lines += [
         f"  {i.lines:6d}  {i.path}: {i.reason}"
@@ -209,9 +250,12 @@ def report(size: Size) -> list[str]:
 def verdict(size: Size, labels: set[str] | None, config: Config) -> tuple[int, str]:
     """Return (exit code, closing message) for ``size`` and the PR's labels."""
     limit, label = config.pr.max_lines, config.pr.large_label
-    if size.total <= limit:
-        return 0, f"Within the limit: {size.total} of {limit} lines."
-    over = f"This pull request changes {size.total} lines, over the {limit}-line limit."
+    if size.weighted <= limit:
+        return 0, f"Within the limit: {size.weighted} of {limit} ({_parts(size)})."
+    over = (
+        f"This pull request counts {size.weighted} lines ({_parts(size)}; "
+        f"{size.total} changed in all), over the {limit}-line limit."
+    )
     if labels is None:
         return 0, f"{over} The labels could not be read, so the check passes (advisory)."
     if label in labels:
@@ -237,7 +281,7 @@ def local(root: Path, config: Config, base: str) -> tuple[int, list[str]]:
     if size is None:  # never: an explicit range is always measured
         return 2, [f"devloop size: cannot measure the branch from {base}"]
     code, message = verdict(size, set(), config)
-    return code, [*report(size), message]
+    return code, [*report(size, config.pr.test_paths), message]
 
 
 def run(
@@ -263,8 +307,8 @@ def run(
         return 0, [f"devloop size: cannot read the change ({error}); passing (advisory)."]
     if size is None:
         return 0, ["devloop size: HEAD is not a merge ref; the size is unknown, passing."]
-    if size.total <= config.pr.max_lines:
-        return 0, [*report(size), verdict(size, set(), config)[1]]
+    if size.weighted <= config.pr.max_lines:
+        return 0, [*report(size, config.pr.test_paths), verdict(size, set(), config)[1]]
     labels, source = current_labels(event_path, env)
     code, message = verdict(size, labels, config)
-    return code, [*report(size), source, message]
+    return code, [*report(size, config.pr.test_paths), source, message]

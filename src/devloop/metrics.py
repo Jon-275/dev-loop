@@ -1,6 +1,6 @@
 """``devloop metrics``: measure the review loop over the pull requests merged in a window.
 
-Ported from gtm_toolkit's ``scripts/loop_metrics.py``. Per pull request: size, hours to
+Ported from an earlier project's loop-metrics script. Per pull request: size, hours to
 merge, commits, review app reviews, finding threads and their labels (read with the
 feedback loop's own rules), and model tokens from the ``model-usage`` markers. Nothing is
 dropped silently: truncated pull requests, a summary without a marker and a failed run
@@ -397,7 +397,8 @@ def render(data: Mapping[str, Any], since: datetime, until: datetime) -> str:
         f"- Open to merge: median {num(data['median_hours'])} h, p75 {num(data['p75_hours'])} h",
         f"- Finding threads: {data['threads']} (median {num(data['median_threads'])}, "
         f"mean {num(data['mean_threads'])} per PR); labelled share {num(data['labelled_share'])}",
-        f"- Over {data['max_lines']} changed lines: {len(data['over_max_lines'])} "
+        f"- Over {data['max_lines']} changed lines (GitHub's added plus deleted lines, every "
+        f"line in full, whatever `pr.test_paths` says): {len(data['over_max_lines'])} "
         + (
             f"({', '.join(f'#{n}' for n in data['over_max_lines'])})"
             if data["over_max_lines"]

@@ -15,7 +15,8 @@ PR finds less. A local review posts nothing; it prints the summary and each find
    `devloop review --local --provider <name>` (add `--base <ref>` when the branch does not
    start from `origin/main`). Each needs only its own API key in the environment.
 3. For each finding:
-   - **Real:** write a test that fails because of it, fix it, and re-run the gates.
+   - **Real:** write a test that fails because of it, fix it, and re-run the gates
+     (`devloop verify`).
    - **Not real:** note why in one line; you will need the reason if the PR's reviewer
      raises it again.
 4. Re-run the review once after the fixes, on the commits since the first pass only. A
@@ -33,6 +34,12 @@ The reviewer must not have seen your reasoning. `devloop review --local` reads o
 diff and the rules. When you ask an agent to review instead, start a fresh agent or
 session and give it the diff and the rules, not your summary or your conclusion: a
 reviewer told why the change is right tends to agree.
+
+Each completed `devloop review --local` is recorded for the commit it reviewed, in the
+clone's git folder. The pre-push guard (`devloop pr-open`) warns when a branch with no
+pull request yet is pushed with no recorded review, and notes how many commits ago the
+last one was. The record is a note, not proof: it shows the step ran, not that its
+findings were handled.
 
 ## When not to use
 
