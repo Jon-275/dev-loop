@@ -107,7 +107,7 @@ def imported(tree: ast.AST, name: str, is_package: bool) -> set[str]:
             base = node.module or ""
             if node.level:
                 parts = package.split(".") if package else []
-                if node.level - 1 > len(parts):
+                if node.level - 1 >= len(parts):
                     raise Doubt(f"a relative import in {name} goes above its top package")
                 kept = parts[: len(parts) - (node.level - 1)]
                 base = ".".join([*kept, base] if base else kept)
@@ -211,6 +211,11 @@ def build(
             tree = ast.parse(text, filename=path)
         except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as error:
             raise Doubt(f"{path} could not be read as Python: {type(error).__name__}") from None
+        if name == path and any(
+            isinstance(node, ast.ImportFrom) and node.level for node in ast.walk(tree)
+        ):
+            # Outside the roots the file has no package to import relative to.
+            raise Doubt(f"{path} imports relatively, outside checks.sources and test_paths")
         edges = set()
         folder = PurePosixPath(path).parent
         for found in imported(tree, name, path.endswith("/__init__.py")):

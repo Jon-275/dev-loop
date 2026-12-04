@@ -66,9 +66,10 @@ def _when(text: object) -> datetime | None:
     if not isinstance(text, str) or not text:
         return None
     try:
-        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+        found = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         return None
+    return found if found.tzinfo is not None else None  # a time with no zone is not one
 
 
 def add_jobs(report: Report, workflow: str, jobs: Sequence[Mapping[str, object]]) -> None:
