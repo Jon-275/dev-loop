@@ -24,7 +24,8 @@ Later the same day the owner answered four questions that arose while building i
   edits that keep the base, as dev-loop's own caller does: "Yes, separate PR
   (Recommended)".
 - What to do about the Reflection reviewer still presented in the documents: "Keep
-  provider, stop presenting it (Recommended)" (decision 0021).
+  provider, stop presenting it (Recommended)" (decision 0021, recorded in a pull request
+  of its own).
 - What to do about the replay naming a private project: "Make replay generic
   (Recommended)" (decision 0022).
 
@@ -62,7 +63,8 @@ keeps it; it can change without a new decision.
   branch, and the head and test-merge tree in its run name. It never trusts a `Full
   checks` status, which any workflow in the repository can post. A push or a move of the
   default branch makes a result stale. A dispatch sent with the Actions token was seen to
-  start a run on 3 December 2026 (a branch ref; see `docs/checks.md`).
+  start a run on 3 December 2026: run 47232308906 sent it and run 47232329204 started,
+  by `github-actions[bot]`, on a branch ref rather than the default branch.
 - Requiring `Full checks` directly, beside `Merge gate`, proves nothing on its own: the
   gate's check of the run's provenance is what counts. The status becomes required only
   once the gate checks full runs.
