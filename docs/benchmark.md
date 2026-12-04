@@ -49,7 +49,8 @@ trials that reported them, and each trial whose tokens are not known, with the r
 Counts, not rates: a few trials on one machine say little about how often an agent
 passes. Trials are not isolated: an agent can read an earlier trial's folder under the
 same `--out`. The model, the CLI version and the tokens are what the agent CLI reported,
-and nothing verifies them. `scorecard.json` is schema 2: `plan`, `runs` (one row per
+and nothing verifies them; the scorecard quotes the model and the version as code, so
+neither can add a link or a column. `scorecard.json` is schema 2: `plan`, `runs` (one row per
 trial), `interrupted`, `not_run`, `per_task`, `cli_versions` and `tokens_total`.
 
 The agent runs in print mode (`claude -p`) with file edits accepted and pre-approved to
@@ -75,7 +76,9 @@ agent started with. It says `"sandbox": "none"`, because devloop enforces nothin
 allow rules are arguments to the agent CLI. The log and the record are readable only by
 you, but the agent runs as you and can write both, so they are a report, not evidence.
 If you stop the benchmark (Ctrl-C, or SIGTERM or SIGHUP to it), the agent's group is
-killed first, the record says `interrupted`, and that trial is saved as stopped and not judged. A second
+killed first, the record says `interrupted`, and that trial is saved as stopped and not judged.
+devloop then ends by that signal (exit 130, 143 or 129). An error that is not a stop,
+such as an agent binary that cannot start, is raised and never saved as a stop. A second
 stop while devloop reads the agent's log back ends that read too, and the tokens are then
 not known. If the
 benchmark itself is killed with SIGKILL, the agent keeps running until its own limits;

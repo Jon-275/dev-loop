@@ -86,7 +86,7 @@ def test_the_scorecard_names_the_model_versions_and_tokens_and_what_was_not_repo
     assert f"devloop: `{__version__}`" in report
     assert "`2.0 (Claude Code)` (1 trial(s): fix-bug trial 1)" in report
     assert "`2.1 (Claude Code)` (1 trial(s): fix-bug trial 2)" in report
-    assert "| model-a | 1 / 2 / 3 / 4 |" in report and "| model-b | not known |" in report
+    assert "| `model-a` | 1 / 2 / 3 / 4 |" in report and "| `model-b` | not known |" in report
     assert "Tokens over the 1 of 2 trials that reported them: input 1, output 2" in report
     assert "- fix-bug trial 2: no result line" in report
     assert "not verified" in report and "fix-bug `abababababab`" in report
@@ -113,7 +113,7 @@ def test_bench_runs_each_task_for_each_trial_with_its_own_folder_and_record(
     for trial in (1, 2):
         assert (out / "fix-bug" / f"trial-{trial}" / "session.json").is_file()
         assert (
-            f"| fix-bug | {trial} | 3 of 7 | 1 of 4 | fake-model-1 | 5 / 7 / 11 / 13 |" in printed
+            f"| fix-bug | {trial} | 3 of 7 | 1 of 4 | `fake-model-1` | 5 / 7 / 11 / 13 |" in printed
         )
     assert "| fix-bug | 0 of 2 | 2 |" in printed
     saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
@@ -206,3 +206,23 @@ def test_the_saved_scorecard_is_always_the_scorecard_of_the_trials_that_finished
     if first_stop is None:
         ran = [endings[s] for s in done]
         assert code == (1 if "fail" in ran else 3 if "not judged" in ran else 0)
+
+
+@pytest.mark.parametrize(
+    ("model", "version", "cell", "line"),
+    [
+        ("a|b", "1.0", "| `a\\|b` |", "`1.0`"),
+        ("`x` [l](https://e.invalid)", "2`0", "| `'x' [l](https://e.invalid)` |", "`2'0`"),
+        ("www.example.invalid @someone", "v <b>", "| `www.example.invalid @someone` |", "`v <b>`"),
+    ],
+)
+def test_what_the_agent_cli_reported_cannot_add_markup_or_columns(
+    model: str, version: str, cell: str, line: str
+) -> None:
+    """The model and CLI version are quoted: no link, autolink, mention, tag or new column."""
+    said = session.Reported(cli_version=version, model=model, tokens=session.Tokens(1, 2, 3, 4))
+    report = scorecard.markdown(scorecard.card([_run("fix-bug", 1, PASS, reported=said)], "claude"))
+    row = next(r for r in report.splitlines() if r.startswith("| fix-bug | 1 |"))
+    assert cell in row
+    assert row.replace("\\|", "").count("|") == 8
+    assert f"- Agent CLI version: {line} (1 trial(s): fix-bug trial 1)" in report

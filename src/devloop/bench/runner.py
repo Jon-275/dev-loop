@@ -17,10 +17,14 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import sys
-from collections.abc import Callable, Mapping, Sequence
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from types import FrameType
 
 from devloop import session
 
@@ -53,6 +57,51 @@ MAX_TURNS = 50
 INSTALL = {"claude": "install Claude Code and sign in: https://code.claude.com/docs"}
 #: Why a task is not judged when its killed agent was still there after the wait.
 STILL_RUNNING = "the agent was still running after it was killed, so its files could still change"
+
+
+#: The signals that stop the benchmark besides Ctrl-C (which raises KeyboardInterrupt).
+STOPS = (signal.SIGTERM, signal.SIGHUP)
+
+
+class Stopped(BaseException):
+    """SIGTERM or SIGHUP stopped the benchmark: raised so the trial is saved first.
+
+    A BaseException, like KeyboardInterrupt, so no ``except Exception`` takes it for an
+    error. ``devloop bench`` ends by the same signal once the scorecard is saved.
+    """
+
+    def __init__(self, number: int) -> None:
+        """Note the signal ``number`` that stopped the benchmark."""
+        super().__init__(f"signal {number} stopped the benchmark")
+        self.number = number
+
+
+@contextmanager
+def _stopping() -> Iterator[None]:
+    """Make SIGTERM and SIGHUP raise :class:`Stopped` while the benchmark runs.
+
+    Without this their default action ends the process at once, so the stopped trial was
+    never saved. A session that is running notes the signal, stops its agent and delivers
+    it again here once it is done. A signal the caller ignores stays ignored, and the
+    caller's handlers come back on the way out. Off the main thread nothing is installed.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(number: int, frame: FrameType | None) -> None:
+        """Raise :class:`Stopped` for the signal ``number``."""
+        raise Stopped(number)
+
+    before = {number: signal.getsignal(number) for number in STOPS}
+    for number, handler in before.items():
+        if handler != signal.SIG_IGN:
+            signal.signal(number, stop)
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
 
 
 def claude_command(binary: str) -> AgentCommand:
@@ -227,23 +276,28 @@ def main(argv: Sequence[str]) -> int:
         flush=True,
     )
     runs: list[Run] = []
-    for name, trial in planned:
-        try:
-            run = run_task(
-                TASKS[name],
-                args.tool,
-                command,
-                out,
-                args.timeout,
-                version,
-                trial,
-                tests=tests[name],
-            )
-        except BaseException:  # stopped: save what finished, name this trial, then stop
-            _save(runs, args.tool, out, planned, [(name, trial)], digests)
-            raise
-        runs.append(run)
-        _save(runs, args.tool, out, planned, (), digests)  # a stopped run keeps its results
+    try:
+        with _stopping():
+            for name, trial in planned:
+                try:
+                    run = run_task(
+                        TASKS[name],
+                        args.tool,
+                        command,
+                        out,
+                        args.timeout,
+                        version,
+                        trial,
+                        tests=tests[name],
+                    )
+                except (KeyboardInterrupt, InterruptedError, Stopped):  # name this trial
+                    _save(runs, args.tool, out, planned, [(name, trial)], digests)
+                    raise
+                runs.append(run)
+                _save(runs, args.tool, out, planned, (), digests)  # a stop keeps the results
+    except Stopped as stop:  # saved: now end as the signal would have, 128 + its number
+        signal.raise_signal(stop.number)
+        return 128 + stop.number
     print(scorecard(runs, args.tool, planned, (), digests), end="")
     print(f"Runs, agent logs and the scorecard: {out}")
     if not all(r.passed for run in runs for r in run.results):

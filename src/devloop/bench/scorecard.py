@@ -209,9 +209,17 @@ def _hidden(run: Run) -> str:
     return found[0].split(";")[0].removesuffix(" hidden tests passed")
 
 
-def _known(value: str | None) -> str:
-    """Return ``value``, or "not known"."""
-    return value if value is not None else "not known"
+def _code(value: str | None, cell: bool = False) -> str:
+    """Return ``value`` as a code span, or "not known"; ``cell`` when it goes in a table.
+
+    The model and the CLI version are what the agent CLI reported, so they are quoted:
+    in a code span no text becomes a link, an autolink, emphasis or a mention, a backtick
+    cannot end the span, and in a table cell an escaped pipe cannot start a new column.
+    """
+    if value is None:
+        return "not known"
+    quoted = value.replace("`", "'")
+    return f"`{quoted.replace('|', chr(92) + '|') if cell else quoted}`"
 
 
 def _token_cell(run: Run) -> str:
@@ -223,7 +231,7 @@ def _token_cell(run: Run) -> str:
 def _header(scored: Card) -> list[str]:
     """Return the lines that say what ran: tool, versions, environment, hidden tests."""
     versions = _versions(scored.runs)
-    shown = [f"`{_known(v)}` ({len(s)} trial(s): {_names(s)})" for v, s in versions.items()]
+    shown = [f"{_code(v)} ({len(s)} trial(s): {_names(s)})" for v, s in versions.items()]
     digests = ", ".join(f"{task} `{d[:12]}`" for task, d in scored.hidden_tests.items())
     trials = max((trial for _, trial in scored.planned), default=0)
     return [
@@ -272,7 +280,7 @@ def markdown(scored: Card) -> str:
         lines.append(
             f"| {run.task} | {run.trial} | {figure} | "
             f"{_hidden(run) if judged else 'not judged'} | "
-            f"{_known(run.reported.model)} | {_token_cell(run)} | {_ending(run)} |"
+            f"{_code(run.reported.model, cell=True)} | {_token_cell(run)} | {_ending(run)} |"
         )
     for word, slots in (("stopped", scored.interrupted), ("not run", scored.not_run)):
         lines += [f"| {task} | {trial} | {word} | {word} | | | |" for task, trial in slots]
