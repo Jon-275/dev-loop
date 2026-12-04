@@ -13,10 +13,10 @@ from pathlib import Path
 import pytest
 from conftest import git
 
-from devloop.run.judge import Interrupted, fresh, judge
+from devloop.run.judge import Interrupted, fresh, judge, stoppable
 from devloop.task_file import Task
 from devloop.task_store import read_records
-from devloop.task_verify import run_command
+from devloop.task_verify import run_command, verify
 
 
 class Repo:
@@ -290,3 +290,21 @@ def test_a_hangup_the_caller_ignores_does_not_stop_the_judge(repo: Repo) -> None
         assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
     finally:
         signal.signal(signal.SIGHUP, before)
+
+
+def test_a_stop_noted_before_the_acceptance_command_starts_nothing(
+    repo: Repo, tmp_path: Path
+) -> None:
+    """``verify`` does not forget a stop the judge noted: the command is never started."""
+    ran = tmp_path / "ran"
+    _plan(repo, f"touch {ran}; test -f done")
+    head = repo.commit("done")
+
+    def stopped_first() -> object:
+        """Stop the judging just before ``verify`` begins, then go on as the judge would."""
+        os.kill(os.getpid(), signal.SIGTERM)
+        return verify(repo.root, rev=repo.trusted, ids=["a"])
+
+    with pytest.raises(Interrupted, match="SIGTERM"):
+        stoppable(stopped_first)
+    assert not ran.exists() and head

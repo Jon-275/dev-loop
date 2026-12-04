@@ -45,12 +45,15 @@ LOGS = "devloop/task-logs"
 #: The most of a command's output a log keeps; the rest is read and thrown away.
 LOG_CAP = 8 * 1024 * 1024
 VERDICTS = ("passed", "failed", "regressed", "not judged", "not run")
-#: The signals that stop a run, while nobody else handles or ignores them.
+#: The signals that stop a run, unless the caller ignores them.
 STOPPING = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 #: Seconds between looks, while a command runs, for a stopping signal noted meanwhile.
 SLICE = 0.1
 #: The stopping signals noted while ``verify`` runs (see :func:`_noting`).
 _stops: list[int] = []
+#: The stops a caller's own handler noted (:func:`note_stop`): kept until the caller
+#: forgets them, so a stop noted before ``verify`` began still starts nothing.
+_held: list[int] = []
 #: What a runner returns: the command's exit code, or why there is none.
 Ran = int | str
 Runner = Callable[[Task, Path, Path], Ran]
@@ -308,20 +311,26 @@ def _start(task: Task, root: Path, output: int) -> subprocess.Popen[bytes]:
 def note_stop(number: int) -> None:
     """Note a stopping signal from a caller's own handler (``devloop run``'s judge).
 
-    As :func:`_noting` would: the running command's group is killed at its next look,
-    and nothing more is started, until the caller calls :func:`forget_stops`.
+    The running command's group is killed at its next look, and nothing more is
+    started, until the caller calls :func:`forget_stops`. Unlike :func:`_noting`'s own
+    stops, these are not cleared when ``verify`` begins or ends.
     """
-    _stops.append(number)
+    _held.append(number)
 
 
 def forget_stops() -> None:
-    """Forget the stops noted so far, once the caller has acted on them."""
-    _stops.clear()
+    """Forget the stops a caller's own handler noted, once the caller has acted on them."""
+    _held.clear()
+
+
+def _stopped() -> bool:
+    """Return whether a stop is noted, by :func:`_noting` or by a caller's own handler."""
+    return bool(_stops or _held)
 
 
 def _stop_if_noted() -> None:
     """Raise KeyboardInterrupt if a stop is noted, so nothing more is started."""
-    if _stops:
+    if _stopped():
         raise KeyboardInterrupt
 
 
@@ -333,7 +342,7 @@ def _wait(child: subprocess.Popen[bytes], timeout: float) -> int:
     subprocess.TimeoutExpired at the time limit.
     """
     deadline = time.monotonic() + timeout
-    while not _stops:
+    while not _stopped():
         try:
             code = child.wait(timeout=max(0.0, min(SLICE, deadline - time.monotonic())))
         except subprocess.TimeoutExpired:
@@ -352,10 +361,11 @@ def _noting() -> Iterator[list[int]]:
     A handler that raised could land anywhere: inside ``Popen`` or before the ``try`` whose
     ``finally`` kills the command's group, which then kept running. Noted instead, a stop
     ends :func:`_wait` inside that ``try`` (so the group is killed); ``tasks verify`` and
-    ``devloop verify`` then leave what is not yet run as not run. Only a signal still at
-    its default (Ctrl-C at ``default_int_handler``) is taken over: one the caller ignores
-    stays ignored, and a caller's own handler (``devloop run``'s judge) gets its stop.
-    Yields a list that holds, once the block ends, every stop noted in it.
+    ``devloop verify`` then leave what is not yet run as not run. A signal the caller
+    ignores stays ignored. A caller's own handler (``devloop run``'s judge) is restored on
+    the way out and the first stop is delivered to it again then, at a safe point, as
+    ``session.launch`` does. Yields a list that holds, once the block ends, every stop
+    noted in it.
     """
     _stops.clear()
     noted: list[int] = []
@@ -370,7 +380,7 @@ def _noting() -> Iterator[list[int]]:
     before = {number: signal.getsignal(number) for number in STOPPING}
     default = {signal.SIGINT: signal.default_int_handler}
     for number, handler in before.items():
-        if handler is default.get(number, signal.SIG_DFL):
+        if handler != signal.SIG_IGN:
             signal.signal(number, note)
     try:
         yield noted
@@ -379,6 +389,12 @@ def _noting() -> Iterator[list[int]]:
             signal.signal(number, signal.SIG_DFL if handler is None else handler)
         noted.extend(_stops)  # read after the handlers are back, so no stop is lost
         _stops.clear()
+        caller = {
+            int(n) for n, h in before.items() if h not in (None, default.get(n, signal.SIG_DFL))
+        }
+        own = [n for n in noted if n in caller]
+        if own:  # the caller's own handler gets its stop, now the group is killed
+            signal.raise_signal(own[0])
 
 
 @dataclass(frozen=True)
@@ -554,7 +570,7 @@ def verify(
     stopped = ""
     with _noting():
         for task in order:
-            if _stops and not stopped:  # noted between commands: nothing more is run
+            if _stopped() and not stopped:  # noted between commands: nothing more is run
                 stopped = "interrupted"
             if stopped:
                 outcomes.append(Outcome(task.id, "not judged", f"not run: {stopped}"))

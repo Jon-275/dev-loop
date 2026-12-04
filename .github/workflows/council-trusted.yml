@@ -11,6 +11,10 @@
 # is owed on this head, and blocks the merge; the job passing means the status was
 # written, not that a council reviewed anything. `edited` is among the events because a
 # change of base changes the files judged. See docs/council.md, "In dev-loop itself".
+#
+# No job on a draft, or on an edit that keeps the base (a new title or description):
+# neither changes what the council judges. A draft cannot merge, its new head has no
+# status to go stale, and `ready_for_review` judges the head as it is then.
 name: Council status
 
 'on':
@@ -22,6 +26,9 @@ permissions:
 
 jobs:
   council:
+    if: >-
+      ${{ !github.event.pull_request.draft
+      && (github.event.action != 'edited' || github.event.changes.base != null) }}
     uses: ./.github/workflows/council.yml
     permissions:
       contents: read
