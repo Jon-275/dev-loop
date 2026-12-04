@@ -9,6 +9,7 @@ when ``[checks]`` is set, the rules came from the base, and the event is a pull 
 
 from __future__ import annotations
 
+import re
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -123,14 +124,26 @@ def outputs(scope: Scope, doc_test_files: Sequence[str]) -> Mapping[str, str]:
     }
 
 
+#: The characters Markdown reads as markup, escaped wherever a path may appear.
+_MARKUP = re.compile(r"([\\`*_{}\[\]()<>#+!|~-])")
+
+
+def markdown(text: str) -> str:
+    """Return ``text`` on one line with every Markdown character escaped."""
+    return _MARKUP.sub(r"\\\1", one_line(text))
+
+
 def summary(scope: Scope) -> str:
-    """Return the scope as Markdown: counts first, then every file and why."""
+    """Return the scope as Markdown: counts first, then every file and why.
+
+    Paths and reasons are escaped: a file name cannot make a link or other markup.
+    """
     if scope.kind != "selected":
-        return f"Scope: {scope.kind}. {one_line(scope.reason)}.\n"
+        return f"Scope: {scope.kind}. {markdown(scope.reason)}.\n"
     always = dict(scope.always)
     selected, total = len(scope.selected), scope.total
     lines = [
-        f"Scope: selected, {selected} of {total} test files ({one_line(scope.reason)}).",
+        f"Scope: selected, {selected} of {total} test files ({markdown(scope.reason)}).",
         f"Not run here: {len(scope.deselected)} test file(s); all run in Full checks.",
         f"Coverage and the time budget: not judged (partial run: {selected} of {total} "
         "test files).",
@@ -138,9 +151,9 @@ def summary(scope: Scope) -> str:
         f"Selected ({selected}), of which {len(always)} always run:",
     ]
     lines += [
-        f"- {path}" + (f" (always: {always[path]})" if path in always else "")
+        f"- {markdown(path)}" + (f" (always: {markdown(always[path])})" if path in always else "")
         for path in scope.selected
     ]
     lines += ["", f"Deselected ({len(scope.deselected)}), each because it {UNRELATED}:"]
-    lines += [f"- {path}" for path in scope.deselected]
+    lines += [f"- {markdown(path)}" for path in scope.deselected]
     return "\n".join(lines) + "\n"

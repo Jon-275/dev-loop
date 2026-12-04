@@ -214,6 +214,11 @@ def _changes(args: argparse.Namespace, root: Path) -> int:
     from devloop import scope as push_scope
 
     if args.local:
+        if os.environ.get("GITHUB_ACTIONS"):
+            print(
+                "devloop changes: --local is a preview; in CI, read the merge ref", file=sys.stderr
+            )
+            return 2
         if args.base is None:
             print("devloop changes: --local needs --base REV", file=sys.stderr)
             return 2

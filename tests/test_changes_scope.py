@@ -25,7 +25,8 @@ BASE = {
     "src/p/b.py": "y = 1\n",
     "tests/test_a.py": "from p import a\n",
     "tests/test_b.py": "from p import b\n",
-    "tests/test_docs.py": "README = 'README.md'\n",
+    "src/p/c.py": "z = 1\n",
+    "tests/test_docs.py": "from p import c\nREADME = 'README.md'\n",
 }
 
 
@@ -57,7 +58,7 @@ def test_a_change_to_one_module_selects_its_tests_and_writes_everything_down(
     text = (tmp_path / "summary.md").read_text(encoding="utf-8")
     assert "Scope: selected, 1 of 3 test files" in text
     assert "not judged (partial run: 1 of 3 test files)" in text
-    assert "- tests/test_b.py\n- tests/test_docs.py" in text  # each deselected file named
+    assert "- tests/test\\_b.py\n- tests/test\\_docs.py" in text  # each deselected file named
 
 
 def test_a_document_beside_code_adds_the_tests_that_read_documents(
@@ -152,7 +153,7 @@ def test_the_local_preview_reads_the_working_tree_and_new_files(tmp_path: Path) 
     (tmp_path / "src/p/b.py").write_text("y = 2\n", encoding="utf-8")
     found = local(tmp_path, "main", config)
     assert found.kind == "selected" and found.selected == ("tests/test_b.py",)
-    (tmp_path / "src/p/c.py").write_text("z = 1\n", encoding="utf-8")  # untracked: new
+    (tmp_path / "src/p/d.py").write_text("z = 1\n", encoding="utf-8")  # untracked: new
     assert "added, removed or renamed" in local(tmp_path, "main", config).reason
 
 
@@ -168,3 +169,28 @@ def test_outputs_and_summary_carry_no_line_break_from_a_path() -> None:
     assert outputs(scope, [])["reason"] == "a scope=selected is odd"
     assert summary(scope) == "Scope: full. a scope=selected is odd.\n"
     assert Checks(sources=("src",)).tests and Docs().files  # the defaults the repos use
+
+
+def test_a_path_cannot_make_markup_in_the_summary() -> None:
+    scope = Scope("full", "src/[Re-run here](https://x.example).py could not be read")
+    assert "](" not in summary(scope) and "\\[Re\\-run here\\]" in summary(scope)
+    picked = Scope("selected", "x", ("tests/test_[a](b).py",), (), ())
+    assert "](" not in summary(picked)
+
+
+def test_the_local_preview_is_refused_in_ci(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert main(["changes", "--root", str(tmp_path), "--local", "--base", "main"]) == 2
+
+
+def test_rules_that_cannot_be_read_write_scope_full(
+    merge_repo: MergeRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = merge_repo({"src/p/a.py": "x = 2\n"}, base=dict(BASE, **{"devloop.toml": "[pr\n"}))
+    out = tmp_path / "out.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    argv = ["changes", "--root", str(repo), "--event", "pull_request", "--config-from", "HEAD^1"]
+    assert main(argv) == 2
+    assert "scope=full\n" in out.read_text(encoding="utf-8")

@@ -6,9 +6,10 @@ two:
 
 - **Quick checks**, on every push: static checks, and the tests the change can reach,
   read from the module import graph. Any doubt runs every test.
-- **Full checks**, once on the exact head when the reviews are done: every test, with
-  coverage and the time budget. This is the merge evidence. (The full run and the merge
-  gate's part in it are described when they ship.)
+- **Full checks**, once on the exact head when the reviews are done: every test, and
+  coverage and the time budget where the project's own command measures them. This is
+  the merge evidence. (The full run and the merge gate's part in it are described when
+  they ship.)
 
 Test selection never decides a merge: a wrong selection costs time, never correctness.
 
@@ -58,7 +59,7 @@ Run it in the job that runs the tests, and run everything unless the scope is ex
   run: python -m pytest
 ```
 
-Locally, `devloop changes --local --base origin/main` prints the same scope for your
+Locally, `devloop changes --local --base origin/main` (refused in CI) prints the same scope for your
 working tree (new files included) and the pytest line to run. It uses your working
 tree's `devloop.toml`, so it is a preview; CI uses the base's.
 
@@ -76,7 +77,10 @@ reach a source module that starts Python or imports by name. The import graph ca
 what such a test reaches, so it is never pruned. `checks.always` adds test files of your
 own.
 
-When a document changes beside code, the tests that read documents run too.
+When a document changes beside code, the tests that read documents run too. A
+document that is also a control file (`AGENTS.md`, `CLAUDE.md`, a `SKILL.md`) runs
+every test when it changes beside code; on its own it is still a documents-only change,
+as `devloop changes` has always answered.
 
 ## Any doubt runs everything
 
