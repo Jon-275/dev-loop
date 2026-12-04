@@ -53,9 +53,25 @@ def test_every_import_is_an_edge_with_its_parent_packages(
     assert imported(ast.parse(text), name, package) == want
 
 
-def test_a_relative_import_above_the_top_package_is_a_doubt() -> None:
+@pytest.mark.parametrize(
+    ("text", "name", "package"),
+    [
+        ("from ... import x\n", "p.a", False),
+        ("from .. import x\n", "p.a", False),  # one level above p: there is none
+        ("from . import x\n", "conftest", False),  # a top-level module has no package
+    ],
+)
+def test_a_relative_import_above_the_top_package_is_a_doubt(
+    text: str, name: str, package: bool
+) -> None:
     with pytest.raises(Doubt):
-        imported(ast.parse("from ... import x\n"), "p.a", False)
+        imported(ast.parse(text), name, package)
+
+
+def test_a_relative_import_outside_the_roots_is_a_doubt() -> None:
+    tree = {"src/p/__init__.py": "", "elsewhere/test_r.py": "from . import helper\n"}
+    with pytest.raises(Doubt, match="relatively"):
+        build(sorted(tree), {"elsewhere/test_r.py"}, CHECKS, tree.__getitem__)
 
 
 @pytest.mark.parametrize(

@@ -159,3 +159,9 @@ def test_a_job_name_with_a_pipe_or_a_line_break_stays_in_its_cell() -> None:
     add_jobs(report, "CI", [_job("Python | 3.12\nlinux", _at(0), _at(10), _at(20))])
     (row,) = [line for line in render(report).splitlines() if line.startswith("| CI /")]
     assert row == "| CI / Python \\| 3.12 linux | 1 | 10 | 10 | 10 | 10 |"
+
+
+def test_a_time_with_no_zone_is_untimed_not_a_crash() -> None:
+    report = Report()
+    add_jobs(report, "CI", [_job("x", "2026-12-01T10:00:00", _at(10), _at(20))])
+    assert report.timed == [] and report.untimed == ["CI / x (a time is missing)"]
