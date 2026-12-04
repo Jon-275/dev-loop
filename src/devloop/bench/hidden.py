@@ -25,11 +25,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import select
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,6 +46,13 @@ FOLDER = Path(__file__).resolve().parent / "hidden_tests"
 TIMEOUT = 120
 #: The longest reason shown for one failed test.
 _REASON = 200
+#: Bytes of the runner's output kept, from its end: the last line is the reason it failed.
+_TAIL = 8192
+#: Seconds between checks that the runner has ended, while it is quiet.
+_POLL = 0.05
+#: Bytes read from the runner's output at a time, and how many reads drain what it left.
+_CHUNK = 65536
+_LEFT = 16
 #: Folders of the agent's checkout that are not copied: git's, and other worktrees.
 _SKIP = (".git", ".worktrees", "__pycache__")
 #: The interpreter's flags for the runner: isolated (no cwd, user site or PYTHON*
@@ -54,22 +63,34 @@ FLAGS = ("-I", "-S", "-B")
 #: The hidden module, and every standard module it imports, is loaded before the copy
 #: goes on ``sys.path``, so a module in the checkout cannot stand in for one of them. A
 #: test is named by its method, also for a subTest's failure, so a failing subTest fails
-#: its test.
+#: its test. The module is registered as ``hidden_tests`` so its module fixtures run; a
+#: fixture's error keeps its description, which no declared test has, and fails the run.
 RUNNER = """
 import json, sys, unittest
+from collections.abc import Iterator
 copy, source, out = sys.argv[1:4]
 module = type(sys)("hidden_tests")
+sys.modules["hidden_tests"] = module
 with open(source, encoding="utf-8") as handle:
     exec(compile(handle.read(), "hidden_tests", "exec"), module.__dict__)
 sys.path.insert(0, copy)
 suite = unittest.defaultTestLoader.loadTestsFromModule(module)
 
-def flat(suite):
+def flat(suite: unittest.TestSuite) -> Iterator[unittest.TestCase]:
+    \"\"\"Yield every test in ``suite``, its nested suites opened.\"\"\"
     for test in suite:
         yield from (flat(test) if isinstance(test, unittest.TestSuite) else [test])
 
-def name(test):
-    return getattr(test, "test_case", test).id().rsplit(".", 1)[-1]
+def name(test: object) -> str:
+    \"\"\"Return a test's method name, also for a subTest's failure.
+
+    A class or module fixture's error is not a test: it keeps its description, such as
+    ``tearDownClass (hidden_tests.Hidden)``, which is never a declared name.
+    \"\"\"
+    test = getattr(test, "test_case", test)
+    if isinstance(test, unittest.TestCase):
+        return test.id().rsplit(".", 1)[-1]
+    return str(test)
 
 ids = [name(test) for test in flat(suite)]
 result = unittest.TestResult()
@@ -168,14 +189,46 @@ def _stop(group: int) -> None:
         return
 
 
-def _run(copy: Path, source: Path, out: Path, log: Path) -> bool:
-    """Run the hidden tests in ``copy``; return False when they ran over the time limit.
+def _drain(pipe: int, runner: subprocess.Popen[bytes]) -> tuple[bool, bytes]:
+    """Read the runner's output until it ends; return whether it ended in time, and a tail.
+
+    Only the last ``_TAIL`` bytes are kept, so code that prints without end fills neither
+    the disk nor the memory. Once the runner has ended, what it left in the pipe is read
+    (at most ``_LEFT`` reads) and nothing more: a process it left behind that still
+    writes does not hold the judge.
+    """
+    deadline = time.monotonic() + TIMEOUT
+    tail = b""
+    while runner.poll() is None:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False, tail
+        if not select.select([pipe], [], [], min(left, _POLL))[0]:
+            continue
+        chunk = os.read(pipe, _CHUNK)
+        if not chunk:  # every writer closed the pipe: only the runner's end is left to wait for
+            try:
+                runner.wait(timeout=max(left, 0))
+            except subprocess.TimeoutExpired:
+                return False, tail
+        tail = (tail + chunk)[-_TAIL:]
+    for _ in range(_LEFT):
+        chunk = os.read(pipe, _CHUNK) if select.select([pipe], [], [], 0)[0] else b""
+        if not chunk:
+            break
+        tail = (tail + chunk)[-_TAIL:]
+    return True, tail
+
+
+def _run(copy: Path, source: Path, out: Path) -> tuple[bool, bytes]:
+    """Run the hidden tests in ``copy``; return whether they ended in time, and their output's tail.
 
     Their process group is killed when they end or run over. A process that put itself
     in a new session is not in the group and is not stopped.
     """
     command = [sys.executable, *FLAGS, "-c", RUNNER, str(copy), str(source), str(out)]
-    with log.open("wb") as sink:
+    pipe, sink = os.pipe()
+    try:
         runner = subprocess.Popen(
             command,
             cwd=copy,
@@ -185,46 +238,50 @@ def _run(copy: Path, source: Path, out: Path, log: Path) -> bool:
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-        try:
-            runner.wait(timeout=TIMEOUT)
-        except subprocess.TimeoutExpired:
-            return False
-        finally:
-            _stop(runner.pid)
-            runner.wait()
-    return True
+    finally:
+        os.close(sink)
+    try:
+        return _drain(pipe, runner)
+    finally:
+        _stop(runner.pid)
+        runner.wait()
+        os.close(pipe)
 
 
 def judge(tests: Hidden, root: Path) -> tuple[bool, str]:
     """Run ``tests`` against the agent's checkout at ``root``; return passed and why.
 
-    Fails closed: a run over the time limit, no result from devloop's runner, or any
-    declared test that did not run and pass is a failure, with the reason.
+    Fails closed: a run over the time limit, no result from devloop's runner, any
+    declared test that did not run and pass, or any error outside the declared tests (a
+    class or module fixture's ``tearDown``, say) is a failure, with the reason.
     """
     total = len(tests.ids)
     with tempfile.TemporaryDirectory(prefix="devloop-hidden-") as scratch:
         copy, judge_dir = Path(scratch) / "copy", Path(scratch) / "judge"
         judge_dir.mkdir()
         _copy(root, copy)
-        source, out, log = judge_dir / "tests.py", judge_dir / "result.json", judge_dir / "log"
+        source, out = judge_dir / "tests.py", judge_dir / "result.json"
         source.write_text(tests.source, encoding="utf-8")
-        if not _run(copy, source, out, log):
+        in_time, tail = _run(copy, source, out)
+        if not in_time:
             return False, f"0 of {total} hidden tests passed: they ran over {TIMEOUT}s"
         try:
             data = json.loads(out.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            tail = log.read_text(encoding="utf-8", errors="replace").strip().splitlines()
-            last = _one_line(tail[-1]) if tail else "no output"
+            lines = tail.decode("utf-8", errors="replace").strip().splitlines()
+            last = _one_line(lines[-1]) if lines else "no output"
             return False, f"0 of {total} hidden tests passed: no result from the runner: `{last}`"
     passed = data.get("passed") if isinstance(data, dict) else None
     failed = data.get("failed") if isinstance(data, dict) else None
     if not isinstance(passed, list) or not isinstance(failed, dict):
         return False, f"0 of {total} hidden tests passed: the runner's result is not readable"
     ok = tests.ids & {name for name in passed if isinstance(name, str)}
+    outside = sorted(str(name) for name in failed if name not in tests.ids)
     detail = f"{len(ok)} of {total} hidden tests passed"
-    if ok == tests.ids:
+    if ok == tests.ids and not outside:
         return True, detail
     reasons = [
-        f"{name} ({_one_line(str(failed.get(name, 'not run')))})" for name in sorted(tests.ids - ok)
+        f"{name} ({_one_line(str(failed.get(name, 'not run')))})"
+        for name in [*sorted(tests.ids - ok), *outside]
     ]
     return False, f"{detail}; not passed: `{'; '.join(reasons)}`"
