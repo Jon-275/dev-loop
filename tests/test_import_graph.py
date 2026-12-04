@@ -120,6 +120,7 @@ def test_a_test_reaches_through_helpers_beside_it_and_its_conftest() -> None:
     assert {"tests/sub/helper.py", "src/p/a.py", "src/p/b.py", "tests/conftest.py"} <= seen
     assert "src/p/b.py" in closure(graph, "tests/test_str.py")  # named by a string
     assert graph.reach["tests/test_path.py"] == "a path into the source tree"
+    assert graph.reach["tests/test_m.py"] == "a path into the source tree"
 
 
 @pytest.mark.parametrize(
@@ -207,6 +208,21 @@ def test_a_star_import_of_an_unreadable_all_is_a_doubt() -> None:
         build(sorted(tree), {"tests/test_star.py"}, CHECKS, tree.__getitem__)
 
 
+@pytest.mark.parametrize(
+    "init",
+    [
+        "__all__ = ['b']\n__all__ += ['c']\n",
+        "__all__ = ['b']\n__all__.append('c')\n",
+        "__all__ = ['b']\nif FLAG:\n    __all__ = ['b', 'c']\n",
+        "if FLAG:\n    __all__ = ['b']\n",
+    ],
+)
+def test_an_all_changed_after_it_is_set_is_a_doubt(init: str) -> None:
+    tree = dict(STAR, **{"src/p/__init__.py": init})
+    with pytest.raises(Doubt, match="__all__"):
+        build(sorted(tree), {"tests/test_star.py"}, CHECKS, tree.__getitem__)
+
+
 def test_a_packaged_test_brings_the_init_files_pytest_loads() -> None:
     tree = {
         "src/p/__init__.py": "",
@@ -236,3 +252,29 @@ def test_a_flat_layout_with_sources_at_the_root_names_its_modules() -> None:
     assert module_name("p/a.py", ["."]) == "p.a"
     graph = build(sorted(tree), {"tests/test_a.py"}, flat, tree.__getitem__)
     assert "p/a.py" in closure(graph, "tests/test_a.py")
+
+
+def test_a_flat_layout_names_test_helpers_by_their_test_root_too() -> None:
+    tree = {
+        "p/__init__.py": "",
+        "p/a.py": "",
+        "conftest.py": "TARGET = 'p.a.f'\n",
+        "tests/conftest.py": "",
+        "tests/helper.py": "import p\n",
+        "tests/sub/test_h.py": "import helper\n",
+        "tests/test_path.py": "TEXT = open('p/a.py').read()\n",
+        "m.py": "",
+        "tests/test_m.py": "TEXT = open('m.py').read()\n",
+    }
+    flat = Checks(sources=(".",), test_paths=("tests",))
+    graph = build(
+        sorted(tree),
+        {"tests/sub/test_h.py", "tests/test_path.py", "tests/test_m.py"},
+        flat,
+        tree.__getitem__,
+    )
+    assert "tests/helper.py" in closure(graph, "tests/sub/test_h.py")
+    # The root conftest.py is a test file, not source: its strings and signs are read.
+    assert "p/a.py" in graph.imports["conftest.py"]
+    assert graph.reach["tests/test_path.py"] == "a path into the source tree"
+    assert graph.reach["tests/test_m.py"] == "a path into the source tree"
