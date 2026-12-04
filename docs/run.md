@@ -31,10 +31,10 @@ are there: sessions are not yet isolated from you, so nothing merges until you t
 
 1. Fetches the base branch from `origin`. Its commit is the *trusted* commit: the task
    file, `devloop.toml` and the role cards are read there, never from a work tree.
-2. A task with an open pull request goes first, to its review (step 6), unless it waits
+2. Runs the acceptance commands of the merged tasks in a fresh checkout of the trusted
+   commit, so a regression is found before anything new, an open pull request included.
+3. A task with an open pull request goes first, to its review (step 6), unless it waits
    for you, or a task it depends on is not merged, fails on the base or waits for you.
-3. Runs the acceptance commands of the merged tasks in a fresh checkout of the trusted
-   commit, so a regression is found before anything new.
 4. Chooses the next task whose dependencies are merged (`devloop tasks`), passing over
    the tasks that wait for you and those that depend on them.
 5. Starts one agent session in the task's own worktree, on the branch `run/<id>`, with a
