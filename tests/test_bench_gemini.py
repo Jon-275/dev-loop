@@ -164,7 +164,7 @@ def test_a_gemini_run_is_judged_like_a_claude_run_and_its_gaps_are_named(
     assert "| `auto-gemini` | 107 / 33 / 50 / not known |" in report
     assert "- cache write: not known (0 of 1 trials)" in report
     assert "routing and utility calls too" in report
-    assert "- fix-bug trial 1: status success; models used gemini-flash, gemini-pro" in report
+    assert "- fix-bug trial 1: `status success; models used gemini-flash, gemini-pro" in report
     folder = out / "fix-bug" / "trial-1"
     assert (folder / "policy.toml").read_text(encoding="utf-8") == runner.gemini_policy()
     record = session.read_record(folder / "session.json")

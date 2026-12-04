@@ -344,7 +344,7 @@ def markdown(scored: Card) -> str:
         lines += ["", "Also reported, added to no total:", ""]
         lines += [
             f"- {_name((r.task, r.trial))}: "
-            + "; ".join(f"{key} {value}" for key, value in r.reported.details.items())
+            + _code("; ".join(f"{key} {value}" for key, value in r.reported.details.items()))
             for r in told
         ]
     if unknown:

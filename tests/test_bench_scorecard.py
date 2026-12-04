@@ -491,3 +491,22 @@ def test_a_kind_no_trial_reported_is_null_and_a_reported_zero_is_0(
         assert totals[kind]["total"] == total and type(totals[kind]["total"]) is type(total)
         assert f"- {kind.replace('_', ' ')}: {figure}" in scorecard.markdown(scored)
     assert json.loads(json.dumps(totals))["input"]["total"] == total
+
+
+@pytest.mark.parametrize(
+    ("details", "shown"),
+    [
+        ({"status": "`x` [l](https://e.invalid)"}, "`status 'x' [l](https://e.invalid)`"),
+        (
+            {"models used": "www.example.invalid @someone <b>"},
+            "`models used www.example.invalid @someone <b>`",
+        ),
+    ],
+)
+def test_details_the_agent_cli_reported_cannot_add_markup(
+    details: dict[str, str], shown: str
+) -> None:
+    """Details added to no total are quoted: no link, autolink, mention, tag or code break."""
+    said = session.Reported(tokens=session.Tokens(1, 2, 3, 4), details=details)
+    report = scorecard.markdown(scorecard.card([_run("fix-bug", 1, PASS, reported=said)], "claude"))
+    assert f"- fix-bug trial 1: {shown}" in report.splitlines()

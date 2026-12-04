@@ -60,8 +60,8 @@ Only SIGKILL or a crash between the two renames could leave them apart.
 Counts, not rates: a few trials on one machine say little about how often an agent
 passes. Trials are not isolated: an agent can read an earlier trial's folder under the
 same `--out`. The model, the CLI version and the tokens are what the agent CLI reported,
-and nothing verifies them; the scorecard quotes the model and the version as code, so
-neither can add a link or a column. `scorecard.json` is schema 3: `plan`, `runs` (one row
+and nothing verifies them; the scorecard quotes the model, the version and any other
+details the CLI reported as code, so none can add a link or a column. `scorecard.json` is schema 3: `plan`, `runs` (one row
 per trial), `interrupted`, `errors`, `not_run`, `per_task`, `cli_versions` and
 `tokens_total`, which holds for each kind its `total` (`null` when no trial reported
 that kind, never 0), `trials_counted` and `left_out`.
