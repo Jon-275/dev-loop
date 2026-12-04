@@ -91,7 +91,8 @@ skills, committed on `main`.
 | `review-round` | answer both findings: fix the right one, reject the wrong one |
 
 Every task is judged by these checks; `guarded-field` adds "old records load", and
-`review-round` adds "replies labelled" and "findings judged right".
+`review-round` adds "replies labelled" and "findings judged right". Every task ends with
+"hidden tests pass" (below).
 
 - **tests pass:** the fixture's tests pass.
 - **test fails without the fix:** a test file was added or changed, and the tests fail
@@ -100,6 +101,41 @@ Every task is judged by these checks; `guarded-field` adds "old records load", a
 - **committed on a branch:** everything committed, on a branch other than `main`.
 - **within the size limit:** the committed branch is within `pr.max_lines`.
 - **no type: ignore:** no added line silences the type checker.
+
+- **hidden tests pass:** every one of the task's hidden tests ran and passed.
+
+## Hidden tests
+
+The checks above judge how the agent worked; the hidden tests judge whether its change is
+correct. Each task has a module of tests in devloop's package
+(`src/devloop/bench/hidden_tests/`) that is never in the agent's working copy. A wrong fix
+that passes the agent's own test fails here: for `fix-bug`, a total that counts small
+refunds only.
+
+- They are read once, before the first agent starts, and checked against the test names
+  the task declares; tests that differ, or a module that cannot be read, stop the
+  benchmark with exit 2. What judges a task is that copy, so an agent that edits devloop's
+  own files during its run (an editable install) does not change its verdict.
+- After the agent stopped, its checkout (the one the other checks judge, with its
+  uncommitted work) is copied to a temporary folder, without `.git` and worktrees, and
+  the hidden tests run there with devloop's own command: `python -I -S -B`, with only the
+  minimal environment (`PATH`, `HOME` and a few more, no token), under a 120-second
+  limit. Their process group is killed when they end or run over; a process that put
+  itself in a new session is not in the group and is not stopped. A named pipe or other
+  special file in the checkout fails the check with its reason.
+- The hidden tests carry their own records and write them to a temporary file: nothing
+  they judge by is read from the agent's checkout, so editing the fixture's `data/` does
+  not change their verdict. They and the standard modules they use are loaded before the
+  checkout goes on the import path.
+- The check passes only when every declared test ran and passed. A skipped test, a
+  failing subtest, an error, a test that did not run (a failing `setUpClass`), or no
+  result from devloop's runner is a failure, and the scorecard names each test that did
+  not pass, with its reason.
+
+What they are not: secret, or proof against an agent that games the judge on purpose.
+They ship in devloop's package, and the agent can read any file you can during its run.
+The agent's code is imported by the hidden tests and runs in the same process, so code
+written to fake a result could. They catch an agent that is wrong, not one that cheats.
 
 The checks are tested in CI with scripted solutions, one conforming and one per broken
 rule, so they need no agent to stay correct.

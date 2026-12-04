@@ -192,6 +192,31 @@ report still names it.
 | `delete_branch_on_merge` | `true` | A merged pull request's branch is deleted. |
 | `merge_methods` | `["merge"]` | The merge methods a pull request may use, from `merge`, `squash` and `rebase`: exactly these. |
 
+## [run]
+
+The budget, stop rules, time limits and merge authority of `devloop run`, the loop
+that works through the [task file](tasks.md) on your own machine. The budget's defaults, the
+silence limit and the merge authority are the owner's (decision
+[0017](decisions/0017-the-loop.md)); the other defaults are the builder's.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `base` | `"main"` | The branch every task branches from and merges into. |
+| `tool` | `"claude"` | The agent CLI each session starts; `claude` is the only one so far. |
+| `sessions` | `3` | The most sessions, build and review together, one task may have. |
+| `tokens` | `2000000` | No new session starts once a task's sessions have reported this many tokens, counted as input + output + cache writes + 0.1 × cache reads. It is checked between sessions, so one session can go past it. A session that reported none stops the task: the cap cannot be judged. |
+| `no_progress` | `2` | Stop a task after this many sessions in a row that left no new commit whose tree differs from the head before the session. |
+| `run_sessions` | `10` | The most sessions one `devloop run` starts, over all tasks. |
+| `session_minutes` | `60` | A session's time limit. |
+| `idle_minutes` | `20` | The watchdog: a session whose log has not grown for this long is killed, and is not judged. Less than `session_minutes`. |
+| `review_wait_minutes` | `60` | How long the loop waits for the reviewers on one head before it stops. |
+| `poll_seconds` | `60` | How often it looks while it waits. |
+| `merge_tiers` | `[2, 3]` | The tiers the loop may merge once you type yes; a tier-1 change waits for you to merge it. It may be narrowed; it cannot name tier 1. |
+| `gates` | `[]` | Local gates, each a shell command, run on the session's clean head after its acceptance command. |
+| `gate_minutes` | `20` | Each gate's time limit. |
+| `allowed_tools` | read, edit, `git` status, diff, log, add and commit, and `devloop status`, `notes` and `tasks` | What a session asks its tool to allow. The tool applies it; devloop enforces nothing. |
+| `max_turns` | `200` | The most turns a session may take. |
+
 ## [verify]
 
 The project's own gates, which `devloop verify` runs in order before devloop's own
