@@ -237,6 +237,7 @@ max_lines = 400
 exclude = ["uv.lock"]
 exclude_blocks = [{ path = "docs/./table.md", start = "<!-- a -->", end = "<!-- b -->" }]
 large_label = "big"
+test_paths = ["packages/*/tests/*"]
 
 [tiers]
 1 = ["src/billing/**"]
@@ -342,6 +343,7 @@ EVERY_KEY_READ = Config(
         exclude=("uv.lock",),
         exclude_blocks=(ExcludeBlock("docs/table.md", "<!-- a -->", "<!-- b -->"),),
         large_label="big",
+        test_paths=("packages/*/tests/*",),
     ),
     tiers={1: ("src/billing/**",), 3: ("docs/**",)},
     review=Review(

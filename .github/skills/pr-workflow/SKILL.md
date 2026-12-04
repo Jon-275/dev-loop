@@ -25,8 +25,8 @@ gets a change through them first time.
 5. **Add a changelog fragment** under the changelog folder (`changes/` by default), named
    `<slug>.<section>.md`, and check it with `devloop changelog check`.
 6. **Check the size** with `devloop size --base origin/main`, which counts the committed
-   branch with the same exclusions CI uses. Over `pr.max_lines`, stop and run
-   `split-stack`.
+   branch with the same exclusions CI uses, test lines (`pr.test_paths`) at half. Over
+   `pr.max_lines`, stop and run `split-stack`. Never cut a test to fit: split the branch.
 7. **Prove it** twice before opening:
    - Revert the fix in a scratch copy, keep the new test, and watch the test fail. A
      test that still passes proves nothing.
