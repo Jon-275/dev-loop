@@ -137,3 +137,12 @@ def test_no_time_at_all_gives_no_reading() -> None:
     text = render(report)
     assert "no time measured, no reading" in text and "Mostly" not in text
     assert "latest attempt only" in text
+
+
+def test_the_90th_percentile_is_the_nearest_rank() -> None:
+    from devloop.ci_time import _p90
+
+    assert _p90([5.0]) == 5.0
+    assert _p90([float(n) for n in range(1, 11)]) == 9.0
+    assert _p90([float(n) for n in range(1, 21)]) == 18.0
+    assert _p90([float(n) for n in range(10, 0, -1)]) == 9.0  # order does not matter
