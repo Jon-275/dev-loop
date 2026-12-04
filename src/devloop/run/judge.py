@@ -9,7 +9,10 @@ the trusted commit, so an agent cannot pass by rewriting it (``devloop tasks ver
 Like ``devloop tasks verify``, the commands run with the caller's environment and files:
 this is not a sandbox, and it never runs in GitHub Actions. They run with
 ``PYTHONSAFEPATH=1`` (:func:`safe_python`), so ``python -m pytest`` does not import a
-module the change put beside it in place of pytest's own (``_pytest/``, ``pluggy/``).
+module the change put beside it in place of pytest's own (``_pytest/``, ``pluggy/``),
+and with ``PYTHONDONTWRITEBYTECODE=1``, so Python leaves no ``__pycache__`` in the tree:
+otherwise a passing or failing test is not judged wherever the project does not ignore
+those files, because the tree changed while it ran.
 
 A pass is the commands' exit status, nothing more: code the change adds can set that
 status itself (an ``atexit`` that calls ``os._exit(0)``). No rule here can see that;
@@ -48,22 +51,28 @@ def judge(
         return _judged(root, task, trusted, head, gates, seconds, logs)
 
 
+#: What :func:`safe_python` sets while the commands run.
+SAFE_PYTHON = {"PYTHONSAFEPATH": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+
+
 @contextmanager
 def safe_python() -> Iterator[None]:
-    """Run the commands inside with ``PYTHONSAFEPATH=1``, then put the variable back.
+    """Run the commands inside with :data:`SAFE_PYTHON` set, then put the variables back.
 
     Python then leaves the working folder off the front of ``sys.path``, so a module the
-    change adds there cannot stand in for one the test runner imports.
+    change adds there cannot stand in for one the test runner imports; and it writes no
+    bytecode, so running the tests does not change the tree being judged.
     """
-    before = os.environ.get("PYTHONSAFEPATH")
-    os.environ["PYTHONSAFEPATH"] = "1"
+    before = {name: os.environ.get(name) for name in SAFE_PYTHON}
+    os.environ.update(SAFE_PYTHON)
     try:
         yield
     finally:
-        if before is None:
-            del os.environ["PYTHONSAFEPATH"]
-        else:
-            os.environ["PYTHONSAFEPATH"] = before
+        for name, value in before.items():
+            if value is None:
+                del os.environ[name]
+            else:
+                os.environ[name] = value
 
 
 def _judged(
