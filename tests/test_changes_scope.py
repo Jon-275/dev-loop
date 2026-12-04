@@ -192,7 +192,9 @@ def test_the_local_preview_is_refused_in_ci(
     (tmp_path / "src/p/b.py").write_text("y = 2\n", encoding="utf-8")
     argv = ["changes", "--root", str(tmp_path), "--local", "--base", "main"]
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
-    assert main(argv) == 0
+    picked = tmp_path / "picked.txt"
+    assert main([*argv, "--selection", str(picked)]) == 0
+    assert picked.read_text(encoding="utf-8") == "tests/test_b.py\n"
     out = capsys.readouterr().out
     assert "Run: python -m pytest tests/test_b.py" in out and "\\" not in out  # plain text
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
