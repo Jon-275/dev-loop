@@ -201,8 +201,8 @@ changes under it, and none for a stacked merge that keeps the tree.
 
 **An accepted limit.** Between a merge and the refresh there is a short window in which
 a pull request can merge on its earlier result: with `strict` off in branch protection
-nothing stops it. The owner accepted it until a merge queue closes it (decision 0020);
-`strict` on would close it too.
+nothing stops it. The owner accepted it until the merge queue at the org move closes it
+(decision 0020); `strict` on would close it too.
 
 **Which copy of the workflow.** The gate compares the caller's file (`full_workflow`) at
 the run's commit with the default branch's copy. A caller that calls a shared
