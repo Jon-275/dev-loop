@@ -13,9 +13,10 @@ from pathlib import Path
 import pytest
 from conftest import git
 
-from devloop.run.judge import fresh, judge
+from devloop.run.judge import Interrupted, fresh, judge
 from devloop.task_file import Task
 from devloop.task_store import read_records
+from devloop.task_verify import run_command
 
 
 class Repo:
@@ -160,11 +161,14 @@ def test_a_module_beside_the_tests_cannot_stand_in_for_the_runner_s_own(
 JUDGE = """
 import sys
 from pathlib import Path
-from devloop.run.judge import judge
+from devloop.run.judge import Interrupted, judge
 from devloop.task_file import Task
 root, trusted, head, gate, logs = sys.argv[1:]
 task = Task("a", "A", 2, ("done",), "test -f done")
-print(judge(Path(root), task, trusted, head, [gate], 300, Path(logs)))
+try:
+    print(judge(Path(root), task, trusted, head, [gate], 300, Path(logs)))
+except Interrupted as error:
+    print(error)
 """
 
 
@@ -211,7 +215,7 @@ def _started(pids: Path) -> tuple[int, int]:
 def test_a_stop_during_a_gate_kills_the_gate_and_its_child(
     repo: Repo, tmp_path: Path, ignored: tuple[int, ...], sent: tuple[int, ...]
 ) -> None:
-    """The judge ends by the signal, and nothing the gate started outlives it."""
+    """The judge is interrupted, and nothing the gate started outlives it."""
     pids = tmp_path / "pids"
     pids.mkdir()
     gate = f"echo $$ > {pids}/gate; sleep 300 & echo $! > {pids}/child; wait"
@@ -223,7 +227,9 @@ def test_a_stop_during_a_gate_kills_the_gate_and_its_child(
             signal.signal(number, signal.SIG_IGN if number in ignored else signal.SIG_DFL)
 
     args = [str(repo.root), repo.trusted, head, gate, str(repo.logs)]
-    process = subprocess.Popen([sys.executable, "-c", JUDGE, *args], preexec_fn=signals)
+    process = subprocess.Popen(
+        [sys.executable, "-c", JUDGE, *args], preexec_fn=signals, stdout=subprocess.PIPE
+    )
     try:
         shell, child = _started(pids)
         for number in sent[:-1]:  # ignored: the judge and its gate go on
@@ -232,7 +238,8 @@ def test_a_stop_during_a_gate_kills_the_gate_and_its_child(
                 process.wait(timeout=1)
             assert _alive(shell) and _alive(child)
         process.send_signal(sent[-1])
-        assert process.wait(timeout=30) == -sent[-1]
+        out, _ = process.communicate(timeout=30)
+        assert out.decode().strip() == f"interrupted by {signal.Signals(sent[-1]).name}"
         assert _gone(shell) and _gone(child)
     finally:
         process.kill()
@@ -241,3 +248,45 @@ def test_a_stop_during_a_gate_kills_the_gate_and_its_child(
             text = (pids / name).read_text().strip() if (pids / name).exists() else ""
             if text and _alive(int(text)):
                 os.kill(int(text), signal.SIGKILL)
+
+
+def _plan(repo: Repo, acceptance: str) -> None:
+    """Give the task ``acceptance`` as its command, at a new trusted commit."""
+    plan = {"id": "a", "title": "A", "tier": 2, "files": ["done"], "acceptance": acceptance}
+    (repo.root / ".devloop" / "tasks.json").write_text(json.dumps({"version": 1, "tasks": [plan]}))
+    repo.trusted = repo.commit()
+    repo.task = Task("a", "A", 2, ("done",), acceptance)
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+@pytest.mark.parametrize("where", ["acceptance", "gate"])
+def test_a_stop_while_a_command_runs_interrupts_the_judge(
+    repo: Repo, where: str, number: int
+) -> None:
+    """Never "not judged" (None), which would start another session: the run must stop.
+
+    The command signals the judge itself (its parent), then waits to be killed.
+    """
+    stop = f"kill -{signal.Signals(number).name.removeprefix('SIG')} $PPID; sleep 30"
+    _plan(repo, stop if where == "acceptance" else "test -f done")
+    head = repo.commit("done")
+    started = time.monotonic()
+    with pytest.raises(Interrupted, match=signal.Signals(number).name):
+        repo.judge(head, *([stop] if where == "gate" else []))
+    assert time.monotonic() - started < 20  # the command was killed, not waited for
+    assert signal.getsignal(number) in (signal.SIG_DFL, signal.default_int_handler)
+    # The stop is forgotten: the next command runs, and the next judging is whole.
+    assert run_command(Task("t", "T", 3, ("*",), "true"), repo.root, repo.logs / "t.log") == 0
+    _plan(repo, "test -f done")
+    assert repo.judge(repo.commit()) is True
+
+
+def test_a_hangup_the_caller_ignores_does_not_stop_the_judge(repo: Repo) -> None:
+    """Under ``nohup`` a hangup is ignored, and stays ignored: the judging goes on."""
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        _plan(repo, "kill -HUP $PPID; test -f done")
+        assert repo.judge(repo.commit("done")) is True
+        assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, before)

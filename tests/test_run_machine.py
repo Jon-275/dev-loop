@@ -96,6 +96,7 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
     last_ended: dict[str, str] = {}
     passes: dict[tuple[int, str], str] = {}  # (run, task) -> the head this run judged good
     rejected: set[str] = set()
+    interrupted: set[int] = set()  # runs the owner stopped while a command was judged
     rejected_prs: set[object] = set()
     depends = {t.id: set(t.depends_on) for t in world.initial}
     recorded: set[str] = set()  # tasks recorded merged
@@ -118,6 +119,8 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
             confirmed.add(entry[1:4])
         if kind == "session":
             task = str(entry[2])
+            # A stop while judging ends the run: no session after it, in that run.
+            assert run_id not in interrupted, ("a session after a stop", at, entry)
             kinds[task], unseen = entry[3], False
             # Never while a dependency is unmerged, a resumed pull request included.
             assert not depends[task] & seen, ("a regressed dependency", at, entry)
@@ -133,6 +136,8 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
             per_run[run_id] = per_run.get(run_id, 0) + 1
             last_ended[task] = "unknown"
             passes.pop((run_id, task), None)
+        elif kind == "interrupted":
+            interrupted.add(run_id)
         elif kind == "fingerprint changed":
             tampered.add(run_id)
             unseen = True
