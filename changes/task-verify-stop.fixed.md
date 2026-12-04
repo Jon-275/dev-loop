@@ -1,0 +1,1 @@
+- **`devloop tasks verify` always kills a stopped command's group.** SIGTERM, SIGHUP or Ctrl-C that landed while the acceptance command was starting could skip the kill, so the command and what it started kept running. The signal is now noted and acted on inside the wait, where the group is always killed; a Ctrl-C the caller ignores stays ignored.

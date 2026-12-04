@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import signal
 import subprocess
 import threading
 import time
@@ -399,7 +400,8 @@ def test_a_copier_that_cannot_start_leaves_nothing_open_or_running(
 
 def test_a_termination_signal_kills_the_command_and_nothing_more_is_judged(world: World) -> None:
     pid = world.ledger / "pid"
-    world.plan({"a": {"acceptance": f"sleep 60 & echo $! > {pid}; kill -TERM $PPID; wait"}})
+    # The shell does not wait for its child: only the group's kill can stop it in time.
+    world.plan({"a": {"acceptance": f"sleep 300 & echo $! > {pid}; kill -TERM $PPID; sleep 1"}})
     world.exit("b", 0)
     report = tv.verify(world.root, rev="HEAD")
     assert causes(report) == {
@@ -408,6 +410,34 @@ def test_a_termination_signal_kills_the_command_and_nothing_more_is_judged(world
         "c": "not judged: not run: interrupted",
     }
     assert store.read_records(world.root) == {} and report.exit_code == 3
+    assert_gone(pid.read_text().strip())
+
+
+def test_a_stop_that_lands_while_the_command_starts_still_kills_its_group(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SIGTERM as the command starts, before the wait: the command's group is still killed.
+
+    Under load the signal can land inside ``Popen``; a handler that raised there
+    skipped the kill, and the command and its child kept running.
+    """
+    pid = world.ledger / "pid"
+    world.plan(
+        {"a": {"acceptance": f"sleep 300 & echo $! > {pid}.new; mv {pid}.new {pid}; sleep 1"}}
+    )
+    world.exit("b", 0)
+    real = tv._start
+
+    def starting(task: Task, root: Path, output: int) -> subprocess.Popen[bytes]:
+        child = real(task, root, output)
+        while not pid.exists():
+            time.sleep(0.01)
+        os.kill(os.getpid(), signal.SIGTERM)  # lands before the start has returned
+        return child
+
+    monkeypatch.setattr(tv, "_start", starting)
+    report = tv.verify(world.root, rev="HEAD")
+    assert causes(report)["a"] == "not judged: interrupted"
     assert_gone(pid.read_text().strip())
 
 
