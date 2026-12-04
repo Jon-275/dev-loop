@@ -165,7 +165,7 @@ def provider_for(reviewer: Reviewer, lens: str) -> Provider:
     """Return the :class:`Provider` for ``reviewer``: its names, error checks and lens."""
     dims = dict(reviewer.dimensions) or None
     names = list(dims or ())
-    # Three or more tags read as a range ("D1-D9"), as gtm_toolkit's Reflection lens has them.
+    # Three or more tags read as a range ("D1-D9"), as some review lenses write them.
     tags = f"{names[0]}-{names[-1]}" if len(names) > 2 else "/".join(names)
     extra = {"summary_rule": reviewer.summary} if reviewer.summary else {}
     return Provider(

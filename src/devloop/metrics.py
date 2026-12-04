@@ -1,6 +1,6 @@
 """``devloop metrics``: measure the review loop over the pull requests merged in a window.
 
-Ported from gtm_toolkit's ``scripts/loop_metrics.py``. Per pull request: size, hours to
+Ported from an earlier project's loop-metrics script. Per pull request: size, hours to
 merge, commits, review app reviews, finding threads and their labels (read with the
 feedback loop's own rules), and model tokens from the ``model-usage`` markers. Nothing is
 dropped silently: truncated pull requests, a summary without a marker and a failed run
