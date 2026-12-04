@@ -84,15 +84,38 @@ class Scope:
         return len(self.selected) + len(self.deselected)
 
 
-def _pytest_files(files: Iterable[str], read: Callable[[str], str]) -> tuple[str, ...]:
-    """Return the file names pytest collects tests from: its ``python_files`` setting.
+def _table_of(data: object, name: str, *keys: str) -> dict[str, object]:
+    """Return the TOML table at ``keys`` ({} when absent); anything not a table is a doubt."""
+    for key in keys:
+        if not isinstance(data, dict):
+            raise Doubt(f"{name}: {'.'.join(keys)} is not a table")
+        data = data.get(key, {})
+    if not isinstance(data, dict):
+        raise Doubt(f"{name}: {'.'.join(keys)} is not a table")
+    return data
 
-    Read from each settings file at the root (``pyproject.toml``, ``pytest.toml``,
-    ``pytest.ini``, ``setup.cfg``, ``tox.ini``); with none set, pytest's defaults. A
-    settings file that cannot be read is a doubt.
+
+def _names(value: object, where: str) -> list[str]:
+    """Return a ``python_files`` value as names: a string or a list of strings."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return value.split()
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return list(value)
+    raise Doubt(f"{where}'s python_files is neither text nor a list of text")
+
+
+def _pytest_files(files: Iterable[str], read: Callable[[str], str]) -> tuple[str, ...]:
+    """Return every file name pytest may collect tests from.
+
+    pytest's defaults, always, and every ``python_files`` any settings file at the root
+    sets (``pyproject.toml``, ``pytest.toml``, ``pytest.ini``, ``setup.cfg``,
+    ``tox.ini``): pytest reads only one of them, and a pattern too many only runs more.
+    A settings file that cannot be read, or holds a value of the wrong kind, is a doubt.
     """
     listed = set(files)
-    found: list[str] = []
+    found: list[str] = list(PYTEST_FILES)
     for name in PYTEST_SETTINGS:
         if name not in listed:
             continue
@@ -100,24 +123,20 @@ def _pytest_files(files: Iterable[str], read: Callable[[str], str]) -> tuple[str
             text = read(name)
             if name.endswith(".toml"):
                 data = tomllib.loads(text)
-                native = data.get("pytest", {}) if name == "pytest.toml" else {}
-                if name == "pyproject.toml":
-                    native = data.get("tool", {}).get("pytest", {})
+                where = ("pytest",) if name == "pytest.toml" else ("tool", "pytest")
+                native = _table_of(data, name, *where)
                 # pytest 9 reads its native table; the ini_options table as before.
-                tables = [native, native.get("ini_options", {})]
-                values: list[str] = []
-                for table in tables:
-                    value = table.get("python_files") if isinstance(table, dict) else None
-                    values += value.split() if isinstance(value, str) else list(value or [])
+                found += _names(native.get("python_files"), name)
+                options = _table_of(native, name, "ini_options")
+                found += _names(options.get("python_files"), name)
             else:
                 parser = configparser.ConfigParser(interpolation=None)
                 parser.read_string(text)
                 section = "tool:pytest" if name == "setup.cfg" else "pytest"
-                values = parser.get(section, "python_files", fallback="").split()
+                found += parser.get(section, "python_files", fallback="").split()
         except (OSError, UnicodeDecodeError, ValueError, configparser.Error) as error:
             raise Doubt(f"{name} could not be read: {type(error).__name__}") from None
-        found += [str(value) for value in values]
-    return tuple(found) or PYTEST_FILES
+    return tuple(dict.fromkeys(found))
 
 
 def _no_stray_tests(

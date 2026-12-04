@@ -374,3 +374,30 @@ def test_a_document_that_is_also_a_full_path_runs_everything_on_its_own(path: st
     tree = dict(TREE, **{path: "# x\n"})
     scope = _scope(tree, path, full=("docs/schema.md",))
     assert scope.kind == "full", path
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[tool]\npytest = true\n",
+        "[tool.pytest]\npython_files = 1\n",
+        "[tool.pytest]\nini_options = 3\n",
+    ],
+)
+def test_pytest_settings_of_the_wrong_kind_run_everything(text: str) -> None:
+    scope = _scope(dict(TREE, **{"pyproject.toml": text}), "src/p/b.py")
+    assert scope.kind == "full" and "pyproject.toml" in scope.reason
+
+
+def test_pytest_s_defaults_stay_when_a_settings_file_names_others() -> None:
+    """Only one settings file counts: an empty pytest.ini beats pyproject's python_files."""
+    tree = dict(
+        TREE,
+        **{
+            "pytest.ini": "[pytest]\n",
+            "pyproject.toml": '[tool.pytest.ini_options]\npython_files = ["check_*.py"]\n',
+            "integration/test_api.py": "def test_x():\n    pass\n",
+        },
+    )
+    scope = _scope(tree, "src/p/b.py")
+    assert scope.kind == "full" and "integration/test_api.py" in scope.reason
