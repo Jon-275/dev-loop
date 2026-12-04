@@ -17,10 +17,14 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import sys
-from collections.abc import Callable, Mapping, Sequence
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from types import FrameType
 
 from devloop import session
 
@@ -81,6 +85,83 @@ GEMINI_LOGIN = (
 )
 #: Why a task is not judged when its killed agent was still there after the wait.
 STILL_RUNNING = "the agent was still running after it was killed, so its files could still change"
+
+
+#: The signals that stop the benchmark besides Ctrl-C (which raises KeyboardInterrupt).
+STOPS = (signal.SIGTERM, signal.SIGHUP)
+
+
+class Stopped(BaseException):
+    """SIGTERM or SIGHUP stopped the benchmark: raised so the trial is saved first.
+
+    A BaseException, like KeyboardInterrupt, so no ``except Exception`` takes it for an
+    error. ``devloop bench`` ends by the same signal once the scorecard is saved.
+    """
+
+    def __init__(self, number: int) -> None:
+        """Note the signal ``number`` that stopped the benchmark."""
+        super().__init__(f"signal {number} stopped the benchmark")
+        self.number = number
+
+
+@contextmanager
+def _stopping() -> Iterator[None]:
+    """Make SIGTERM and SIGHUP raise :class:`Stopped` while the benchmark runs.
+
+    Without this their default action ends the process at once, so the stopped trial was
+    never saved. A session that is running notes the signal, stops its agent and delivers
+    it again here once it is done. A signal the caller ignores stays ignored, and the
+    caller's handlers come back on the way out. Off the main thread nothing is installed.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(number: int, frame: FrameType | None) -> None:
+        """Raise :class:`Stopped` for the signal ``number``."""
+        raise Stopped(number)
+
+    before = {number: signal.getsignal(number) for number in STOPS}
+    for number, handler in before.items():
+        if handler != signal.SIG_IGN:
+            signal.signal(number, stop)
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+
+
+@contextmanager
+def _held() -> Iterator[None]:
+    """Hold Ctrl-C, SIGTERM and SIGHUP while the scorecard is saved; deliver the first after.
+
+    A stop that comes during a save only notes its signal, so the save finishes, both
+    files with it; then the signal goes to the handler that was in place, which stops the
+    run as it would have. A signal the caller ignores stays ignored. Off the main thread
+    nothing is installed.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    pending: list[int] = []
+
+    def note(number: int, frame: FrameType | None) -> None:
+        """Remember the signal ``number``; it is delivered once the save is done."""
+        pending.append(number)
+
+    numbers = (signal.SIGINT, *STOPS)
+    before = {number: signal.getsignal(number) for number in numbers}
+    for number, handler in before.items():
+        if handler != signal.SIG_IGN:
+            signal.signal(number, note)
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+        if pending:
+            signal.raise_signal(pending[0])
 
 
 def claude_command(binary: str) -> AgentCommand:
@@ -251,19 +332,24 @@ def _save(
     hidden_tests: Mapping[str, str] | None = None,
     errors: Mapping[Slot, str] | None = None,
 ) -> None:
-    """Write the scorecard as Markdown and JSON next to the runs.
+    """Write the scorecard as Markdown and JSON next to the runs: every save goes here.
 
     Both name the planned trials that were stopped, ended in an error or not run yet.
     Both files are written in full beside their names first, and only then take them
-    (:func:`_part`), so a save that stops never damages an earlier one.
+    (:func:`_part`), so a save that fails never damages an earlier one. A stop during the
+    save is held until both have their names (:func:`_held`), so the two always agree;
+    only SIGKILL or a crash between the two renames could leave them apart.
     """
-    scored = card(runs, tool, planned, interrupted, hidden_tests, environment(tool).mode, errors)
-    parts = [
-        (_part(out / "scorecard.json", json.dumps(as_json(scored), indent=2) + "\n"), "json"),
-        (_part(out / "scorecard.md", markdown(scored)), "md"),
-    ]
-    for temporary, suffix in parts:
-        os.replace(temporary, out / f"scorecard.{suffix}")
+    with _held():
+        scored = card(
+            runs, tool, planned, interrupted, hidden_tests, environment(tool).mode, errors
+        )
+        parts = [
+            (_part(out / "scorecard.json", json.dumps(as_json(scored), indent=2) + "\n"), "json"),
+            (_part(out / "scorecard.md", markdown(scored)), "md"),
+        ]
+        for temporary, suffix in parts:
+            os.replace(temporary, out / f"scorecard.{suffix}")
 
 
 def _part(path: Path, text: str) -> Path:
@@ -342,31 +428,36 @@ def main(argv: Sequence[str]) -> int:
         flush=True,
     )
     runs: list[Run] = []
-    for name, trial in planned:
-        try:
-            run = run_task(
-                TASKS[name],
-                args.tool,
-                command,
-                out,
-                args.timeout,
-                version,
-                trial,
-                tests=tests[name],
-            )
-        except (KeyboardInterrupt, InterruptedError):  # save what finished, name this trial
-            _save(runs, args.tool, out, planned, [(name, trial)], digests)
+    trying: Slot | None = None  # the trial whose agent runs, or None between trials
+    try:
+        with _stopping():
+            for name, trial in planned:
+                trying = (name, trial)
+                run = run_task(
+                    TASKS[name],
+                    args.tool,
+                    command,
+                    out,
+                    args.timeout,
+                    version,
+                    trial,
+                    tests=tests[name],
+                )
+                runs.append(run)
+                trying = None
+                _save(runs, args.tool, out, planned, (), digests)  # a stop keeps the results
+    except (KeyboardInterrupt, InterruptedError, Stopped) as stop:  # save, naming the trial
+        _save(runs, args.tool, out, planned, [trying] if trying else [], digests)
+        if not isinstance(stop, Stopped):
             raise
-        except Exception as error:  # not a stop: saved with the error, then raised
-            why = " ".join(f"{type(error).__name__}: {error}".split())[:300].replace("`", "'")
-            _save(runs, args.tool, out, planned, (), digests, {(name, trial): why})
+        signal.raise_signal(stop.number)  # end as the signal would have: 128 + its number
+        return 128 + stop.number
+    except Exception as error:  # not a stop: saved with the error, then raised
+        if trying is None:  # a save failed: the one before it stands
             raise
-        runs.append(run)
-        try:  # after each trial, so a stopped run keeps its results
-            _save(runs, args.tool, out, planned, (), digests)
-        except BaseException:  # stopped during the save: save once more, then stop
-            _save(runs, args.tool, out, planned, (), digests)
-            raise
+        why = " ".join(f"{type(error).__name__}: {error}".split())[:300].replace("`", "'")
+        _save(runs, args.tool, out, planned, (), digests, {trying: why})
+        raise
     print(scorecard(runs, args.tool, planned, (), digests), end="")
     print(f"Runs, agent logs and the scorecard: {out}")
     if not all(r.passed for run in runs for r in run.results):

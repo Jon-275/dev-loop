@@ -5,6 +5,8 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import json
+import os
+import signal
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -87,7 +89,7 @@ def test_the_scorecard_names_the_model_versions_and_tokens_and_what_was_not_repo
     assert f"devloop: `{__version__}`" in report
     assert "`2.0 (Claude Code)` (1 trial(s): fix-bug trial 1)" in report
     assert "`2.1 (Claude Code)` (1 trial(s): fix-bug trial 2)" in report
-    assert "| model-a | 1 / 2 / 3 / 4 |" in report and "| model-b | not known |" in report
+    assert "| `model-a` | 1 / 2 / 3 / 4 |" in report and "| `model-b` | not known |" in report
     assert "- input: 1 (1 of 2 trials)" in report and "- cache write: 4 (1 of 2 trials)" in report
     assert "- fix-bug trial 2 (input, output, cache read, cache write): no result line" in report
     assert "not verified" in report and "fix-bug `abababababab`" in report
@@ -114,7 +116,7 @@ def test_bench_runs_each_task_for_each_trial_with_its_own_folder_and_record(
     for trial in (1, 2):
         assert (out / "fix-bug" / f"trial-{trial}" / "session.json").is_file()
         assert (
-            f"| fix-bug | {trial} | 3 of 7 | 1 of 4 | fake-model-1 | 5 / 7 / 11 / 13 |" in printed
+            f"| fix-bug | {trial} | 3 of 7 | 1 of 4 | `fake-model-1` | 5 / 7 / 11 / 13 |" in printed
         )
     assert "| fix-bug | 0 of 2 | 2 |" in printed
     saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
@@ -354,3 +356,109 @@ def test_each_kind_is_summed_over_the_trials_that_reported_it_and_never_shows_0(
     for trial, known in enumerate(patterns, start=1):
         cells = [str(10 * trial + i) if k else "not known" for i, k in enumerate(known)]
         assert f"| {' / '.join(cells) if any(known) else 'not known'} |" in report
+
+
+@pytest.mark.parametrize(
+    ("model", "version", "cell", "line"),
+    [
+        ("a|b", "1.0", "| `a\\|b` |", "`1.0`"),
+        ("`x` [l](https://e.invalid)", "2`0", "| `'x' [l](https://e.invalid)` |", "`2'0`"),
+        ("www.example.invalid @someone", "v <b>", "| `www.example.invalid @someone` |", "`v <b>`"),
+    ],
+)
+def test_what_the_agent_cli_reported_cannot_add_markup_or_columns(
+    model: str, version: str, cell: str, line: str
+) -> None:
+    """The model and CLI version are quoted: no link, autolink, mention, tag or new column."""
+    said = session.Reported(cli_version=version, model=model, tokens=session.Tokens(1, 2, 3, 4))
+    report = scorecard.markdown(scorecard.card([_run("fix-bug", 1, PASS, reported=said)], "claude"))
+    row = next(r for r in report.splitlines() if r.startswith("| fix-bug | 1 |"))
+    assert cell in row
+    assert row.replace("\\|", "").count("|") == 8
+    assert f"- Agent CLI version: {line} (1 trial(s): fix-bug trial 1)" in report
+
+
+def _signal_between_renames(
+    monkeypatch: pytest.MonkeyPatch, number: int, at: Sequence[int]
+) -> None:
+    """Send ``number`` to this process right after the ``at``-th renames of scorecard.json."""
+    real, renames = os.replace, [0]
+
+    def replace(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
+        real(source, target)
+        if Path(target).name == "scorecard.json":
+            renames[0] += 1
+            if renames[0] in at:
+                os.kill(os.getpid(), number)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+
+def _agree(out: Path) -> list[int]:
+    """Return the trials scorecard.json holds, checking scorecard.md says the same."""
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    trials = [row["trial"] for row in saved["runs"]]
+    report = (out / "scorecard.md").read_text(encoding="utf-8")
+    assert f"in {len(trials)} of {len(saved['plan'])} trials" in report, report
+    assert len(saved["errors"]) == report.count("Ended in an error (")
+    return trials
+
+
+BENCH_TWICE = ["bench", "--command", sys.executable, "--task", "fix-bug", "--trials", "2"]
+
+
+def test_a_stop_between_the_two_renames_waits_so_the_two_files_agree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl-C during a save, and again during the save it causes: both files still agree."""
+    monkeypatch.setattr(
+        runner,
+        "run_task",
+        lambda task, tool, command, out, timeout, version, trial, **k: _run(task.name, trial, PASS),
+    )
+    _signal_between_renames(monkeypatch, signal.SIGINT, at=(2, 3))
+    out = tmp_path / "out"
+    with pytest.raises(KeyboardInterrupt):
+        main([*BENCH_TWICE, "--out", str(out)])
+    assert _agree(out) == [1, 2]
+
+
+def test_sigterm_during_a_save_waits_for_it_then_ends_the_run_by_that_signal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SIGTERM between the two renames: both files are saved, then the run ends by it."""
+    monkeypatch.setattr(
+        runner,
+        "run_task",
+        lambda task, tool, command, out, timeout, version, trial, **k: _run(task.name, trial, PASS),
+    )
+    caught: list[int] = []
+    before = signal.signal(signal.SIGTERM, lambda number, frame: caught.append(number))
+    try:
+        _signal_between_renames(monkeypatch, signal.SIGTERM, at=(1,))
+        out = tmp_path / "out"
+        assert main([*BENCH_TWICE, "--out", str(out)]) == 128 + signal.SIGTERM
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert caught == [signal.SIGTERM]
+    assert _agree(out) == [1]
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert saved["not_run"] == [{"task": "fix-bug", "trial": 2}] and saved["interrupted"] == []
+
+
+def test_ctrl_c_during_the_save_of_an_error_still_saves_the_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The error's save goes through the same held save: a stop during it waits for it."""
+
+    def full(*args: object, **kwargs: object) -> scorecard.Run:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(runner, "run_task", full)
+    _signal_between_renames(monkeypatch, signal.SIGINT, at=(1,))
+    out = tmp_path / "out"
+    with pytest.raises(KeyboardInterrupt):
+        main(["bench", "--command", sys.executable, "--task", "fix-bug", "--out", str(out)])
+    assert _agree(out) == []
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert [row["trial"] for row in saved["errors"]] == [1] and saved["interrupted"] == []

@@ -50,17 +50,20 @@ and each trial with a kind not known, with the kinds and the reason (never 0: an
 CLI may not report every kind, and a stopped trial's session spent tokens that were not
 read); and
 every trial not judged, stopped, ended in an error or not run, and every failed check.
-Only Ctrl-C, SIGTERM or SIGHUP to the benchmark counts as stopped: any other error in a trial (a full
-disk, a bug) is saved with its message and then ends the run. Both files are written in
-full beside their names before either takes its name, and a stop during that save saves
-once more, so the saved scorecard is always the one of the trials that finished.
+Only Ctrl-C, SIGTERM or SIGHUP to the benchmark counts as stopped: any other error in a
+trial (a full disk, a bug) is saved with its message and then ends the run. Both files
+are written in full beside their names before either takes its name, and a stop that
+comes during any save, an error's included, waits until both have their names, so the
+two files always agree and the saved scorecard is the one of the trials that finished.
+Only SIGKILL or a crash between the two renames could leave them apart.
 
 Counts, not rates: a few trials on one machine say little about how often an agent
 passes. Trials are not isolated: an agent can read an earlier trial's folder under the
 same `--out`. The model, the CLI version and the tokens are what the agent CLI reported,
-and nothing verifies them. `scorecard.json` is schema 3: `plan`, `runs` (one row per
-trial), `interrupted`, `errors`, `not_run`, `per_task`, `cli_versions` and `tokens_total`,
-which holds for each kind its `total`, `trials_counted` and `left_out`.
+and nothing verifies them; the scorecard quotes the model and the version as code, so
+neither can add a link or a column. `scorecard.json` is schema 3: `plan`, `runs` (one row
+per trial), `interrupted`, `errors`, `not_run`, `per_task`, `cli_versions` and
+`tokens_total`, which holds for each kind its `total`, `trials_counted` and `left_out`.
 
 The agent runs in print mode (`claude -p`) with file edits accepted and pre-approved to
 run only `git`, Python and `devloop`; any other command is denied, since print mode
@@ -85,7 +88,9 @@ agent started with. It says `"sandbox": "none"`, because devloop enforces nothin
 allow rules are arguments to the agent CLI. The log and the record are readable only by
 you, but the agent runs as you and can write both, so they are a report, not evidence.
 If you stop the benchmark (Ctrl-C, or SIGTERM or SIGHUP to it), the agent's group is
-killed first, the record says `interrupted`, and that trial is saved as stopped and not judged. A second
+killed first, the record says `interrupted`, and that trial is saved as stopped and not judged.
+devloop then ends by that signal (exit 130, 143 or 129). An error that is not a stop,
+such as an agent binary that cannot start, is saved as an error, never as a stop. A second
 stop while devloop reads the agent's log back ends that read too, and the tokens are then
 not known. If the
 benchmark itself is killed with SIGKILL, the agent keeps running until its own limits;
