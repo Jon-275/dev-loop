@@ -99,7 +99,42 @@ class Hidden(unittest.TestCase):
 def test_a_test_that_never_ran_is_not_a_pass(tmp_path: Path) -> None:
     """A failing setUpClass runs none of the class's tests: each counts as not run."""
     passed, detail = _judge(tmp_path, SETUP_CLASS, {"test_a"})
-    assert (passed, detail) == (False, "0 of 1 hidden tests passed; not passed: `test_a (not run)`")
+    assert (passed, detail) == (
+        False,
+        "0 of 1 hidden tests passed; not passed: `test_a (not run); "
+        "setUpClass (hidden_tests.Hidden) (error: RuntimeError: fixture broke)`",
+    )
+
+
+TEAR_DOWN = """
+import unittest
+def tearDownModule():
+    raise RuntimeError("module left a mess")
+class Hidden(unittest.TestCase):
+    @classmethod
+    def tearDownClass(cls):
+        raise RuntimeError("class left a mess")
+    def test_a(self):
+        pass
+"""
+
+
+@pytest.mark.parametrize(
+    ("broken", "reason"),
+    [
+        ("tearDownClass", "tearDownClass (hidden_tests.Hidden) (error: RuntimeError: class left"),
+        ("tearDownModule", "tearDownModule (hidden_tests) (error: RuntimeError: module left"),
+    ],
+)
+def test_an_error_outside_the_declared_tests_fails_the_run(
+    tmp_path: Path, broken: str, reason: str
+) -> None:
+    """A fixture's error after every declared test passed still fails, and is named."""
+    other = {"tearDownClass": "tearDownModule", "tearDownModule": "tearDownClass"}[broken]
+    source = TEAR_DOWN.replace(f"def {other}(", f"def unused_{other}(")
+    passed, detail = _judge(tmp_path, source, {"test_a"})
+    assert not passed
+    assert detail.startswith(f"1 of 1 hidden tests passed; not passed: `{reason}")
 
 
 FLAGS = """
@@ -163,6 +198,24 @@ def test_a_module_in_the_checkout_cannot_stand_in_for_one_the_judge_uses(
         True,
         "1 of 1 hidden tests passed",
     )
+
+
+def test_the_runner_s_output_is_kept_only_as_a_bounded_tail(tmp_path: Path) -> None:
+    """Code that prints without end costs no disk and bounded memory; its last line is kept."""
+    root = tmp_path / "copy"
+    root.mkdir()
+    code = (
+        "import os, sys\n"
+        "for _ in range(64):\n    sys.stdout.write('x' * 65535 + '\\n')\n"
+        "sys.stdout.write('the last words\\n')\nsys.stdout.flush()\nos._exit(1)\n"
+    )
+    (root / "loud.py").write_text(code, encoding="utf-8")
+    source = tmp_path / "tests.py"
+    source.write_text(IMPORTS_LEDGER.replace('"ledger"', '"loud"'), encoding="utf-8")
+    in_time, tail = hidden._run(root, source, tmp_path / "result.json")
+    assert in_time and len(tail) <= hidden._TAIL
+    assert tail.endswith(b"the last words\n")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["copy", "tests.py"]
 
 
 def test_a_run_over_the_time_limit_fails_and_its_group_is_stopped(
