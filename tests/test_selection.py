@@ -281,6 +281,8 @@ def test_a_source_that_loads_by_a_dotted_name_makes_its_tests_always_run() -> No
         ("tests/a_test.py", "import p.a\n"),
         ("tests/checks_x.py", "def test_x():\n    pass\n"),
         ("tests/more.py", "class TestThing:\n    pass\n"),
+        ("src/p/test_inline.py", "def test_x():\n    pass\n"),
+        ("scripts/check_test.py", "x = 1\n"),
     ],
 )
 def test_a_test_file_the_globs_miss_runs_everything(path: str, text: str) -> None:

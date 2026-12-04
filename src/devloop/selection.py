@@ -87,19 +87,20 @@ def _no_stray_tests(
 ) -> None:
     """Refuse a file pytest would collect as tests that ``checks.tests`` misses.
 
-    Such a file is never selected, counted or named, so its tests would go unseen: a
-    Python file under ``test_paths`` named as pytest names test files, or defining a
-    ``test_`` function or a ``Test`` class, that no ``checks.tests`` glob matches.
+    Such a file is never selected, counted or named, so its tests would go unseen: any
+    tracked Python file, anywhere, named as pytest names test files (``test_*.py``,
+    ``*_test.py``), or one under ``test_paths`` defining a ``test`` function or a
+    ``Test`` class, that no ``checks.tests`` glob matches.
     """
-    roots = [f"{root.rstrip('/')}/" for root in checks.test_paths]
+    roots = tuple(f"{root.rstrip('/')}/" for root in checks.test_paths)
     for path in files:
-        if path in tests or not path.endswith(".py") or not path.startswith(tuple(roots)):
+        if path in tests or not path.endswith(".py"):
             continue
         name = PurePosixPath(path).name
-        if name == "conftest.py":
-            continue
         if any(fnmatchcase(name, pattern) for pattern in PYTEST_FILES):
             raise Doubt(f"{path} is named as a test file but matches no checks.tests glob")
+        if name == "conftest.py" or not path.startswith(roots):
+            continue
         try:
             tree = ast.parse(read(path), filename=path)
         except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as error:
