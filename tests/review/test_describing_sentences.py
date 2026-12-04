@@ -1,6 +1,6 @@
 """Summary sentences that describe the change are no concern; real concerns stay listed.
 
-The described sentences come from live reviews: Reflection on gtm_toolkit #271, and the
+The described sentences come from live reviews: one reviewer's on an earlier project, and the
 reviews of #264-#266. Listing too much is safe; listing too little hides a concern, so
 every lookalike below must still be listed.
 """
@@ -10,12 +10,12 @@ import pytest
 from devloop.review.reply import names_concern, summary_concerns
 
 DESCRIBED = [
-    # gtm_toolkit #271 (Reflection)
+    # a live review (one reviewer)
     "This closes the paths where a pull request's `.gitattributes` could hide changed content "
     "from the reviewers, with corresponding workflow and increment tests updated.",
     "The change hardens reviewed diffs by reading attributes from the empty tree, forcing text "
     "output, and never running external diff or textconv programs.",
-    # gtm_toolkit #264-#266
+    # live reviews
     "The change extends loop metrics to capture failed model attempts.",
     "It also hardens the labels check to distinguish a failed reviewer from a pending one.",
     # the council's round four judged these descriptions: they say what is now recorded
@@ -28,7 +28,7 @@ DESCRIBED = [
 ]
 
 STILL_LISTED = [
-    # Left listed on purpose: a live description (gtm_toolkit #264) with the same shape as
+    # Left listed on purpose: a live description (a live review) with the same shape as
     # "This change updates the gate so that a failed check is still counted", which may be
     # a concern. Listing a description is safe; dropping a concern is not.
     "This incremental change updates the usage marker so that a failed attempt is still counted.",
@@ -53,7 +53,7 @@ STILL_LISTED = [
     "The job failed silently on the last run.",
     "The change could break callers of the old API.",
     "This closes the paths where tokens could leak, with no tests added.",
-    # Greptile on gtm_toolkit #272: words after the damage verb are not part of the hole
+    # Greptile on a live review: words after the damage verb are not part of the hole
     "This closes the gap where tokens could leak despite tests failing.",
     "This closes the gap where tokens could leak into logs that are lost.",
     # Gemini on dev-loop #31: closing or preventing a safeguard is the concern

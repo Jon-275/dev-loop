@@ -1,6 +1,6 @@
 """The shared types of ``devloop review``: settings, findings, replies, usage and errors.
 
-Ported from gtm_toolkit's ``scripts/review_core.py``. Each provider (Gemini, an
+Ported from an earlier project's review core. Each provider (Gemini, an
 OpenAI-compatible API, Anthropic) supplies only a :class:`Provider`; everything else is
 shared, so every reviewer runs, posts, de-duplicates, fails and is tested the same way.
 """

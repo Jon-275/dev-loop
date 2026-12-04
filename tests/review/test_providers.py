@@ -72,7 +72,7 @@ def _error(status: int, body: object = None, **headers: str) -> http.ModelError:
     return http.ModelError(status, body, headers)
 
 
-def test_built_in_reviewers_keep_gtm_toolkits_names_and_markers() -> None:
+def test_built_in_reviewers_keep_their_names_and_markers() -> None:
     provider = providers.provider_for(GEMINI, "lens")
     assert (provider.name, provider.status_context, provider.marker_prefix) == (
         "Gemini",

@@ -3,8 +3,8 @@
 The ``Review labels`` commit status. The feedback loop (:mod:`devloop.review.feedback`)
 learns only from threads a member answered with a label (``accepted:``, ``rejected:``);
 an unlabelled thread is lost to the lessons, the prompt examples and the scorecard, so
-this check makes the label part of finishing a thread. Ported from gtm_toolkit's
-``scripts/check_review_labels.py``.
+this check makes the label part of finishing a thread. Ported from an earlier
+project's review-labels check.
 
 - A finding thread is one the bot opened with a devloop reviewer's marker, or a review
   app's own finding; findings and labels are read with the feedback loop's own rules.
