@@ -163,23 +163,56 @@ def test_starts_for_one_pull_request_go_one_at_a_time_outside_the_gate_s_queue()
     assert jobs["dispatch"]["concurrency"]["cancel-in-progress"] is False
 
 
+FAILED_ENV = {"PR": "7", "HEAD": HEAD, "CONTEXT": "Merge gate", "RUN_URL": "https://x/runs/1"}
+
+
+def _failed_step(tmp_path: Path, head: str, newest: str) -> tuple[int, list[str]]:
+    """Run dispatch-failed; return its exit code and the calls that wrote a status.
+
+    The pull request is at ``head``, and the gate's newest status on it links ``newest``.
+    """
+    gh = (
+        f'case "$*" in *pulls/7*) echo {head} ;; '
+        f'*/status?*) printf "Other\\thttps://x/runs/9\\nMerge gate\\t{newest}\\n" ;; esac'
+    )
+    code, asked = _bash(tmp_path, _only_step("gate-full.yml", "dispatch-failed"), FAILED_ENV, gh)
+    return code, [line for line in asked if "/statuses/" in line]
+
+
 def test_a_start_that_failed_leaves_a_failure_on_the_head(tmp_path: Path) -> None:
-    """Not "waiting for Full checks": the job holds only statuses: write and no checkout."""
+    """Not "waiting for Full checks": the job holds no write but statuses and no checkout."""
     job = _flow("gate-full.yml")["jobs"]["dispatch-failed"]
     assert job["needs"] == ["gate", "dispatch"]
     assert job["if"] == "${{ always() && needs.dispatch.result == 'failure' }}"
-    assert job["permissions"] == {"statuses": "write"}
+    assert job["permissions"] == {"pull-requests": "read", "statuses": "write"}
+    assert "concurrency" not in job  # a waiting job there would replace a waiting evaluation
     assert not any("uses" in step for step in job["steps"])
     assert job["env"]["HEAD"] == "${{ needs.gate.outputs.full_head }}"
+    assert job["env"]["PR"] == "${{ needs.gate.outputs.full_pr }}"
     assert job["env"]["CONTEXT"] == "${{ inputs.context }}"
-    env = {"HEAD": HEAD, "CONTEXT": "Merge gate", "RUN_URL": "u"}
+    code, posted = _failed_step(tmp_path, HEAD, FAILED_ENV["RUN_URL"])
+    assert code == 0 and len(posted) == 1
+    assert posted[0].startswith(f"api repos/o/r/statuses/{HEAD} -f state=failure")
+    assert "-f context=Merge gate" in posted[0] and "-f target_url=https://x/runs/1" in posted[0]
     step = _only_step("gate-full.yml", "dispatch-failed")
-    code, asked = _bash(tmp_path, step, env)
-    assert code == 0 and len(asked) == 1
-    assert asked[0].startswith(f"api repos/o/r/statuses/{HEAD} -f state=failure")
-    assert "-f context=Merge gate" in asked[0]
-    code, asked = _bash(tmp_path, step, env | {"HEAD": "x" * 40})
-    assert (code, asked) == (1, [])
+    for bad in ({"HEAD": "x" * 40}, {"PR": "7;id"}):
+        assert _bash(tmp_path, step, FAILED_ENV | bad) == (1, [])
+
+
+def test_a_late_failure_never_covers_a_later_gate_run_s_verdict(tmp_path: Path) -> None:
+    """A later run posted on the head (say, a pass after its own full run): nothing posted."""
+    assert _failed_step(tmp_path, HEAD, "https://x/runs/2") == (0, [])
+    assert _failed_step(tmp_path, HEAD, "") == (0, [])  # no gate status at all: not ours
+
+
+def test_a_late_failure_posts_nothing_once_the_head_moved(tmp_path: Path) -> None:
+    assert _failed_step(tmp_path, "d" * 40, FAILED_ENV["RUN_URL"]) == (0, [])
+
+
+def test_a_failure_that_cannot_check_the_head_posts_nothing(tmp_path: Path) -> None:
+    gh = 'case "$*" in *pulls/7*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac'
+    code, asked = _bash(tmp_path, _only_step("gate-full.yml", "dispatch-failed"), FAILED_ENV, gh)
+    assert code == 1 and not [line for line in asked if "/statuses/" in line]
 
 
 @pytest.mark.parametrize(
@@ -249,6 +282,7 @@ GATES = {
     "3": ("success", "Light lane (documents only): no outside review needed"),
     "4": ("pending", "Strict lane (files other than documents change): waiting for Alpha review"),
     "5": ("failure", "Strict lane (files other than documents change): failed: Full checks"),
+    "7": ("failure", "The full run could not be started; re-run the merge gate"),
 }
 
 
@@ -260,7 +294,7 @@ def test_the_refresh_starts_the_gate_where_the_full_run_may_be_stale(tmp_path: P
     )
     gh = f'case "$*" in *pulls?state=open*) printf "{pulls}" ;; {statuses} esac'
     env = {"FILE": "gate-run.yml", "CONTEXT": "Merge gate", "DEFAULT": "main"}
-    for event, expected in (("push", ["1", "2"]), ("schedule", ["2"])):
+    for event, expected in (("push", ["1", "2", "7"]), ("schedule", ["2", "7"])):
         code, asked = _bash(
             tmp_path,
             _only_step("gate-refresh.yml", "refresh"),
