@@ -1,6 +1,6 @@
 """Read a reviewer's JSON reply, and find the concerns its summary names but posts nowhere.
 
-A concern only in the summary is a hidden finding (gtm_toolkit PR #229: "No findings"
+A concern only in the summary is a hidden finding (seen in a live review: "No findings"
 under a summary naming three concerns), so it is listed as not posted.
 """
 
@@ -354,7 +354,7 @@ _HARM_CLAUSE = re.compile(
 )
 _FREE = r"(?:" + _SPACE + _WORD + r")"
 #: Whole-sentence templates for a sentence that only describes what the change does or
-#: fixes: the three shapes of the live false concerns (gtm_toolkit #264-#271), and no
+#: fixes: the three shapes of the live false concerns (seen in live reviews), and no
 #: more. Each looser version let a real concern through (three council rounds). Named
 #: ``free*``, ``clause``, ``recorders`` and ``checkers`` groups are free text, checked by
 #: :func:`_free_text_ok`; ``masked`` is the only part that may hold concern words.
@@ -498,7 +498,7 @@ def names_concern(sentence: str) -> bool:
     issues were found in the workflow configuration", PRs #264-#266), and a sentence that
     only describes what the change does or fixes (:func:`_described`: "This closes the
     paths where a pull request's `.gitattributes` could hide changed content", "The
-    change extends loop metrics to capture failed model attempts", gtm_toolkit #264-#271).
+    change extends loop metrics to capture failed model attempts", live reviews).
     "No issues were found, but the writer could lose rows", "This change adds a cache
     that may serve stale scores" and every failure word outside those two shapes are
     still listed.

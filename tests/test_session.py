@@ -1061,7 +1061,7 @@ def test_a_request_for_a_tool_holds_its_full_path_and_the_minimal_environment(
 @pytest.mark.parametrize(
     ("tool", "prompt", "message"),
     [
-        ("codex", "do it", "unknown tool 'codex'; the tools are: claude"),
+        ("nosuchtool", "do it", "unknown tool 'nosuchtool'; the tools are: claude, gemini"),
         ("claude", "--dangerously-skip-permissions", "cannot be empty or start with '-'"),
         ("claude", " \n", "cannot be empty or start with '-'"),
     ],

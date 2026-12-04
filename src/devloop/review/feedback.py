@@ -3,8 +3,8 @@
 ``devloop feedback`` reads recently merged pull requests and writes ``review.feedback``:
 recent accepted and rejected findings become prompt examples for the reviewers, and a
 finding rejected :data:`REJECTION_THRESHOLD` times or more is suppressed (listed in the
-summary, never a thread; a P1 is never suppressed). Ported from gtm_toolkit's
-``scripts/review_feedback.py``.
+summary, never a thread; a P1 is never suppressed). Ported from an earlier
+project's review-feedback script.
 
 How a resolved thread is read:
 

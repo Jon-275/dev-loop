@@ -37,8 +37,13 @@ def _payload(tmp_path: Path, labels: list[str], number: int | None = 7) -> str:
 def test_a_pr_under_the_limit_passes_and_reports_its_size(merge_repo: MergeRepo) -> None:
     code, out = _run(merge_repo({"a.py": lines(40)}))
     assert code == 0
-    assert out[0] == "Counted: 40 changed lines (added + deleted) in 1 files."
-    assert out[-1] == "Within the limit: 40 of 100 lines."
+    assert out[0] == (
+        "Counted: 40 changed lines (added + deleted) in 1 files: source and docs 40, "
+        "tests 0 (pr.test_paths: tests/*; counted at half)."
+    )
+    assert out[-1] == (
+        "Within the limit: 40 of 100 (source and docs 40 + tests 0 at half, rounded up)."
+    )
 
 
 def test_exactly_the_limit_passes(merge_repo: MergeRepo) -> None:
@@ -50,7 +55,8 @@ def test_a_pr_over_the_limit_fails_and_says_how_to_split(
 ) -> None:
     code, out = _run(merge_repo({"a.py": lines(101)}), event_path=_payload(tmp_path, []))
     assert code == 1
-    assert "101 lines, over the 100-line limit" in out[-1]
+    assert "counts 101 lines (source and docs 101 + tests 0 at half, rounded up; " in out[-1]
+    assert "101 changed in all), over the 100-line limit" in out[-1]
     assert "large-pr-approved" in out[-1]
 
 
@@ -324,9 +330,9 @@ def test_a_local_branch_is_measured_from_where_it_left_its_base(merge_repo: Merg
     cfg = replace(CFG, pr=PR(max_lines=100, exclude=("uv.lock",)))
     code, out = run("", None, repo, cfg, NO_API, base="main^1")
     assert code == 0
-    assert out[0] == "Counted: 40 changed lines (added + deleted) in 1 files."
+    assert out[0].startswith("Counted: 40 changed lines (added + deleted) in 1 files:")
     assert "     500  uv.lock: matches pr.exclude 'uv.lock'" in out
-    assert out[-1] == "Within the limit: 40 of 100 lines."
+    assert out[-1].startswith("Within the limit: 40 of 100 (")
 
 
 def test_a_local_branch_over_the_limit_exits_one_and_says_how_to_split(
@@ -335,7 +341,8 @@ def test_a_local_branch_over_the_limit_exits_one_and_says_how_to_split(
     repo = _on_pr_branch(merge_repo({"a.py": lines(101)}))
     code, out = run("", None, repo, CFG, NO_API, base="main^1")
     assert code == 1
-    assert "101 lines, over the 100-line limit" in out[-1]
+    assert "counts 101 lines (source and docs 101 + tests 0 at half, rounded up; " in out[-1]
+    assert "101 changed in all), over the 100-line limit" in out[-1]
     assert "large-pr-approved" in out[-1]
 
 
