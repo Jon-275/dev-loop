@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -150,3 +154,90 @@ def test_a_module_beside_the_tests_cannot_stand_in_for_the_runner_s_own(
     git(root, "commit", "-q", "-m", "shadow")
     head = git(root, "rev-parse", "HEAD").strip()
     assert judge(root, task, trusted, head, [], 60, tmp_path / "logs") is False
+
+
+#: The judge, in a process of its own: what the owner's terminal would stop.
+JUDGE = """
+import sys
+from pathlib import Path
+from devloop.run.judge import judge
+from devloop.task_file import Task
+root, trusted, head, gate, logs = sys.argv[1:]
+task = Task("a", "A", 2, ("done",), "test -f done")
+print(judge(Path(root), task, trusted, head, [gate], 300, Path(logs)))
+"""
+
+
+def _alive(pid: int) -> bool:
+    """Return whether a process with this id still exists."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _gone(pid: int) -> bool:
+    """Return whether ``pid`` is gone within ten seconds (an orphan is reaped by init)."""
+    deadline = time.monotonic() + 10
+    while _alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return not _alive(pid)
+
+
+def _started(pids: Path) -> tuple[int, int]:
+    """Wait until the gate has written its own id and its child's; return both."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        found = [
+            (pids / name).read_text().strip() if (pids / name).exists() else ""
+            for name in ("gate", "child")
+        ]
+        if all(found):
+            return int(found[0]), int(found[1])
+        time.sleep(0.05)
+    raise AssertionError("the gate did not start")
+
+
+@pytest.mark.parametrize(
+    ("ignored", "sent"),
+    [
+        ((), (signal.SIGTERM,)),
+        ((), (signal.SIGHUP,)),
+        ((signal.SIGHUP,), (signal.SIGHUP, signal.SIGTERM)),  # under nohup: a hangup is ignored
+    ],
+    ids=["terminate", "hangup", "hangup-ignored"],
+)
+def test_a_stop_during_a_gate_kills_the_gate_and_its_child(
+    repo: Repo, tmp_path: Path, ignored: tuple[int, ...], sent: tuple[int, ...]
+) -> None:
+    """The judge ends by the signal, and nothing the gate started outlives it."""
+    pids = tmp_path / "pids"
+    pids.mkdir()
+    gate = f"echo $$ > {pids}/gate; sleep 300 & echo $! > {pids}/child; wait"
+    head = repo.commit("done")
+
+    def signals() -> None:
+        """Start with the default handlers, or ignoring ``ignored``, wherever pytest runs."""
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, signal.SIG_IGN if number in ignored else signal.SIG_DFL)
+
+    args = [str(repo.root), repo.trusted, head, gate, str(repo.logs)]
+    process = subprocess.Popen([sys.executable, "-c", JUDGE, *args], preexec_fn=signals)
+    try:
+        shell, child = _started(pids)
+        for number in sent[:-1]:  # ignored: the judge and its gate go on
+            process.send_signal(number)
+            with pytest.raises(subprocess.TimeoutExpired):
+                process.wait(timeout=1)
+            assert _alive(shell) and _alive(child)
+        process.send_signal(sent[-1])
+        assert process.wait(timeout=30) == -sent[-1]
+        assert _gone(shell) and _gone(child)
+    finally:
+        process.kill()
+        process.wait()
+        for name in ("gate", "child"):
+            text = (pids / name).read_text().strip() if (pids / name).exists() else ""
+            if text and _alive(int(text)):
+                os.kill(int(text), signal.SIGKILL)
