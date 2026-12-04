@@ -222,6 +222,7 @@ def _report(
         "CONTEXT": "Full checks",
         "RUN_URL": "https://x/run",
         "RUN_ID": "50",
+        "DEFAULT_BRANCH": "main",
     }
     gh = (
         f'case "$2" in */pulls/*) printf "{now}\\n" ;; '
@@ -290,9 +291,51 @@ def test_only_a_newer_run_for_the_same_head_and_tree_silences_a_cancelled_one(
     """An older run with the same name does not: a timed-out run still fails."""
     title = full_run.title(7, HEAD, TREE)
     cancelled = {"bind": "success", "test": "cancelled"}
-    older = json.dumps([{"id": 40, "display_title": title}])
+    older = json.dumps([{"id": 40, "display_title": title, "head_branch": "main"}])
     code, asked, _ = _report(tmp_path, cancelled, runs=older)
     assert code == 0 and "state=failure" in asked
-    newer = json.dumps([{"id": 40, "display_title": title}, {"id": 60, "display_title": title}])
+    newer = json.dumps(
+        [
+            {"id": 40, "display_title": title, "head_branch": "main"},
+            {"id": 60, "display_title": title, "head_branch": "main"},
+        ]
+    )
     code, asked, _ = _report(tmp_path, cancelled, runs=newer)
     assert (code, asked) == (0, "")
+
+
+@pytest.mark.parametrize("test", ["success", "failure"])
+def test_a_finished_run_a_newer_one_replaced_posts_nothing(tmp_path: Path, test: str) -> None:
+    """A delayed older report never replaces the newer run's result, pass or fail."""
+    title = full_run.title(7, HEAD, TREE)
+    newer = json.dumps([{"id": 60, "display_title": title, "head_branch": "main"}])
+    code, asked, _ = _report(tmp_path, {"bind": "success", "test": test}, runs=newer)
+    assert (code, asked) == (0, "")
+
+
+def test_a_failed_read_of_newer_runs_posts_nothing_and_fails(tmp_path: Path) -> None:
+    """A read that fails is not "no newer run": the step fails, and nothing is posted."""
+    env = {
+        "PR": "7",
+        "MERGE": MERGE,
+        "HEAD": HEAD,
+        "NEEDS": json.dumps({"bind": {"result": "success"}, "test": {"result": "success"}}),
+        "CONTEXT": "Full checks",
+        "RUN_URL": "https://x/run",
+        "RUN_ID": "50",
+    }
+    gh = (
+        f'case "$2" in */pulls/*) printf "{HEAD}\\t{MERGE}\\n" ;; '
+        f'*/actions/runs/50) printf "{full_run.title(7, HEAD, TREE)}\\t9\\n" ;; '
+        '*/workflows/9/runs*) echo "HTTP 404" >&2; exit 1 ;; esac'
+    )
+    code, _, asked, _ = _bash(tmp_path, _step("report", "Post the status on the head"), env, gh)
+    assert code != 0 and "/statuses/" not in asked
+
+
+def test_a_newer_run_from_another_branch_does_not_silence_this_one(tmp_path: Path) -> None:
+    """A run dispatched on a pull request's own branch is not the default branch's result."""
+    title = full_run.title(7, HEAD, TREE)
+    other = json.dumps([{"id": 60, "display_title": title, "head_branch": "feature"}])
+    code, asked, _ = _report(tmp_path, {"bind": "success", "test": "success"}, runs=other)
+    assert code == 0 and "state=success" in asked

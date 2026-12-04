@@ -223,6 +223,8 @@ def _changes(args: argparse.Namespace, root: Path) -> int:
             print("devloop changes: --local needs --base REV", file=sys.stderr)
             return 2
         found = push_scope.local(root, args.base, load_config(root / CONFIG_FILE))
+        if args.selection is not None:
+            args.selection.write_text("".join(f"{p}\n" for p in found.selected), encoding="utf-8")
         print(push_scope.summary(found, plain=True), end="")
         if found.kind == "selected":
             print("Run: python -m pytest " + " ".join(found.selected))

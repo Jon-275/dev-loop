@@ -42,7 +42,8 @@ SOURCE_NAMES = frozenset(
         "locate",
     }
 )
-#: The same in a test or a test helper, plus reading the files beside it and pytester.
+#: The same in a test or a test helper, plus reading the files beside it, pytester, and
+#: running code held in a string (``exec``, ``eval``, ``compile``).
 TEST_NAMES = SOURCE_NAMES | {
     "__file__",
     "system",
@@ -53,6 +54,9 @@ TEST_NAMES = SOURCE_NAMES | {
     "execv",
     "create_subprocess_exec",
     "create_subprocess_shell",
+    "exec",
+    "eval",
+    "compile",
 }
 #: The start of a name that, in a test or a helper, starts a process.
 PROCESS_PREFIXES = ("execv", "execl", "spawn", "posix_spawn")
@@ -103,7 +107,7 @@ def imported(tree: ast.AST, name: str, is_package: bool) -> set[str]:
             base = node.module or ""
             if node.level:
                 parts = package.split(".") if package else []
-                if node.level - 1 > len(parts):
+                if node.level - 1 >= len(parts):
                     raise Doubt(f"a relative import in {name} goes above its top package")
                 kept = parts[: len(parts) - (node.level - 1)]
                 base = ".".join([*kept, base] if base else kept)
@@ -136,7 +140,9 @@ def hidden_reach(tree: ast.AST, is_source: bool) -> str | None:
                     return f"import {module}"
             if isinstance(node, ast.ImportFrom):
                 for alias in node.names:
-                    if alias.name in names:
+                    if alias.name in names or (
+                        not is_source and alias.name.startswith(PROCESS_PREFIXES)
+                    ):
                         return alias.name
         if (
             not is_source
@@ -162,37 +168,67 @@ def hidden_reach(tree: ast.AST, is_source: bool) -> str | None:
     return None
 
 
+def _beside(folder: PurePosixPath, found: str, listed: set[str]) -> set[str]:
+    """Return the files beside ``folder`` that a bare import of ``found`` may load.
+
+    pytest's prepend import mode puts a test's own folder on the path, so ``import h``
+    or ``import h.sub`` may load ``h.py``, or the package ``h/`` and its modules.
+    """
+    parts = found.split(".")
+    hits = set()
+    for end in range(1, len(parts) + 1):
+        stem = folder.joinpath(*parts[:end])
+        for candidate in (f"{stem.as_posix()}.py", f"{stem.as_posix()}/__init__.py"):
+            if candidate in listed:
+                hits.add(candidate)
+    return hits
+
+
 def build(
     files: Iterable[str], tests: set[str], checks: Checks, read: Callable[[str], str]
 ) -> Graph:
-    """Return the import graph of every module under the roots, and of every test file."""
+    """Return the import graph of every module under the roots, and of every test file.
+
+    ``files`` is read once. A helper found beside a test by its bare name is parsed too,
+    wherever it is, so its own imports and signs are part of the graph.
+    """
     graph = Graph()
+    listed = set(files)
     source_roots = list(checks.sources)
     roots = [*source_roots, *checks.test_paths]
-    for path in files:
+    for path in sorted(listed):
         name = module_name(path, roots)
         if name is not None:
             if name in graph.modules and graph.modules[name] != path:
                 raise Doubt(f"module {name} is both {graph.modules[name]} and {path}")
             graph.modules[name] = path
-    listed = set(files)
     conftests = {path for path in listed if PurePosixPath(path).name == "conftest.py"}
-    for path in sorted(set(graph.modules.values()) | tests | conftests):
+    todo = sorted(set(graph.modules.values()) | tests | conftests, reverse=True)
+    queued = set(todo)
+    while todo:
+        path = todo.pop()
         try:
             text = read(path)
             name = module_name(path, roots) or path
             tree = ast.parse(text, filename=path)
         except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as error:
             raise Doubt(f"{path} could not be read as Python: {type(error).__name__}") from None
+        if name == path and any(
+            isinstance(node, ast.ImportFrom) and node.level for node in ast.walk(tree)
+        ):
+            # Outside the roots the file has no package to import relative to.
+            raise Doubt(f"{path} imports relatively, outside checks.sources and test_paths")
         edges = set()
         folder = PurePosixPath(path).parent
         for found in imported(tree, name, path.endswith("/__init__.py")):
             if found in graph.modules:
                 edges.add(graph.modules[found])
             # A helper beside the file, by its bare name (pytest's prepend import mode).
-            beside = (folder / f"{found.split('.')[0]}.py").as_posix()
-            if beside in listed and beside != path:
+            for beside in _beside(folder, found, listed) - {path}:
                 edges.add(beside)
+                if beside not in queued:
+                    queued.add(beside)
+                    todo.append(beside)
         is_source = module_name(path, source_roots) is not None and path not in tests
         sign = hidden_reach(tree, is_source)
         if not is_source:
@@ -205,10 +241,9 @@ def build(
                 ):
                     sign = "a path into the source tree"
                 pieces = value.split(":")[0].split(".")
-                for end in range(len(pieces), 0, -1):
+                for end in range(1, len(pieces) + 1):  # the module and its parent packages
                     if ".".join(pieces[:end]) in graph.modules:
                         edges.add(graph.modules[".".join(pieces[:end])])
-                        break
         graph.imports[path] = edges
         if sign is not None:
             graph.reach[path] = sign
