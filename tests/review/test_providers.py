@@ -259,7 +259,7 @@ def test_the_summary_rule_is_read_from_the_config() -> None:
 
 
 def test_a_reserved_name_with_a_key_of_its_own_needs_its_own_endpoint() -> None:
-    """The project's key never goes to a built-in host it did not name (decision 0021)."""
+    """A reviewer of one's own under a built-in name never gets that host (decision 0021)."""
     own = cfg.Reviewer("openai", "m", "", "MY_KEY", {}, "")
     with pytest.raises(ReviewError, match="base_url"):
         providers.resolve("reflection", {"reflection": own})
@@ -269,3 +269,16 @@ def test_a_reserved_name_with_a_key_of_its_own_needs_its_own_endpoint() -> None:
     )
     kept = providers.resolve("reflection", {})
     assert kept.base_url.startswith("https://") and kept.key == "REFLECTION_API_KEY"
+
+
+@pytest.mark.parametrize("name", ["gemini", "reflection"])
+def test_a_plain_key_rename_keeps_the_built_in_endpoint(name: str) -> None:
+    """Only the key's variable changes: the reviewer is still the built-in one."""
+    built_in = providers.resolve(name, {})
+    renamed = cfg.Reviewer(built_in.kind, "", "", "MY_KEY", {}, "")
+    found = providers.resolve(name, {name: renamed})
+    assert (found.base_url, found.model, found.key) == (
+        built_in.base_url,
+        built_in.model,
+        "MY_KEY",
+    )
