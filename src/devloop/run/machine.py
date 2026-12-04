@@ -40,7 +40,7 @@ from devloop.run.api import (
     WorldError,
 )
 from devloop.run.ledger import Ledger, LedgerError
-from devloop.run.tiers import effective_tier
+from devloop.run.tiers import effective_tier, protected
 from devloop.task_file import Task
 from devloop.task_records import Choice, Done, Stuck, TaskFile, next_task
 
@@ -121,6 +121,13 @@ class Machine:
         aside, or stops; the bound only keeps a turn that does none of these from
         looping for ever.
         """
+        unconfirmed = self.run.unconfirmed()
+        if unconfirmed:  # said at every start, never hidden (decision 0024)
+            tiers = ", ".join(str(t) for t in unconfirmed)
+            self.world.warn(
+                f"tier(s) {tiers} merge with no typed yes, and sessions are not isolated: "
+                "an agent's change in those tiers can merge with no human check"
+            )
         for _ in range(MAX_TURNS):
             stop = self._turn()
             if stop is not None:
@@ -337,6 +344,18 @@ class Machine:
                 self._hold(task, "its branch conflicts with the base", True)
             return None  # judged again, without a session, next turn
         if pr is None or pr.head != head:
+            changes = self.world.changes(trusted, head)
+            if not self._may_push_protected() and any(protected(p) for p in changes.paths):
+                why = (
+                    f"{head[:12]} changes a protected path; the loop pushes it only with a "
+                    "token that cannot change workflows (decision 0024)"
+                )
+                self._hold(task, why, True)
+                return None
+            if self.run.tier1 == "hold" and self._tier(task, trusted, head, changes) == 1:
+                why = f"{head[:12]} is tier 1: the loop never pushes it, you push and merge it"
+                self._hold(task, why, True)
+                return None
             self.world.push(task, head)
             if pr is None:
                 opened = self._open(task, head)
@@ -361,9 +380,7 @@ class Machine:
             self._hold(task, f"a finding on #{pr.number} was rejected", True)
             return None
         changes = self.world.changes(trusted, head)
-        tier = effective_tier(
-            task, changes.paths, self.tiers, changes.added, self.run.gates, changes.submodules
-        )
+        tier = self._tier(task, trusted, head, changes)
         if tier not in self.run.merge_tiers:
             self._hold(task, f"#{pr.number} is tier {tier}: you merge it", True)
             return None
@@ -372,6 +389,30 @@ class Machine:
             self._hold(task, why, True)
             return None
         return self._merge(task, pr, head, tier, changes.paths)
+
+    def _tier(self, task: Task, trusted: str, head: str, changes: Changes | None = None) -> int:
+        """Return the tier ``head`` is merged as: the riskiest of the task's and its paths'.
+
+        Tier 1 (a protected path such as ``.github/``, a file a gate or the acceptance
+        command names, a tier-1 path, or a tier-1 task) is never merged by the loop, and
+        with ``run.tier1 = "hold"`` never pushed: a push runs the pushed tree's workflows
+        with the owner's token.
+        """
+        changes = changes or self.world.changes(trusted, head)
+        return effective_tier(
+            task, changes.paths, self.tiers, changes.added, self.run.gates, changes.submodules
+        )
+
+    @staticmethod
+    def _may_push_protected() -> bool:
+        """Return whether the loop may push a head that changes a protected path: never yet.
+
+        A pushed workflow (``.github/``) runs with the repository's secrets under the
+        owner's token before anyone reviews it, so the owner answered "Never, until
+        scoped token" (decision 0024). This is the one place to relax that, once the loop
+        pushes with a token that cannot change workflows (decision 0023, answer 9).
+        """
+        return False
 
     def _open(self, task: Task, head: str) -> PullRequest | Stop:
         """Open the task's pull request once: read before, and after a failed write."""
@@ -400,20 +441,27 @@ class Machine:
     ) -> Stop | None:
         """Ask the owner, read the base again, merge at ``head`` only, then read again.
 
-        Only a typed ``yes`` merges (decision 0017: attended until sessions are
-        isolated); with no terminal to ask on, the run stops. A base that moved while
+        A tier in ``run.confirm_tiers`` (all three by default: decision 0017, attended
+        until sessions are isolated) merges only on a typed ``yes``; with no terminal to
+        ask on, the run stops. A tier not listed merges with no yes (decision 0024). A
+        tier outside ``run.merge_tiers``, or tier 1 unless ``run.tier1`` is ``merge``,
+        never merges here, whatever path led here. A base that moved while
         the loop waited is not in ``head``'s history: the next turn catches up and
         judges again, so the merge commit's tree is always a judged tree.
         """
         if self.judged.get(task.id) != head:
             return Stop("not_judged", f"{head[:12]} was not judged by this run", task.id)
-        answer = self.world.confirm(task, pr, head, tier, paths)
-        if answer == "no terminal":
-            why = f"#{pr.number} is ready to merge, and a run with no terminal never merges"
-            return Stop("owner", why, task.id)
-        if answer != "yes":
-            self._hold(task, f"you did not confirm the merge of #{pr.number}", True)
+        if tier not in self.run.merge_tiers or (tier == 1 and self.run.tier1 != "merge"):
+            self._hold(task, f"#{pr.number} is tier {tier}: you merge it", True)
             return None
+        if tier in self.run.confirm_tiers:
+            answer = self.world.confirm(task, pr, head, tier, paths)
+            if answer == "no terminal":
+                why = f"#{pr.number} is ready to merge, and a run with no terminal never merges"
+                return Stop("owner", why, task.id)
+            if answer != "yes":
+                self._hold(task, f"you did not confirm the merge of #{pr.number}", True)
+                return None
         if not self.world.contains(head, self.world.trusted()):
             return None
         try:

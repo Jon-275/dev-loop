@@ -35,6 +35,7 @@ PATHS = (
     ("src/app.py",) * 6
     + ("docs/a.md",) * 3
     + ("tests/test_app.py", "src/core/x.py", "devloop.toml", "lib/util.py")
+    + (".github/workflows/ci.yml",)
 )
 CONFIG = Run(sessions=3, tokens=600, no_progress=2, run_sessions=4, review_wait_minutes=3)
 FILES = ("src/*", "docs/*", "tests/*")
@@ -253,7 +254,7 @@ class FakeWorld:
         """Play ``push``: see :class:`devloop.run.machine.World`."""
         self._tick("push")
         self.remote[task.id] = head
-        self.log.append(("pushed", self.run_id, task.id))
+        self.log.append(("pushed", self.run_id, task.id, head, self.base))
         for number in self._mine(task):
             if self.prs[number].state == "open":
                 self.prs[number].head = head
@@ -377,6 +378,10 @@ class FakeWorld:
         """Return whether ``task`` is recorded merged and passes on the base."""
         record = self.records.get(task, Record())
         return record.state == "merged" and record.regressed is None
+
+    def warn(self, text: str) -> None:
+        """Play ``warn``: see :class:`devloop.run.machine.World`."""
+        self.log.append(("warn", self.run_id, text))
 
     def note(self, task: str | None, stop: Stop) -> None:
         """Play ``note``: see :class:`devloop.run.machine.World`."""
