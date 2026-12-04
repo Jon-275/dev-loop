@@ -305,6 +305,20 @@ def _start(task: Task, root: Path, output: int) -> subprocess.Popen[bytes]:
     )
 
 
+def note_stop(number: int) -> None:
+    """Note a stopping signal from a caller's own handler (``devloop run``'s judge).
+
+    As :func:`_noting` would: the running command's group is killed at its next look,
+    and nothing more is started, until the caller calls :func:`forget_stops`.
+    """
+    _stops.append(number)
+
+
+def forget_stops() -> None:
+    """Forget the stops noted so far, once the caller has acted on them."""
+    _stops.clear()
+
+
 def _stop_if_noted() -> None:
     """Raise KeyboardInterrupt if a stop is noted, so nothing more is started."""
     if _stops:
