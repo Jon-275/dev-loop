@@ -5,8 +5,10 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import json
+import os
+import signal
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pytest
@@ -64,9 +66,10 @@ def test_trials_not_judged_stopped_and_not_run_count_against_the_ones_asked() ->
     counts = scorecard.Counts(asked=4, passed=1, not_judged=1, interrupted=1, not_run=1)
     assert scorecard.as_json(scored)["per_task"] == {"fix-bug": dataclasses.asdict(counts)}
     report = scorecard.markdown(scored)
-    assert "| fix-bug | 1 of 4 | 0 | 1 | 1 | 1 |" in report
+    assert "| fix-bug | 1 of 4 | 0 | 1 | 1 | 0 | 1 |" in report
     assert (
-        "Incomplete: 2 of 4 trials not run or stopped: fix-bug trial 3, fix-bug trial 4." in report
+        "Incomplete: 2 of 4 trials not run, stopped or ended in an error: "
+        "fix-bug trial 3, fix-bug trial 4." in report
     )
 
 
@@ -136,7 +139,7 @@ def test_bench_refuses_fewer_than_one_trial(
     assert not out.exists()
 
 
-OUTCOMES = ("pass", "fail", "not judged", "stopped")
+OUTCOMES = ("pass", "fail", "not judged", "stopped", "error")
 
 
 @pytest.mark.parametrize("outcomes", list(itertools.product(OUTCOMES, repeat=4)))
@@ -145,7 +148,7 @@ def test_the_saved_scorecard_is_always_the_scorecard_of_the_trials_that_finished
 ) -> None:
     """Two tasks, two trials, any ending each: what is saved is exactly what happened.
 
-    Every planned trial is in exactly one of the runs, the stopped or the not run; the
+    Every planned trial is in exactly one of the runs, the stopped, the errors or the not run; the
     per-task counts add up from the rows; the exit says the worst of what was judged.
     """
     names = ["fix-bug", "guarded-field"]
@@ -166,6 +169,8 @@ def test_the_saved_scorecard_is_always_the_scorecard_of_the_trials_that_finished
         ending = endings[(task.name, trial)]
         if ending == "stopped":
             raise KeyboardInterrupt
+        if ending == "error":
+            raise OSError(28, "No space left on device")
         if ending == "not judged":
             return _run(task.name, trial, [], not_judged="still running")
         return _run(task.name, trial, PASS if ending == "pass" else FAIL)
@@ -174,11 +179,11 @@ def test_the_saved_scorecard_is_always_the_scorecard_of_the_trials_that_finished
     out = tmp_path / "out"
     argv = ["bench", "--command", sys.executable, "--trials", "2", "--out", str(out)]
     argv += [arg for name in names for arg in ("--task", name)]
-    first_stop = next((i for i, o in enumerate(outcomes) if o == "stopped"), None)
+    first_stop = next((i for i, o in enumerate(outcomes) if o in ("stopped", "error")), None)
     if first_stop is None:
         code = main(argv)
     else:
-        with pytest.raises(KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt if outcomes[first_stop] == "stopped" else OSError):
             main(argv)
     done = planned[: first_stop if first_stop is not None else len(planned)]
     saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
@@ -190,7 +195,11 @@ def test_the_saved_scorecard_is_always_the_scorecard_of_the_trials_that_finished
 
     assert [slot(row) for row in saved["runs"]] == done
     stopped = [planned[first_stop]] if first_stop is not None else []
-    assert [slot(row) for row in saved["interrupted"]] == stopped
+    kind = "errors"
+    if first_stop is not None and outcomes[first_stop] == "stopped":
+        kind = "interrupted"
+    assert [slot(row) for row in saved[kind]] == stopped
+    assert saved["interrupted" if kind == "errors" else "errors"] == []
     assert [slot(row) for row in saved["not_run"]] == planned[len(done) + len(stopped) :]
     states = {"pass": "passed", "fail": "failed", "not judged": "not_judged"}
     for name in names:
@@ -206,6 +215,95 @@ def test_the_saved_scorecard_is_always_the_scorecard_of_the_trials_that_finished
     if first_stop is None:
         ran = [endings[s] for s in done]
         assert code == (1 if "fail" in ran else 3 if "not judged" in ran else 0)
+
+
+@pytest.mark.parametrize("stop_at", [3, 4])
+def test_a_stop_during_a_save_leaves_a_true_scorecard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop_at: int
+) -> None:
+    """Stopped while the second trial's scorecard is written, the saved one names that trial."""
+    monkeypatch.setattr(
+        runner,
+        "run_task",
+        lambda task, tool, command, out, timeout, version, trial, **k: _run(task.name, trial, PASS),
+    )
+    real, calls = runner._part, [0]
+
+    def flaky(path: Path, text: str) -> Path:
+        calls[0] += 1
+        if calls[0] == stop_at:
+            raise KeyboardInterrupt
+        return real(path, text)
+
+    monkeypatch.setattr(runner, "_part", flaky)
+    out = tmp_path / "out"
+    with pytest.raises(KeyboardInterrupt):
+        main(
+            [
+                "bench",
+                "--command",
+                sys.executable,
+                "--task",
+                "fix-bug",
+                "--trials",
+                "2",
+                "--out",
+                str(out),
+            ]
+        )
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert [row["trial"] for row in saved["runs"]] == [1, 2] and saved["not_run"] == []
+    assert "Incomplete" not in (out / "scorecard.md").read_text(encoding="utf-8")
+
+
+def test_an_error_in_a_trial_is_saved_as_an_error_not_a_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full disk is not the maintainer stopping the run: it is named, with its message."""
+
+    def full(*args: object, **kwargs: object) -> scorecard.Run:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(runner, "run_task", full)
+    out = tmp_path / "out"
+    with pytest.raises(OSError, match="No space left"):
+        main(["bench", "--command", sys.executable, "--task", "fix-bug", "--out", str(out)])
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert saved["interrupted"] == []
+    assert saved["errors"] == [
+        {"task": "fix-bug", "trial": 1, "error": "OSError: [Errno 28] No space left on device"}
+    ]
+    report = (out / "scorecard.md").read_text(encoding="utf-8")
+    assert "- fix-bug trial 1: `OSError: [Errno 28] No space left on device`" in report
+    assert "| fix-bug | 0 of 1 | 0 | 0 | 0 | 1 | 0 |" in report
+
+
+def test_a_stopped_trial_s_tokens_are_named_as_not_read() -> None:
+    """Its session spent tokens too: the token line counts it and says why it is left out."""
+    said = session.Reported(tokens=session.Tokens(10, 10, 0, 0))
+    scored = scorecard.card(
+        [_run("fix-bug", 1, PASS, reported=said)],
+        "claude",
+        scorecard.plan(["fix-bug"], 2),
+        [("fix-bug", 2)],
+    )
+    report = scorecard.markdown(scored)
+    assert "Tokens over the 1 of 2 trials that reported them: input 10" in report
+    assert f"- fix-bug trial 2: {scorecard.UNREAD}" in report
+    total = scorecard.as_json(scored)["tokens_total"]
+    assert isinstance(total, dict) and total["trials_counted"] == 1
+    assert total["left_out"] == [{"task": "fix-bug", "trial": 2, "reason": scorecard.UNREAD}]
+
+
+def test_bench_refuses_more_trials_than_the_cap(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Exit 2 naming the cap, before any folder is made."""
+    out = tmp_path / "out"
+    over = str(runner.MAX_TRIALS + 1)
+    assert main(["bench", "--command", sys.executable, "--trials", over, "--out", str(out)]) == 2
+    assert f"--trials can be at most {runner.MAX_TRIALS}" in capsys.readouterr().err
+    assert not out.exists() and runner.MAX_TRIALS == 10
 
 
 @pytest.mark.parametrize(
@@ -226,6 +324,100 @@ def test_what_the_agent_cli_reported_cannot_add_markup_or_columns(
     assert cell in row
     assert row.replace("\\|", "").count("|") == 8
     assert f"- Agent CLI version: {line} (1 trial(s): fix-bug trial 1)" in report
+
+
+@pytest.fixture
+def ctrl_c() -> Iterator[None]:
+    """Make Ctrl-C raise KeyboardInterrupt, also in a test run started with SIGINT ignored."""
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, before)
+
+
+def _signal_between_renames(
+    monkeypatch: pytest.MonkeyPatch, number: int, at: Sequence[int]
+) -> None:
+    """Send ``number`` to this process right after the ``at``-th renames of scorecard.json."""
+    real, renames = os.replace, [0]
+
+    def replace(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
+        real(source, target)
+        if Path(target).name == "scorecard.json":
+            renames[0] += 1
+            if renames[0] in at:
+                os.kill(os.getpid(), number)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+
+def _agree(out: Path) -> list[int]:
+    """Return the trials scorecard.json holds, checking scorecard.md says the same."""
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    trials = [row["trial"] for row in saved["runs"]]
+    report = (out / "scorecard.md").read_text(encoding="utf-8")
+    assert f"in {len(trials)} of {len(saved['plan'])} trials" in report, report
+    assert len(saved["errors"]) == report.count("Ended in an error (")
+    return trials
+
+
+BENCH_TWICE = ["bench", "--command", sys.executable, "--task", "fix-bug", "--trials", "2"]
+
+
+def test_a_stop_between_the_two_renames_waits_so_the_two_files_agree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ctrl_c: None
+) -> None:
+    """Ctrl-C during a save, and again during the save it causes: both files still agree."""
+    monkeypatch.setattr(
+        runner,
+        "run_task",
+        lambda task, tool, command, out, timeout, version, trial, **k: _run(task.name, trial, PASS),
+    )
+    _signal_between_renames(monkeypatch, signal.SIGINT, at=(2, 3))
+    out = tmp_path / "out"
+    with pytest.raises(KeyboardInterrupt):
+        main([*BENCH_TWICE, "--out", str(out)])
+    assert _agree(out) == [1, 2]
+
+
+def test_sigterm_during_a_save_waits_for_it_then_ends_the_run_by_that_signal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SIGTERM between the two renames: both files are saved, then the run ends by it."""
+    monkeypatch.setattr(
+        runner,
+        "run_task",
+        lambda task, tool, command, out, timeout, version, trial, **k: _run(task.name, trial, PASS),
+    )
+    caught: list[int] = []
+    before = signal.signal(signal.SIGTERM, lambda number, frame: caught.append(number))
+    try:
+        _signal_between_renames(monkeypatch, signal.SIGTERM, at=(1,))
+        out = tmp_path / "out"
+        assert main([*BENCH_TWICE, "--out", str(out)]) == 128 + signal.SIGTERM
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert caught == [signal.SIGTERM]
+    assert _agree(out) == [1]
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert saved["not_run"] == [{"task": "fix-bug", "trial": 2}] and saved["interrupted"] == []
+
+
+def test_ctrl_c_during_the_save_of_an_error_still_saves_the_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ctrl_c: None
+) -> None:
+    """The error's save goes through the same held save: a stop during it waits for it."""
+
+    def full(*args: object, **kwargs: object) -> scorecard.Run:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(runner, "run_task", full)
+    _signal_between_renames(monkeypatch, signal.SIGINT, at=(1,))
+    out = tmp_path / "out"
+    with pytest.raises(KeyboardInterrupt):
+        main(["bench", "--command", sys.executable, "--task", "fix-bug", "--out", str(out)])
+    assert _agree(out) == []
+    saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+    assert [row["trial"] for row in saved["errors"]] == [1] and saved["interrupted"] == []
 
 
 def _gfm_cells(row: str) -> list[str]:

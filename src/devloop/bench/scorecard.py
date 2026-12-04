@@ -22,6 +22,8 @@ SCHEMA = 2
 KINDS = ("input", "output", "cache_read", "cache_write")
 TRUST = "Model, CLI version and tokens are as the agent CLI reported them, not verified."
 STOPPED = "the benchmark was stopped during this trial; it is not judged"
+#: Why a trial that did not finish has no tokens in the total.
+UNREAD = "the trial did not finish, so its session's tokens were not read"
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,7 @@ class Counts:
     failed: int = 0
     not_judged: int = 0
     interrupted: int = 0
+    error: int = 0
     not_run: int = 0
 
 
@@ -71,6 +74,8 @@ class Card:
     per_task: dict[str, Counts]
     hidden_tests: dict[str, str]
     environment: str
+    #: Trials that ended in an error other than a stop, with the error.
+    errors: dict[Slot, str] = field(default_factory=dict)
 
     @property
     def checks(self) -> tuple[int, int]:
@@ -94,16 +99,19 @@ def card(
     interrupted: Sequence[Slot] = (),
     hidden_tests: Mapping[str, str] | None = None,
     environment: str = "inherited",
+    errors: Mapping[Slot, str] | None = None,
 ) -> Card:
     """Work out the scorecard of ``runs`` out of ``planned`` (default: the trials that ran).
 
     ``interrupted`` is the trials the benchmark was stopped in; every other planned trial
-    with no run is not run. ``hidden_tests`` maps a task to the sha256 of its hidden tests.
+    with no run is not run. ``hidden_tests`` maps a task to the sha256 of its hidden tests;
+    ``errors`` maps a trial that ended in another error to that error.
     """
+    failed = {slot: why for slot, why in (errors or {}).items() if slot in (planned or ())}
     ran = {(run.task, run.trial) for run in runs}
     slots = list(planned) if planned is not None else [(r.task, r.trial) for r in runs]
     stopped = [slot for slot in slots if slot in interrupted and slot not in ran]
-    missing = [slot for slot in slots if slot not in ran and slot not in stopped]
+    missing = [s for s in slots if s not in ran and s not in stopped and s not in failed]
     per_task: dict[str, Counts] = {}
     for task, _ in slots:
         per_task.setdefault(task, Counts()).asked += 1
@@ -114,8 +122,10 @@ def card(
         per_task[task].interrupted += 1
     for task, _ in missing:
         per_task[task].not_run += 1
+    for task, _ in failed:
+        per_task[task].error += 1
     tests = dict(hidden_tests or {})
-    return Card(tool, slots, list(runs), stopped, missing, per_task, tests, environment)
+    return Card(tool, slots, list(runs), stopped, missing, per_task, tests, environment, failed)
 
 
 def _slot(task: str, trial: int) -> dict[str, object]:
@@ -123,11 +133,14 @@ def _slot(task: str, trial: int) -> dict[str, object]:
     return {"task": task, "trial": trial}
 
 
-def _tokens(runs: Sequence[Run]) -> tuple[dict[str, int], list[tuple[Slot, str]]]:
-    """Return the tokens summed by kind over the trials that reported them, and the rest."""
+def _tokens(scored: Card) -> tuple[dict[str, int], list[tuple[Slot, str]], int]:
+    """Return the tokens by kind over the trials that reported them, the rest, and the trials.
+
+    A trial that was stopped or ended in an error ran a session too: it is left out, named.
+    """
     totals = dict.fromkeys(KINDS, 0)
-    left_out: list[tuple[Slot, str]] = []
-    for run in runs:
+    left_out = [(slot, UNREAD) for slot in [*scored.interrupted, *scored.errors]]
+    for run in scored.runs:
         tokens = run.reported.tokens
         if tokens is None:
             reason = run.reported.not_known.get("tokens", "the session reported no tokens")
@@ -135,7 +148,7 @@ def _tokens(runs: Sequence[Run]) -> tuple[dict[str, int], list[tuple[Slot, str]]
             continue
         for kind in KINDS:
             totals[kind] += getattr(tokens, kind)
-    return totals, left_out
+    return totals, left_out, len(scored.runs) + len(scored.interrupted) + len(scored.errors)
 
 
 def _versions(runs: Sequence[Run]) -> dict[str | None, list[Slot]]:
@@ -148,7 +161,7 @@ def _versions(runs: Sequence[Run]) -> dict[str | None, list[Slot]]:
 
 def as_json(scored: Card) -> dict[str, object]:
     """Return the scorecard as JSON data (schema 2)."""
-    totals, left_out = _tokens(scored.runs)
+    totals, left_out, ended = _tokens(scored)
     return {
         "schema": SCHEMA,
         "tool": scored.tool,
@@ -173,6 +186,7 @@ def as_json(scored: Card) -> dict[str, object]:
             for run in scored.runs
         ],
         "interrupted": [_slot(*slot) for slot in scored.interrupted],
+        "errors": [{**_slot(*slot), "error": why} for slot, why in scored.errors.items()],
         "not_run": [_slot(*slot) for slot in scored.not_run],
         "per_task": {task: asdict(counts) for task, counts in scored.per_task.items()},
         "cli_versions": [
@@ -181,7 +195,7 @@ def as_json(scored: Card) -> dict[str, object]:
         ],
         "tokens_total": {
             **totals,
-            "trials_counted": len(scored.runs) - len(left_out),
+            "trials_counted": ended - len(left_out),
             "left_out": [{**_slot(*slot), "reason": reason} for slot, reason in left_out],
         },
     }
@@ -251,10 +265,11 @@ def markdown(scored: Card) -> str:
     trials = len(scored.planned)
     unjudged = [run for run in scored.runs if run.not_judged is not None]
     lines = [f"## Conformance benchmark: {scored.tool}", "", *_header(scored), ""]
-    left = [*scored.interrupted, *scored.not_run]
+    left = [*scored.interrupted, *scored.errors, *scored.not_run]
     if left:
         lines += [
-            f"Incomplete: {len(left)} of {trials} trials not run or stopped: {_names(left)}.",
+            f"Incomplete: {len(left)} of {trials} trials not run, stopped or ended in an "
+            f"error: {_names(left)}.",
             "",
         ]
     headline = f"{passed} of {total} checks passed in {len(scored.runs)} of {trials} trials"
@@ -262,13 +277,13 @@ def markdown(scored: Card) -> str:
         headline += f"; {len(unjudged)} trials not judged"
     lines += [headline + ".", ""]
     lines += [
-        "| Task | Trials passed | Failed | Not judged | Stopped | Not run |",
-        "|---|---|---|---|---|---|",
+        "| Task | Trials passed | Failed | Not judged | Stopped | Error | Not run |",
+        "|---|---|---|---|---|---|---|",
     ]
     for task, c in scored.per_task.items():
         lines.append(
             f"| {task} | {c.passed} of {c.asked} | {c.failed} | {c.not_judged} | "
-            f"{c.interrupted} | {c.not_run} |"
+            f"{c.interrupted} | {c.error} | {c.not_run} |"
         )
     lines += [
         "",
@@ -285,13 +300,17 @@ def markdown(scored: Card) -> str:
             f"{_hidden(run) if judged else 'not judged'} | "
             f"{_code(run.reported.model, cell=True)} | {_token_cell(run)} | {_ending(run)} |"
         )
-    for word, slots in (("stopped", scored.interrupted), ("not run", scored.not_run)):
+    ends = (
+        ("stopped", scored.interrupted),
+        ("error", list(scored.errors)),
+        ("not run", scored.not_run),
+    )
+    for word, slots in ends:
         lines += [f"| {task} | {trial} | {word} | {word} | | | |" for task, trial in slots]
-    totals, left_out = _tokens(scored.runs)
-    counted = len(scored.runs) - len(left_out)
+    totals, left_out, ended = _tokens(scored)
     lines += [
         "",
-        f"Tokens over the {counted} of {len(scored.runs)} trials that reported them: "
+        f"Tokens over the {ended - len(left_out)} of {ended} trials that reported them: "
         + ", ".join(f"{kind.replace('_', ' ')} {totals[kind]}" for kind in KINDS)
         + ".",
     ]
@@ -304,6 +323,9 @@ def markdown(scored: Card) -> str:
     if scored.interrupted:
         lines += ["", f"Stopped ({len(scored.interrupted)}):", ""]
         lines += [f"- {_name(slot)}: {STOPPED}" for slot in scored.interrupted]
+    if scored.errors:
+        lines += ["", f"Ended in an error ({len(scored.errors)}):", ""]
+        lines += [f"- {_name(slot)}: `{why}`" for slot, why in scored.errors.items()]
     failed = [(run, r) for run in scored.runs for r in run.results if not r.passed]
     if failed:
         lines += ["", f"Failed ({len(failed)}):", ""]

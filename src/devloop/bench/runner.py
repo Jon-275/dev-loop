@@ -52,6 +52,8 @@ ALLOWED_TOOLS = (
     "Bash(devloop *)",
 )
 DEFAULT_TIMEOUT = 900
+#: The most trials of each task one run may ask for, so spend has a bound (owner, 2026-12-03).
+MAX_TRIALS = 10
 #: The most agentic turns one task may take.
 MAX_TURNS = 50
 INSTALL = {"claude": "install Claude Code and sign in: https://code.claude.com/docs"}
@@ -96,6 +98,38 @@ def _stopping() -> Iterator[None]:
     finally:
         for number, handler in before.items():
             signal.signal(number, signal.SIG_DFL if handler is None else handler)
+
+
+@contextmanager
+def _held() -> Iterator[None]:
+    """Hold Ctrl-C, SIGTERM and SIGHUP while the scorecard is saved; deliver the first after.
+
+    A stop that comes during a save only notes its signal, so the save finishes, both
+    files with it; then the signal goes to the handler that was in place, which stops the
+    run as it would have. A signal the caller ignores stays ignored. Off the main thread
+    nothing is installed.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    pending: list[int] = []
+
+    def note(number: int, frame: FrameType | None) -> None:
+        """Remember the signal ``number``; it is delivered once the save is done."""
+        pending.append(number)
+
+    numbers = (signal.SIGINT, *STOPS)
+    before = {number: signal.getsignal(number) for number in numbers}
+    for number, handler in before.items():
+        if handler != signal.SIG_IGN:
+            signal.signal(number, note)
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+        if pending:
+            signal.raise_signal(pending[0])
 
 
 def claude_command(binary: str) -> AgentCommand:
@@ -193,28 +227,36 @@ def _save(
     planned: Sequence[Slot],
     interrupted: Sequence[Slot] = (),
     hidden_tests: Mapping[str, str] | None = None,
+    errors: Mapping[Slot, str] | None = None,
 ) -> None:
-    """Write the scorecard as Markdown and JSON next to the runs.
+    """Write the scorecard as Markdown and JSON next to the runs: every save goes here.
 
-    Both name the planned trials that were stopped or not run yet. Each file is replaced
-    in one step (:func:`_replace`), so a save that stops never damages an earlier one.
+    Both name the planned trials that were stopped, ended in an error or not run yet.
+    Both files are written in full beside their names first, and only then take them
+    (:func:`_part`), so a save that fails never damages an earlier one. A stop during the
+    save is held until both have their names (:func:`_held`), so the two always agree;
+    only SIGKILL or a crash between the two renames could leave them apart.
     """
-    scored = card(runs, tool, planned, interrupted, hidden_tests, environment().mode)
-    _replace(out / "scorecard.json", json.dumps(as_json(scored), indent=2) + "\n")
-    _replace(out / "scorecard.md", markdown(scored))
+    with _held():
+        scored = card(runs, tool, planned, interrupted, hidden_tests, environment().mode, errors)
+        parts = [
+            (_part(out / "scorecard.json", json.dumps(as_json(scored), indent=2) + "\n"), "json"),
+            (_part(out / "scorecard.md", markdown(scored)), "md"),
+        ]
+        for temporary, suffix in parts:
+            os.replace(temporary, out / f"scorecard.{suffix}")
 
 
-def _replace(path: Path, text: str) -> None:
-    """Replace ``path`` with ``text`` in one step.
+def _part(path: Path, text: str) -> Path:
+    """Write ``text`` to a new file beside ``path`` and return it.
 
-    The scorecard is saved again after each task. Written in place, a save that was
-    stopped or failed would leave the earlier tasks' scorecard empty or cut short; so
-    the text goes to a file beside it, which then takes its name.
+    Written in place, a save that was stopped or failed would leave the earlier trials'
+    scorecard empty or cut short.
     """
     temporary = path.with_name(f"{path.name}.part")
     temporary.unlink(missing_ok=True)  # an earlier save's, or a link: never written through
     temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, path)
+    return temporary
 
 
 def main(argv: Sequence[str]) -> int:
@@ -225,7 +267,9 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--task", action="append", help="a task to run (default: all)")
     parser.add_argument("--out", type=Path, help="where runs and the scorecard go")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="seconds per task")
-    parser.add_argument("--trials", type=int, default=1, help="runs of each task (default 1)")
+    parser.add_argument(
+        "--trials", type=int, default=1, help=f"runs of each task (default 1, at most {MAX_TRIALS})"
+    )
     args = parser.parse_args(list(argv))
     names = list(dict.fromkeys(args.task or TASKS))
     unknown = sorted(set(names) - set(TASKS))
@@ -237,6 +281,9 @@ def main(argv: Sequence[str]) -> int:
         return 2
     if args.trials < 1:
         print("devloop bench: --trials must be at least 1", file=sys.stderr)
+        return 2
+    if args.trials > MAX_TRIALS:
+        print(f"devloop bench: --trials can be at most {MAX_TRIALS}", file=sys.stderr)
         return 2
     try:  # before any agent starts, which could change devloop's own files
         tests = {name: hidden.load(TASKS[name]) for name in names}
@@ -270,28 +317,36 @@ def main(argv: Sequence[str]) -> int:
         flush=True,
     )
     runs: list[Run] = []
+    trying: Slot | None = None  # the trial whose agent runs, or None between trials
     try:
         with _stopping():
             for name, trial in planned:
-                try:
-                    run = run_task(
-                        TASKS[name],
-                        args.tool,
-                        command,
-                        out,
-                        args.timeout,
-                        version,
-                        trial,
-                        tests=tests[name],
-                    )
-                except (KeyboardInterrupt, InterruptedError, Stopped):  # name this trial
-                    _save(runs, args.tool, out, planned, [(name, trial)], digests)
-                    raise
+                trying = (name, trial)
+                run = run_task(
+                    TASKS[name],
+                    args.tool,
+                    command,
+                    out,
+                    args.timeout,
+                    version,
+                    trial,
+                    tests=tests[name],
+                )
                 runs.append(run)
+                trying = None
                 _save(runs, args.tool, out, planned, (), digests)  # a stop keeps the results
-    except Stopped as stop:  # saved: now end as the signal would have, 128 + its number
-        signal.raise_signal(stop.number)
+    except (KeyboardInterrupt, InterruptedError, Stopped) as stop:  # save, naming the trial
+        _save(runs, args.tool, out, planned, [trying] if trying else [], digests)
+        if not isinstance(stop, Stopped):
+            raise
+        signal.raise_signal(stop.number)  # end as the signal would have: 128 + its number
         return 128 + stop.number
+    except Exception as error:  # not a stop: saved with the error, then raised
+        if trying is None:  # a save failed: the one before it stands
+            raise
+        why = " ".join(f"{type(error).__name__}: {error}".split())[:300].replace("`", "'")
+        _save(runs, args.tool, out, planned, (), digests, {trying: why})
+        raise
     print(scorecard(runs, args.tool, planned, (), digests), end="")
     print(f"Runs, agent logs and the scorecard: {out}")
     if not all(r.passed for run in runs for r in run.results):
