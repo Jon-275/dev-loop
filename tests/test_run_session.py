@@ -133,6 +133,7 @@ def test_a_session_request_out_of_bounds_cannot_start(
         """Refuse the request as session.launch does when a bound is out of range."""
         raise ValueError("timeout out of range")
 
+    _write(tool, "exit 0\n")  # the tool is there: only the launch refuses
     monkeypatch.setattr(session, "launch", refuse)
     with pytest.raises(WorldError, match="cannot start: timeout out of range"):
         _start(tmp_path, Run(session_minutes=20, idle_minutes=10))
