@@ -154,14 +154,20 @@ def imported(tree: ast.AST, name: str, is_package: bool) -> set[str]:
     package = name if is_package else name.rpartition(".")[0]
     for node in ast.walk(tree):
         targets: list[str] = []
-        if isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == "pytest_plugins" for t in node.targets
+        if isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign) and any(
+            isinstance(t, ast.Name) and t.id == "pytest_plugins"
+            for t in (node.targets if isinstance(node, ast.Assign) else [node.target])
         ):
-            # pytest_plugins = ["helper"]: each name is imported, by a string.
+            # pytest_plugins = ["helper"] (or annotated, or +=): each name is imported, by
+            # a string. Only a literal string, list or tuple of strings can be read.
+            value = node.value
+            items = value.elts if isinstance(value, ast.List | ast.Tuple) else [value]
+            if value is not None and not all(
+                isinstance(n, ast.Constant) and isinstance(n.value, str) for n in items
+            ):
+                raise Doubt(f"{name}'s pytest_plugins is not a literal list, so it is unread")
             targets = [
-                n.value
-                for n in ast.walk(node.value)
-                if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                n.value for n in items if isinstance(n, ast.Constant) and isinstance(n.value, str)
             ]
         if isinstance(node, ast.Import):
             targets = [alias.name for alias in node.names]
