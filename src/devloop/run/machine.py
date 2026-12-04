@@ -79,6 +79,9 @@ class Machine:
     judged: dict[str, str] = field(default_factory=dict)
     #: Tasks this run set aside, with why (those in the ledger's waits are set aside too).
     waiting: dict[str, str] = field(default_factory=dict)
+    #: The pull request whose replies a task's last review session left, to post once its
+    #: commit is pushed; dropped when another session starts before then.
+    unposted: dict[str, PullRequest] = field(default_factory=dict)
 
     def loop(self) -> Stop:
         """Work until a stop rule fires; write the stop to the ledger, then a note.
@@ -142,7 +145,8 @@ class Machine:
         for task in file.tasks:
             record = file.record(task.id)
             if record.pr is not None and record.state != "merged" and task.id not in aside:
-                return self._review(task, trusted)
+                if not self._unmet(file, task, aside):
+                    return self._review(task, trusted)
         # Only merged work is checked on the base: a pass on a task's own branch is not
         # the base's, and running it here would record a false regression.
         merged = [t.id for t in file.tasks if file.record(t.id).state == "merged"]
@@ -159,6 +163,19 @@ class Machine:
         if isinstance(choice, Stuck):
             return self._stuck(choice, aside)
         return self._build(choice, trusted)
+
+    @staticmethod
+    def _unmet(file: TaskFile, task: Task, aside: Mapping[str, str]) -> list[str]:
+        """Return the dependencies ``task`` still waits for before its pull request goes on.
+
+        As :func:`next_task`: one not merged, or one that waits for the owner; and one
+        that fails on the base, which the owner will be asked about first.
+        """
+        return [
+            d
+            for d in task.depends_on
+            if d in aside or file.standing(d) != "merged" or file.record(d).regressed
+        ]
 
     def _stuck(self, stuck: Stuck, aside: Mapping[str, str]) -> Stop:
         """Return the stop when nothing is left to work on, naming what waits and why."""
@@ -191,9 +208,18 @@ class Machine:
             return Stop("budget", why, task.id)
         return None
 
-    def _session(self, task: Task, kind: str, pr: int | None) -> Stop | None:
-        """Start one session, if the budget allows, and record what it cost."""
+    def _session(self, task: Task, kind: str, pr: PullRequest | None) -> Stop | None:
+        """Start one session, if the budget allows, and record what it cost.
+
+        A review session (``pr`` given) never starts on a pull request that holds a
+        ``rejected:`` reply, read on GitHub, so a crash after posting one cannot start
+        another. Its replies are posted once: at once when it made no commit, else when
+        its commit is pushed.
+        """
         self.ledger.check()
+        if pr is not None and self.world.rejected(pr):
+            self._hold(task, f"a finding on #{pr.number} was rejected", True)
+            return None
         stop = self._budget(task)
         if stop is not None:
             return stop
@@ -203,7 +229,8 @@ class Machine:
         self.ledger.append("start", task.id, n=number, kind=kind)
         self.started += 1
         self.judged.pop(task.id, None)
-        outcome = self.world.session(task, kind, number, pr)
+        self.unposted.pop(task.id, None)  # an earlier session's commit was never pushed
+        outcome = self.world.session(task, kind, number, None if pr is None else pr.number)
         if self.world.fingerprint() != before:  # before any git command reads them
             self.ledger.append(
                 "end", task.id, n=number, ended=outcome.ended, tokens=outcome.tokens, progress=False
@@ -219,7 +246,22 @@ class Machine:
             return Stop("not_judged", "interrupted", task.id)
         if outcome.ended == "not_started":
             return Stop("not_judged", f"the agent for {task.id} could not be started", task.id)
+        if pr is not None:
+            self.unposted[task.id] = pr
+            if after_head == before_head:  # nothing to push: post its replies now
+                self._post(task)
         return None
+
+    def _post(self, task: Task) -> bool:
+        """Post the replies of the task's last review session, if any.
+
+        Return False, the task set aside, when one rejects a finding.
+        """
+        pr = self.unposted.pop(task.id, None)
+        if pr is not None and not self.world.replies(task, pr):
+            self._hold(task, f"the agent rejected a finding on #{pr.number}", True)
+            return False
+        return True
 
     def _judge(self, task: Task, trusted: str, head: str) -> bool | None:
         """Judge ``head``, and remember a pass as this process's own.
@@ -285,21 +327,20 @@ class Machine:
                 return None
             if pr is None:
                 return self._session(task, "build", None)
-            return self._session(task, "review", pr.number)
+            return self._session(task, "review", pr)
         if not self.world.contains(head, trusted):
             if self.world.catch_up(task, trusted) is None:
                 self._hold(task, "its branch conflicts with the base", True)
             return None  # judged again, without a session, next turn
         if pr is None or pr.head != head:
             self.world.push(task, head)
-            if pr is not None and not self.world.replies(task, pr):
-                self._hold(task, f"the agent rejected a finding on #{pr.number}", True)
-                return None
             if pr is None:
                 opened = self._open(task, head)
                 if isinstance(opened, Stop):
                     return opened
                 pr = opened
+        if not self._post(task):  # the review session's commit is pushed: now its replies
+            return None
         self.world.record(task, pr.number, merged=False)
         return self._decide(task, trusted, pr, head)
 
@@ -311,7 +352,7 @@ class Machine:
             why = f"the reviewers of #{pr.number} did not finish within {minutes} minutes"
             return Stop("not_judged", why, task.id)
         if checks.gate != "success":
-            return self._session(task, "review", pr.number)
+            return self._session(task, "review", pr)
         if self.world.rejected(pr):  # read on GitHub: it survives a crash after posting
             self._hold(task, f"a finding on #{pr.number} was rejected", True)
             return None

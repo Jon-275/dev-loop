@@ -18,6 +18,7 @@ from devloop.run.api import Checks, PullRequest, Stop
 from devloop.run.ledger import Ledger
 from devloop.run.machine import Machine
 from devloop.task_file import Task
+from devloop.task_records import Record, Regressed
 
 
 def _int(value: object) -> int:
@@ -47,6 +48,8 @@ def _play(seed: int, tmp: Path) -> tuple[FakeWorld, Ledger, list[Stop]]:
     stops: list[Stop] = []
     for run_id in range(12):
         world.run_id = run_id
+        if run_id:
+            world.depend()
         machine = Machine(CONFIG, TIERS, (1, 2), world, Ledger(ledger.path))
         try:
             stops.append(machine.loop())
@@ -83,6 +86,12 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
     last_ended: dict[str, str] = {}
     passes: dict[tuple[int, str], str] = {}  # (run, task) -> the head this run judged good
     rejected: set[str] = set()
+    rejected_prs: set[object] = set()
+    depends = {t.id: set(t.depends_on) for t in world.initial}
+    recorded: set[str] = set()  # tasks recorded merged
+    kinds: dict[str, object] = {}  # the kind of each task's last session
+    due: dict[str, tuple[int, bool]] = {}  # replies to post: (run, a commit still unpushed)
+    unseen = False  # the session just ended changed the git settings or the ledger
     tampered: set[int] = set()  # runs after a fingerprint change, or a forged ledger
     forged = False
     reads = 0
@@ -97,6 +106,13 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
             confirmed.add(entry[1:4])
         if kind == "session":
             task = str(entry[2])
+            kinds[task], unseen = entry[3], False
+            # Never while a dependency is unmerged, a resumed pull request included.
+            assert depends[task] <= recorded, ("an unmerged dependency", at, entry, recorded)
+            # Never a review round on a pull request holding a rejected: reply.
+            assert entry[4] not in rejected_prs, ("a review after a rejection", at, entry)
+            left = due.pop(task, None)  # an unpushed commit's replies may be dropped
+            assert not left or left[1] or left[0] != run_id, ("replies never posted", at)
             # I3, I5: no session past a cap, after tampering, or without a design.
             assert run_id not in tampered and not forged, entry
             assert by_task[task].tier == 3 or task in world.designs, entry
@@ -106,12 +122,32 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
             passes.pop((run_id, task), None)
         elif kind == "fingerprint changed":
             tampered.add(run_id)
+            unseen = True
         elif kind == "forged":
-            forged = True
+            forged = unseen = True
         elif kind == "rejected":
             rejected.add(str(entry[2]))
+            rejected_prs.add(entry[3])
         elif kind == "ended":
             last_ended[str(entry[2])] = str(entry[3])
+            if kinds[str(entry[2])] == "review" and not unseen:
+                due[str(entry[2])] = (run_id, bool(entry[4]))
+        elif kind == "replies":
+            # Posted only for a review session, once each.
+            assert due.pop(str(entry[2]), None) is not None, ("replies with none due", at)
+        elif kind == "pushed" and str(entry[2]) in due:
+            due[str(entry[2])] = (due[str(entry[2])][0], False)  # its commit is out: post now
+        elif kind == "recorded":
+            recorded.add(str(entry[2]))
+        elif kind == "regressed":  # it waits for the owner from now on in the fake
+            recorded.discard(str(entry[2]))
+        elif kind == "depends":
+            depends[str(entry[2])].add(str(entry[3]))
+        elif kind == "crash":
+            due = {task: left for task, left in due.items() if left[0] != run_id}
+        elif kind == "note":
+            # A review session that made no commit has its replies posted in its run.
+            assert all(made or ran != run_id for ran, made in due.values()), ("unposted", at, due)
         elif kind == "judge":
             task = str(entry[2])
             # I4: never judged after a session that did not exit by itself.
@@ -120,6 +156,7 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop]) -> None:
                 passes[(run_id, task)] = str(entry[3])
         elif kind == "merged":
             task, head, base = str(entry[2]), str(entry[3]), str(entry[4])
+            assert depends[task] <= recorded, ("merged before a dependency", at, entry)
             # I1: judged good by this same run, at this very head, since its last session.
             assert passes.get((run_id, task)) == head, (at, entry)
             assert world.commits[head].good and task not in rejected
@@ -195,3 +232,24 @@ def test_a_head_this_run_did_not_judge_is_never_merged(tmp_path: Path) -> None:
     stop = machine._merge(world.tasks_[0], PullRequest(1, "open", "c0"), "c0", 2)
     assert stop == Stop("not_judged", "c0 was not judged by this run", "a")
     assert world.prs[1].state == "open"
+
+
+@pytest.mark.parametrize("why", ["regressed", "waits"])
+def test_a_pull_request_is_not_resumed_while_a_merged_dependency_is_in_doubt(
+    why: str, tmp_path: Path
+) -> None:
+    """A dependency that fails on the base, or waits for the owner, holds its dependents.
+
+    The random runs rarely reach this (it needs a merged task that later fails, and a
+    task already under review made to depend on it), so it is played here once.
+    """
+    first, second = Task("a", "A", 3, FILES, "true"), Task("b", "B", 3, FILES, "true", ("a",))
+    world = FakeWorld(random.Random(1), (first, second), frozenset(), crashes=False)
+    world.prs = {1: FakePR("a", "c0", "merged", "loop"), 2: FakePR("b", "c0")}
+    regressed = Regressed("c0", 1) if why == "regressed" else None
+    world.records = {"a": Record(state="merged", pr=1, regressed=regressed), "b": Record(pr=2)}
+    ledger = Ledger(tmp_path / "l.jsonl")
+    if why == "waits":
+        ledger.append("wait", "a", reason="the owner looks at it")
+    Machine(CONFIG, TIERS, (1, 2), world, ledger)._turn()
+    assert not [e for e in world.log if e[0] in ("session", "judge", "checks", "pushed")]
