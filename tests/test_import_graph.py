@@ -77,6 +77,12 @@ def test_a_relative_import_above_the_top_package_is_a_doubt(
         "pytest_plugins = make()\n",
         'pytest_plugins: list[str] = ["plug", NAME]\n',
         "pytest_plugins += EXTRA\n",
+        "from p.names import PLUGINS as pytest_plugins\n",
+        "import pytest_plugins\n",
+        "pytest_plugins, other = ['plug'], 1\n",
+        "for pytest_plugins in [['plug']]:\n    pass\n",
+        "pytest_plugins = ['plug']\npytest_plugins.append('q')\n",
+        "pytest_plugins = ['plug']\npytest_plugins[0] = 'q'\n",
     ],
 )
 def test_a_pytest_plugins_that_is_not_a_literal_list_is_a_doubt(text: str) -> None:
@@ -336,3 +342,30 @@ def test_a_flat_layout_names_test_helpers_by_their_test_root_too() -> None:
     assert "p/a.py" in graph.imports["conftest.py"]
     assert graph.reach["tests/test_path.py"] == "a path into the source tree"
     assert graph.reach["tests/test_m.py"] == "a path into the source tree"
+
+
+def test_a_star_import_of_a_package_beside_the_test_is_a_doubt() -> None:
+    """In prepend mode pytest loads ``helpers/`` beside the test; its __all__ is unread."""
+    tree = {
+        "src/p/__init__.py": "",
+        "src/p/b.py": "",
+        "tests/sub/helpers/__init__.py": "__all__ = ['tools']\n",
+        "tests/sub/helpers/tools.py": "import p.b\n",
+        "tests/sub/test_x.py": "from helpers import *\n",
+    }
+    with pytest.raises(Doubt, match="beside"):
+        build(sorted(tree), {"tests/sub/test_x.py"}, CHECKS, tree.__getitem__)
+
+
+def test_with_a_test_root_at_the_top_every_file_gets_a_test_s_checks() -> None:
+    """Any file may be a helper there: its strings are edges and its signs count."""
+    tree = {
+        "p/__init__.py": "",
+        "p/b.py": "",
+        "helpers.py": "from unittest import mock\nPATCH = mock.patch('p.b.f')\nimport subprocess\n",
+        "test_a.py": "import helpers\n",
+    }
+    flat = Checks(sources=(".",), test_paths=(".",))
+    graph = build(sorted(tree), {"test_a.py"}, flat, tree.__getitem__)
+    assert "p/b.py" in closure(graph, "test_a.py")
+    assert graph.reach["helpers.py"] == "import subprocess"
