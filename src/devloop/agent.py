@@ -104,6 +104,15 @@ def install(run: Runner = subprocess.run) -> int:
     return 0
 
 
+def _shown(text: str) -> str:
+    """Return ``text`` with every control and format character escaped, on one line.
+
+    A config error can quote the project's file (a quoted section name holds any escape),
+    so nothing in it may move the cursor, clear the screen or reverse the text.
+    """
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in text)
+
+
 def main(argv: Sequence[str], env: Mapping[str, str] | None = None) -> int:
     """Run ``devloop agent``: add the trailer to a message, or install the hook."""
     parser = argparse.ArgumentParser(prog="devloop agent", description=__doc__)
@@ -126,5 +135,6 @@ def main(argv: Sequence[str], env: Mapping[str, str] | None = None) -> int:
             if config.is_file() and load_config(config).agents.commit_attribution:
                 add_trailer(args.commit_msg, agent)
         except (ConfigError, OSError, UnicodeError, subprocess.SubprocessError) as error:
-            print(f"devloop agent: no trailer added ({type(error).__name__})", file=sys.stderr)
+            why = _shown(str(error)) if isinstance(error, ConfigError) else type(error).__name__
+            print(f"devloop agent: no trailer added ({why})", file=sys.stderr)
     return 0  # the hook never blocks a commit

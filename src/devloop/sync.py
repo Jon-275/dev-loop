@@ -30,6 +30,8 @@ from typing import Literal
 
 from devloop.agents_md import AGENTS_FILE, BlockError, apply_blocks, render_template
 from devloop.config import Config
+from devloop.hook import claude as claude_settings
+from devloop.hook.settings import SETTINGS
 from devloop.skills import Skill, SkillError, framework_skills, is_junk, load_skills
 
 MANIFEST = ".devloop/manifest.json"
@@ -42,13 +44,16 @@ IGNORE = ".devloop/.gitignore"
 TEMPORARY_DIR = ".devloop/tmp"
 #: Held while a sync changes the project, so two syncs never run over each other.
 LOCK = ".devloop/sync.lock"
-#: ``IGNORE``'s lines: the hand-off notes, and devloop's own working files.
-IGNORED = b"notes/\ntmp/\nsync.lock\n"
+#: ``IGNORE``'s lines: the hand-off notes, and devloop's own working files, the record
+#: a stopped ``devloop upgrade`` leaves (``devloop.upgrade_record.RECORD``) included.
+IGNORED = b"notes/\ntmp/\nsync.lock\nupgrade.json\n"
 CLAUDE_FILE = "CLAUDE.md"
 CLAUDE_IMPORT = "@AGENTS.md"
 GEMINI_SETTINGS = ".gemini/settings.json"
+#: Claude Code's project settings, where ``[agents.permissions]`` is rendered.
+CLAUDE_SETTINGS = SETTINGS
 #: The files a tool reads its instructions from. A project may keep one as a link.
-ADAPTERS = (AGENTS_FILE, CLAUDE_FILE, GEMINI_SETTINGS)
+ADAPTERS = (AGENTS_FILE, CLAUDE_FILE, GEMINI_SETTINGS, CLAUDE_SETTINGS)
 
 Action = Literal["create", "update", "delete"]
 
@@ -129,6 +134,28 @@ def _gemini_settings(current: bytes | None) -> bytes:
     return (json.dumps(data, indent=2) + "\n").encode()
 
 
+def _permissions(root: Path, config: Config) -> tuple[dict[str, bytes], set[str]]:
+    """Return Claude Code's settings with ``[agents.permissions]`` merged in, and its record.
+
+    The merge never weakens a setting the project has (:mod:`devloop.hook.claude`). The
+    record of the entries devloop added is deleted once there are no permissions.
+    """
+    if (root / CLAUDE_SETTINGS).is_symlink():  # the file it leads to may be the agent's
+        raise SyncError(f"{CLAUDE_SETTINGS} is a link; make it a file and sync again")
+    # Without Claude Code selected, only devloop's own entries are taken out.
+    permissions = config.agents.permissions if "claude" in config.agents.tools else None
+    try:
+        record = claude_settings.read_record(_read(root, claude_settings.RECORD))
+        content, added = claude_settings.render(_read(root, CLAUDE_SETTINGS), permissions, record)
+    except claude_settings.SettingsError as exc:
+        raise SyncError(str(exc)) from exc
+    files = {} if content is None else {CLAUDE_SETTINGS: content}
+    if permissions is not None:
+        files[claude_settings.RECORD] = claude_settings.write_record(added)
+        return files, set()
+    return files, {claude_settings.RECORD} if (root / claude_settings.RECORD).is_file() else set()
+
+
 def _agents_md(root: Path, config: Config) -> bytes:
     """Return AGENTS.md with current managed blocks (the starter document if absent)."""
     blocks, starter = render_template(config)
@@ -183,11 +210,16 @@ def desired(root: Path, config: Config) -> tuple[dict[str, bytes], set[str]]:
                 rendered[f"{target}/{name}/{rel}"] = content
     previous = _manifest(root, config.agents.skills_targets)
     tools = config.agents.tools
+    # Permissions are Claude Code's settings only while there are some, or a record of them.
+    permissions = ("claude" in tools and config.agents.permissions is not None) or (
+        root / claude_settings.RECORD
+    ).is_file()
     adapters = {AGENTS_FILE} | {
         adapter
         for tool, adapter in (("claude", CLAUDE_FILE), ("gemini", GEMINI_SETTINGS))
         if tool in tools
     }
+    adapters |= {CLAUDE_SETTINGS} if permissions else set()
     _refuse_links(root, config, set(rendered) | previous, adapters)
     # Only now is an adapter read or a skill folder walked: the links are judged first.
     files: dict[str, bytes] = {AGENTS_FILE: _agents_md(root, config)}
@@ -195,6 +227,10 @@ def desired(root: Path, config: Config) -> tuple[dict[str, bytes], set[str]]:
         files[CLAUDE_FILE] = _claude_md(_read(root, CLAUDE_FILE))
     if "gemini" in config.agents.tools:
         files[GEMINI_SETTINGS] = _gemini_settings(_read(root, GEMINI_SETTINGS))
+    retired: set[str] = set()
+    if permissions:
+        rendered_settings, retired = _permissions(root, config)
+        files.update(rendered_settings)
     if _links_to(root, CLAUDE_FILE, AGENTS_FILE):
         files.pop(CLAUDE_FILE, None)  # a link to AGENTS.md: Claude Code reads the rules through it
     for path, content in rendered.items():
@@ -222,7 +258,7 @@ def desired(root: Path, config: Config) -> tuple[dict[str, bytes], set[str]]:
     files[MANIFEST] = (json.dumps(manifest, indent=2) + "\n").encode()
     files[IGNORE] = IGNORED
     _check_targets(root, files)
-    delete = {p for p in stale if (root / p).is_file()}
+    delete = {p for p in stale if (root / p).is_file()} | retired
     return files, delete | _leftovers(root)
 
 
@@ -524,7 +560,7 @@ def _locked(root: Path) -> Iterator[None]:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SyncError(
-                "another devloop sync is running in this project; run it again when "
+                "another devloop sync or upgrade is running in this project; run it again when "
                 "that one has finished"
             ) from None
         except OSError:
@@ -563,6 +599,11 @@ def _apply(root: Path, config: Config) -> list[Change]:
     rendered = set(json.loads(final)["files"])
     both = sorted(rendered | _manifest(root, config.agents.skills_targets))
     _write(root, MANIFEST, (json.dumps({"files": both}, indent=2) + "\n").encode())
+    if claude_settings.RECORD in files:  # like the manifest: old and new entries first
+        old = claude_settings.read_record(_read(root, claude_settings.RECORD))
+        new = claude_settings.read_record(files[claude_settings.RECORD])
+        intent = claude_settings.write_record(sorted(set(old) | set(new)))
+        _write(root, claude_settings.RECORD, intent)
     for change in changes:
         if change.action != "delete" and change.path != MANIFEST:
             _write(root, change.path, files[change.path])

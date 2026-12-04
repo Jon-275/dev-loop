@@ -14,7 +14,7 @@ project's own text, which devloop never touches.
   Prefer the simplest change that works.
 - **Tests first.** Every fix comes with a test that fails when the fix is reverted.
 - **Small PRs.** One concern per PR, about 800 changed lines or fewer (generated and
-  lock files excluded). Split larger work into a stack of PRs that each merge on their own;
+  lock files excluded, test lines counting half). Split larger work into a stack of PRs that each merge on their own;
   `large-pr-approved` is for a change that cannot be split, and the PR says why.
 - **Types on every function, docstrings on every source function**; never suppress a
   type error, fix its cause.

@@ -41,6 +41,7 @@ def _parser() -> argparse.ArgumentParser:
         ("init", "write devloop.toml if absent and render the layout for every tool"),
         ("sync", "re-render AGENTS.md blocks, skills and adapters from their sources"),
         ("doctor", "check the project is set up and nothing has drifted"),
+        ("upgrade", "move every devloop pin to the installed release and re-render"),
         ("size", "report a pull request's size (or, with --base, a branch's) against pr.max_lines"),
         ("changelog", "check changelog fragments, or build them into the changelog"),
         ("changes", "in CI, say whether a pull request changes only documentation"),
@@ -54,6 +55,7 @@ def _parser() -> argparse.ArgumentParser:
         ("lessons", "rank the bug classes review found and write the lessons and rules"),
         ("metrics", "measure the review loop over the pull requests merged in a window"),
         ("agent", "add an opted-in commit trailer or install its commit-msg hook"),
+        ("hook", "pre-tool: refuse a tool call [agents.permissions] does not allow"),
         ("council", "check the council's role cards, or plan which roles review a change"),
         ("bench", "run a coding agent on the conformance benchmark's tasks (local only)"),
         ("notes", "add to or show the branch's hand-off notes (never committed)"),
@@ -284,6 +286,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["pr-open"]:  # the guard parses its own arguments
         return pr_open.main(argv[1:])
+    if argv[:1] == ["hook"]:  # the agent hook parses its own arguments and never exits 1
+        from devloop.hook import main as hook_main
+
+        return hook_main(argv[1:])
     if argv[:1] == ["agent"]:  # the hook parses its own arguments
         from devloop.agent import main as agent_main
 
@@ -304,6 +310,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from devloop.task_file import main as tasks_main
 
         return tasks_main(argv[1:])
+    if argv[:1] == ["upgrade"]:  # the upgrade parses its own arguments
+        from devloop.upgrade import main as upgrade_main
+
+        return upgrade_main(argv[1:])
     if argv[:1] == ["status"]:  # the status screen parses its own arguments
         from devloop.status import main as status_main
 
@@ -366,7 +376,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             for note in outcome.notes:
                 print(f"note: {note}")
         elif args.command == "sync":
-            _report(apply(root, load_config(root / CONFIG_FILE)))
+            config = load_config(root / CONFIG_FILE)
+            _report(apply(root, config))
+            if config.agents.permissions is not None:  # what would get round them
+                from devloop.hook import git_warnings
+                from devloop.hook.settings import project_warnings
+
+                for warning in [*git_warnings(root), *project_warnings(root, config)]:
+                    print(f"warning: {warning}")
         elif args.command == "size":
             return _size(args, root)
         elif args.command == "changelog":
