@@ -792,7 +792,7 @@ def test_a_task_blocked_during_its_first_judge_gets_no_wait(
         world.branches["a"] = head
     machine = Machine(CONFIG, TIERS, (1, 2), world, Ledger(tmp_path / "l.jsonl"))
     assert machine._turn() is None
-    assert [e[0] for e in _steps(world)] == ["session", "judge"] if session else ["judge"]
+    assert [e[0] for e in _steps(world)] == (["session", "judge"] if session else ["judge"])
     assert [e["event"] for e in machine.ledger.events()] == (["start", "end"] if session else [])
     assert machine.waiting == {}
 
