@@ -26,6 +26,12 @@ on your replies feed the lessons and the reviewers' examples, so every thread ge
    A resolved thread without a labelled reply leaves the `Review labels` status failing.
 7. **Merge the default branch in** only when GitHub reports a conflict or the base changed
    code this PR depends on, and only once, before the final round.
+8. **Full checks** (where the merge gate needs them): the gate starts the full run once
+   every review has passed; do not push to start or restart one. A push makes the earlier
+   result stale, so the round's single push is also the only push that starts another
+   full run. A red `Full checks` is a failing gate: fix it with a test and push once; it
+   counts as a review round. A flaky failure is fixed in the test, or its failed jobs are
+   re-run by a person, never by pushing again.
 
 ## When not to use
 
