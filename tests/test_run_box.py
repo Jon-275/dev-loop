@@ -389,6 +389,37 @@ def test_plain_forgets_a_timed_out_group_and_says_when_git_cannot_run(
         plain.prepare(box_id("clone", "t", 2, "build"), data, given, {})
 
 
+def test_plain_export_reads_the_box_work_folder_whatever_core_worktree_says(
+    tmp_path: Path,
+) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "secret.txt").write_text("x")
+    assert plain.run(box, ["git", "config", "core.worktree", str(elsewhere)], 30.0).code == 0
+    status = plain.export(box, 2**20).status
+    assert "secret" not in status and "f" not in status  # the box's own tree is clean
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="flags and ACLs are macOS's")
+def test_plain_destroys_an_immutable_file_with_acls_under_a_folder_that_denies_listing(
+    tmp_path: Path,
+) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    script = (
+        "mkdir -p d/e && touch d/e/x && chmod +a 'everyone deny delete' d/e/x"
+        " && chflags uchg d/e/x && chmod +a 'everyone deny delete' d/e"
+        " && chmod +a 'everyone deny list,search,delete_child' d"
+    )
+    assert plain.run(box, ["sh", "-c", script], 30.0) == Ran("exited", 0)
+    plain.destroy(box)
+    assert not plain.folder(box).exists()
+
+
 def test_plain_export_first_stops_what_the_box_left_running(tmp_path: Path) -> None:
     _, plain, given, data = _plain(tmp_path)
     box = box_id("clone", "t", 1, "build")

@@ -45,6 +45,8 @@ MOVES: frozenset[tuple[str, str]] = frozenset(
 )
 #: A data file's name: one plain name, never a path.
 _FILE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+#: How many times Plain unlocks a box and strips its ACLs before it gives up removing it.
+_PASSES = 5
 #: The most bytes of tree status a box may hand back.
 MAX_STATUS = 1 << 20
 
@@ -254,14 +256,19 @@ def _env(folder: Path) -> dict[str, str]:
     return env
 
 
-def _git(folder: Path, cwd: Path, *args: str, off: Sequence[tuple[str, str]] = ()) -> bytes:
+def _git(
+    folder: Path, cwd: Path, *args: str, off: Sequence[tuple[str, str]] = (), pin: bool = False
+) -> bytes:
     """Run git in ``cwd`` of box ``folder``, with the box's environment; return its output.
 
     No system or global settings, no hooks, no fsmonitor, and the settings in ``off``.
     They go through ``GIT_CONFIG_KEY_<n>``, which carries any key whole; ``-c`` would
-    split a key holding ``=``.
+    split a key holding ``=``. With ``pin``, git uses ``cwd`` and its ``.git`` whatever
+    the clone's settings say (``core.worktree`` is read before any override).
     """
     env = {**_env(folder), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    if pin:
+        env.update(GIT_DIR=str(cwd / ".git"), GIT_WORK_TREE=str(cwd))
     settings = [("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false"), *off]
     env["GIT_CONFIG_COUNT"] = str(len(settings))
     for number, (key, value) in enumerate(settings):
@@ -283,7 +290,7 @@ def _git(folder: Path, cwd: Path, *args: str, off: Sequence[tuple[str, str]] = (
 
 def _unfiltered(folder: Path, work: Path) -> list[tuple[str, str]]:
     """Return settings that turn off the filter drivers the box's clone names now."""
-    named = _git(folder, work, "config", "--name-only", "--list", "-z").split(b"\0")
+    named = _git(folder, work, "config", "--name-only", "--list", "-z", pin=True).split(b"\0")
     keys = [key.decode(errors="surrogateescape") for key in named]
     drivers = sorted({key.rpartition(".")[0] for key in keys if key.startswith("filter.")})
     off = [(f"{d}.{key}", "") for d in drivers for key in ("clean", "smudge", "process")]
@@ -315,7 +322,8 @@ class Plain:
     the filter drivers the box's settings name turned off. It is not a boundary: a
     process that left the group (``setsid``) can change the settings during the read,
     and a session may find another route to run a command as the owner. The user
-    backend closes them, by running the box, and git in it, as another user.
+    backend (isolation-6 and 7, not built yet) is planned to close them, by running the box,
+    and git in it, as another user.
 
     Export and reap kill the group by the pid the command started with, which the
     system could in principle have given to another group by then.
@@ -402,11 +410,23 @@ class Plain:
                 "--untracked-files=all",
                 "--ignore-submodules=all",
                 off=off,
+                pin=True,
             )
             status = raw.decode(errors="replace")
-            if _git(folder, work, "rev-parse", "HEAD", off=off).decode().strip() == given:
+            if _git(folder, work, "rev-parse", "HEAD", off=off, pin=True).decode().strip() == given:
                 return Exported(None, status)
-            _git(folder, work, "bundle", "create", "-q", str(out), "HEAD", f"^{given}", off=off)
+            _git(
+                folder,
+                work,
+                "bundle",
+                "create",
+                "-q",
+                str(out),
+                "HEAD",
+                f"^{given}",
+                off=off,
+                pin=True,
+            )
             if out.stat().st_size > cap:
                 raise BoxError(f"box {box} handed back more than the cap ({cap} bytes)")
             return Exported(out.read_bytes(), status)
@@ -438,11 +458,17 @@ class Plain:
                 return
             if not folder.exists():
                 return
-            _unlock(folder)
-            if sys.platform == "darwin":  # strip the ACLs (a "deny delete" among them)
-                subprocess.run(["/bin/chmod", "-R", "-N", str(folder)], check=False, timeout=600)
+            for _ in range(_PASSES):  # each pass reaches what the one before unlocked
                 _unlock(folder)
-            shutil.rmtree(folder)
+                if sys.platform == "darwin":  # strip the ACLs (a "deny delete" among them)
+                    command = ["/bin/chmod", "-R", "-N", str(folder)]
+                    subprocess.run(command, check=False, capture_output=True, timeout=600)
+                try:
+                    shutil.rmtree(folder)
+                    return
+                except OSError as error:
+                    left = error
+            raise left
         except (OSError, subprocess.TimeoutExpired) as error:
             raise BoxError(f"box {box} cannot be removed: {error}") from error
 
