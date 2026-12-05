@@ -28,6 +28,7 @@ KINDS = (
     "two-heads",
     "bomb",
     "hidden-bomb",
+    "known-bomb",
 )
 #: The unpacked cap the tests use: a ``bomb`` unpacks to more, any other bundle to less.
 UNPACKED = 2**20
@@ -93,13 +94,13 @@ def bundle(box: Path, given: str, kind: str, serial: int) -> bytes:
         head = commit(tree, given)
         run(box, "update-ref", "refs/heads/extra", head)
         extra = ["refs/heads/extra"]
-    elif kind == "hidden-bomb":  # an honest head; its pack also carries a bomb it never uses
-        head = commit(tree, given)
+    elif kind.endswith("-bomb"):  # its pack also carries a bomb it never uses
+        head = commit(tree, given) if kind == "hidden-bomb" else given  # known: the clone has it
         bomb = run(box, "hash-object", "-w", "--stdin", data=bytes(UNPACKED + serial))
         names = run(box, "rev-list", "--objects", "--no-object-names", head, f"^{given}")
         packed = subprocess.run(
             ["git", "-C", str(box), "pack-objects", "--stdout"],
-            input=f"{names}\n{bomb}\n".encode(),
+            input=f"{names}\n{bomb}\n".lstrip().encode(),
             capture_output=True,
             check=True,
         )

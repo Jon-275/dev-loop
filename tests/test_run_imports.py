@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import os
+import shutil
 import subprocess
 import threading
 from pathlib import Path
 
 import pytest
-from box_fakes import KINDS, UNPACKED, bundle, owner, run
+from box_fakes import KINDS, UNPACKED, Crash, bundle, owner, run
 
 from devloop.run import imports
 from devloop.run.imports import Caps, Refused, accept
@@ -115,6 +117,46 @@ def test_an_import_that_loses_the_race_keeps_the_winners_record(
     folder = clone / ".git" / "devloop" / "run" / "imports" / "t"
     assert (lost, run(clone, "rev-parse", "refs/heads/run/t")) == ([], head)
     assert [(f.name, f.read_bytes()) for f in folder.iterdir()] == [("1.bundle", theirs)]
+
+
+def test_the_cap_counts_no_object_the_clone_already_has(tmp_path: Path) -> None:
+    clone, box, given = owner(tmp_path)
+    big = bytes(UNPACKED * 3 // 4)  # the old and new file are each under the cap, not both
+    for content in (big, big + b"one more line\n"):
+        (box / "f").write_bytes(content)
+        run(box, "commit", "-qam", "big")
+    run(box, "push", "-q", str(clone), "HEAD~:refs/heads/big")
+    run(box, "bundle", "create", "-q", str(tmp_path / "edit"), "HEAD", "^HEAD~")
+    base = run(box, "rev-parse", "HEAD~")
+    accept(clone / ".git", "t", 1, (tmp_path / "edit").read_bytes(), base, None, CAPS)
+
+
+def test_a_call_killed_after_its_transaction_leaves_its_record_for_the_next_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, box, given = owner(tmp_path)
+    data, dead = bundle(box, given, "honest", 1), subprocess.Popen(["true"])
+    dead.wait()
+
+    def killed(*args: object) -> None:
+        """Die here, as SIGKILL would: nothing after this point runs."""
+        raise Crash
+
+    with monkeypatch.context() as patch, pytest.raises(Crash):
+        patch.setattr(os, "getpid", lambda: dead.pid)
+        patch.setattr(shutil, "rmtree", lambda *args, **kwargs: None)
+        patch.setattr(Path, "replace", killed)
+        accept(clone / ".git", "t", 1, data, given, None, CAPS)
+    head = run(clone, "rev-parse", "refs/devloop/import/t/1")
+    folder = clone / ".git" / "devloop" / "run" / "imports" / "t"
+    (folder / f".3-{os.getpid()}-live").mkdir()  # a call still running keeps its folder
+    accept(clone / ".git", "t", 2, bundle(box, head, "honest", 2), head, head, CAPS)
+    assert sorted(f.name for f in folder.iterdir()) == [
+        f".3-{os.getpid()}-live",
+        "1.bundle",
+        "2.bundle",
+    ]
+    assert (folder / "1.bundle").read_bytes() == data
 
 
 @pytest.mark.parametrize("raced", [False, True])

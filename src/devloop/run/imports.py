@@ -4,10 +4,11 @@ A box hands back its commits as a git bundle. :func:`accept` stores it under the
 common dir and fetches its objects with fsck on, so a malformed object or a ``.git``
 entry (in any case or HFS-ignorable form) is refused before it is kept. It then checks
 that the bundle names one ``HEAD``, needs only commits the clone has, descends from the
-head the box was given, and that every object its pack carries unpacks to no more than
-the cap. Only then, in one ref transaction, it creates ``refs/devloop/import/<task>/<n>``
-and moves ``refs/heads/run/<task>``, never a ref it names, by compare-and-set: both
-change, or neither does. Only the call whose transaction commits keeps its bundle.
+head the box was given, and that its new objects, with every object its pack carries
+that the clone lacks, unpack to no more than the cap. Only then, in one ref transaction,
+it creates ``refs/devloop/import/<task>/<n>`` and moves ``refs/heads/run/<task>``, never
+a ref it names, by compare-and-set: both change, or neither does. Only the call whose
+transaction commits keeps its bundle.
 
 Git runs here with no system or global settings and no hooks, so nothing the loop does
 not choose runs while a box's objects are read.
@@ -17,9 +18,9 @@ Limits:
 - The objects of a bundle refused after its fetch (another history, too large once
   unpacked) stay in the object store, unreachable, until gc prunes them. They passed
   fsck, and the unpacked cap still counts them if a later bundle names them.
-- The cap also counts the objects the clone already has that the pack's deltas rest on
-  (``--fix-thin`` adds them), so a large honest edit to a large file may be refused
-  before its new objects reach the cap.
+- A call killed mid-way leaves its ``.<n>-<pid>-*`` folder. The next call for the task
+  removes it once that process is gone, first moving its bundle into place as the record
+  if the import ref names that bundle's head.
 """
 
 from __future__ import annotations
@@ -107,7 +108,8 @@ def accept(
     folder = common / "devloop" / "run" / "imports" / task
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        work = Path(tempfile.mkdtemp(prefix=f".{n}-", dir=folder))  # this call's alone
+        _recover(common, task, folder)
+        work = Path(tempfile.mkdtemp(prefix=f".{n}-{os.getpid()}-", dir=folder))  # its own
     except OSError as error:
         raise Refused(f"the bundle cannot be stored: {error}") from error
     try:
@@ -120,6 +122,25 @@ def accept(
         return head
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _recover(common: Path, task: str, folder: Path) -> None:
+    """Finish or remove the folders in ``folder`` left by calls whose process is gone."""
+    for stale in folder.glob(".*-*-*"):
+        n, pid = stale.name[1:].split("-")[:2]
+        try:
+            os.kill(int(pid), 0)
+            continue  # its call may still be running
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            continue
+        ref = _git(common, "rev-parse", "-q", "--verify", f"refs/devloop/import/{task}/{n}")
+        heads = _git(common, "bundle", "list-heads", str(stale / "bundle")).stdout.split()
+        record = folder / f"{n}.bundle"
+        if heads[:1] == ref.stdout.split() and heads and not record.exists():
+            (stale / "bundle").replace(record)  # killed after its transaction committed
+        shutil.rmtree(stale, ignore_errors=True)
 
 
 def _checked(
@@ -146,6 +167,14 @@ def _checked(
     _ok(common, "unreadable pack", "index-pack", "--stdin", "--fix-thin", str(pack), data=body)
     idx = pack.with_suffix(".idx").read_bytes()
     carried = _ok(common, "the pack cannot be listed", "show-index", data=idx).split()[1::3]
+    known = _ok(
+        common,
+        "the clone's objects cannot be listed",
+        "cat-file",
+        "--batch-check=%(objectname)",
+        data="\n".join(carried).encode(),
+    )
+    lacked = [line.split()[0] for line in known.splitlines() if line.endswith(" missing")]
     _ok(
         common,
         "fsck refused the bundle's objects",
@@ -175,8 +204,10 @@ def _checked(
         "the new objects cannot be sized",
         "cat-file",
         "--batch-check=%(objectsize)",
-        data="\n".join({*new.split(), *carried}).encode(),  # with the bases its deltas need
+        data="\n".join({*new.split(), *lacked}).encode(),
     )
+    if "missing" in sizes:  # the fetch skipped the pack, since the clone has its head
+        raise Refused("the bundle carries objects its fetch did not keep")
     unpacked = sum(int(size) for size in sizes.split())
     if unpacked > caps.unpacked:
         raise Refused(f"the bundle unpacks to {unpacked} bytes, over the cap of {caps.unpacked}")
