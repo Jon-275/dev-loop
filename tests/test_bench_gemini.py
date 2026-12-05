@@ -176,10 +176,22 @@ def test_a_gemini_run_is_judged_like_a_claude_run_and_its_gaps_are_named(
     assert permissions["sandbox"] == "none"
 
 
-def test_claude_keeps_its_own_permissions_and_environment() -> None:
-    """Adding Gemini changes nothing for Claude Code."""
+def test_claude_and_gemini_each_get_only_their_own_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both start minimal; neither tool is given the other's login variables."""
+    for name in (
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+    ):
+        monkeypatch.setenv(name, "login")
     assert session.TOOLS["claude"].permissions == {}
-    assert runner.environment("claude").mode == "inherited"
+    claude, gemini = runner.environment("claude"), runner.environment("gemini")
+    assert (claude.mode, gemini.mode) == ("minimal", "minimal")
+    assert {"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} <= set(claude.values)
+    assert not [k for k in claude.values if k.startswith(("GEMINI_", "GOOGLE_"))]
+    assert {"GEMINI_API_KEY", "GOOGLE_API_KEY"} <= set(gemini.values)
+    assert not [k for k in gemini.values if k.startswith(("ANTHROPIC_", "CLAUDE_"))]
     assert runner.environment("gemini").values["GEMINI_SANDBOX"] == "false"
     assert runner.environment("gemini").values["GEMINI_CLI_TRUST_WORKSPACE"] == "true"
 

@@ -58,6 +58,13 @@ def test_every_trial_is_shown_and_a_task_s_figure_is_its_trials_passed_never_its
     assert "- fix-bug trial 2: hidden tests pass: 1 of 4 hidden tests passed; x" in report
 
 
+def test_a_scorecard_says_minimal_unless_told_otherwise() -> None:
+    """The default is the environment every session now gets; ``inherited`` is never implied."""
+    scored = scorecard.card([_run("fix-bug", 1, PASS)], "claude")
+    assert scored.environment == "minimal"
+    assert "environment: minimal;" in scorecard.markdown(scored)
+
+
 def test_trials_not_judged_stopped_and_not_run_count_against_the_ones_asked() -> None:
     """Out of three asked, one passed: never "1 of 1"."""
     planned = scorecard.plan(["fix-bug"], 4)

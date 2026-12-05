@@ -4,7 +4,7 @@ Each task gets a fresh copy of the fixture project. The agent runs headless in i
 task's prompt, under a time limit; its transcript goes to a log file next to the
 scorecard and is never printed, since it can hold anything the agent saw. Then the
 task's checks judge what the agent left. Runs are local only (decision 0006): the agent
-uses the maintainer's own login.
+uses the maintainer's own login and only the minimal environment.
 
 Exit codes: 0 every check passed, 1 a check failed, 2 the benchmark could not run (the
 agent CLI is not installed, an unknown task, or hidden tests devloop cannot read), 3 no
@@ -290,12 +290,13 @@ def run_task(
 def environment(tool: str) -> session.Environment:
     """Return what the agent starts with (docs/benchmark.md).
 
-    Claude Code gets the caller's environment, as before. Gemini CLI gets the minimal
-    one, with only the variables it signs in with, when set, and :data:`GEMINI_SET`.
+    Both tools get the minimal environment with only their own login variables, when set:
+    :data:`session.CLAUDE_LOGIN` for Claude Code, as ``devloop run`` gives it, and
+    :data:`GEMINI_LOGIN` with :data:`GEMINI_SET` for Gemini CLI.
     """
     if tool == "gemini":
         return session.minimal_env(inherit=GEMINI_LOGIN, extra=GEMINI_SET)
-    return session.inherited_env()
+    return session.minimal_env(inherit=session.CLAUDE_LOGIN)
 
 
 def default_out() -> Path:
