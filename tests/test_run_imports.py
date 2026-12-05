@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -131,20 +130,20 @@ def test_the_cap_counts_no_object_the_clone_already_has(tmp_path: Path) -> None:
     accept(clone / ".git", "t", 1, (tmp_path / "edit").read_bytes(), base, None, CAPS)
 
 
+@pytest.mark.parametrize("error", [Crash, KeyboardInterrupt, OSError])
 def test_a_call_killed_after_its_transaction_leaves_its_record_for_the_next_one(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    error: type[BaseException], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clone, box, given = owner(tmp_path)
     data, dead = bundle(box, given, "honest", 1), subprocess.Popen(["true"])
     dead.wait()
 
     def killed(*args: object) -> None:
-        """Die here, as SIGKILL would: nothing after this point runs."""
-        raise Crash
+        """Fail to move the record into place, once the refs have moved."""
+        raise error
 
-    with monkeypatch.context() as patch, pytest.raises(Crash):
+    with monkeypatch.context() as patch, pytest.raises(error):
         patch.setattr(os, "getpid", lambda: dead.pid)
-        patch.setattr(shutil, "rmtree", lambda *args, **kwargs: None)
         patch.setattr(Path, "replace", killed)
         accept(clone / ".git", "t", 1, data, given, None, CAPS)
     head = run(clone, "rev-parse", "refs/devloop/import/t/1")

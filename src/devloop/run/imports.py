@@ -127,16 +127,31 @@ def accept(
         work = Path(tempfile.mkdtemp(prefix=f".{n}-{os.getpid()}-", dir=folder))  # its own
     except OSError as error:
         raise Refused(f"the bundle cannot be stored: {error}") from error
+    keep = False  # whether the refs may have moved with the record not yet in place
     try:
         try:
             (work / "bundle").write_bytes(bundle)
         except OSError as error:
             raise Refused(f"the bundle cannot be stored: {error}") from error
         head = _checked(common, task, n, work, given, expect, caps)
+        absent = "0" * len(head)
+        moves = (
+            f"start\noption no-deref\ncreate refs/devloop/import/{task}/{n} {head}\n"
+            f"option no-deref\nupdate refs/heads/run/{task} {head} {expect or absent}\n"
+            "prepare\ncommit\n"
+        )
+        keep = True  # an interrupt, a timeout or a failed move leaves it for _recover
+        done = _git(common, "update-ref", "--stdin", data=moves.encode())
+        if done.returncode:
+            keep = False
+            said = done.stderr.decode(errors="replace").strip()[:300]
+            raise Refused(f"compare-and-set on run/{task} lost: {said}")
         (work / "bundle").replace(folder / f"{n}.bundle")  # committed: kept as the record
+        keep = False
         return head
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        if not keep:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def _recover(common: Path, task: str, folder: Path) -> None:
@@ -165,7 +180,7 @@ def _recover(common: Path, task: str, folder: Path) -> None:
 def _checked(
     common: Path, task: str, n: int, work: Path, given: str, expect: str | None, caps: Caps
 ) -> str:
-    """Check the bundle in ``work`` and take it in, as :func:`accept` says; return its head."""
+    """Check the bundle in ``work`` and fetch it, as :func:`accept` says; return its head."""
     stored, pack = work / "bundle", work / "carried.pack"
     _ok(
         common,
@@ -233,10 +248,4 @@ def _checked(
     unpacked = _parsed("the object sizes", lambda: sum(int(size) for size in sizes.split()))
     if unpacked > caps.unpacked:
         raise Refused(f"the bundle unpacks to {unpacked} bytes, over the cap of {caps.unpacked}")
-    absent = "0" * len(head)
-    moves = (
-        f"start\noption no-deref\ncreate refs/devloop/import/{task}/{n} {head}\noption no-deref\n"
-        f"update refs/heads/run/{task} {head} {expect or absent}\nprepare\ncommit\n"
-    )
-    _ok(common, f"compare-and-set on run/{task} lost", "update-ref", "--stdin", data=moves.encode())
     return head
