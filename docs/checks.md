@@ -223,9 +223,16 @@ design reads it: one full run per ready pull request each time the default branc
 changes under it, and none for a stacked merge that keeps the tree. A push refresh that
 fails fails its run: re-run it, since the schedule does not look at a success again.
 
-**A limit.** Between a merge and the refresh there is a short window in which a pull
-request can merge on its earlier result: with `strict` off in branch protection nothing
-stops it. A merge queue, or `strict` on, would close it.
+**An accepted limit.** Between a merge and the refresh there is a short window in which
+a pull request can merge on its earlier result: with `strict` off in branch protection
+nothing stops it. The owner accepted it until the merge queue at the org move closes it
+(decision 0020); `strict` on would close it too.
+
+**A limit not yet decided.** GitHub recomputes a pull request's test merge in its own
+time, and it can lag the default branch by hours. The gate checks that the test merge
+merges this head, but not that its other parent is the default branch's tip now, so a
+full run can test the head against an older default branch. The owner has not decided
+this yet; the merge queue at the org move would close it.
 
 **Which copy of the workflow.** The gate compares the caller's file (`full_workflow`) at
 the run's commit with the default branch's copy. A caller that calls a shared

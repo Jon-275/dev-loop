@@ -423,3 +423,117 @@ def _on_types(name: str) -> list[str]:
     trigger = _flow(name)
     types: list[str] = (trigger.get("on") or trigger[True])["pull_request_target"]["types"]
     return types
+
+
+def test_a_caller_that_skips_drafts_must_run_when_one_is_made_ready(tmp_path: Path) -> None:
+    from devloop.council import caller_warnings
+
+    flows = tmp_path / ".github" / "workflows"
+    flows.mkdir(parents=True)
+    caller = (WORKFLOWS / "council-trusted.yml").read_text(encoding="utf-8")
+    (flows / "c.yml").write_text(caller, encoding="utf-8")
+    assert caller_warnings(tmp_path) == []
+    (flows / "c.yml").write_text(caller.replace("ready_for_review, ", ""), encoding="utf-8")
+    (warning,) = caller_warnings(tmp_path)
+    assert "skips drafts but has no `ready_for_review`" in warning
+    unskipped = caller.replace("ready_for_review, ", "").replace("pull_request.draft", "x")
+    (flows / "c.yml").write_text(unskipped, encoding="utf-8")
+    assert caller_warnings(tmp_path) == []  # no skip, no need for the event
+
+
+@pytest.mark.parametrize(
+    "skip",
+    [
+        "${{ !github.event['pull_request']['draft'] }}",
+        "${{ !github.event['pull_request' ]['draft'] }}",
+        "${{ !github.event[ 'pull_request' ][ 'draft' ] }}",
+        "${{ github.event.pull_request.draft == false }}",
+    ],
+)
+def test_any_spelling_of_a_draft_skip_needs_ready_for_review(tmp_path: Path, skip: str) -> None:
+    from devloop.council import caller_warnings
+
+    flows = tmp_path / ".github" / "workflows"
+    flows.mkdir(parents=True)
+    caller = (WORKFLOWS / "council-trusted.yml").read_text(encoding="utf-8")
+    caller = caller.replace("ready_for_review, ", "")
+    head, _, tail = caller.partition("jobs:\n")
+    gate = f"  ready:\n    if: {skip}\n    runs-on: ubuntu-24.04\n    steps: [{{run: 'true'}}]\n"
+    unskipped = tail.replace("!github.event.pull_request.draft", "true").replace(
+        "  council:\n", "  council:\n    needs: ready\n", 1
+    )
+    (flows / "c.yml").write_text(head + "jobs:\n" + gate + unskipped, encoding="utf-8")
+    (warning,) = caller_warnings(tmp_path)
+    assert "skips drafts" in warning
+
+
+def _caller_with(tmp_path: Path, jobs: str, needs: str) -> list[str]:
+    """Return the warnings for council-trusted.yml with no draft skip and no ready event.
+
+    ``jobs`` are added before the council job, and the council job gets ``needs``.
+    """
+    from devloop.council import caller_warnings
+
+    flows = tmp_path / ".github" / "workflows"
+    flows.mkdir(parents=True, exist_ok=True)
+    caller = (WORKFLOWS / "council-trusted.yml").read_text(encoding="utf-8")
+    head, _, tail = caller.replace("ready_for_review, ", "").partition("jobs:\n")
+    tail = tail.replace("!github.event.pull_request.draft", "true")
+    tail = tail.replace("  council:\n", f"  council:\n{needs}", 1)
+    (flows / "c.yml").write_text(head + "jobs:\n" + jobs + tail, encoding="utf-8")
+    return caller_warnings(tmp_path)
+
+
+SKIP = (
+    "    if: ${{ !github.event.pull_request.draft }}\n    runs-on: x\n    steps: [{run: 'true'}]\n"
+)
+PLAIN = "    runs-on: x\n    steps: [{run: 'true'}]\n"
+
+
+def test_a_draft_skip_in_a_job_the_council_does_not_need_is_not_a_skip(tmp_path: Path) -> None:
+    """The council runs on drafts here; another job that skips them needs no event."""
+    assert _caller_with(tmp_path, f"  other:\n{SKIP}", "") == []
+    assert _caller_with(tmp_path, f"  other:\n{SKIP}  plain:\n{PLAIN}", "    needs: plain\n") == []
+
+
+@pytest.mark.parametrize(
+    "needs",
+    [
+        "    needs: [plain, first]\n",
+        "    needs:\n      - plain\n      - 'first'\n",
+        "    needs:\n    - plain\n    - first\n",
+        "    needs: [\n      plain, first ]\n",
+    ],
+)
+def test_a_draft_skip_in_a_job_the_council_needs_at_any_depth_counts(
+    tmp_path: Path, needs: str
+) -> None:
+    jobs = f"  ready:\n{SKIP}  first:\n    needs: ready\n{PLAIN}  plain:\n{PLAIN}"
+    (warning,) = _caller_with(tmp_path, jobs, needs)
+    assert "skips drafts" in warning
+
+
+@pytest.mark.parametrize("needs", ["    needs: missing\n", "    needs: [\n      plain ]\n"])
+def test_a_need_that_cannot_be_read_reads_the_whole_file(tmp_path: Path, needs: str) -> None:
+    """A name not found, or a shape the reader does not know: one warning too many."""
+    (warning,) = _caller_with(tmp_path, f"  other:\n{SKIP}  plain:\n{PLAIN}", needs)
+    assert "skips drafts" in warning
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ("  c:\n    runs-on: x\n", []),
+        ("  c:\n    needs: a\n", ["a"]),
+        ("  c:\n    needs: [a, 'b']\n", ["a", "b"]),
+        ("  c:\n    needs:\n      - a\n      - b\n    runs-on: x\n", ["a", "b"]),
+        ('  c:\n    needs:\n    - a\n    - "b"\n    runs-on: x\n', ["a", "b"]),
+        ("  c:\n    needs: [\n      a, b ]\n", None),
+        ("  c:\n    needs: [a,\n      b]\n", None),
+        ("  c:\n    needs:\n    runs-on: x\n", None),
+    ],
+)
+def test_needs_reads_each_shape_or_says_it_cannot(text: str, names: list[str] | None) -> None:
+    from devloop.council import _needs
+
+    assert _needs(text) == names

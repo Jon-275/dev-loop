@@ -29,6 +29,16 @@ Later the same day the owner answered four questions that arose while building i
 - What to do about the replay naming a private project: "Make replay generic
   (Recommended)" (decision 0022).
 
+Then the owner answered two more:
+
+- Whether to accept the window, with `strict` off, in which a pull request can merge on
+  its earlier full run between a merge to the default branch and the refresh: "Accept as
+  limit (Recommended)". The option read: "Record in 0020 that the window is accepted
+  until the merge queue at the org move closes it."
+- When to turn the full run on for dev-loop itself: "Follow-up PR after test
+  (Recommended)". The option read: "Once the stack merges, one follow-up PR after a
+  first manual dispatch on a real PR; the required-status swap still waits for your go."
+
 ## Why
 
 The owner gave no reason with the answers. The reasons the design gives:
@@ -72,11 +82,18 @@ keeps it; it can change without a new decision.
 - `devloop ci-time` shows whether a project's CI time is mostly waiting for runners or
   running tests, so a project can see whether selection pays before it turns it on.
 - Required statuses are a repository setting: the owner changes them.
+- The window after a move of the default branch is a known limit, not a fault to fix
+  here: it stays until a merge queue replaces the gate's refresh. Docs name it as an
+  accepted limit (`docs/checks.md`).
+- dev-loop's own wiring (`gate.full_workflow`, `gate-full.yml` callers, a gate-run and a
+  refresh caller, a `gate-wake.yml` job in `pr-full-checks.yml`) is a separate pull request
+  after this work merges and after one manual dispatch on a real pull request. Making
+  `Full checks` or the new gate required waits for the owner.
 
 ## Scope
 
 How dev-loop and the projects that use it run tests on pull requests: `devloop changes`,
-`[checks]`, `full-checks.yml` and the merge gate's full-run requirement, and the four
+`[checks]`, `full-checks.yml` and the merge gate's full-run requirement, and the six
 later answers above. It does not set any project's required statuses, and it does not
 cover a GitHub merge queue.
 
