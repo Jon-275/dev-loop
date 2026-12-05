@@ -106,7 +106,8 @@ def _gate(
     waits for its own status. Its status has a name no other devloop job posts (the
     labels check, the council, a reviewer or a ``labels.wait_for`` status): that job
     would write its own result under the gate's name. With ``full_workflow`` set, the
-    gate starts the full run itself, so it may not also wait for a Full checks status.
+    gate starts the full run itself, so neither it nor ``labels.wait_for`` may wait for a
+    Full checks status.
     """
     d = Gate()
     context = _str(table, "gate.context", "context", d.context)
@@ -135,11 +136,14 @@ def _gate(
             "pr-full-checks.yml"
         )
     # The gate starts the full run only once everything else it needs has passed, so a
-    # Full checks status or check among those would be waited for and never started.
-    if full_workflow and FULL_CHECKS.casefold() in {name.casefold() for name in needed}:
+    # Full checks status or check among those would be waited for and never started; so
+    # would one in labels.wait_for, which keeps Review labels pending until it ends.
+    if full_workflow and FULL_CHECKS.casefold() in {
+        name.casefold() for name in (*needed, *wait_for)
+    }:
         raise ConfigError(
-            f"gate.statuses and gate.checks may not name {FULL_CHECKS!r} with "
-            "gate.full_workflow set: the gate starts that run itself and would wait for it"
+            f"gate.statuses, gate.checks and labels.wait_for may not name {FULL_CHECKS!r} "
+            "with gate.full_workflow set: the gate starts that run itself and would wait for it"
         )
     return Gate(
         context=context,
