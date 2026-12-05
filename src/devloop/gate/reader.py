@@ -218,17 +218,17 @@ def _full_runs(
 
     Every run created since the pull request was opened is read, newest first, up to
     :data:`RUN_PAGES` pages (GitHub lists at most 1000); a full last page is "could not
-    check", never "missing". The second value counts the runs named for this pull
-    request and head that finished and were created since the test merge was made
-    (``made``), whatever tree or other text they carry, verified or not, plus every run
-    named for this exact tree, finished or not. A run named for another pull request, or whose name does not parse (a
-    mistyped dispatch by hand), is no business of this one. The read fails, so the gate
-    stops starting runs it cannot recognise, when no run since the pull request opened
-    has a name that parses and there are :data:`rules.MAX_FULL_STARTS` or more, and when
-    that many runs name this pull request and head and none of them is verified for this
-    tree: the caller's ``run-name`` may not say what it tested. A run started by a gate
-    that read the earlier test merge, seconds after a new one was made, also counts
-    here: the message says so, and a re-run of the gate judges again.
+    check", never "missing". The second value counts the runs named for this pull request
+    and head that finished and were created since the test merge was made (``made``),
+    whatever tree or other text they carry, verified or not, plus every run named for this
+    exact tree, finished or not. A run named for another pull request, or whose name does
+    not parse (a mistyped dispatch by hand), is no business of this one. The read fails, so
+    the gate stops starting runs it cannot recognise, when no run since the pull request
+    opened has a name that parses and there are :data:`rules.MAX_FULL_STARTS` or more, and
+    when that many runs name this pull request and head and none of them is verified for
+    this tree: the caller's ``run-name`` may not say what it tested. A run started by a gate
+    that read the earlier test merge, seconds after a new one was made, also counts here:
+    the message says so, and a re-run of the gate judges again.
     """
     default = str(_field(pull, "base", "repo", "default_branch"))
     since = str(_field(pull, "created_at") or "")
