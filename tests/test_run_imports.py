@@ -61,11 +61,14 @@ def test_a_task_branch_that_moved_since_the_box_got_its_head_is_not_moved(tmp_pa
 
 def test_an_import_number_is_used_once(tmp_path: Path) -> None:
     clone, box, given = owner(tmp_path)
-    first = accept(clone / ".git", "t", 1, bundle(box, given, "honest", 1), given, None, CAPS)
+    data = bundle(box, given, "honest", 1)
+    first = accept(clone / ".git", "t", 1, data, given, None, CAPS)
     before = _refs(clone)
     with pytest.raises(Refused, match="compare-and-set"):
         accept(clone / ".git", "t", 1, bundle(box, first, "honest", 2), first, first, CAPS)
     assert _refs(clone) == before
+    stored = clone / ".git" / "devloop" / "run" / "imports" / "t" / "1.bundle"
+    assert stored.read_bytes() == data  # the record of the accepted import is kept
 
 
 @pytest.mark.parametrize(
