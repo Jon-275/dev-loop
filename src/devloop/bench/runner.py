@@ -4,7 +4,7 @@ Each task gets a fresh copy of the fixture project. The agent runs headless in i
 task's prompt, under a time limit; its transcript goes to a log file next to the
 scorecard and is never printed, since it can hold anything the agent saw. Then the
 task's checks judge what the agent left. Runs are local only (decision 0006): the agent
-uses the maintainer's own login.
+uses the maintainer's own login and only the minimal environment.
 
 Exit codes: 0 every check passed, 1 a check failed, 2 the benchmark could not run (the
 agent CLI is not installed, an unknown task, or hidden tests devloop cannot read), 3 no
@@ -27,6 +27,7 @@ from pathlib import Path
 from types import FrameType
 
 from devloop import session
+from devloop.atomic import NotFlushed, replace_files
 
 from . import checks, hidden
 from .fixture import materialize
@@ -290,12 +291,13 @@ def run_task(
 def environment(tool: str) -> session.Environment:
     """Return what the agent starts with (docs/benchmark.md).
 
-    Claude Code gets the caller's environment, as before. Gemini CLI gets the minimal
-    one, with only the variables it signs in with, when set, and :data:`GEMINI_SET`.
+    Both tools get the minimal environment with only their own login variables, when set:
+    :data:`session.CLAUDE_LOGIN` for Claude Code, as ``devloop run`` gives it, and
+    :data:`GEMINI_LOGIN` with :data:`GEMINI_SET` for Gemini CLI.
     """
     if tool == "gemini":
         return session.minimal_env(inherit=GEMINI_LOGIN, extra=GEMINI_SET)
-    return session.inherited_env()
+    return session.minimal_env(inherit=session.CLAUDE_LOGIN)
 
 
 def default_out() -> Path:
@@ -329,33 +331,24 @@ def _save(
     """Write the scorecard as Markdown and JSON next to the runs: every save goes here.
 
     Both name the planned trials that were stopped, ended in an error or not run yet.
-    Both files are written in full beside their names first, and only then take them
-    (:func:`_part`), so a save that fails never damages an earlier one. A stop during the
-    save is held until both have their names (:func:`_held`), so the two always agree;
-    only SIGKILL or a crash between the two renames could leave them apart.
+    Both files are written in full beside their names first, under random names
+    (:func:`devloop.atomic.replace_files`), and only then take them, so a save that fails
+    never damages an earlier one. A stop during the save is held until both have their
+    names (:func:`_held`), so the two always agree; only a kill, or a rename that fails,
+    between the two renames could leave them apart.
     """
     with _held():
         scored = card(
             runs, tool, planned, interrupted, hidden_tests, environment(tool).mode, errors
         )
-        parts = [
-            (_part(out / "scorecard.json", json.dumps(as_json(scored), indent=2) + "\n"), "json"),
-            (_part(out / "scorecard.md", markdown(scored)), "md"),
+        files: list[tuple[Path, str | bytes]] = [
+            (out / "scorecard.json", json.dumps(as_json(scored), indent=2) + "\n"),
+            (out / "scorecard.md", markdown(scored)),
         ]
-        for temporary, suffix in parts:
-            os.replace(temporary, out / f"scorecard.{suffix}")
-
-
-def _part(path: Path, text: str) -> Path:
-    """Write ``text`` to a new file beside ``path`` and return it.
-
-    Written in place, a save that was stopped or failed would leave the earlier trials'
-    scorecard empty or cut short.
-    """
-    temporary = path.with_name(f"{path.name}.part")
-    temporary.unlink(missing_ok=True)  # an earlier save's, or a link: never written through
-    temporary.write_text(text, encoding="utf-8")
-    return temporary
+        try:
+            replace_files(files, follow_links=False)
+        except NotFlushed as error:  # both are in place
+            print(f"warning: {error}", file=sys.stderr)
 
 
 def main(argv: Sequence[str]) -> int:

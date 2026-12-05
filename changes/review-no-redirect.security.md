@@ -1,0 +1,1 @@
+- **Model requests follow no redirect.** A reviewer endpoint that answers with a redirect now fails the request with its status; before, the Anthropic reviewer resent the prompt to the redirect's host, and the other reviewers read the redirect host's answer as the review.

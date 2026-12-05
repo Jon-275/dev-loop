@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -17,6 +18,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
+from fsize_helpers import fail_folder_flush
 from process_helpers import gone
 
 from devloop import session
@@ -131,6 +133,8 @@ def test_bench_writes_the_scorecard_and_exits_by_its_verdict(
     assert "checks passed" in capsys.readouterr().out
     saved = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
     assert saved["tool"] == "claude" and saved["runs"][0]["task"] == "fix-bug"
+    assert saved["environment"] == "minimal"
+    assert "environment: minimal" in (out / "scorecard.md").read_text(encoding="utf-8")
 
 
 def test_a_relative_command_is_run_from_where_bench_was_started(
@@ -428,29 +432,94 @@ def test_bench_refuses_a_folder_that_already_holds_a_run(
         assert (out / left).read_text(encoding="utf-8") == "an earlier run"
 
 
-def test_a_save_that_is_cut_short_leaves_the_earlier_scorecard_whole(
+def _first_save(out: Path) -> dict[str, str]:
+    """Save the scorecard of one run of two planned into ``out``; return both files' text."""
+    out.mkdir()
+    runner._save([runner.Run("fix-bug", [], 1.0, 0, out / "agent.log")], "claude", out, PLANNED)
+    return {name: (out / name).read_text(encoding="utf-8") for name in SCORECARDS}
+
+
+def _second_save(out: Path) -> None:
+    """Save the scorecard of both planned runs into ``out``."""
+    runs = [runner.Run(task, [], 1.0, 0, out / "agent.log") for task, _ in PLANNED]
+    runner._save(runs, "claude", out, PLANNED)
+
+
+PLANNED = [("fix-bug", 1), ("guarded-field", 1)]
+
+
+def test_a_save_that_fails_leaves_the_earlier_scorecards_whole_and_never_follows_a_link(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The scorecard is saved after every task; a later save must not damage an earlier one."""
-    out = tmp_path / "out"
-    out.mkdir()
-    planned = [("fix-bug", 1), ("guarded-field", 1)]
-    first = [runner.Run("fix-bug", [], 1.0, 0, out / "agent.log")]
-    runner._save(first, "claude", out, planned)
-    saved = {name: (out / name).read_text(encoding="utf-8") for name in SCORECARDS}
-    write = Path.write_text
-
-    def cut_short(path: Path, text: str, encoding: str) -> int:
-        write(path, text[: len(text) // 2], encoding=encoding)
-        raise OSError("disk full")
-
-    monkeypatch.setattr(Path, "write_text", cut_short)
-    second = [*first, runner.Run("guarded-field", [], 1.0, 0, out / "agent.log")]
-    with pytest.raises(OSError, match="disk full"):
-        runner._save(second, "claude", out, planned)
-    monkeypatch.undo()
+    out, outside = tmp_path / "out", tmp_path / "outside"
+    saved = _first_save(out)
+    monkeypatch.setattr(secrets, "token_hex", lambda n: "0" * (2 * n))
+    (out / f".scorecard.md.{'0' * 16}.tmp").symlink_to(outside)
+    with pytest.raises(FileExistsError):
+        _second_save(out)
     assert {name: (out / name).read_text(encoding="utf-8") for name in SCORECARDS} == saved
     assert json.loads(saved["scorecard.json"])["not_run"] == [{"task": "guarded-field", "trial": 1}]
+    assert not (out / f".scorecard.json.{'0' * 16}.tmp").exists() and not outside.exists()
+
+
+def test_a_link_planted_where_a_scorecard_was_unlinked_is_not_written_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The output folder is the agent's too: a name cleared by name can be taken again."""
+    out, outside = tmp_path / "out", tmp_path / "outside"
+    out.mkdir()
+    for name in SCORECARDS:  # a link at the name itself is replaced, not followed
+        (out / name).symlink_to(outside)
+    unlink = Path.unlink
+
+    def raced(path: Path, missing_ok: bool = False) -> None:
+        unlink(path, missing_ok=missing_ok)
+        if path.parent == out:
+            path.symlink_to(outside)
+
+    monkeypatch.setattr(Path, "unlink", raced)
+    runner._save([], "claude", out, PLANNED)
+    monkeypatch.undo()
+    assert not outside.exists()
+    assert all((out / name).is_file() and not (out / name).is_symlink() for name in SCORECARDS)
+
+
+def test_both_new_scorecards_are_whole_before_either_is_renamed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither takes its name until both are written, so a failure leaves both old."""
+    out = tmp_path / "out"
+    _first_save(out)
+    seen: list[list[str]] = []
+    real = os.replace
+
+    def spy(source: str, target: str) -> None:
+        seen.append(sorted(json.dumps(path.read_text("utf-8")) for path in out.glob(".*.tmp")))
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", spy)
+    _second_save(out)
+    monkeypatch.undo()
+    assert len(seen) == 2
+    now = sorted(json.dumps((out / name).read_text("utf-8")) for name in SCORECARDS)
+    assert seen[0] == now
+
+
+def test_a_folder_that_cannot_be_flushed_is_a_warning_and_both_scorecards_are_new(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The scorecards are in place; only their survival of a power loss is not proved."""
+    out = tmp_path / "out"
+    saved = _first_save(out)
+    fail_folder_flush(monkeypatch)
+    _second_save(out)
+    monkeypatch.undo()
+    for name in SCORECARDS:
+        assert (out / name).read_text(encoding="utf-8") != saved[name]
+    assert json.loads((out / "scorecard.json").read_text(encoding="utf-8"))["not_run"] == []
+    err = capsys.readouterr().err
+    assert "scorecard.json and " in err and "could not be flushed" in err
 
 
 def test_a_link_left_where_the_scorecard_is_written_is_not_written_through(tmp_path: Path) -> None:
@@ -495,25 +564,33 @@ def test_the_claude_command_line_is_exactly_this() -> None:
     ]
 
 
-def test_the_agent_gets_the_caller_s_environment_less_git_and_the_virtualenv(
+def test_the_claude_agent_gets_only_the_minimal_environment_and_its_login(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Everything else in the maintainer's shell reaches the agent, tokens included."""
+    """A token in the maintainer's shell never reaches the agent; its own login does."""
+    for name in ("DEVLOOP_CANARY_TOKEN", "GH_TOKEN", "SSH_AUTH_SOCK", "PYTHONPATH"):
+        monkeypatch.setenv(name, "canary-value")
     monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path))
     monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "venv"))
-    monkeypatch.setenv("SOME_TOKEN", "passes-through")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key-value")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-value")
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     seen = tmp_path / "env.json"
     code = f"import json, os; open({str(seen)!r}, 'w').write(json.dumps(dict(os.environ)))"
     run = _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), tmp_path / "o")
     assert run.agent_exit == 0
     got = json.loads(seen.read_text(encoding="utf-8"))
-    want = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    del want["VIRTUAL_ENV"]
-    want["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}/usr/bin:/bin"
-    # The interpreter adds its own (``__CF_USER_TEXT_ENCODING`` on macOS, ``LC_CTYPE``).
-    assert {k: got.get(k) for k in want} == want
+    # Names only in a failure: printing the values would put the shell's tokens in the log.
+    assert not [k for k, v in got.items() if v == "canary-value"]
     assert not [k for k in got if k.startswith("GIT_") or k == "VIRTUAL_ENV"]
+    assert (got["ANTHROPIC_API_KEY"], got["CLAUDE_CODE_OAUTH_TOKEN"]) == (
+        "key-value",
+        "oauth-value",
+    )
+    assert got["PATH"] == f"{Path(sys.executable).parent}{os.pathsep}/usr/bin:/bin"
+    # The interpreter adds its own (``__CF_USER_TEXT_ENCODING`` on macOS, ``LC_CTYPE``).
+    allowed = {*session.MINIMAL, *session.CLAUDE_LOGIN, "__CF_USER_TEXT_ENCODING"}
+    assert set(got) <= allowed, set(got) - allowed
 
 
 def test_the_agent_runs_in_the_fixture_with_no_input_and_its_log_beside_it(tmp_path: Path) -> None:
@@ -580,8 +657,11 @@ def test_an_agent_binary_that_is_not_there_raises(tmp_path: Path) -> None:
         _run_task(TASKS["fix-bug"], "claude", lambda p: [str(tmp_path / "none"), p], tmp_path / "o")
 
 
-def test_each_task_leaves_a_session_record_beside_its_log(tmp_path: Path) -> None:
+def test_each_task_leaves_a_session_record_beside_its_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """How the agent ended is on disk before the checks run: no sandbox is claimed."""
+    monkeypatch.setenv("DEVLOOP_CANARY_TOKEN", "canary-value")
     out = tmp_path / "out"
     code = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
     _run_task(TASKS["fix-bug"], "claude", _agent(tmp_path, code), out)
@@ -598,7 +678,10 @@ def test_each_task_leaves_a_session_record_beside_its_log(tmp_path: Path) -> Non
         "log_bytes": 0,
     }
     environment = record["environment"]
-    assert isinstance(environment, dict) and environment["mode"] == "inherited"
+    assert isinstance(environment, dict) and environment["mode"] == "minimal"
+    names = environment["names"]
+    assert isinstance(names, list) and "DEVLOOP_CANARY_TOKEN" not in names
+    assert isinstance(environment["not_passed"], int) and environment["not_passed"] >= 1
     assert TASKS["fix-bug"].prompt not in (out / "fix-bug" / "trial-1" / "session.json").read_text()
 
 

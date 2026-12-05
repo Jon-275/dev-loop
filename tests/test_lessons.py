@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fsize_helpers import fail_folder_flush, run_limited
 
 from devloop import lessons as ls
 from devloop.cli import main
@@ -112,6 +115,94 @@ def test_the_command_writes_the_three_outputs(
     assert main(["lessons", "--root", str(tmp_path)]) == 2
     assert "nothing written" in capsys.readouterr().err
     assert (tmp_path / "AGENTS.md").read_text() == before
+
+
+HAND_WRITTEN = "# Agents\n\n" + "Hand-written rule.\n" * 1500
+OUTPUTS = ("docs/lessons-learned.md", "data/lessons.json", "AGENTS.md")
+
+
+def _lessons_project(root: Path) -> None:
+    """Write a project whose three lessons outputs hold old text."""
+    (root / "devloop.toml").write_text(
+        '[framework]\nversion = "0.3"\n[review]\nlessons = "data/lessons.json"\n'
+    )
+    (root / "devloop").mkdir()
+    (root / "devloop" / "lessons_seed.json").write_text(json.dumps(SEED))
+    for rel in OUTPUTS:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(HAND_WRITTEN if rel == "AGENTS.md" else f"old {rel}\n")
+
+
+def _contents(root: Path) -> list[str]:
+    """Return the three outputs' text, in the order they are written."""
+    return [(root / rel).read_text() for rel in OUTPUTS]
+
+
+@pytest.mark.parametrize("failing", [0, 1, 2])
+def test_a_write_failing_at_any_step_leaves_each_file_whole_and_names_them(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failing: int,
+) -> None:
+    root, clean = tmp_path / "root", tmp_path / "clean"
+    root.mkdir()
+    _lessons_project(root)
+    shutil.copytree(root, clean)
+    old = _contents(root)
+    assert main(["lessons", "--root", str(clean)]) == 0
+    new = _contents(clean)
+    capsys.readouterr()
+    calls: list[str] = []
+    real = os.replace
+
+    def replace(src: str, dst: str) -> None:
+        calls.append(dst)
+        if len(calls) == failing + 1:
+            raise OSError(28, "No space left on device")
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    assert main(["lessons", "--root", str(root)]) == 2
+    monkeypatch.undo()
+    assert _contents(root) == new[:failing] + old[failing:]
+    err = capsys.readouterr().err
+    written = ", ".join(OUTPUTS[:failing]) or "none"
+    assert f"could not write {OUTPUTS[failing]}: " in err
+    assert f"written: {written}; not written: {', '.join(OUTPUTS[failing:])}." in err
+    assert main(["lessons", "--root", str(root)]) == 0
+    assert _contents(root) == new
+
+
+def test_an_agents_md_write_cut_short_keeps_the_hand_written_text(tmp_path: Path) -> None:
+    _lessons_project(tmp_path)
+    done = run_limited(
+        "from devloop.cli import main\nlimit(10000)\nraise SystemExit(main(['lessons']))\n",
+        tmp_path,
+    )
+    assert (tmp_path / "AGENTS.md").read_text() == HAND_WRITTEN
+    assert done.returncode == 2
+    assert "written: docs/lessons-learned.md, data/lessons.json; not written: AGENTS.md" in (
+        done.stderr
+    )
+
+
+def test_outputs_written_but_not_flushed_count_as_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, clean = tmp_path / "root", tmp_path / "clean"
+    root.mkdir()
+    _lessons_project(root)
+    shutil.copytree(root, clean)
+    assert main(["lessons", "--root", str(clean)]) == 0
+    capsys.readouterr()
+    fail_folder_flush(monkeypatch)
+    assert main(["lessons", "--root", str(root)]) == 0
+    monkeypatch.undo()
+    assert _contents(root) == _contents(clean)
+    out = capsys.readouterr()
+    assert out.err.count("was written, but its folder could not be flushed to disk") == 3
+    assert "not written" not in out.err and "Wrote the lessons" in out.out
 
 
 @pytest.mark.parametrize(

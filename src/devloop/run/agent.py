@@ -24,8 +24,6 @@ from devloop.run.api import SessionOutcome, WorldError
 from devloop.run.ledger import weighted
 from devloop.task_file import Task
 
-#: The variables a session gets beyond the minimal ones: the agent's own login, if set.
-LOGIN = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
 #: Seconds in one of ``[run]``'s minutes (tests make it shorter).
 MINUTE = 60.0
 
@@ -74,7 +72,7 @@ def start(
             run.session_minutes * MINUTE,
             session.Settings(run.allowed_tools, run.max_turns),
             out,
-            environment=session.minimal_env(inherit=LOGIN),
+            environment=session.minimal_env(inherit=session.CLAUDE_LOGIN),
             idle_timeout=run.idle_minutes * MINUTE,
         )
     except (OSError, ValueError) as error:

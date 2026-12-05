@@ -12,6 +12,7 @@ nav:
   - Concepts: concepts.md
   - Adoption: adoption.md
   - Configuration: configuration.md
+  - Quick and full checks: checks.md
   - Skills: skills.md
   - Council: council.md
   - Hand-off notes: notes.md
@@ -50,7 +51,9 @@ nav:
       - The loop and its merge authority: decisions/0017-the-loop.md
       - Agent permissions: decisions/0018-agent-permissions.md
       - Test lines count half: decisions/0019-tests-count-half.md
+      - Quick checks on every push, full checks once before merge: decisions/0020-quick-and-full-checks.md
       - Reflection kept, not presented: decisions/0021-reflection-kept-not-presented.md
       - The replay names no project: decisions/0022-replay-names-no-project.md
       - Session isolation: decisions/0023-session-isolation.md
       - The loop's authority is configuration: decisions/0024-loop-authority-is-configuration.md
+      - Writable defaults to the project: decisions/0025-writable-defaults-to-the-project.md

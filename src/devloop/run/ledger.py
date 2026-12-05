@@ -25,13 +25,27 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeGuard
 
 VERSION = 1
-EVENTS = ("start", "end", "stop", "accept-unknown", "wait", "release", "posted", "dropped")
+EVENTS = ("start", "end", "stop", "accept-unknown", "wait", "release", "posted", "dropped", "box")
+#: A box's id, its kinds, and the states a ``box`` event records (``devloop.run.box``).
+BOX_ID = re.compile(r"[a-z0-9-]{1,80}")
+BOX_KINDS = ("build", "review", "judge", "verify", "env")
+BOX_STATES = (
+    "recorded",
+    "prepared",
+    "running",
+    "ended",
+    "exported",
+    "reaped",
+    "destroyed",
+    "failed",
+)
 #: The most thread ids one review session's replies may name in the ledger.
 MAX_THREADS = 1000
 #: Cache reads count this much of a token (decision 0017, answer 5).
@@ -104,6 +118,28 @@ def _replies_ok(value: object) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class BoxSeen:
+    """A box the ledger names: its task and session number, its kind and its newest state."""
+
+    task: str | None
+    n: int
+    kind: str
+    state: str
+
+
+def _box_ok(event: dict[str, object]) -> bool:
+    """Return whether a ``box`` event names a box id, a kind, a state and a session number."""
+    box = event.get("box")
+    return (
+        isinstance(box, str)
+        and BOX_ID.fullmatch(box) is not None
+        and event.get("kind") in BOX_KINDS
+        and event.get("state") in BOX_STATES
+        and _number(event.get("n"))
+    )
+
+
 def _state(data: bytes) -> dict[str, object]:
     """Return what the seal says about ``data``: its length and hash."""
     return {"length": len(data), "sha256": hashlib.sha256(data).hexdigest()}
@@ -129,6 +165,7 @@ def _valid(event: object) -> bool:
         and ("n" not in event or _number(event["n"]))
         and (event["event"] not in ("posted", "dropped") or _number(event.get("n")))
         and ("replies" not in event or _replies_at_end(event))
+        and (event["event"] != "box" or _box_ok(event))
     )
 
 
@@ -385,6 +422,29 @@ class Ledger:
     def released_replies(self, task: str) -> Pending | None:
         """Return the replies the owner released the task from, not yet recorded dropped."""
         return self._replies(task)[1]
+
+    def boxes(self) -> dict[str, BoxSeen]:
+        """Return each box the ledger names, with its newest state.
+
+        A box keeps its task, session number and kind: an event that names it with
+        another makes the ledger unreadable.
+        """
+        found: dict[str, BoxSeen] = {}
+        for event in self.events():
+            if event["event"] != "box":
+                continue
+            box, task = str(event["box"]), event["task"]
+            seen = BoxSeen(
+                task if isinstance(task, str) else None,
+                int(str(event["n"])),
+                str(event["kind"]),
+                str(event["state"]),
+            )
+            was = found.get(box)
+            if was is not None and (was.task, was.n, was.kind) != (seen.task, seen.n, seen.kind):
+                raise LedgerError(f"{self.path}: box {box} changes its task, number or kind")
+            found[box] = seen
+        return found
 
     def next_number(self, task: str) -> int:
         """Return the number the task's next session gets: one more than any so far."""

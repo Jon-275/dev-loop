@@ -74,6 +74,8 @@ A group keeps only the newest waiting run. That is right for a check that reads
 everything again each time, like the gate. A check that learns something from each
 event must not lose one: [`base.yml`](base-check.md) adds `queue: max`, which keeps up
 to 100 waiting runs (GitHub documents it for github.com and Enterprise Cloud).
+`main-health.yml` queues the same way for each workflow: a dropped run could be the one
+for main's head, and then nobody reports main's state.
 
 **What goes wrong with cancelling.** A cancelled run leaves no answer. If it had already
 posted `pending`, the commit stays pending. It also leaves a row of cancelled jobs on

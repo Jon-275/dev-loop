@@ -1,0 +1,1 @@
+- **Files are replaced whole.** The feedback store, the lessons outputs and the pre-push hook are written to a temporary file and renamed into place, so an interrupted or failed write leaves the old file instead of a short one. The hook is executable from the moment it exists, and `devloop lessons` names the files it wrote and the ones it did not.

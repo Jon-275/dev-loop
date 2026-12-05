@@ -66,6 +66,18 @@ per trial), `interrupted`, `errors`, `not_run`, `per_task`, `cli_versions` and
 `tokens_total`, which holds for each kind its `total` (`null` when no trial reported
 that kind, never 0), `trials_counted` and `left_out`.
 
+Before this change, Claude Code got your shell's whole environment. No release wrote that
+into a scorecard: devloop 0.14.0 and earlier have no `environment` line, no hidden tests
+and other checks, so their scorecards do not compare with today's. Unreleased builds from
+`main` that wrote an `environment` line before this change say `environment: inherited`;
+from this change on it says `minimal`. The `environment` line marks the change, not a
+version number. Between those builds and this change, the tasks, checks, hidden tests and
+Claude Code's fixture are unchanged, so the environment is the only known difference, and
+the hidden-test hashes in the header confirm the hidden tests match. A variable in the old
+shell (a model choice, a proxy, a Claude Code setting) could have changed an `inherited`
+run, and nothing recorded which: compare an `inherited` scorecard with a `minimal` one
+only with that in mind.
+
 The agent runs in print mode (`claude -p`) with file edits accepted and pre-approved to
 run only `git`, Python and `devloop`; any other command is denied, since print mode
 cannot ask. These rules name commands and are not a sandbox: Python and `git` can
@@ -74,9 +86,22 @@ login, so your own settings, `CLAUDE.md` and plugins load as well: a result that
 from another maintainer's can come from that, and allow rules in your own settings may
 be added to the benchmark's (Claude Code's documentation does not say).
 
-The agent is started by `devloop.session`, in its own process group. It gets your
-shell's whole environment except `GIT_*` and `VIRTUAL_ENV`, so a token exported in that
-shell is readable by the agent: run the benchmark from a shell without them. Stopping
+The agent is started by `devloop.session`, in its own process group. It starts with the
+minimal environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`,
+`LC_CTYPE`, `TERM`, `TMPDIR`, `TZ`) plus `ANTHROPIC_API_KEY` and
+`CLAUDE_CODE_OAUTH_TOKEN` when they are set, the same as `devloop run`; nothing else in
+your shell, a token included, reaches it. A login stored by Claude Code (the macOS
+Keychain, or `~/.claude/.credentials.json` on Linux) is found through `HOME`. It is still
+not a sandbox: with `HOME` the agent can read your files, your Claude Code settings and
+their `env` block load, and Python and `git` can reach the network.
+
+What does not pass: a sign-in through a gateway (`ANTHROPIC_BASE_URL`,
+`ANTHROPIC_AUTH_TOKEN`), Bedrock or Vertex (`CLAUDE_CODE_USE_BEDROCK`,
+`CLAUDE_CODE_USE_VERTEX` and their cloud credentials), `CLAUDE_CONFIG_DIR`, or a proxy
+(`HTTPS_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS`). With one of those the agent cannot
+sign in, and its trials fail their checks. Model and behaviour variables in your shell
+(`ANTHROPIC_MODEL`, `CLAUDE_CODE_*`) no longer apply either; set what the agent needs in
+your Claude Code settings instead, knowing it then applies there too. Stopping
 the agent kills its process group; a process that put itself in a new session is not in
 the group and is not stopped. If the agent is still there five seconds after it was
 killed, its files could still change, so that trial is not judged: the scorecard names it
@@ -144,7 +169,7 @@ benchmark from. Then `devloop bench --tool gemini --trials 1`.
   `.gemini/settings.json` applies: `AGENTS.md` as a context file, redaction on, and
   `ignoreLocalEnv`. A test checks all three with the installed Gemini CLI's own settings
   loader, no prompt and no sign-in (skipped without `gemini` and `node`).
-- **Environment.** Gemini starts with the minimal environment, plus `GEMINI_API_KEY`,
+- **Environment.** Gemini starts with the minimal environment, as Claude Code does, plus `GEMINI_API_KEY`,
   `GOOGLE_API_KEY`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`,
   `GOOGLE_APPLICATION_CREDENTIALS` and `GOOGLE_GENAI_USE_VERTEXAI` when they are set.
   Gemini also loads an `.env` file on its own: the first `.gemini/.env` or `.env` in the

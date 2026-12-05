@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 import pytest
 from budgets import reads
+from fsize_helpers import fail_folder_flush, run_limited
 from review_helpers import PROVIDER
 
 from devloop.cli import main
@@ -234,6 +237,67 @@ def test_the_command_writes_the_store_only_after_a_full_read(
     )
     assert fb.main(tmp_path, env) == 0
     assert json.loads((tmp_path / "data" / "feedback.json").read_text())["version"] == 2
+
+
+OLD_STORE = '{"version": 2, "records": [], "suppressed": []}\n'
+BIG_STORE = {"version": 2, "records": [{"title": "x" * 2000}], "suppressed": []}
+
+
+def _store_project(tmp_path: Path) -> Path:
+    """Write a project whose feedback store holds ``OLD_STORE``; return the store."""
+    (tmp_path / "devloop.toml").write_text(
+        '[framework]\nversion = "0.3"\n[review]\nfeedback = "data/feedback.json"\n'
+    )
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "feedback.json").write_text(OLD_STORE)
+    return tmp_path / "data" / "feedback.json"
+
+
+def test_a_store_write_cut_short_leaves_the_old_store(tmp_path: Path) -> None:
+    store = _store_project(tmp_path)
+    done = run_limited(
+        "from pathlib import Path\nfrom devloop.review import feedback as fb\n"
+        f"fb.collect = lambda *a, **k: {BIG_STORE!r}\nlimit(500)\n"
+        "raise SystemExit(fb.main(Path('.'), {'GITHUB_TOKEN': 't', 'GITHUB_REPOSITORY': 'o/r'}))\n",
+        tmp_path,
+    )
+    assert store.read_text() == OLD_STORE
+    assert fb.load_store(store)["version"] == 2
+    assert done.returncode == 1
+    assert "could not write data/feedback.json: " in done.stderr
+    assert "the store is as it was" in done.stderr
+
+
+def test_a_store_that_cannot_be_renamed_into_place_is_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _store_project(tmp_path)
+
+    def full(*args: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(fb, "collect", lambda *a, **k: BIG_STORE)
+    monkeypatch.setattr(os, "replace", full)
+    assert fb.main(tmp_path, {"GITHUB_TOKEN": "t", "GITHUB_REPOSITORY": "o/r"}) == 1
+    monkeypatch.undo()
+    err = capsys.readouterr().err
+    assert "No space left on device; the store is as it was" in err
+    assert store.read_text() == OLD_STORE
+    assert not list(store.parent.glob(".*.tmp"))
+
+
+def test_a_store_written_but_not_flushed_is_reported_as_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _store_project(tmp_path)
+    monkeypatch.setattr(fb, "collect", lambda *a, **k: BIG_STORE)
+    fail_folder_flush(monkeypatch)
+    assert fb.main(tmp_path, {"GITHUB_TOKEN": "t", "GITHUB_REPOSITORY": "o/r"}) == 0
+    monkeypatch.undo()
+    assert json.loads(store.read_text()) == BIG_STORE
+    out = capsys.readouterr()
+    assert "was written, but its folder could not be flushed to disk" in out.err
+    assert "as it was" not in out.err and "Collected feedback: 1 records" in out.out
 
 
 @pytest.mark.parametrize("named", ["claude", "nobody"], ids=["a-reviewer", "no-reviewer"])

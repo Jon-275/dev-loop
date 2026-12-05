@@ -5,6 +5,7 @@ final message. ``output_config`` asks for JSON in the review schema at the run's
 thinking is adaptive by default on current models. ``fallbacks: "default"`` lets the API
 re-run a declined request on a fallback model inside the same call. The SDK's own retry
 is off (``max_retries=0``), so devloop's backoff is the only retry and the job budget holds.
+No redirect is followed (``follow_redirects=False``): the prompt goes only to the endpoint.
 """
 
 from __future__ import annotations
@@ -55,6 +56,8 @@ def is_transient(error: BaseException) -> bool:
     if isinstance(error, anthropic.APIStatusError):
         if error.response.headers.get("x-should-retry", "").strip().lower() == "false":
             return False
+        if 300 <= error.status_code < 400:  # a redirect, not followed: it would recur
+            return False
         if error.status_code < 400:  # an error event inside a stream: judge it by its type
             return _error_type(error) in STREAM_RETRY_TYPES
         return error.status_code in MODEL_TRANSIENT_STATUS | {OVERLOADED}
@@ -76,6 +79,8 @@ def describe(error: BaseException) -> str:
     import anthropic
 
     if isinstance(error, anthropic.APIStatusError):
+        if 300 <= error.status_code < 400:
+            return f"HTTP {error.status_code} redirect not followed"
         kind = _error_type(error)
         named = f" {kind}" if kind is not None and _SAFE_CODE.fullmatch(kind) else ""
         if error.status_code < 400:
@@ -106,12 +111,17 @@ def sdk_stream(api_key: str, timeout: float, base_url: str = "") -> Stream:
     """Return a sender that streams one request through the SDK and returns its message.
 
     The endpoint is passed explicitly, so ``ANTHROPIC_BASE_URL`` in the environment
-    cannot send the key elsewhere.
+    cannot send the key elsewhere. No redirect is followed: the prompt goes only to the
+    endpoint, and a 3xx is an ``APIStatusError``.
     """
     import anthropic
 
     client = anthropic.Anthropic(
-        api_key=api_key, base_url=base_url or API_URL, max_retries=0, timeout=timeout
+        api_key=api_key,
+        base_url=base_url or API_URL,
+        max_retries=0,
+        timeout=timeout,
+        http_client=anthropic.DefaultHttpxClient(follow_redirects=False),
     )
 
     def send(request: dict[str, Any]) -> object:

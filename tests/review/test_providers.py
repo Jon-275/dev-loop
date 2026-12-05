@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from devloop import config as cfg
+from devloop.github_client import NoRedirect
 from devloop.review import http, providers
 from devloop.review.model import ATTEMPTS, ReplyCutOff, ReviewError, Usage
 
@@ -215,7 +216,7 @@ def test_post_json_turns_an_error_status_into_a_model_error(
 ) -> None:
     seen: list[urllib.request.Request] = []
 
-    def urlopen(request: urllib.request.Request, timeout: float) -> None:
+    def opened(request: urllib.request.Request, timeout: float) -> None:
         """Record the request and refuse it."""
         seen.append(request)
         headers = Message()
@@ -224,7 +225,9 @@ def test_post_json_turns_an_error_status_into_a_model_error(
             request.full_url, 503, "busy", headers, io.BytesIO(b'{"error": {"code": "busy"}}')
         )
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    handlers: list[object] = getattr(http._OPENER, "handlers")  # noqa: B009 - untyped
+    assert any(isinstance(handler, NoRedirect) for handler in handlers)
+    monkeypatch.setattr(http._OPENER, "open", opened)
     with pytest.raises(http.ModelError) as caught:
         http.post_json("https://api.example/x", {"x-api-key": "secret"}, {"a": 1}, 5)
     assert caught.value.status == 503 and caught.value.codes() == ["busy"]
