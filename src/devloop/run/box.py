@@ -301,20 +301,27 @@ def _unfiltered(folder: Path, work: Path) -> list[tuple[str, str]]:
 def _unlock(folder: Path) -> frozenset[Path]:
     """Clear the flags and give the owner every right, on ``folder`` and all under it.
 
-    Return the paths it reached: a folder it may not list hides what is under it.
+    Return the paths it reached: a folder it may not list hides what is under it. A path
+    that goes while it walks (a process may still be changing the box) is passed over.
     """
-    reached = {folder}
-    if hasattr(os, "chflags"):
-        os.chflags(folder, 0)
-    folder.chmod(stat.S_IRWXU)  # before the walk, which cannot list a folder it may not read
+    reached: set[Path] = set()
+    _open(folder, reached)  # before the walk, which cannot list a folder it may not read
     for top, folders, names in os.walk(folder):  # a folder is opened after its mode
         for path in [Path(top), *(Path(top) / n for n in folders + names)]:
-            if not path.is_symlink():
-                if hasattr(os, "chflags"):
-                    os.chflags(path, 0)
-                path.chmod(stat.S_IRWXU)
-            reached.add(path)
+            _open(path, reached)
     return frozenset(reached)
+
+
+def _open(path: Path, reached: set[Path]) -> None:
+    """Clear ``path``'s flags and give the owner every right on it, unless it is a link."""
+    try:
+        if not path.is_symlink():
+            if hasattr(os, "chflags"):
+                os.chflags(path, 0)
+            path.chmod(stat.S_IRWXU)
+    except FileNotFoundError:
+        return  # gone already, as rmtree takes a path that goes
+    reached.add(path)
 
 
 class Plain:

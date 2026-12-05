@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from box_fakes import FakeBox, owner, run
 
+from devloop.run import box as box_module
 from devloop.run.box import BoxError, Boxes, BoxFailed, Plain, Ran, box_id
 from devloop.run.imports import Caps, accept
 from devloop.run.ledger import Ledger, LedgerError
@@ -447,6 +448,56 @@ def test_plain_destroys_a_locked_chain_whose_passes_reach_as_much_as_they_remove
     assert plain.run(box, ["sh", "-c", " && ".join(steps)], 60.0) == Ran("exited", 0)
     plain.destroy(box)  # a pass may reach as many new paths as the last one removed
     assert not plain.folder(box).exists()
+
+
+def test_plain_destroys_a_box_whose_paths_go_while_it_walks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    gone = plain.folder(box) / "work" / "gone"
+    gone.write_text("x")
+    chmod = Path.chmod
+
+    def vanish(path: Path, mode: int) -> None:
+        """Lose ``gone`` the moment destroy reaches it, as a process in the box might."""
+        if path == gone and path.exists():
+            path.unlink()
+            raise FileNotFoundError(2, "No such file or directory", str(path))
+        chmod(path, mode)
+
+    monkeypatch.setattr(Path, "chmod", vanish)
+    plain.destroy(box)
+    assert not plain.folder(box).exists()
+
+
+def test_plain_gives_up_destroying_at_the_cap_on_a_tree_that_never_settles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    passes: list[int] = []
+
+    def churn(folder: Path) -> frozenset[Path]:
+        """Reach a different set on every pass, as a tree something keeps changing."""
+        passes.append(1)
+        assert len(passes) <= 1000, "destroy went past its cap"
+        return frozenset({folder / str(len(passes) % 2)})
+
+    def stuck(path: Path) -> None:
+        """Remove nothing."""
+        raise PermissionError(1, "Operation not permitted", str(path))
+
+    monkeypatch.setattr(box_module, "_unlock", churn)
+    monkeypatch.setattr(shutil, "rmtree", stuck)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)  # each pass is quick
+    with pytest.raises(BoxError, match="cannot be removed"):
+        plain.destroy(box)
+    assert len(passes) == 1000  # the cap, and no further
+    monkeypatch.undo()
+    plain.destroy(box)
 
 
 def test_plain_stops_destroying_a_box_no_pass_can_change(
