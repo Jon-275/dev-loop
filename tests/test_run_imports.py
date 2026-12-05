@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
 from box_fakes import KINDS, UNPACKED, bundle, owner, run
 
+from devloop.run import imports
 from devloop.run.imports import Caps, Refused, accept
 
 CAPS = Caps(bundle=2**20, unpacked=UNPACKED)
@@ -81,6 +84,58 @@ def test_an_import_number_is_used_once(tmp_path: Path) -> None:
     assert _refs(clone) == before
     stored = clone / ".git" / "devloop" / "run" / "imports" / "t" / "1.bundle"
     assert stored.read_bytes() == data  # the record of the accepted import is kept
+
+
+def test_an_import_that_loses_the_race_keeps_the_winners_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, box, given = owner(tmp_path)
+    mine, theirs = bundle(box, given, "honest", 1), bundle(box, given, "honest", 2)
+    ready, done, real, lost = threading.Event(), threading.Event(), imports._git, []
+
+    def held(common: Path, *args: str, data: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+        """Hold the first ref transaction until the rival import has committed its own."""
+        if args[0] == "update-ref" and not ready.is_set():
+            ready.set()
+            assert done.wait(60)
+        return real(common, *args, data=data)
+
+    def first() -> None:
+        """Import ``mine``, which loses."""
+        with contextlib.suppress(Refused):
+            lost.append(accept(clone / ".git", "t", 1, mine, given, None, CAPS))
+
+    monkeypatch.setattr(imports, "_git", held)
+    thread = threading.Thread(target=first)
+    thread.start()
+    assert ready.wait(60)
+    head = accept(clone / ".git", "t", 1, theirs, given, None, CAPS)
+    done.set()
+    thread.join()
+    folder = clone / ".git" / "devloop" / "run" / "imports" / "t"
+    assert (lost, run(clone, "rev-parse", "refs/heads/run/t")) == ([], head)
+    assert [(f.name, f.read_bytes()) for f in folder.iterdir()] == [("1.bundle", theirs)]
+
+
+@pytest.mark.parametrize("raced", [False, True])
+def test_a_symbolic_task_ref_never_moves_the_branch_it_names(
+    raced: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, box, given = owner(tmp_path)
+    run(clone, "symbolic-ref", "refs/heads/run/t", "refs/heads/main")
+    real = imports._git
+
+    def unseen(common: Path, *args: str, data: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+        """Miss that the ref is symbolic, as if it turned so after the check."""
+        if args[0] == "symbolic-ref":
+            return subprocess.CompletedProcess(args, 1)
+        return real(common, *args, data=data)
+
+    if raced:
+        monkeypatch.setattr(imports, "_git", unseen)
+    with contextlib.nullcontext() if raced else pytest.raises(Refused, match="symbolic"):
+        accept(clone / ".git", "t", 1, bundle(box, given, "honest", 1), given, given, CAPS)
+    assert run(clone, "rev-parse", "refs/heads/main") == given
 
 
 @pytest.mark.parametrize(

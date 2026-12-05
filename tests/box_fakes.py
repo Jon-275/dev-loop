@@ -27,6 +27,7 @@ KINDS = (
     "missing-prerequisite",
     "two-heads",
     "bomb",
+    "hidden-bomb",
 )
 #: The unpacked cap the tests use: a ``bomb`` unpacks to more, any other bundle to less.
 UNPACKED = 2**20
@@ -92,6 +93,17 @@ def bundle(box: Path, given: str, kind: str, serial: int) -> bytes:
         head = commit(tree, given)
         run(box, "update-ref", "refs/heads/extra", head)
         extra = ["refs/heads/extra"]
+    elif kind == "hidden-bomb":  # an honest head; its pack also carries a bomb it never uses
+        head = commit(tree, given)
+        bomb = run(box, "hash-object", "-w", "--stdin", data=bytes(UNPACKED + serial))
+        names = run(box, "rev-list", "--objects", "--no-object-names", head, f"^{given}")
+        packed = subprocess.run(
+            ["git", "-C", str(box), "pack-objects", "--stdout"],
+            input=f"{names}\n{bomb}\n".encode(),
+            capture_output=True,
+            check=True,
+        )
+        return f"# v2 git bundle\n-{given}\n{head} HEAD\n\n".encode() + packed.stdout
     else:  # a bomb: small as a bundle, larger than the cap once unpacked
         head = commit(_tree(box, "f", bytes(UNPACKED + serial)), given)
     run(box, "update-ref", "--no-deref", "HEAD", head)

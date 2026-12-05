@@ -4,23 +4,31 @@ A box hands back its commits as a git bundle. :func:`accept` stores it under the
 common dir and fetches its objects with fsck on, so a malformed object or a ``.git``
 entry (in any case or HFS-ignorable form) is refused before it is kept. It then checks
 that the bundle names one ``HEAD``, needs only commits the clone has, descends from the
-head the box was given, and unpacks to no more than the cap. Only then, in one ref
-transaction, it creates ``refs/devloop/import/<task>/<n>`` and moves
-``refs/heads/run/<task>`` by compare-and-set: both change, or neither does.
+head the box was given, and that every object its pack carries unpacks to no more than
+the cap. Only then, in one ref transaction, it creates ``refs/devloop/import/<task>/<n>``
+and moves ``refs/heads/run/<task>``, never a ref it names, by compare-and-set: both
+change, or neither does. Only the call whose transaction commits keeps its bundle.
 
 Git runs here with no system or global settings and no hooks, so nothing the loop does
 not choose runs while a box's objects are read.
 
-A limit: the objects of a bundle refused after its fetch (another history, too large
-once unpacked) stay in the object store, unreachable, until gc prunes them. They passed
-fsck, and the unpacked cap still counts them if a later bundle names them.
+Limits:
+
+- The objects of a bundle refused after its fetch (another history, too large once
+  unpacked) stay in the object store, unreachable, until gc prunes them. They passed
+  fsck, and the unpacked cap still counts them if a later bundle names them.
+- The cap also counts the objects the clone already has that the pack's deltas rest on
+  (``--fix-thin`` adds them), so a large honest edit to a large file may be refused
+  before its new objects reach the cap.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -94,25 +102,31 @@ def accept(
         == 0
     ):
         raise Refused(f"import {n} of {task} is already recorded: compare-and-set lost")
-    stored = common / "devloop" / "run" / "imports" / task / f"{n}.bundle"
+    if _git(common, "symbolic-ref", "-q", f"refs/heads/run/{task}").returncode == 0:
+        raise Refused(f"run/{task} is a symbolic ref: only a branch of its own is moved")
+    folder = common / "devloop" / "run" / "imports" / task
     try:
-        stored.parent.mkdir(parents=True, exist_ok=True)
-        part = stored.with_name(stored.name + ".part")
-        part.write_bytes(bundle)
-        part.replace(stored)
+        folder.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix=f".{n}-", dir=folder))  # this call's alone
     except OSError as error:
         raise Refused(f"the bundle cannot be stored: {error}") from error
     try:
-        return _checked(common, task, n, stored, given, expect, caps)
-    except Refused:
-        stored.unlink(missing_ok=True)  # only an accepted bundle is kept, as its record
-        raise
+        try:
+            (work / "bundle").write_bytes(bundle)
+        except OSError as error:
+            raise Refused(f"the bundle cannot be stored: {error}") from error
+        head = _checked(common, task, n, work, given, expect, caps)
+        (work / "bundle").replace(folder / f"{n}.bundle")  # committed: kept as the record
+        return head
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def _checked(
-    common: Path, task: str, n: int, stored: Path, given: str, expect: str | None, caps: Caps
+    common: Path, task: str, n: int, work: Path, given: str, expect: str | None, caps: Caps
 ) -> str:
-    """Check the bundle at ``stored`` and take it in, as :func:`accept` says; return its head."""
+    """Check the bundle in ``work`` and take it in, as :func:`accept` says; return its head."""
+    stored, pack = work / "bundle", work / "carried.pack"
     _ok(
         common,
         "the bundle is malformed or needs commits the clone lacks",
@@ -127,6 +141,11 @@ def _checked(
     if len(heads) != 2 or heads[1] != "HEAD" or not COMMIT.fullmatch(heads[0]):
         raise Refused(f"the bundle must name one HEAD, and names {' '.join(heads)[:200]!r}")
     head = heads[0]
+    data = stored.read_bytes()
+    body = data[data.index(b"\n\n") + 2 :]  # the pack, after the header
+    _ok(common, "unreadable pack", "index-pack", "--stdin", "--fix-thin", str(pack), data=body)
+    idx = pack.with_suffix(".idx").read_bytes()
+    carried = _ok(common, "the pack cannot be listed", "show-index", data=idx).split()[1::3]
     _ok(
         common,
         "fsck refused the bundle's objects",
@@ -156,14 +175,14 @@ def _checked(
         "the new objects cannot be sized",
         "cat-file",
         "--batch-check=%(objectsize)",
-        data=new.encode(),
+        data="\n".join({*new.split(), *carried}).encode(),  # with the bases its deltas need
     )
     unpacked = sum(int(size) for size in sizes.split())
     if unpacked > caps.unpacked:
         raise Refused(f"the bundle unpacks to {unpacked} bytes, over the cap of {caps.unpacked}")
     absent = "0" * len(head)
     moves = (
-        f"start\ncreate refs/devloop/import/{task}/{n} {head}\n"
+        f"start\ncreate refs/devloop/import/{task}/{n} {head}\noption no-deref\n"
         f"update refs/heads/run/{task} {head} {expect or absent}\nprepare\ncommit\n"
     )
     _ok(common, f"compare-and-set on run/{task} lost", "update-ref", "--stdin", data=moves.encode())
