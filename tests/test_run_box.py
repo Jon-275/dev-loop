@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -271,7 +273,10 @@ def _gone(pid: int) -> bool:
         return True
     stat_file = Path(f"/proc/{pid}/stat")
     if stat_file.exists():
-        return _zombie(stat_file.read_text(errors="replace"))
+        try:
+            return _zombie(stat_file.read_text(errors="replace"))
+        except (FileNotFoundError, ProcessLookupError):
+            return True  # collected between the two calls
     shown = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
     return shown.stdout.strip().startswith("Z")
 
@@ -685,6 +690,45 @@ def test_plain_does_not_call_a_git_killed_by_a_signal_a_timeout(
     _fake_git(tmp_path, monkeypatch, "kill -TERM $$")
     with pytest.raises(BoxError, match="failed in the box"):
         plain.export(box, 2**20)
+
+
+def test_a_disk_error_inside_git_fails_the_box_and_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    boxes = Boxes(ledger, plain, "clone", print)
+    box = boxes.open("t", 1, "build")
+
+    def full(*args: object, **kwargs: object) -> None:
+        """Have no space left."""
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(tempfile, "TemporaryFile", full)
+    with pytest.raises(BoxFailed, match="No space left"):
+        boxes.prepare(box, data, given, {})
+    monkeypatch.undo()
+    assert _states(Ledger(ledger.path), box)[-2:] == ["failed", "destroyed"]
+
+
+def test_plain_reports_a_timeout_when_the_command_exits_as_the_wait_gives_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    wait = subprocess.Popen.wait
+
+    def late(self: subprocess.Popen[bytes], timeout: float | None = None) -> int:
+        """Give up waiting only once the command has exited: its group is a zombie."""
+        if timeout is None:
+            return wait(self)
+        time.sleep(0.5)
+        raise subprocess.TimeoutExpired(self.args, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", late)
+    assert plain.run(box, ["sh", "-c", "exit 0"], 30.0) == Ran("timed_out", None)
+    assert box not in plain._groups  # waited on, so its pid may not be killed later
 
 
 def test_plain_stops_reading_git_once_it_passes_the_cap(

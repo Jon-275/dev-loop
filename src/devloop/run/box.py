@@ -279,6 +279,14 @@ def _git(
     for number, (key, value) in enumerate(settings):
         env[f"GIT_CONFIG_KEY_{number}"], env[f"GIT_CONFIG_VALUE_{number}"] = key, value
     command = ["git", "-C", str(cwd), "--no-replace-objects", *args]
+    try:
+        return _run_git(command, env, args[0])
+    except OSError as error:  # the temporary file, the read or the wait: a disk or pipe error
+        raise BoxError(f"git {args[0]} cannot run in the box: {error}") from error
+
+
+def _run_git(command: list[str], env: dict[str, str], verb: str) -> bytes:
+    """Run git's ``command``, its output under the cap and its time under the limit."""
     with tempfile.TemporaryFile() as said:
         try:
             child = subprocess.Popen(
@@ -310,13 +318,13 @@ def _git(
             if child.stdout is not None:
                 child.stdout.close()
         if out is None:
-            raise BoxError(f"git {args[0]} wrote more than {MAX_STATUS} bytes in the box")
+            raise BoxError(f"git {verb} wrote more than {MAX_STATUS} bytes in the box")
         if expired.is_set():
-            raise BoxError(f"git {args[0]} took more than {_GIT_SECONDS} s in the box")
+            raise BoxError(f"git {verb} took more than {_GIT_SECONDS} s in the box")
         if child.returncode:
             said.seek(0)
             text = said.read(500).decode(errors="replace").strip()
-            raise BoxError(f"git {args[0]} failed in the box: {text}")
+            raise BoxError(f"git {verb} failed in the box: {text}")
     return out
 
 
@@ -456,8 +464,12 @@ class Plain:
         try:
             code = child.wait(timeout=seconds)
         except subprocess.TimeoutExpired:
-            self._kill(box)
-            child.wait()
+            try:
+                self._kill(box)
+            except BoxError:
+                if child.poll() is None:  # still running, and it cannot be stopped
+                    raise
+            child.wait()  # an EPERM above was a group of one zombie: it has exited
             self._groups.pop(box, None)  # its pid is free now; nothing may kill by it later
             return Ran("timed_out", None)
         return Ran("signalled", None) if code < 0 else Ran("exited", code)
