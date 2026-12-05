@@ -12,7 +12,7 @@ from __future__ import annotations
 import sys
 import termios
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -132,11 +132,13 @@ class Real:
         out = self._session_folder(task, number)
         return agent.start(task, kind, number, pr, self.clone.worktree(task.id), out, self.run)
 
-    def hand(self, task: Task, pr: PullRequest, number: int) -> frozenset[str]:
+    def hand(self, task: Task, pr: PullRequest, number: int) -> dict[str, str]:
         """Write the open threads of ``pr`` for review session ``number``; return their ids.
 
-        The loop keeps the ids in its ledger, never in a file the session can write, so
-        the replies can be posted after a crash, to these threads only.
+        Each with the id of its last comment then. The loop keeps them in its ledger,
+        never in a file the session can write, so the replies can be posted after a
+        crash, to these threads only, and a reply repeated from an earlier round is told
+        from one posted before the crash.
         """
         out = self._session_folder(task, number)
         try:
@@ -185,7 +187,7 @@ class Real:
         """Wait before looking again."""
         self.sleep(seconds)
 
-    def replies(self, task: Task, pr: PullRequest, number: int, threads: frozenset[str]) -> bool:
+    def replies(self, task: Task, pr: PullRequest, number: int, threads: Mapping[str, str]) -> bool:
         """Post the replies review session ``number`` left, to ``threads`` only; once.
 
         The folder is found from the task and the number; ``threads`` (from the ledger) is
