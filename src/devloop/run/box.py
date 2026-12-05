@@ -25,6 +25,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -246,13 +247,21 @@ def _capped(out: Exported, cap: int) -> Exported:
     return out
 
 
-def _git(cwd: Path, *args: str) -> bytes:
-    """Run git in ``cwd`` with no system or global settings and no hooks; return its output."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, LC_ALL="C")
-    off = ("core.hooksPath=/dev/null", "core.fsmonitor=false", "core.attributesFile=/dev/null")
+def _env(folder: Path) -> dict[str, str]:
+    """Return the environment a box gets: a path, a language, and its own home and temp."""
+    env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8"}
+    env.update(HOME=str(folder / "home"), TMPDIR=str(folder / "tmp"))
+    return env
+
+
+def _git(folder: Path, cwd: Path, *args: str, off: Sequence[str] = ()) -> bytes:
+    """Run git in ``cwd`` of box ``folder``, with the box's environment; return its output.
+
+    No system or global settings, no hooks, no fsmonitor, and the settings in ``off``.
+    """
+    env = {**_env(folder), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     command = ["git", "-C", str(cwd), "--no-replace-objects"]
-    for setting in off:
+    for setting in ("core.hooksPath=/dev/null", "core.fsmonitor=false", *off):
         command += ["-c", setting]
     try:
         done = subprocess.run(
@@ -266,13 +275,40 @@ def _git(cwd: Path, *args: str) -> bytes:
     return done.stdout
 
 
+def _unfiltered(folder: Path, work: Path) -> list[str]:
+    """Return settings that turn off every filter driver the box's clone names."""
+    named = _git(folder, work, "config", "--name-only", "--list", "-z").split(b"\0")
+    keys = [key.decode(errors="replace") for key in named]
+    drivers = {key.rpartition(".")[0] for key in keys if key.startswith("filter.")}
+    return [f"{d}.{key}=" for d in sorted(drivers) for key in ("clean", "smudge", "process")] + [
+        f"{d}.required=false" for d in sorted(drivers)
+    ]
+
+
+def _unlock(folder: Path) -> None:
+    """Clear the flags and give the owner every right, on ``folder`` and all under it."""
+    if hasattr(os, "chflags"):
+        os.chflags(folder, 0)
+    folder.chmod(stat.S_IRWXU)  # before the walk, which cannot list a folder it may not read
+    for top, folders, names in os.walk(folder):  # a folder is opened after its mode
+        for path in [Path(top), *(Path(top) / n for n in folders + names)]:
+            if not path.is_symlink():
+                if hasattr(os, "chflags"):
+                    os.chflags(path, 0)
+                path.chmod(stat.S_IRWXU)
+
+
 class Plain:
     """Today's behaviour: a box is a folder under the clone's common dir, run as the owner.
 
-    It is not isolated. The work can change anything the owner can; git in the box reads
-    the box's own settings; and reap kills only the process group the box started, so a
-    process that left it (``setsid``), or one left by a loop killed with SIGKILL, lives on.
-    Every start says so (:meth:`Boxes.start`).
+    It is not isolated. The work can change anything the owner can, and reap kills only
+    the process group the box started, so a process that left it (``setsid``), or one
+    left by a loop killed with SIGKILL, lives on. Every start says so (:meth:`Boxes.start`).
+
+    Git in the box, as the owner, reads the box's own settings but runs none of the
+    commands they name (hooks, fsmonitor, filter drivers), and gets the box's environment.
+    Reap kills the group by the pid it started with, which the system could in principle
+    have given to another group by then.
     """
 
     name = "plain"
@@ -305,15 +341,14 @@ class Plain:
                 (folder / "data" / name).write_bytes(data)
         except OSError as error:
             raise BoxError(f"box {box} cannot be made: {error}") from error
-        _git(folder, "clone", "-q", "--no-hardlinks", "given.bundle", "work")
-        _git(folder / "work", "checkout", "-q", "--detach", given)
-        _git(folder / "work", "remote", "remove", "origin")
+        _git(folder, folder, "clone", "-q", "--no-hardlinks", "given.bundle", "work")
+        _git(folder, folder / "work", "checkout", "-q", "--detach", given)
+        _git(folder, folder / "work", "remote", "remove", "origin")
 
     def run(self, box: str, argv: Sequence[str], seconds: float) -> Ran:
         """Run ``argv`` in the box's clone, in a group of its own, with the box's home."""
         folder = self.folder(box)
-        env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8"}
-        env.update(HOME=str(folder / "home"), TMPDIR=str(folder / "tmp"))
+        env = _env(folder)
         try:
             with open(folder / "log", "ab") as log:
                 child = subprocess.Popen(
@@ -342,11 +377,14 @@ class Plain:
         work, out = folder / "work", folder / "out.bundle"
         try:
             given = (folder / "given").read_text()
-            raw = _git(work, "status", "--porcelain", "--untracked-files=all")
+            if (work / ".git").is_symlink() or not (work / ".git").is_dir():
+                raise BoxError(f"box {box}'s clone has no .git folder of its own")
+            off = _unfiltered(folder, work)
+            raw = _git(folder, work, "status", "--porcelain", "--untracked-files=all", off=off)
             status = raw.decode(errors="replace")
-            if _git(work, "rev-parse", "HEAD").decode().strip() == given:
+            if _git(folder, work, "rev-parse", "HEAD", off=off).decode().strip() == given:
                 return Exported(None, status)
-            _git(work, "bundle", "create", "-q", str(out), "HEAD", f"^{given}")
+            _git(folder, work, "bundle", "create", "-q", str(out), "HEAD", f"^{given}", off=off)
             if out.stat().st_size > cap:
                 raise BoxError(f"box {box} handed back more than the cap ({cap} bytes)")
             return Exported(out.read_bytes(), status)
@@ -372,15 +410,15 @@ class Plain:
     def destroy(self, box: str) -> None:
         """Remove the box's folder, clearing the flags and modes a session may have set."""
         folder = self.folder(box)
-        if not folder.exists():
+        if not folder.is_dir() or folder.is_symlink():
+            if folder.is_symlink():
+                folder.unlink()
             return
         try:
-            for top, folders, names in os.walk(folder):  # a folder is opened after its mode
-                for path in [Path(top), *(Path(top) / n for n in folders + names)]:
-                    if not path.is_symlink():
-                        if hasattr(os, "chflags"):
-                            os.chflags(path, 0)
-                        path.chmod(stat.S_IRWXU)
+            _unlock(folder)
+            if sys.platform == "darwin":  # strip the ACLs (a "deny delete" among them)
+                subprocess.run(["/bin/chmod", "-R", "-N", str(folder)], check=False, timeout=600)
+                _unlock(folder)
             shutil.rmtree(folder)
         except OSError as error:
             raise BoxError(f"box {box} cannot be removed: {error}") from error

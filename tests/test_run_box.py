@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -244,11 +246,91 @@ def test_plain_destroys_a_box_whatever_the_session_left(tmp_path: Path) -> None:
     (folder / "link").symlink_to(outside)
     locked = folder / "work" / "locked"
     locked.write_text("x")
-    os.chflags(locked, stat.UF_IMMUTABLE)
+    if sys.platform == "darwin":  # chflags and ACLs are macOS's; Linux has neither here
+        subprocess.run(["/bin/chmod", "+a", "everyone deny delete", str(locked)], check=True)
+        subprocess.run(["/bin/chmod", "+a", "everyone deny delete_child", str(folder)], check=True)
+        os.chflags(locked, stat.UF_IMMUTABLE)
     os.chmod(folder / "work", 0o500)
+    os.chmod(folder, 0)  # the session locked its own box folder
     plain.destroy(box)
     assert not folder.exists()
     assert (outside / "keep").read_text() == "keep"
+
+
+def _wait_gone(pid: int) -> None:
+    """Fail unless process ``pid`` is gone within five seconds."""
+    for _ in range(500):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.01)
+    pytest.fail(f"process {pid} outlived its box")
+
+
+def test_plain_gives_the_command_only_the_box_environment_and_no_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    monkeypatch.setenv("LOOP_SECRET", "x")
+    script = "env > ../env-was; cat > ../stdin-was; [ -t 0 ] || echo no > ../tty-was"
+    assert plain.run(box, ["sh", "-c", script], 30.0).how == "exited"
+    folder = plain.folder(box)
+    seen = dict(line.split("=", 1) for line in (folder / "env-was").read_text().splitlines())
+    assert set(seen) - {"PWD", "SHLVL", "_", "OLDPWD"} == {"PATH", "LANG", "HOME", "TMPDIR"}
+    assert seen["TMPDIR"] == str(folder / "tmp")
+    assert (folder / "stdin-was").read_text() == ""
+    assert (folder / "tty-was").read_text() == "no\n"
+
+
+def test_plain_export_runs_no_command_the_box_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    marker = tmp_path / "ran"
+    script = (
+        f"git config filter.evil.clean 'touch {marker}; cat'"
+        f" && git config filter.ev.il.process 'touch {marker}'"
+        " && git config filter.ev.il.required true"
+        f" && git config core.fsmonitor 'touch {marker}'"
+        " && printf 'f filter=evil\\ng filter=ev.il\\n' > .git/info/attributes"
+        " && echo changed > f && echo new > g && touch -t 200001010000 f"
+    )
+    assert plain.run(box, ["sh", "-c", script], 30.0).how == "exited"
+    out = plain.export(box, 2**20)
+    assert " M f" in out.status
+    assert not marker.exists()
+
+
+def test_plain_refuses_a_clone_whose_git_folder_points_elsewhere(tmp_path: Path) -> None:
+    clone, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    work = plain.folder(box) / "work"
+    shutil.rmtree(work / ".git")
+    (work / ".git").write_text(f"gitdir: {clone / '.git'}\n")
+    with pytest.raises(BoxError, match="no .git folder"):
+        plain.export(box, 2**20)
+
+
+def test_a_failed_plain_box_leaves_nothing_running_in_its_group(tmp_path: Path) -> None:
+    clone, plain, given, data = _plain(tmp_path)
+    boxes = Boxes(Ledger(tmp_path / "ledger.jsonl"), plain, "clone", print)
+    box = boxes.open("t", 1, "build")
+    boxes.prepare(box, data, given, {})
+    script = (
+        "sleep 300 & echo $! > ../../child; echo x > g && git add g"
+        " && git -c user.name=a -c user.email=a@example.invalid commit -qm x"
+    )
+    assert boxes.run(box, ["sh", "-c", script], 30.0).how == "exited"
+    child = int((plain.root / "child").read_text())
+    with pytest.raises(BoxFailed):
+        boxes.finish(box, 10)  # over the cap: the box fails
+    _wait_gone(child)
 
 
 @pytest.mark.parametrize("name", ["../x", "Build-1", "x" * 81])
