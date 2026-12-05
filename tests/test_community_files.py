@@ -1,5 +1,6 @@
 """The files a public repository's visitors read: present, linked and pointing at real paths."""
 
+import json
 import re
 from pathlib import Path
 
@@ -61,6 +62,12 @@ def test_every_code_owner_path_exists_and_the_workflows_are_owned() -> None:
     for path, *owners in lines:
         assert owners == ["@Jon-275"], path
         assert (ROOT / path.lstrip("/")).exists(), path
+
+
+def test_greptile_reviews_a_pull_request_when_it_opens_only() -> None:
+    """Decision 0027: later reviews are asked for once, in the final round."""
+    config = json.loads((ROOT / ".greptile" / "config.json").read_text("utf-8"))
+    assert config == {"autoReview": ["open"]}
 
 
 def test_the_issue_templates_are_valid_forms() -> None:

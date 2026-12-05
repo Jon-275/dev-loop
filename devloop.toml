@@ -12,7 +12,7 @@ large_label = "large-pr-approved"
 # Tier 1: what decides whether a change may merge, what holds a key, what every adopter
 # reads or calls, and what an agent is told or allowed (docs/decisions/0007-council.md).
 1 = [
-    ".github/workflows/*", ".github/CODEOWNERS", "devloop.toml",
+    ".github/workflows/*", ".github/CODEOWNERS", ".greptile/**", "devloop.toml",
     "src/devloop/review/*", "src/devloop/gate/*", "src/devloop/council*",
     "src/devloop/sync.py", "src/devloop/config*", "src/devloop/rules.py", "src/devloop/cli.py",
     "src/devloop/repo_*", "src/devloop/tools.py", "src/devloop/agents_md.py", "src/devloop/agent.py",

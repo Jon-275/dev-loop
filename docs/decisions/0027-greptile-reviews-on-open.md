@@ -20,8 +20,9 @@ The options were put to the owner as follows:
 
 ## Why
 
-Greptile charges $1 for each review it completes. The figures given with the question
-came from dev-loop's pull requests between 21 November and 5 December 2026:
+Greptile charges $1 for each base review it completes, and more at the higher effort
+levels, which dev-loop does not set. The figures given with the question came from
+dev-loop's pull requests between 21 November and 5 December 2026:
 
 | Greptile review on a pull request | Reviews | Findings accepted |
 |---|---|---|
@@ -31,10 +32,10 @@ came from dev-loop's pull requests between 21 November and 5 December 2026:
 | The fourth and later | 48 | 17 |
 
 The first review found 141 of the 199 accepted findings for 183 of the 379 reviews.
-Later reviews still found 58, mostly in the fixes themselves, so they were not
-dropped. One review of the final round reads every fix together, and Gemini and the
-council still review every round. The estimate given with the question was about $290
-for each two weeks of this work, against $379.
+Later reviews still found 58, so they were not dropped. One review of the final round
+reads every fix together. Gemini still reviews every push, and the council every round
+of a tier-1 change. The estimate given with the question was about $290 for each two
+weeks of this work, against $379.
 
 ## How to apply
 
@@ -43,8 +44,8 @@ author's reading, which can change without a new decision:
 
 - `.greptile/config.json` sets `"autoReview": ["open"]`. Greptile reads it from the pull
   request's own branch, and a file in the repository overrides its dashboard settings.
-  A pull request branched before the file reached `main` keeps the old behaviour until
-  it merges `main`.
+  Greptile says a change applies to new pull requests, so one opened before this keeps
+  the old behaviour.
 - Before merge, on a pull request whose review rounds changed code, the maintainer (or
   the agent working for them) comments `@greptileai` once, after the last fix is pushed.
   Its findings are answered like any other thread, so a finding there starts one more
@@ -53,7 +54,8 @@ author's reading, which can change without a new decision:
   ([decision 0009](0009-own-model-review.md)), so a push that Greptile no longer reviews
   does not hold a merge. Greptile's threads still need an `accepted:` or `rejected:`
   reply for `Review labels`.
-- `AGENTS.md` and `CONTRIBUTING.md` say this.
+- `AGENTS.md` and `CONTRIBUTING.md` say this. `.greptile/**` is a tier-1 path, so a change
+  to the file gets the council, and `tests/test_community_files.py` pins the setting.
 
 ## Scope
 

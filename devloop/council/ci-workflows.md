@@ -1,7 +1,7 @@
 ---
 name: ci-workflows
 title: CI Workflow Engineer
-summoned_by: [".github/workflows/*", ".github/CODEOWNERS"]
+summoned_by: [".github/workflows/*", ".github/CODEOWNERS", ".greptile/**"]
 tiers: [1]
 reviewer: domain
 ---
