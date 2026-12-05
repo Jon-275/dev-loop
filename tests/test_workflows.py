@@ -170,6 +170,23 @@ def test_main_health_may_write_issues_and_nothing_else() -> None:
     assert job["steps"][-1]["env"]["NEEDS"] == "${{ inputs.needs }}"
 
 
+def test_main_health_runs_one_at_a_time_per_workflow_and_drops_none() -> None:
+    job = _load("main-health.yml")["jobs"]["report"]
+    assert job["concurrency"] == {
+        "group": "devloop-main-health-${{ github.repository }}-${{ github.workflow }}",
+        "queue": "max",
+    }
+    # The group's key is the workflow the issue title names.
+    assert job["steps"][-1]["env"]["WORKFLOW"] == "${{ github.workflow }}"
+
+
+def test_main_health_calls_fit_in_the_job() -> None:
+    from devloop.main_health import GH_TIMEOUT
+
+    job = _load("main-health.yml")["jobs"]["report"]
+    assert 4 * GH_TIMEOUT < job["timeout-minutes"] * 60 / 2
+
+
 def test_ci_reports_main_after_every_other_job_whatever_they_did() -> None:
     jobs = _load("ci.yml")["jobs"]
     health = jobs["main-health"]
