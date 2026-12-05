@@ -53,24 +53,29 @@ off that question: see [Merge authority](#merge-authority).
    gate gets one review session per round: the open review threads are written to a
    file the agent reads as data, the agent writes its replies to another file, and the
    loop posts only replies labelled `accepted:` or `rejected:` to the threads that
-   session was given, with `@` and `#` quoted and links dropped. A replies file with a
+   session was given, each as its label and then its text in a code block, so it links
+   and mentions nothing. A replies file with a
    reply to any other thread, or two replies to one thread, is refused whole: nothing
    from it is posted, and the run stops. It resolves an accepted thread unless a
    maintainer started it. No review session starts while an open thread holds a
    `rejected:` reply.
 
-   The replies a session left are kept in the run ledger, with the threads it was given,
-   until they are posted: at once when the session made no commit, else once its commit
-   is pushed, by the next run if this one stops first. Each is posted once, and one
-   already there with a newer comment after it leaves its thread open as it is; the file
+   The replies a session left are kept in the run ledger, with the threads it was given
+   and each thread's last comment then, until they are posted: at once when the session
+   made no commit, else once its commit is pushed, by the next run if this one stops
+   first. Each is posted once: one already there after that comment is not posted again,
+   and if a newer comment follows it, its thread is left open as it is. A reply that
+   repeats an earlier round's is posted; the file
    is marked posted only after every post. They are dropped, never posted, when a later
    session starts before an unpushed commit is pushed, when the clone's git settings
    changed during the session, when the session was `interrupted` or never started,
    and when you `--release` the task (which says which session's replies it drops).
 7. When the gate is green, no open review thread holds a `rejected:` reply (read on
    GitHub, so a reply posted just before a crash still counts), the tier allows it and,
-   where `council.require_status` names the tier, `Council review` has passed (both
-   statuses only from the workflow account), it asks you on the terminal when
+   where `council.require_status` names the tier, `Council review` has passed (the
+   gate's status only from the workflow account; the council's from it, or a council's
+   verdict posted with `devloop council report --post` for this pull request and merge
+   base, which the workflow keeps), it asks you on the terminal when
    `run.confirm_tiers` names the change's tier (every tier by default). The question
    says how many paths the change makes and lists the first 20, with any control
    character in a name written out as text. Anything typed before the question is thrown away; only `yes`,
