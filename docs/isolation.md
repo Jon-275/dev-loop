@@ -110,13 +110,14 @@ contract the backends will keep:
   `failed` from any state but `destroyed`. `recorded` is on disk before the backend
   first sees the box. A backend error makes the box `failed`, and its work is not judged.
 - **The sweep on every start.** Every box the ledger names that is not `destroyed` is
-  marked `failed`, reaped and destroyed. Any other box the backend holds is destroyed
-  and named in a warning.
+  marked `failed`, reaped and destroyed. Any other box the backend holds is reaped,
+  destroyed and named in a warning. A box that fails is reaped and destroyed at once.
 - **The import (I8).** A box's work enters the clone only as a bundle. It must pass fsck
   (`.git` entries included), name one `HEAD`, need only commits the clone has, descend
-  from the head the box was given, and stay under both caps. It then moves
-  `run/<task>` by compare-and-set, in one ref transaction with
-  `refs/devloop/import/<task>/<n>`. A refused bundle writes no ref.
+  from the head the box was given and from where `run/<task>` stands, and stay under
+  both caps. It then moves `run/<task>` by compare-and-set, in one ref transaction with
+  `refs/devloop/import/<task>/<n>`. A refused bundle writes no ref, but the objects it
+  brought stay in the object store, unreachable, until gc prunes them.
 
 A ledger with a `box` event cannot be read by a release from before boxes: that release
 stops with "not judged".
