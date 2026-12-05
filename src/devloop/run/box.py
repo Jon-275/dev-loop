@@ -132,12 +132,16 @@ class Boxes:
         return result
 
     def _fail(self, box: str, seen: BoxSeen, why: str) -> NoReturn:
-        """Mark ``box`` failed, try to destroy it, and stop: its work is not judged."""
+        """Mark ``box`` failed, reap and destroy it, and stop: its work is not judged.
+
+        A box that cannot be reaped or destroyed stays ``failed``, for the next sweep.
+        """
         self._record(seen, box, "failed")
         try:
+            self.backend.reap(box)
             self.backend.destroy(box)
         except BoxError as error:
-            raise BoxFailed(f"box {box} failed ({why}) and cannot be destroyed: {error}") from error
+            raise BoxFailed(f"box {box} failed ({why}) and cannot be removed: {error}") from error
         self._record(self._seen(box), box, "destroyed")
         raise BoxFailed(f"box {box} failed: {why}")
 
@@ -158,11 +162,19 @@ class Boxes:
         or destroyed stops the run.
         """
         named = self.ledger.boxes()
-        held = set(self.backend.present())
+        try:
+            held = set(self.backend.present())
+        except BoxError as error:
+            raise BoxFailed(f"the boxes left by a run cannot be listed: {error}") from error
         for box in sorted(held | {b for b, s in named.items() if s.state != "destroyed"}):
             seen = named.get(box)
-            if seen is None or seen.state == "destroyed":
+            if seen is None:
                 self.warn(f"Box {box} was not named by the run ledger; it is destroyed.")
+            elif seen.state == "destroyed":
+                self.warn(
+                    f"Box {box} was destroyed in the run ledger but is still held; "
+                    "it is destroyed again."
+                )
             elif seen.state != "failed":
                 self._record(seen, box, "failed")
             try:

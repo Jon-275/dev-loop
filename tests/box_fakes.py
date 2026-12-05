@@ -119,6 +119,8 @@ class FakeBox:
         #: The verbs that fail every time, and the kind of bundle to export without ``rng``.
         self.broken: set[str] = set()
         self.kind = "honest"
+        #: The kind of bundle each box last handed back.
+        self.exported: dict[str, str] = {}
 
     def _step(self, verb: str, box: str, effect: Callable[[], T]) -> T:
         """Do one verb's ``effect``, unless a random fault comes before or after it."""
@@ -154,6 +156,7 @@ class FakeBox:
         self.serial += 1
         choices = KINDS + ("honest",) * 4 + ("oversize", "nothing")
         kind = self.rng.choice(choices) if self.rng else self.kind
+        self.exported[box] = kind
         if kind == "oversize":
             return self._step("export", box, lambda: Exported(b"x" * (cap + 1), ""))
         if kind == "nothing":
@@ -171,4 +174,7 @@ class FakeBox:
 
     def present(self) -> list[str]:
         """Return every box held, named by the loop or not."""
+        self.calls.append(("present", ""))
+        if "present" in self.broken:
+            raise BoxError("the fake box cannot list its boxes")
         return sorted(self.held)

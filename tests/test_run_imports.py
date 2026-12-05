@@ -59,6 +59,17 @@ def test_a_task_branch_that_moved_since_the_box_got_its_head_is_not_moved(tmp_pa
     assert _refs(clone) == before
 
 
+def test_the_task_branch_only_fast_forwards_whatever_head_the_box_was_given(
+    tmp_path: Path,
+) -> None:
+    clone, box, given = owner(tmp_path)
+    first = accept(clone / ".git", "t", 1, bundle(box, given, "honest", 1), given, None, CAPS)
+    before = _refs(clone)
+    with pytest.raises(Refused, match="does not descend"):  # given the base, not run/t
+        accept(clone / ".git", "t", 2, bundle(box, given, "honest", 2), given, first, CAPS)
+    assert _refs(clone) == before
+
+
 def test_an_import_number_is_used_once(tmp_path: Path) -> None:
     clone, box, given = owner(tmp_path)
     data = bundle(box, given, "honest", 1)

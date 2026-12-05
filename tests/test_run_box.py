@@ -18,6 +18,13 @@ def _states(ledger: Ledger, box: str) -> list[str]:
     return [str(e["state"]) for e in ledger.events() if e["event"] == "box" and e["box"] == box]
 
 
+def _reaped_first(fake: FakeBox, *boxes: str) -> None:
+    """Assert each of ``boxes`` was reaped, then destroyed, by the fake backend."""
+    for box in boxes:
+        verbs = [verb for verb, name in fake.calls if name == box]
+        assert "reap" in verbs and verbs.index("reap") < verbs.index("destroy"), (box, verbs)
+
+
 def _setup(tmp: Path) -> tuple[Ledger, FakeBox, Boxes, str]:
     """Return a ledger, a fake box over a real clone, the loop's boxes and the given head."""
     _, repo, given = owner(tmp)
@@ -73,19 +80,21 @@ def test_a_move_out_of_order_is_refused(tmp_path: Path) -> None:
     assert fake.calls == []
 
 
-@pytest.mark.parametrize("fault", ["error", "oversize"])
+@pytest.mark.parametrize("fault", ["error", "oversize", "run"])
 def test_a_backend_error_or_an_export_over_its_cap_fails_the_box(
     fault: str, tmp_path: Path
 ) -> None:
     ledger, fake, boxes, given = _setup(tmp_path)
     box = boxes.open("t", 1, "build")
     boxes.prepare(box, b"", given, {})
-    boxes.run(box, ["agent"], 1.0)
-    fake.broken, fake.kind = ({"export"}, "honest") if fault == "error" else (set(), "oversize")
+    fake.broken = {"run"} if fault == "run" else set()
     with pytest.raises(BoxFailed):
+        boxes.run(box, ["agent"], 1.0)
+        fake.broken, fake.kind = ({"export"}, "honest") if fault == "error" else (set(), "oversize")
         boxes.finish(box, 2**20)
     assert _states(ledger, box)[-2:] == ["failed", "destroyed"]  # B4
     assert fake.present() == []
+    _reaped_first(fake, box)  # nothing a failed box started outlives it
 
 
 def test_a_box_that_cannot_be_destroyed_stays_failed_until_a_sweep_can(tmp_path: Path) -> None:
@@ -115,6 +124,30 @@ def test_a_start_sweeps_every_box_left_behind_and_names_strays(tmp_path: Path) -
     assert _states(Ledger(ledger.path), box)[-2:] == ["failed", "destroyed"]
     assert fake.present() == []
     assert [line for line in warned if stray in line and "not named" in line]
+    _reaped_first(fake, box, stray)
+
+
+def test_a_start_names_a_box_the_ledger_destroyed_but_the_backend_still_holds(
+    tmp_path: Path,
+) -> None:
+    ledger, fake, boxes, given = _setup(tmp_path)
+    box = boxes.open("t", 1, "build")
+    boxes.prepare(box, b"", given, {})
+    fake.broken = {"run", "destroy"}
+    with pytest.raises(BoxFailed):
+        boxes.run(box, ["agent"], 1.0)
+    ledger.append("box", "t", n=1, box=box, kind="build", state="destroyed")
+    fake.broken, warned = set(), list[str]()
+    Boxes(Ledger(ledger.path), fake, "clone", warned.append).start()
+    assert [line for line in warned if box in line and "destroyed again" in line]
+    assert fake.present() == []
+
+
+def test_a_backend_that_cannot_list_its_boxes_stops_the_start(tmp_path: Path) -> None:
+    ledger, fake, _, _ = _setup(tmp_path)
+    fake.broken = {"present"}
+    with pytest.raises(BoxFailed, match="cannot be listed"):
+        Boxes(ledger, fake, "clone", print).start()
 
 
 @pytest.mark.parametrize("isolated", [True, False])
@@ -135,3 +168,4 @@ def test_a_start_destroys_a_named_box_the_backend_no_longer_holds(
         ledger.append("box", "t", n=1, box=box, kind="build", state=step)
     Boxes(Ledger(ledger.path), fake, "clone", print).start()
     assert _states(Ledger(ledger.path), box)[-2:] == ["failed", "destroyed"]
+    _reaped_first(fake, box)

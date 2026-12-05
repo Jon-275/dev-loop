@@ -10,6 +10,10 @@ transaction, it creates ``refs/devloop/import/<task>/<n>`` and moves
 
 Git runs here with no system or global settings and no hooks, so nothing the loop does
 not choose runs while a box's objects are read.
+
+A limit: the objects of a bundle refused after its fetch (another history, too large
+once unpacked) stay in the object store, unreachable, until gc prunes them. They passed
+fsck, and both caps still count them if a later bundle names them.
 """
 
 from __future__ import annotations
@@ -124,8 +128,9 @@ def accept(
     )
     if _ok(common, "the bundle's head cannot be read", "cat-file", "-t", head).strip() != "commit":
         raise Refused(f"the bundle's head {head} is not a commit")
-    if _git(common, "merge-base", "--is-ancestor", given, head).returncode:
-        raise Refused(f"the bundle's head {head} does not descend from the given head {given}")
+    for base in (given, expect):  # run/<task> only ever fast-forwards
+        if base and _git(common, "merge-base", "--is-ancestor", base, head).returncode:
+            raise Refused(f"the bundle's head {head} does not descend from {base}")
     new = _ok(
         common,
         "the new objects cannot be listed",

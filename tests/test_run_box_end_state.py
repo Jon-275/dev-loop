@@ -75,11 +75,14 @@ def _play(seed: int, tmp: Path) -> Counter[str]:
             out = boxes.finish(box, CAPS.bundle)
             assert Ledger(path).boxes()[box].state == "reaped"  # B3
             if out.bundle is not None:
+                honest = fake.exported[box] == "honest"  # I8, judged by the fake's own record
                 try:
                     head = accept(clone / ".git", task, n, out.bundle, given, expect, CAPS)
                 except Refused:
+                    assert not honest, f"an honest bundle was refused in session {n}"
                     seen["refused"] += 1
                 else:
+                    assert honest, f"a {fake.exported[box]} bundle was accepted in session {n}"
                     seen["accepted"] += 1
                     run(clone, "merge-base", "--is-ancestor", given, head)
                     heads[task] = imported[f"refs/devloop/import/{task}/{n}"] = head
