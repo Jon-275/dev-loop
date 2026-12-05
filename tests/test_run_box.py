@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
+import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -679,6 +683,56 @@ def test_plain_bounds_a_git_that_leaves_a_process_holding_its_output(
     with pytest.raises(BoxError, match="took more than"):
         plain.export(box, 2**20)
     assert time.monotonic() - began < 8  # the group is killed at the limit, not at 20 s
+
+
+def test_plain_bounds_a_git_whose_descendant_leaves_its_group_holding_the_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    held = tmp_path / "held.pid"
+    hold = f"import os,time; os.setsid(); open({str(held)!r}, 'w').write(str(os.getpid()))"
+    hold += "; time.sleep(60)"  # out of git's group, holding its output
+    script = f"{shlex.quote(sys.executable)} -I -c {shlex.quote(hold)} &\n"
+    _fake_git(tmp_path, monkeypatch, f"{script}while [ ! -s {shlex.quote(str(held))} ]; do :; done")
+    monkeypatch.setattr(box_module, "_GIT_SECONDS", 2.0)
+    began = time.monotonic()
+    try:
+        with pytest.raises(BoxError, match="took more than"):
+            plain.export(box, 2**20)
+        assert time.monotonic() - began < 10  # the read stops at the limit, not at 60 s
+    finally:
+        with contextlib.suppress(FileNotFoundError, ValueError, ProcessLookupError):
+            os.kill(int(held.read_text()), signal.SIGKILL)
+
+
+def test_plain_kills_git_in_the_calling_thread_before_it_reaps_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, bool]] = []
+    stop, wait = box_module._stop, subprocess.Popen.wait
+
+    def stopped(child: subprocess.Popen[bytes]) -> None:
+        """Record which thread kills git's group."""
+        calls.append(("stop", threading.current_thread() is threading.main_thread()))
+        stop(child)
+
+    def waited(child: subprocess.Popen[bytes], timeout: float | None = None) -> int:
+        """Record which thread reaps git."""
+        calls.append(("wait", threading.current_thread() is threading.main_thread()))
+        return wait(child, timeout)
+
+    _fake_git(tmp_path, monkeypatch, "exec sleep 30")
+    monkeypatch.setattr(box_module, "_GIT_SECONDS", 0.5)
+    monkeypatch.setattr(box_module, "_stop", stopped)
+    monkeypatch.setattr(subprocess.Popen, "wait", waited)
+    threads = threading.active_count()
+    with pytest.raises(BoxError, match="took more than 0.5 s"):
+        box_module._git(tmp_path, tmp_path, "status")
+    assert calls[-2:] == [("stop", True), ("wait", True)]  # no pid is killed once reaped
+    assert all(main for _, main in calls), calls  # no other thread can kill it late
+    assert threading.active_count() == threads
 
 
 def test_plain_does_not_call_a_git_killed_by_a_signal_a_timeout(

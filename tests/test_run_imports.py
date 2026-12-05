@@ -12,7 +12,7 @@ import pytest
 from box_fakes import KINDS, UNPACKED, Crash, bundle, owner, run
 
 from devloop.run import imports
-from devloop.run.imports import Caps, Refused, accept
+from devloop.run.imports import Caps, Refused, Unsettled, accept
 
 CAPS = Caps(bundle=2**20, unpacked=UNPACKED)
 
@@ -94,12 +94,14 @@ def test_an_import_that_loses_the_race_keeps_the_winners_record(
     mine, theirs = bundle(box, given, "honest", 1), bundle(box, given, "honest", 2)
     ready, done, real, lost = threading.Event(), threading.Event(), imports._git, []
 
-    def held(common: Path, *args: str, data: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+    def held(
+        common: Path, *args: str, data: bytes = b"", late: type[Exception] = Refused
+    ) -> subprocess.CompletedProcess[bytes]:
         """Hold the first ref transaction until the rival import has committed its own."""
         if args[0] == "update-ref" and not ready.is_set():
             ready.set()
             assert done.wait(60)
-        return real(common, *args, data=data)
+        return real(common, *args, data=data, late=late)
 
     def first() -> None:
         """Import ``mine``, which loses."""
@@ -130,9 +132,15 @@ def test_the_cap_counts_no_object_the_clone_already_has(tmp_path: Path) -> None:
     accept(clone / ".git", "t", 1, (tmp_path / "edit").read_bytes(), base, None, CAPS)
 
 
-@pytest.mark.parametrize("error", [Crash, KeyboardInterrupt, OSError])
+@pytest.mark.parametrize(
+    ("error", "raised"),
+    [(Crash, Crash), (KeyboardInterrupt, KeyboardInterrupt), (OSError, Unsettled)],
+)
 def test_a_call_killed_after_its_transaction_leaves_its_record_for_the_next_one(
-    error: type[BaseException], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    error: type[BaseException],
+    raised: type[BaseException],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clone, box, given = owner(tmp_path)
     data, dead = bundle(box, given, "honest", 1), subprocess.Popen(["true"])
@@ -142,7 +150,7 @@ def test_a_call_killed_after_its_transaction_leaves_its_record_for_the_next_one(
         """Fail to move the record into place, once the refs have moved."""
         raise error
 
-    with monkeypatch.context() as patch, pytest.raises(error):
+    with monkeypatch.context() as patch, pytest.raises(raised):
         patch.setattr(os, "getpid", lambda: dead.pid)
         patch.setattr(Path, "replace", killed)
         accept(clone / ".git", "t", 1, data, given, None, CAPS)
@@ -193,11 +201,13 @@ def test_a_symbolic_task_ref_never_moves_the_branch_it_names(
     run(clone, "symbolic-ref", "refs/heads/run/t", "refs/heads/main")
     real = imports._git
 
-    def unseen(common: Path, *args: str, data: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+    def unseen(
+        common: Path, *args: str, data: bytes = b"", late: type[Exception] = Refused
+    ) -> subprocess.CompletedProcess[bytes]:
         """Miss that the ref is symbolic, as if it turned so after the check."""
         if args[0] == "symbolic-ref":
             return subprocess.CompletedProcess(args, 1)
-        return real(common, *args, data=data)
+        return real(common, *args, data=data, late=late)
 
     if raced:
         monkeypatch.setattr(imports, "_git", unseen)
@@ -239,3 +249,33 @@ def test_git_that_runs_too_long_refuses_the_bundle(
     monkeypatch.setattr(subprocess, "run", slow)
     with pytest.raises(Refused, match="600 s"):
         accept(clone / ".git", "t", 1, data, given, None, CAPS)
+
+
+def test_a_timeout_once_the_refs_moved_is_unsettled_not_a_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, box, given = owner(tmp_path)
+    data, real = bundle(box, given, "honest", 1), subprocess.run
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+
+    def late(
+        command: list[str], *, input: bytes, env: dict[str, str], **_: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        """Commit the ref transaction, then run out of time as if git had hung after it."""
+        done = real(command, input=input, env=env, capture_output=True, check=False)
+        if "update-ref" in command:
+            raise subprocess.TimeoutExpired("git", 600)
+        return done
+
+    with monkeypatch.context() as patch, pytest.raises(Unsettled, match="re-read run/t") as caught:
+        patch.setattr(os, "getpid", lambda: dead.pid)  # its folder is a dead call's
+        patch.setattr(subprocess, "run", late)
+        accept(clone / ".git", "t", 1, data, given, None, CAPS)
+    assert not isinstance(caught.value, Refused)  # not taken for a refusal by a caller
+    head = run(clone, "rev-parse", "refs/devloop/import/t/1")
+    assert run(clone, "rev-parse", "refs/heads/run/t") == head  # the refs did move
+    later = accept(clone / ".git", "t", 2, bundle(box, head, "honest", 2), head, head, CAPS)
+    folder = clone / ".git" / "devloop" / "run" / "imports" / "t"
+    assert sorted(f.name for f in folder.iterdir()) == ["1.bundle", "2.bundle"]
+    assert run(clone, "rev-parse", "refs/heads/run/t") == later

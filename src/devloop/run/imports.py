@@ -10,6 +10,10 @@ it creates ``refs/devloop/import/<task>/<n>`` and moves ``refs/heads/run/<task>`
 a ref it names, by compare-and-set: both change, or neither does. Only the call whose
 transaction commits keeps its bundle.
 
+A refusal (:class:`Refused`) writes no ref. Once the transaction is sent, a timeout or a
+disk error is :class:`Unsettled` instead: the refs may have moved, so the caller re-reads
+``run/<task>`` rather than taking the bundle as refused.
+
 Git runs here with no system or global settings and no hooks, so nothing the loop does
 not choose runs while a box's objects are read.
 
@@ -49,6 +53,10 @@ class Refused(Exception):
     """The bundle was refused: no ref was written."""
 
 
+class Unsettled(Exception):
+    """The ref transaction was sent but did not finish cleanly: the refs may have moved."""
+
+
 def _parsed[T](what: str, parse: Callable[[], T]) -> T:
     """Return ``parse()`` of bytes a box controls, or refuse the bundle if they do not parse."""
     try:
@@ -65,8 +73,14 @@ class Caps:
     unpacked: int = 500 * 2**20
 
 
-def _git(common: Path, *args: str, data: bytes = b"") -> subprocess.CompletedProcess[bytes]:
-    """Run git on the clone at ``common`` with no outside settings and no hooks."""
+def _git(
+    common: Path, *args: str, data: bytes = b"", late: type[Exception] = Refused
+) -> subprocess.CompletedProcess[bytes]:
+    """Run git on the clone at ``common`` with no outside settings and no hooks.
+
+    A git that runs too long raises ``late``: :class:`Refused` unless it may have
+    written a ref.
+    """
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, LC_ALL="C")
     command = ["git", f"--git-dir={common}", "--no-replace-objects"]
@@ -86,7 +100,7 @@ def _git(common: Path, *args: str, data: bytes = b"") -> subprocess.CompletedPro
             [*command, *args], input=data, capture_output=True, check=False, env=env, timeout=600
         )
     except subprocess.TimeoutExpired as error:
-        raise Refused(f"git {args[0]} took more than 600 s") from error
+        raise late(f"git {args[0]} took more than 600 s") from error
 
 
 def _ok(common: Path, why: str, *args: str, data: bytes = b"") -> str:
@@ -105,7 +119,9 @@ def accept(
 
     ``given`` is the head the box was given, and ``expect`` the commit ``run/<task>``
     pointed at then (None: it did not exist). Raise :class:`Refused`, with no ref
-    written, unless every check holds and the branch has not moved since.
+    written, unless every check holds and the branch has not moved since. Raise
+    :class:`Unsettled` when git times out or the disk fails once the ref transaction is
+    sent: the refs may have moved, and the bundle is left for the next call to record.
     """
     if not ID.fullmatch(task) or n < 1 or not COMMIT.fullmatch(given):
         raise Refused(f"session {n} of task {task!r} given {given!r} is not one the loop names")
@@ -141,12 +157,18 @@ def accept(
             "prepare\ncommit\n"
         )
         keep = True  # an interrupt, a timeout or a failed move leaves it for _recover
-        done = _git(common, "update-ref", "--stdin", data=moves.encode())
-        if done.returncode:
-            keep = False
-            said = done.stderr.decode(errors="replace").strip()[:300]
-            raise Refused(f"compare-and-set on run/{task} lost: {said}")
-        (work / "bundle").replace(folder / f"{n}.bundle")  # committed: kept as the record
+        unsettled = f"the refs may have moved: re-read run/{task} and import {n}"
+        try:
+            done = _git(common, "update-ref", "--stdin", data=moves.encode(), late=Unsettled)
+            if done.returncode:  # git's transaction failed whole: no ref moved
+                keep = False
+                said = done.stderr.decode(errors="replace").strip()[:300]
+                raise Refused(f"compare-and-set on run/{task} lost: {said}")
+            (work / "bundle").replace(folder / f"{n}.bundle")  # committed: kept as the record
+        except OSError as error:  # git could not run, or the record could not be moved
+            raise Unsettled(f"{unsettled}: {error}") from error
+        except Unsettled as error:
+            raise Unsettled(f"{unsettled}: {error}") from error
         keep = False
         return head
     finally:
