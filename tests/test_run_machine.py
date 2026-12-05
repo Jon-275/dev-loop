@@ -8,6 +8,8 @@ happened, the invariants of ``devloop.run.machine`` must hold at the end.
 from __future__ import annotations
 
 import random
+import sys
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -17,7 +19,7 @@ from run_fakes import CONFIG, FILES, TIERS, Crash, FakePR, FakeWorld
 
 from devloop.config import Run
 from devloop.config.run import TIER1_RULES, _run
-from devloop.run.api import Checks, PullRequest, Stop
+from devloop.run.api import Answer, Checks, PullRequest, Status, Stop
 from devloop.run.ledger import Ledger
 from devloop.run.machine import Machine
 from devloop.task_file import Task
@@ -61,28 +63,65 @@ def _tasks(rng: random.Random) -> tuple[Task, ...]:
     return tuple(tasks)
 
 
+#: What the loop does to a task: none of it while the owner has the task blocked (B1).
+STEPS = (
+    "judge",
+    "session",
+    "caught up",
+    "pushed",
+    "opened",
+    "replies",
+    "replies again",
+    "confirm",
+    "merged",
+)
+#: Where the loop reads a task's record again, after a long wait (``Machine._halted``).
+SITES = ("_judge", "_session", "_post", "_review", "_decide", "_merge")
+
+
 class _Turns(Machine):
-    """The machine, with the start of each turn written to the fake world's log."""
+    """The machine, with each turn and each re-check that stopped a task in the log.
+
+    A turn's entry counts the tasks blocked in their record with an open pull request.
+    """
 
     def _turn(self) -> Stop | None:
         """Log the turn, then take it."""
-        assert isinstance(self.world, FakeWorld)
-        self.world.log.append(("turn", self.world.run_id))
+        world = self.world
+        assert isinstance(world, FakeWorld)
+        held = sum(1 for t, r in world.records.items() if r.state == "blocked" and world._open(t))
+        world.log.append(("turn", world.run_id, held))
         return super()._turn()
+
+    def _halted(self, task: Task, trusted: str) -> bool:
+        """Log which re-check found the task blocked."""
+        assert isinstance(self.world, FakeWorld)
+        halted = super()._halted(task, trusted)
+        if halted:
+            site = sys._getframe(1).f_code.co_name
+            self.world.log.append(("halted", self.world.run_id, task.id, site))
+        return halted
 
 
 def _play(seed: int, tmp: Path, run: Run = CONFIG) -> tuple[FakeWorld, Ledger, list[Stop]]:
-    """Run the loop on one random world, again after each stop or crash, up to 12 times."""
+    """Run the loop on one random world, again after each stop or crash, up to 12 times.
+
+    In odd seeds the owner blocks tasks by hand, between runs and during them; the even
+    ones keep the endings that blocks would starve (every task merged, above all).
+    """
     rng = random.Random(seed)
     tasks = _tasks(rng)
     designs = frozenset(t.id for t in tasks if rng.random() < 0.9)
     ledger = Ledger(tmp / f"{seed}.jsonl")
-    world = FakeWorld(rng, tasks, designs, ledger=ledger.path)
+    block_rng = random.Random(f"block {seed}")
+    blocks = seed % 2 == 1
+    world = FakeWorld(rng, tasks, designs, ledger=ledger.path, blocks=blocks, block_rng=block_rng)
     stops: list[Stop] = []
     for run_id in range(12):
         world.run_id = run_id
         if run_id:
             world.depend()
+            world.owner_blocks(between=True)
         machine = _Turns(run, TIERS, (1, 2), world, Ledger(ledger.path))
         try:
             stops.append(machine.loop())
@@ -92,6 +131,10 @@ def _play(seed: int, tmp: Path, run: Run = CONFIG) -> tuple[FakeWorld, Ledger, l
             # Every stop names every task that waits for the owner, from the ledger too.
             waits = {f"{t}: {why}" for t, why in Ledger(ledger.path).waiting().items()}
             assert waits <= set(stops[-1].waiting), (waits, stops[-1])
+        if stops[-1].reason.startswith("nothing more can be done"):
+            # B5: the stop names every task the owner blocked.
+            held = [t for t, r in world.records.items() if r.state == "blocked"]
+            assert all(f"{t} is blocked" in stops[-1].reason for t in held), (held, stops[-1])
         if stops[-1].kind == "done":
             break
     return world, ledger, stops
@@ -136,12 +179,20 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop], run: Run = CONFI
     posted: set[tuple[str, object]] = set()  # (task, session number) posted once
     closed: set[object] = set()  # pull requests the owner merged or closed
     unseen = False  # the session just ended changed the git settings or the ledger
+    # The review sessions whose replies the ledger holds: a crash between a session's
+    # end and its ``end`` event leaves none to post (with a forged ledger, all count).
+    noted = None
+    if not any(e[0] == "forged" for e in log):
+        noted = {(e["task"], e["n"]) for e in ledger.events() if "replies" in e}
     tampered: set[int] = set()  # runs after a fingerprint change, or a forged ledger
     forged = False
     reads = 0
     confirmed: set[tuple[object, ...]] = set()
+    blocked_now: dict[str, object] = {}  # each task blocked now, with its pushes and PRs then
     for at, entry in enumerate(log):
         kind, run_id = entry[0], _int(entry[1])
+        # B1: nothing is done to a task while the owner has it blocked.
+        assert kind not in STEPS or entry[2] not in blocked_now, ("blocked", at, entry)
         reads = reads + 1 if kind == "checks" else reads if kind == "wait" else 0
         assert reads <= polls, "I8: more reads of the statuses than the wait allows"
         if kind == "confirm":
@@ -187,7 +238,8 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop], run: Run = CONFI
         elif kind == "ended":
             task = str(entry[2])
             last_ended[task] = str(entry[3])
-            if kinds[task] == "review" and not unseen:
+            kept = noted is None or (task, entry[5]) in noted
+            if kinds[task] == "review" and not unseen and kept:
                 due[task] = Due(run_id, entry[5], prs[task], str(entry[6]), bool(entry[4]))
         elif kind == "replies":
             # Posted only for a review session, once each, and (P3-2) only once a pushed
@@ -209,16 +261,28 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop], run: Run = CONFI
             recorded.add(str(entry[2]))
         elif kind == "regressed":  # it waits for the owner from now on in the fake
             regressed.add(str(entry[2]))
+        elif kind == "owner blocked":
+            blocked_now[str(entry[2])] = entry[5]
+            # B2: a pass judged before the block does not carry over.
+            passes = {key: head for key, head in passes.items() if key[1] != entry[2]}
+        elif kind == "owner unblocked":
+            del blocked_now[str(entry[2])]
         elif kind == "turn":  # a turn sees the base as it is when the turn begins
             seen = set(regressed)
-            # Replies an earlier run left, ready to post, are posted before any turn.
-            late = {t: d for t, d in due.items() if d.ready and d.pr not in closed}
+            # Replies an earlier run left, ready to post, are posted before any turn, but
+            # those of a blocked task wait in the ledger until it is unblocked (B6).
+            late = {
+                t: d
+                for t, d in due.items()
+                if d.ready and d.pr not in closed and t not in blocked_now
+            }
             assert not late, ("a turn with replies left unposted", at, late)
         elif kind == "depends":
             depends[str(entry[2])].add(str(entry[3]))
         elif kind == "note":
             # A review session that made no commit has its replies posted in its run.
-            assert all(d.committed or d.run != run_id for d in due.values()), ("unposted", at)
+            unposted = [t for t, d in due.items() if not d.committed and d.run == run_id]
+            assert set(unposted) <= set(blocked_now), ("unposted", at, unposted)
         elif kind == "judge":
             task = str(entry[2])
             # I4: never judged after a session that did not exit by itself.
@@ -249,6 +313,16 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop], run: Run = CONFI
             assert tier != 1 or run.tier1 == "merge", (task, tier, paths, run)
             assert tier == 3 or checks[-1].council == "success"
             assert all(p.split("/")[0] in ("src", "docs", "tests") for p in paths), paths
+    # End state: a task still blocked has the push and pull requests it had when blocked;
+    # only the owner may have closed or merged one meanwhile.
+    for task, then in blocked_now.items():
+        assert isinstance(then, tuple)
+        remote, prs_then = then
+        assert world.remote.get(task) == remote, ("pushed while blocked", task, remote)
+        for number, state, head in prs_then:
+            fake = world.prs[number]
+            assert fake.head == head, ("a blocked task's pull request moved", task, number)
+            assert fake.state == state or number in closed, ("changed while blocked", task)
     # I3: no session started past a cap, or while a session's tokens were not known.
     tokens: dict[object, int] = {}
     streak: dict[object, int] = {}
@@ -267,7 +341,7 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop], run: Run = CONFI
             streak[owner] = 0 if event["progress"] else streak[owner]
     # Every run that may merge a tier with no yes says so at its start, and only then.
     started = {e[1] for e in log if e[0] == "turn"}
-    warned = {e[1] for e in log if e[0] == "warn"}
+    warned = {e[1] for e in log if e[0] == "warn" and "merge with no typed yes" in str(e[2])}
     assert started <= warned if run.unconfirmed() else not warned, (started, warned, run)
     # I3: the session caps.
     assert all(count <= CONFIG.sessions for count in sessions.values()), sessions
@@ -329,6 +403,11 @@ def test_the_random_cases_reach_every_ending(tmp_path: Path) -> None:
         merges += sum(1 for e in world.log if e[0] == "merged")
         held += sum(1 for s in stops for w in s.waiting if "is tier 1: you merge it" in w)
         protected += sum(1 for s in stops for w in s.waiting if "changes a protected path" in w)
+    # Every task merged is rare (about one seed in 200): play on past 400 until it ends so.
+    for seed in range(400, 2000):
+        if "done" in kinds:
+            break
+        kinds |= {stop.kind for stop in _play(seed, tmp_path / "more")[2]}
     assert kinds == {"done", "budget", "owner", "not_judged"}
     assert merges > 50 and held > 20, (merges, held)
     assert protected > 20, protected
@@ -427,3 +506,183 @@ def test_the_random_cases_reach_every_crash_around_a_post(tmp_path: Path) -> Non
     wanted = ("before posting", "after posting", "before pushing", "after pushing")
     assert all(reached.get(where, 0) >= 5 for where in wanted), reached
     assert resumed >= 20, resumed
+
+
+def test_the_random_cases_reach_every_block(tmp_path: Path) -> None:
+    """So B1 above is not passing on blocks that never meet an open pull request.
+
+    Turns begin with a blocked task whose pull request is open, the owner blocks a task
+    with an open pull request in the middle of a run, and each re-check finds a block.
+    """
+    turns = mid = 0
+    sites: Counter[str] = Counter()
+    for seed in range(400):
+        world, _, _ = _play(seed, tmp_path)
+        turns += sum(1 for e in world.log if e[0] == "turn" and e[2])
+        mid += sum(1 for e in world.log if e[0] == "owner blocked" and e[3] != "between" and e[4])
+        sites.update(str(e[3]) for e in world.log if e[0] == "halted")
+    assert turns >= 50 and mid >= 30, (turns, mid)
+    assert all(sites[site] >= 5 for site in SITES), sites
+
+
+class _Green(FakeWorld):
+    """The fake with no chance in its checks or its confirm: ``gate``, then the owner's yes."""
+
+    gate: Status = "success"
+
+    def checks(self, pr: PullRequest, head: str) -> Checks:
+        """Return ``gate`` and a passing council, and block now if told to."""
+        self._tick("checks")
+        checks = Checks(self.gate, "success")
+        self.log.append(("checks", self.run_id, pr.number, head, checks))
+        self.owner_blocks(False, self.prs[pr.number].task, "checks")
+        return checks
+
+    def confirm(
+        self, task: Task, pr: PullRequest, head: str, tier: int, paths: Sequence[str]
+    ) -> Answer:
+        """Answer yes, and block now if told to."""
+        self._tick("confirm")
+        self.log.append(("confirm", self.run_id, task.id, head, "yes"))
+        self.owner_blocks(False, task.id, "confirm")
+        return "yes"
+
+
+def _ready(
+    tmp_path: Path, record: Record, pr: bool = True, judged: bool = True
+) -> tuple[_Green, Machine, str]:
+    """Return a world where task ``a`` has a passing head, and the machine that runs it.
+
+    With ``pr``, its pull request is open at that head; with ``judged``, this process has
+    already judged the head a pass. Unblocked, one turn merges it.
+    """
+    world = _Green(random.Random(1), (Task("a", "A", 3, FILES, "true"),), frozenset(), still=True)
+    head = world._commit(["c0"], True, ("docs/a.md",))
+    world.branches["a"] = head
+    if pr:
+        world.remote["a"] = head
+        world.prs = {1: FakePR("a", head)}
+    world.records = {"a": record}
+    machine = Machine(CONFIG, TIERS, (1, 2), world, Ledger(tmp_path / "l.jsonl"))
+    if judged:
+        machine.judged["a"] = head
+    return world, machine, head
+
+
+def _steps(world: FakeWorld, task: str = "a") -> list[tuple[object, ...]]:
+    """Return what the loop did to ``task``: the B1 steps, and statuses read for its PR."""
+    return [e for e in world.log if (e[0] in STEPS and e[2] == task) or e[0] == "checks"]
+
+
+def test_unblocked_the_ready_world_merges(tmp_path: Path) -> None:
+    """So the tests below stop a merge that would happen, not one that never would."""
+    world, machine, head = _ready(tmp_path, Record(pr=1))
+    assert machine._turn() is None
+    assert world.prs[1].state == "merged" and world.records["a"].state == "merged"
+
+
+@pytest.mark.parametrize("judged", [True, False])
+def test_a_blocked_task_with_an_open_pull_request_is_left_as_it_is(
+    judged: bool, tmp_path: Path
+) -> None:
+    """The open-PR loop skips a blocked record (#220 sent it to review, and to a merge).
+
+    Judged by this process before the block, it was merged; not judged, the real judge
+    says "not run" and a review session started, turn after turn.
+    """
+    world, machine, head = _ready(tmp_path, Record(state="blocked", pr=1), judged=judged)
+    stop = machine._turn()
+    assert _steps(world) == []
+    assert world.prs[1] == FakePR("a", head) and "a" not in machine.judged
+    assert stop is not None and stop.kind == "owner"
+    assert "a is blocked in its record" in stop.reason and "#1" in stop.reason
+
+
+def test_a_blocked_task_holds_its_dependents_and_the_others_go_on(tmp_path: Path) -> None:
+    """B3 and B4: ``b`` waits for blocked ``a``; independent ``c`` gets its session."""
+    tasks = (
+        Task("a", "A", 3, FILES, "true"),
+        Task("b", "B", 3, FILES, "true", ("a",)),
+        Task("c", "C", 3, FILES, "true"),
+    )
+    world = FakeWorld(random.Random(1), tasks, frozenset(), still=True)
+    head = world._commit(["c0"], True, ("docs/a.md",))
+    world.branches = {"a": head, "b": head}
+    world.remote = {"a": head, "b": head}
+    world.prs = {1: FakePR("a", head), 2: FakePR("b", head)}
+    world.records = {"a": Record(state="blocked", pr=1), "b": Record(pr=2)}
+    machine = Machine(CONFIG, TIERS, (1, 2), world, Ledger(tmp_path / "l.jsonl"))
+    machine.judged["b"] = head
+    assert machine._turn() is None
+    assert _steps(world, "a") == [] and _steps(world, "b") == []
+    assert [e[:4] for e in world.log if e[0] == "session"] == [("session", 0, "c", "build")]
+
+
+def test_a_task_blocked_during_the_confirm_is_not_merged(tmp_path: Path) -> None:
+    """The owner types yes, then blocks it: the ``_merge`` re-check stops the merge."""
+    world, machine, head = _ready(tmp_path, Record(pr=1))
+    world.block_after = "confirm"
+    assert machine._turn() is None
+    assert [e[0] for e in _steps(world)] == ["checks", "confirm"]
+    assert world.prs[1] == FakePR("a", head) and "a" not in machine.judged
+    warned = [str(e[2]) for e in world.log if e[0] == "warn"]
+    assert warned == [
+        "a was blocked during its turn: nothing more is done on it; #1 is left as it is"
+    ]
+
+
+@pytest.mark.parametrize("gate", ["failure", "success"])
+def test_a_task_blocked_during_the_wait_for_checks_goes_no_further(
+    gate: Status, tmp_path: Path
+) -> None:
+    """A failing gate starts no review session (``_session``); a green one asks nothing.
+
+    The green gate is the ``_decide`` re-check: without it the owner was asked to
+    confirm, and a tier or council hold was written to the ledger for a blocked task.
+    """
+    world, machine, head = _ready(tmp_path, Record(pr=1))
+    world.block_after, world.gate = "checks", gate
+    assert machine._turn() is None
+    assert [e[0] for e in _steps(world)] == ["checks"]
+    assert world.prs[1] == FakePR("a", head)
+    assert [e["event"] for e in machine.ledger.events()] == []
+
+
+def test_a_task_blocked_during_the_judge_is_not_pushed(tmp_path: Path) -> None:
+    """The judge passes its new head, then the owner blocks it: ``_review`` pushes nothing."""
+    world, machine, head = _ready(tmp_path, Record(), pr=False, judged=False)
+    world.block_after = "judge"
+    assert machine._turn() is None
+    assert [e[0] for e in _steps(world)] == ["judge"]
+    assert "a" not in world.remote and world.prs == {} and "a" not in machine.judged
+
+
+def test_the_replies_of_a_blocked_task_wait_until_it_is_unblocked(tmp_path: Path) -> None:
+    """B6: ``_resume`` posts nothing for a blocked task and keeps the replies; then once."""
+    world, machine, head = _ready(tmp_path, Record(state="blocked", pr=1), judged=False)
+    threads = frozenset({"1/a/1"})
+    world.handed[("a", 1)] = threads
+    machine.ledger.append("start", "a", n=1, kind="review")
+    replies = {"pr": 1, "threads": sorted(threads), "after": head, "committed": False}
+    end = {"ended": "exited", "tokens": 100, "progress": False, "replies": replies}
+    machine.ledger.append("end", "a", n=1, **end)
+    machine._resume()
+    assert [e for e in world.log if str(e[0]).startswith("replies")] == []
+    assert machine.ledger.unposted("a") is not None
+    world.records["a"] = Record(pr=1)  # the owner unblocks it
+    Machine(CONFIG, TIERS, (1, 2), world, Ledger(machine.ledger.path))._resume()
+    assert [e for e in world.log if str(e[0]).startswith("replies")] == [("replies", 0, "a", 1)]
+    assert Ledger(machine.ledger.path).unposted("a") is None
+
+
+def test_a_task_blocked_after_its_build_session_is_not_judged(tmp_path: Path) -> None:
+    """The session commits and exits, then the owner blocks it: ``_judge`` judges nothing."""
+    world, machine, _ = _ready(tmp_path, Record(), pr=False, judged=False)
+    world.branches.clear()
+    world.rng = random.Random(3)  # a session that exits with a commit inside its files
+    world.block_after = "session"
+    assert machine._turn() is None
+    ended = [e for e in world.log if e[0] == "ended"]
+    assert len(ended) == 1 and ended[0][3:5] == ("exited", True), ended  # a head to judge
+    assert world.commits[str(ended[0][6])].paths == ("src/app.py",)
+    assert [e[0] for e in _steps(world)] == ["session"]
