@@ -218,8 +218,10 @@ def test_plain_stops_a_session_at_its_time_limit_and_reaps_its_group(tmp_path: P
     _, plain, given, data = _plain(tmp_path)
     box = box_id("clone", "t", 1, "build")
     plain.prepare(box, data, given, {})
+    began = time.monotonic()
     ran = plain.run(box, ["sh", "-c", "sleep 60 & echo $! > ../child; wait"], 1.0)
     assert ran.how == "timed_out"
+    assert time.monotonic() - began < 30  # stopped at its limit, not when it chose to end
     plain.reap(box)
     child = int((plain.folder(box) / "child").read_text())
     for _ in range(500):  # the group was killed; the child may take a moment to go
