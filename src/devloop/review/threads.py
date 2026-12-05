@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -196,7 +197,8 @@ class Feedback:
     """What earlier reviews taught one reviewer: prompt examples and suppressions.
 
     ``unread`` names each feedback file that exists but could not be used, as (file,
-    what the review runs without, why); the review's summary lists them (decision 0026).
+    what the review runs without because of it, why); the review's summary lists them
+    (decision 0026).
     """
 
     notes: str = ""
@@ -238,18 +240,31 @@ def _example(record: Mapping[str, Any]) -> str:
     return f"- [{severity}/{dimension}] {title} ({where})"
 
 
-def _read_object(path: Path) -> tuple[dict[str, Any], str | None]:
+#: What a review runs without when each feedback file is unread, as the summary says it
+#: (decision 0026): a store holds findings back, a lessons file points the model at them.
+STORE_UNREAD = "its suppressions are not applied, so a finding they would hold back is posted"
+LESSONS_UNREAD = "the review runs without its known failure patterns"
+
+_BOM = b"\xef\xbb\xbf"
+
+
+def _read_object(path: Path, lists: tuple[str, ...]) -> tuple[dict[str, Any], str | None]:
     """Return the JSON object at ``path`` and ``None``, or ``{}`` and why it was not read.
 
-    A missing file is ``{}`` with no reason: no feedback yet is the true state. A file
-    that exists but cannot be read, is not UTF-8, is not JSON, is nested too deeply or is
-    not a JSON object is ``{}`` with a reason (decision 0026). The reason is built from
-    the error's kind and position only, never from the file's bytes.
+    A missing file (or a missing folder above it) is ``{}`` with no reason: no feedback
+    yet is the true state. A file that exists but cannot be read, a link to nothing, a
+    file that is not UTF-8 or not JSON, is nested too deeply, is not a JSON object, or
+    whose key in ``lists`` holds anything but a list (or null) is ``{}`` with a reason
+    (decision 0026). The reason is built from the error's kind and position only, never
+    from the file's bytes.
     """
     try:
-        data = json.loads(path.read_bytes().decode("utf-8"))
+        raw = path.read_bytes()
+        if raw.startswith(_BOM):
+            return {}, "starts with a byte-order mark"
+        data = json.loads(raw.decode("utf-8"))
     except FileNotFoundError:
-        return {}, None
+        return {}, "a link to a file that does not exist" if os.path.lexists(path) else None
     except OSError as error:
         why = (
             f"{type(error).__name__}: {error.strerror}" if error.strerror else type(error).__name__
@@ -259,16 +274,21 @@ def _read_object(path: Path) -> tuple[dict[str, Any], str | None]:
         return {}, "not UTF-8 text"
     except json.JSONDecodeError as error:
         return {}, f"not JSON (line {error.lineno}, column {error.colno})"
+    except ValueError:  # an integer over Python's digit limit
+        return {}, "not JSON (a number too long)"
     except RecursionError:
         return {}, "nested too deeply"
     if not isinstance(data, dict):
         return {}, "not a JSON object"
+    for key in lists:
+        if data.get(key) is not None and not isinstance(data[key], list):
+            return {}, f'its "{key}" is not a list'
     return data, None
 
 
 def _patterns(path: Path | None) -> tuple[list[str], str | None]:
     """Return the prompt lines for the lessons file at ``path`` and why it was not read."""
-    data, reason = _read_object(path) if path is not None else ({}, None)
+    data, reason = _read_object(path, ("classes",)) if path is not None else ({}, None)
     classes = [c for c in data.get("classes") or [] if isinstance(c, dict)]
     lines = [
         f"- {_one_line(c.get('title'))}: {_one_line(c.get('rule'))}"
@@ -312,13 +332,14 @@ def load_feedback(
     (decision 0026). Records and suppressions of other reviewers are ignored; the known
     failure patterns are shared by all reviewers.
     """
-    data, store_reason = _read_object(path) if path is not None else ({}, None)
+    store = ("records", "suppressed")
+    data, store_reason = _read_object(path, store) if path is not None else ({}, None)
     patterns, lessons_reason = _patterns(lessons)
     unread: list[tuple[str, str, str]] = []
     if path is not None and store_reason is not None:
-        unread.append((_as_named(path, root), "suppressions and labelled examples", store_reason))
+        unread.append((_as_named(path, root), STORE_UNREAD, store_reason))
     if lessons is not None and lessons_reason is not None:
-        unread.append((_as_named(lessons, root), "known failure patterns", lessons_reason))
+        unread.append((_as_named(lessons, root), LESSONS_UNREAD, lessons_reason))
     mine = sorted(
         (
             r

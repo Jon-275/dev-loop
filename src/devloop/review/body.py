@@ -67,7 +67,7 @@ def review_body(
     what an ``increment`` left out; the marker records the ``base`` reviewed.
     ``summary_only`` findings are below the project's blocking severities: they are
     listed here and get no thread, so they never hold up a merge. ``unread`` names each
-    feedback file the review ran without (file, what it would add, why), after the
+    feedback file the review ran without (file, what that means, why), after the
     summary (decision 0026).
     """
     counts = ", ".join(
@@ -129,11 +129,10 @@ def review_body(
     lines += [safe_markdown(review.summary, 20_000), ""]
     if unread:
         lines += [
-            "**Feedback not applied:** this review ran without what these files would add, so "
-            "any finding they would hold back is posted:",
+            "**Feedback not applied:** these feedback files could not be used:",
             *(
-                f"- {code_place(name)} {safe_markdown(reason, 300)}: its {lost}"
-                for name, lost, reason in unread
+                f"- {code_place(name)} {safe_markdown(reason, 300)}: {effect}"
+                for name, effect, reason in unread
             ),
             "",
         ]

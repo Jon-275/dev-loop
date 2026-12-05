@@ -221,6 +221,8 @@ def test_no_feedback_or_a_missing_file_adds_nothing_and_names_nothing(tmp_path: 
     assert t.load_feedback(PROVIDER, None, None) == t.Feedback()
     missing = t.load_feedback(PROVIDER, tmp_path / "none.json", tmp_path / "gone.json")
     assert missing == t.Feedback() and missing.unread == ()
+    no_folder = t.load_feedback(PROVIDER, tmp_path / "no" / "store.json", tmp_path / "no" / "l")
+    assert no_folder == t.Feedback()
 
 
 def _unreadable(tmp_path: Path, kind: str) -> tuple[Path, str]:
@@ -235,6 +237,9 @@ def _unreadable(tmp_path: Path, kind: str) -> tuple[Path, str]:
         data.rmdir()
         data.write_text("{}")
         return path, "cannot be read (NotADirectoryError: Not a directory)"
+    if kind == "dangling link":
+        path.symlink_to(data / "gone.json")
+        return path, "a link to a file that does not exist"
     if kind == "no permission":
         path.write_text("{}")
         path.chmod(0o000)
@@ -244,6 +249,8 @@ def _unreadable(tmp_path: Path, kind: str) -> tuple[Path, str]:
         "not an object": (b"[]", "not a JSON object"),
         "not utf-8": (b"\xff\xfe{", "not UTF-8 text"),
         "too deep": (b"[" * 100_000, "nested too deeply"),
+        "number too long": (b'{"a": ' + b"1" * 5000 + b"}", "not JSON (a number too long)"),
+        "byte-order mark": (b"\xef\xbb\xbf{}", "starts with a byte-order mark"),
     }[kind]
     path.write_bytes(content)
     return path, reason
@@ -260,6 +267,9 @@ UNREADABLE = [
     ),
     "not utf-8",
     "too deep",
+    "number too long",
+    "byte-order mark",
+    "dangling link",
 ]
 
 
@@ -268,9 +278,7 @@ def test_a_store_that_cannot_be_used_is_named_with_why(tmp_path: Path, kind: str
     store, reason = _unreadable(tmp_path, kind)
     feedback = t.load_feedback(PROVIDER, store, None, root=tmp_path)
     assert feedback.suppressed == {} and feedback.notes == ""
-    assert feedback.unread == (
-        ("data/feedback.json", "suppressions and labelled examples", reason),
-    )
+    assert feedback.unread == (("data/feedback.json", t.STORE_UNREAD, reason),)
 
 
 @pytest.mark.parametrize("kind", UNREADABLE)
@@ -278,7 +286,7 @@ def test_a_lessons_file_that_cannot_be_used_is_named_with_why(tmp_path: Path, ki
     lessons, reason = _unreadable(tmp_path, kind)
     feedback = t.load_feedback(PROVIDER, None, lessons)
     assert "Known failure patterns" not in feedback.notes
-    assert feedback.unread == ((str(lessons), "known failure patterns", reason),)
+    assert feedback.unread == ((str(lessons), t.LESSONS_UNREAD, reason),)
     assert t.failure_patterns(lessons) == []
 
 
@@ -288,10 +296,39 @@ def test_both_files_unread_are_both_named_store_first(tmp_path: Path) -> None:
     feedback = t.load_feedback(
         PROVIDER, tmp_path / "store.json", tmp_path / "lessons.json", root=tmp_path
     )
-    assert [(name, lost) for name, lost, _ in feedback.unread] == [
-        ("store.json", "suppressions and labelled examples"),
-        ("lessons.json", "known failure patterns"),
+    assert [(name, effect) for name, effect, _ in feedback.unread] == [
+        ("store.json", t.STORE_UNREAD),
+        ("lessons.json", t.LESSONS_UNREAD),
     ]
+
+
+@pytest.mark.parametrize("value", [5, "x", {"a": 1}])
+@pytest.mark.parametrize("key", ["records", "suppressed"])
+def test_a_store_whose_list_has_the_wrong_type_is_named(
+    tmp_path: Path, key: str, value: object
+) -> None:
+    store = tmp_path / "store.json"
+    store.write_text(json.dumps({key: value}))
+    feedback = t.load_feedback(PROVIDER, store, None, root=tmp_path)
+    assert feedback.unread == (("store.json", t.STORE_UNREAD, f'its "{key}" is not a list'),)
+
+
+@pytest.mark.parametrize("value", [5, "x"])
+def test_a_lessons_file_whose_classes_have_the_wrong_type_is_named(
+    tmp_path: Path, value: object
+) -> None:
+    lessons = tmp_path / "lessons.json"
+    lessons.write_text(json.dumps({"classes": value}))
+    feedback = t.load_feedback(PROVIDER, None, lessons, root=tmp_path)
+    assert feedback.unread == (("lessons.json", t.LESSONS_UNREAD, 'its "classes" is not a list'),)
+
+
+def test_a_null_or_absent_list_is_read_as_empty_and_not_named(tmp_path: Path) -> None:
+    store = tmp_path / "store.json"
+    store.write_text(json.dumps({"records": None, "version": 2}))
+    lessons = tmp_path / "lessons.json"
+    lessons.write_text(json.dumps({"classes": None}))
+    assert t.load_feedback(PROVIDER, store, lessons) == t.Feedback()
 
 
 def test_nothing_from_an_unread_file_reaches_the_prompt_or_the_reason(tmp_path: Path) -> None:

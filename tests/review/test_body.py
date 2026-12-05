@@ -5,7 +5,7 @@ from review_helpers import PROVIDER
 from devloop.review.body import review_body
 from devloop.review.markdown import code_place
 from devloop.review.model import Finding, Increment, NotPosted, Review, ThreadMark, Usage
-from devloop.review.threads import Suppression
+from devloop.review.threads import LESSONS_UNREAD, STORE_UNREAD, Suppression
 
 BUG = Finding("P1", "app.py", 2, "Token logged", "b")
 NIT = Finding("P3", "app.py", 9, "Name is vague", "b")
@@ -77,23 +77,29 @@ def test_an_incremental_review_says_what_it_left_out_and_why_the_counts_differ()
     assert body.splitlines()[-1].endswith(f"since={'e' * 40} -->")
 
 
-UNREAD = (
-    ("data/feedback.json", "suppressions and labelled examples", "not JSON (line 3, column 1)"),
-)
+UNREAD = (("data/feedback.json", "its effect", "not JSON (line 3, column 1)"),)
 
 
 def test_feedback_not_applied_is_named_after_the_summary_even_with_no_findings() -> None:
     body = review_body(PROVIDER, Review("Adds a sync.", ()), "low", 0, unread=UNREAD)
     lines = body.splitlines()
-    start = lines.index(
-        "**Feedback not applied:** this review ran without what these files would add, so any "
-        "finding they would hold back is posted:"
-    )
+    start = lines.index("**Feedback not applied:** these feedback files could not be used:")
     assert lines[start - 2 : start] == ["Adds a sync.", ""]
-    assert lines[start + 1] == (
-        "- `data/feedback.json` not JSON (line 3, column 1): its suppressions and labelled examples"
-    )
+    assert lines[start + 1] == "- `data/feedback.json` not JSON (line 3, column 1): its effect"
     assert lines[start + 2] == "" and PROVIDER.no_findings in lines[start + 3 :]
+
+
+def test_each_unread_file_says_its_own_effect() -> None:
+    """A lessons file holds nothing back, so its line never says more is posted."""
+    unread = (
+        ("store.json", STORE_UNREAD, "not a JSON object"),
+        ("lessons.json", LESSONS_UNREAD, "not a JSON object"),
+    )
+    body = review_body(PROVIDER, Review("S.", ()), "low", 0, unread=unread)
+    assert f"- `store.json` not a JSON object: {STORE_UNREAD}" in body
+    assert f"- `lessons.json` not a JSON object: {LESSONS_UNREAD}" in body
+    only_lessons = review_body(PROVIDER, Review("S.", ()), "low", 0, unread=unread[1:])
+    assert "is posted" not in only_lessons and "hold back" not in only_lessons
 
 
 def test_feedback_not_applied_goes_before_the_findings() -> None:
@@ -104,7 +110,7 @@ def test_feedback_not_applied_goes_before_the_findings() -> None:
 def test_the_unread_reason_and_file_are_made_safe_to_post() -> None:
     unread = (("a`<!--b.json", "x", "@team <!-- hidden -->"),)
     body = review_body(PROVIDER, Review("S.", ()), "low", 0, unread=unread)
-    assert f"- {code_place('a`<!--b.json')} @​team : its x" in body
+    assert f"- {code_place('a`<!--b.json')} @\u200bteam" in body and "hidden" not in body
     assert body.count("<!--") == 1
 
 

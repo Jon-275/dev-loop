@@ -26,7 +26,7 @@ from devloop.review.model import (
     ThreadMark,
     Usage,
 )
-from devloop.review.threads import Feedback, Suppression, legacy_fingerprint
+from devloop.review.threads import STORE_UNREAD, Feedback, Suppression, legacy_fingerprint
 
 POLICY = r.Policy(files=REVIEWED_FILES)
 
@@ -232,7 +232,7 @@ def test_a_suppressed_finding_is_named_and_a_p1_is_never_suppressed(repo: Path) 
 
 def test_unread_feedback_is_named_in_the_summary_never_the_prompt(repo: Path) -> None:
     """The review runs: what the unread store would have held back is posted."""
-    unread = (("data/feedback.json", "suppressions and labelled examples", "not a JSON object"),)
+    unread = (("data/feedback.json", STORE_UNREAD, "not a JSON object"),)
     reply = _reply(_finding("app.py", "Noisy"))
     review = Run(repo, ["app.py"], lambda p, e: reply)
     assert review(feedback=Feedback(unread=unread)) == (
@@ -241,9 +241,7 @@ def test_unread_feedback_is_named_in_the_summary_never_the_prompt(repo: Path) ->
     [(body, comments)] = review.posted
     assert len(comments) == 1 and "Noisy" in comments[0]["body"]
     assert "**Feedback not applied:**" in body
-    assert (
-        "- `data/feedback.json` not a JSON object: its suppressions and labelled examples" in body
-    )
+    assert f"- `data/feedback.json` not a JSON object: {STORE_UNREAD}" in body
     assert all("feedback.json" not in prompt for prompt, _ in review.asked)
 
 

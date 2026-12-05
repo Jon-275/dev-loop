@@ -13,6 +13,7 @@ from devloop.config import parse_config
 from devloop.review import command
 from devloop.review.model import Effort, Usage
 from devloop.review.providers import Ask, Reviewer
+from devloop.review.threads import STORE_UNREAD
 
 TOML = '[framework]\nversion = "0.3"\n'
 FINDING = {"severity": "P1", "path": "app.py", "line": 1, "title": "Leak", "body": "Fix."}
@@ -95,7 +96,12 @@ def _with_store(branch: Path, content: bytes | None) -> None:
 
 @pytest.mark.parametrize(
     ("content", "reason"),
-    [(b"{not json", "not JSON (line 1, column 2)"), (b"\xff", "not UTF-8 text")],
+    [
+        (b"{not json", "not JSON (line 1, column 2)"),
+        (b"\xff", "not UTF-8 text"),
+        (b'{"a": ' + b"1" * 5000 + b"}", "not JSON (a number too long)"),
+        (b'{"records": 5}', 'its "records" is not a list'),
+    ],
 )
 def test_an_unread_feedback_store_is_named_and_the_review_still_runs(
     branch: Path,
@@ -113,8 +119,7 @@ def test_an_unread_feedback_store_is_named_and_the_review_still_runs(
     assert command.review("gemini", branch, local=True, base="main", env=env) == 0
     captured = capsys.readouterr()
     assert captured.err == (
-        f"devloop review: warning: data/feedback.json {reason}; this review runs without its "
-        "suppressions and labelled examples\n"
+        f"devloop review: warning: data/feedback.json {reason}; {STORE_UNREAD}\n"
     )
     assert "**Feedback not applied:**" in captured.out
     assert f"- `data/feedback.json` {reason}: its suppressions" in captured.out
