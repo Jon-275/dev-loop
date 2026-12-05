@@ -407,10 +407,11 @@ class Clone:
 
         A merge that fails otherwise (at the commit step: signing, say, or no identity)
         is not a conflict: it is a WorldError with git's own message, the merge undone.
+        ``--ff`` makes the merge commit it needs whatever the owner's ``merge.ff`` says.
         """
         path = self.worktree(task.id)
         try:
-            self._run(path, "merge", "-q", "--no-edit", trusted)
+            self._run(path, "merge", "-q", "--ff", "--no-edit", trusted)
         except WorldError as error:
             conflicted = self.git(
                 path, "diff", "--name-only", "--diff-filter=U", "--ignore-submodules=none"
@@ -429,12 +430,36 @@ class Clone:
         return self.head(task)
 
     def push(self, task: Task, head: str) -> None:
-        """Push ``head`` itself to ``run/<id>`` on ``origin``, never forced."""
-        self.git(self.root, "push", "-q", "origin", f"{head}:refs/heads/{branch(task.id)}")
+        """Push ``head`` itself to ``run/<id>`` on ``origin``, never forced.
+
+        Only that branch, whatever the owner's ``push`` settings say: no tags
+        (``followTags``), no submodule (``recurseSubmodules``) and no signed push
+        (``gpgSign``), which GitHub refuses.
+        """
+        self.git(
+            self.root,
+            "push",
+            "-q",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            "--no-signed",
+            "origin",
+            f"{head}:refs/heads/{branch(task.id)}",
+        )
 
     def dirty(self) -> list[str]:
-        """Return what is not committed in the main checkout (porcelain lines)."""
-        listing = self.git(self.root, "status", "--porcelain", "-z", "--untracked-files=all")
+        """Return what is not committed in the main checkout (porcelain lines).
+
+        A changed submodule counts, whatever ``diff.ignoreSubmodules`` says.
+        """
+        listing = self.git(
+            self.root,
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        )
         return [line for line in listing.split("\0") if line]
 
     def record(self, task: Task, pr: int, merged: bool) -> None:
