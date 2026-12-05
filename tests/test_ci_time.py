@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import time
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from devloop import ci_time
 from devloop.ci_time import Report, add_jobs, main, render
 from devloop.github_client import Http, Reply
 
@@ -165,3 +170,22 @@ def test_a_time_with_no_zone_is_untimed_not_a_crash() -> None:
     report = Report()
     add_jobs(report, "CI", [_job("x", "2026-12-01T10:00:00", _at(10), _at(20))])
     assert report.timed == [] and report.untimed == ["CI / x (a time is missing)"]
+
+
+def test_a_git_that_hangs_is_a_setup_error_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stalled ``git remote get-url`` stops within the bound and says so, not "no origin"."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "git").write_text("#!/bin/sh\nexec sleep 10\n", encoding="utf-8")
+    (bin_dir / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', os.defpath)}")
+    monkeypatch.setattr(ci_time, "LOCAL_TIMEOUT", 0.5)
+    fake = FakeGitHub({})
+    err: list[str] = []
+    started = time.monotonic()
+    code = main(tmp_path, None, 5, None, {"GITHUB_TOKEN": "t"}, print, err.append, fake)
+    assert time.monotonic() - started < 5
+    assert code == 2 and fake.asked == []
+    assert err == ["devloop ci-time: git remote get-url origin did not answer within 0.5s"]

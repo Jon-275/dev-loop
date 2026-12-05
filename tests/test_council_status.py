@@ -9,6 +9,8 @@ there, and a maintainer's post writes nothing. With no head, nothing is posted.
 
 from __future__ import annotations
 
+import os
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -500,3 +502,51 @@ def test_the_council_posts_on_the_commit_it_judged_when_the_head_moves() -> None
     fake.pulls = [pull(HEAD, FORK), pull("b" * 40, FORK)]
     assert _publish(fake, None) == "success" and len(fake.posted) == 1  # the fake takes HEAD only
     assert sum(u.endswith("/pulls/7") for u in fake.gets) == 1
+
+
+def _hanging_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prints: str = "") -> Path:
+    """Put a ``gh`` that prints ``prints`` then hangs first on PATH; return the council root."""
+    from devloop import council_status
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(f"#!/bin/sh\nprintf '{prints}'\nexec sleep 10\n", "utf-8")
+    (bin_dir / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', os.defpath)}")
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(council_status, "GH_TIMEOUT", 0.5)
+    root = tmp_path / "repo"
+    (root / "devloop" / "council").mkdir(parents=True)
+    (root / "devloop.toml").write_text('[framework]\nversion = "0.6"\n', encoding="utf-8")
+    (root / "devloop" / "council" / "architect.md").write_text(CARD, encoding="utf-8")
+    return root
+
+
+def test_a_gh_that_hangs_is_reported_not_read_as_signed_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A stalled ``gh auth token`` stops within the bound: exit 2 naming it, not "sign in"."""
+    from devloop.council import main
+
+    root = _hanging_gh(tmp_path, monkeypatch)
+    started = time.monotonic()
+    argv = ["report", "--root", str(root), "--post", "--pr", "7", "--repo", "o/r"]
+    assert main(argv) == 2
+    assert time.monotonic() - started < 5
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "devloop council report: gh auth token did not answer within 0.5s\n"
+
+
+def test_a_timeout_message_carries_no_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """What gh printed before it hung (part of a token) appears nowhere."""
+    from devloop.council import main
+
+    root = _hanging_gh(tmp_path, monkeypatch, prints="gho_SECRETPART")
+    argv = ["report", "--root", str(root), "--post", "--pr", "7", "--repo", "o/r"]
+    assert main(argv) == 2
+    captured = capsys.readouterr()
+    assert "SECRETPART" not in captured.out + captured.err
+    assert "did not answer" in captured.err
