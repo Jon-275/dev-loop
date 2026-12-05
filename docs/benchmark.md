@@ -71,11 +71,12 @@ into a scorecard: devloop 0.14.0 and earlier have no `environment` line, no hidd
 and other checks, so their scorecards do not compare with today's. Unreleased builds from
 `main` that wrote an `environment` line before this change say `environment: inherited`;
 from this change on it says `minimal`. The `environment` line marks the change, not a
-version number. The checks and the hidden tests also changed between those builds: the
-header's hidden-test hashes show a change to the hidden tests, and nothing shows one to
-the checks. A variable in the old shell (a model choice, a proxy, a Claude Code setting)
-could also have changed an `inherited` run, and nothing recorded which: compare an
-`inherited` scorecard with a `minimal` one only with both in mind.
+version number. Between those builds and this change, the tasks, checks, hidden tests and
+Claude Code's fixture are unchanged, so the environment is the only known difference, and
+the hidden-test hashes in the header confirm the hidden tests match. A variable in the old
+shell (a model choice, a proxy, a Claude Code setting) could have changed an `inherited`
+run, and nothing recorded which: compare an `inherited` scorecard with a `minimal` one
+only with that in mind.
 
 The agent runs in print mode (`claude -p`) with file edits accepted and pre-approved to
 run only `git`, Python and `devloop`; any other command is denied, since print mode
