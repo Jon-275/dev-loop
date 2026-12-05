@@ -120,7 +120,10 @@ def review(
         provider,
         trusted / config.review.feedback if config.review.feedback else None,
         trusted / config.review.lessons if config.review.lessons else None,
+        root=trusted,
     )
+    for file, effect, reason in feedback.unread:  # run and name it (decision 0026)
+        print(f"devloop review: warning: {file} {reason}; {effect}", file=sys.stderr)
     model = asker(reviewer, provider, settings.api_key, usage)
     asked: list[bool] = []
     findings: list[int] = []

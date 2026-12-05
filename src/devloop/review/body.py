@@ -54,6 +54,7 @@ def review_body(
     increment: Increment | None = None,
     usage: Usage | None = None,
     summary_only: Sequence[Finding] = (),
+    unread: Sequence[tuple[str, str, str]] = (),
 ) -> str:
     """Return the review's top-level comment: summary, counts and how the gate works.
 
@@ -65,7 +66,9 @@ def review_body(
     incomplete. "No findings" is said only when there is none of these. So is
     what an ``increment`` left out; the marker records the ``base`` reviewed.
     ``summary_only`` findings are below the project's blocking severities: they are
-    listed here and get no thread, so they never hold up a merge.
+    listed here and get no thread, so they never hold up a merge. ``unread`` names each
+    feedback file the review ran without (file, what that means, why), after the
+    summary (decision 0026).
     """
     counts = ", ".join(
         f"{sum(1 for f in review.findings if f.severity == s)} {s}" for s in SEVERITIES
@@ -124,6 +127,15 @@ def review_body(
         ]
         lines += [""]
     lines += [safe_markdown(review.summary, 20_000), ""]
+    if unread:
+        lines += [
+            "**Feedback not applied:** these feedback files could not be used:",
+            *(
+                f"- {code_place(name)} {safe_markdown(reason, 300)}: {effect}"
+                for name, effect, reason in unread
+            ),
+            "",
+        ]
 
     def item(finding: Finding) -> str:
         """One finding as a list entry: severity, place and title."""
