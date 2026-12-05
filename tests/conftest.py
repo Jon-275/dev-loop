@@ -1,6 +1,7 @@
 """Shared fixtures: real git repositories shaped like GitHub's pull request merge ref."""
 
 import os
+import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -108,3 +109,48 @@ def _no_real_github(monkeypatch: pytest.MonkeyPatch) -> None:
 def _not_in_actions(monkeypatch: pytest.MonkeyPatch) -> None:
     """Remove ``GITHUB_ACTIONS``: a test behaves the same in a workflow as on a laptop."""
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
+
+@pytest.fixture()
+def hanging_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Put first on ``PATH`` a ``git`` that waits 10 s, then exits 0 having printed nothing.
+
+    With ``HANG_ON`` set in the environment, it waits only when one of its arguments is
+    exactly that word, and runs the real git otherwise. Returns the folder it is in.
+    """
+    real = shutil.which("git")
+    assert real is not None
+    folder = tmp_path / "hanging-bin"
+    folder.mkdir()
+    fake = folder / "git"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'if [ -n "$HANG_ON" ]; then\n'
+        f'  case " $* " in *" $HANG_ON "*) ;; *) exec "{real}" "$@" ;; esac\n'
+        "fi\n"
+        "exec sleep 10\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.delenv("HANG_ON", raising=False)
+    return folder
+
+
+@pytest.fixture()
+def recording_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Put first on ``PATH`` a ``git`` that prints nothing and records how it was run.
+
+    Each call writes its arguments, one a line, to ``argv`` and its environment to
+    ``env`` in the returned folder.
+    """
+    folder = tmp_path / "recording-bin"
+    folder.mkdir()
+    fake = folder / "git"
+    fake.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{folder}/argv'\nenv > '{folder}/env'\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    return folder

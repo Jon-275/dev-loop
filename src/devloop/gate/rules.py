@@ -351,3 +351,96 @@ def check_signal(runs: Sequence[Mapping[str, Any]], check: GateCheck, *, trusted
     if conclusion in ("neutral", "skipped"):
         return Signal.PASSED if trusted else Signal.WAITING
     return Signal.FAILED
+
+
+#: How many runs for one pull request, head and tree may be started before the gate
+#: stops starting new ones and says so: a run that never finishes, or that never names
+#: what it tested, is not started again for ever.
+MAX_FULL_STARTS = 2
+
+
+@dataclass(frozen=True)
+class FullRun:
+    """One run of the full-checks workflow, as the gate read it.
+
+    Attributes:
+        id: The run's id.
+        title: Its ``display_title``: what it says it tested.
+        path: The workflow file it ran.
+        event: The event that started it.
+        branch: The branch it ran from.
+        on_default: Its commit is on the default branch (the default branch contains it).
+        same_file: The workflow file at its commit is the default branch's copy now.
+        bind: How its bind job ended, or ``None`` while it has not.
+        test: How its test job ended, or ``None`` while it has not.
+
+    """
+
+    id: int
+    title: str
+    path: str
+    event: str
+    branch: str
+    on_default: bool
+    same_file: bool
+    bind: str | None
+    test: str | None
+
+
+@dataclass(frozen=True)
+class FullAnswer:
+    """What the full run says for a head: a signal, whether to start one, and why."""
+
+    signal: Signal
+    start: bool
+    reason: str
+
+
+def verified(run: FullRun, *, title: str, path: str, default: str) -> bool:
+    """Return whether ``run`` is a full run the gate trusts for ``title``.
+
+    Started by ``workflow_dispatch`` from the default branch, of the configured workflow
+    file, at a commit the default branch contains whose copy of that file is the default
+    branch's copy now, and naming exactly this pull request, head and test-merge tree. A
+    status of the same name proves none of this.
+    """
+    return (
+        run.title == title
+        and run.path == path
+        and run.event == "workflow_dispatch"
+        and run.branch == default
+        and run.on_default
+        and run.same_file
+    )
+
+
+def full_signal(
+    runs: Sequence[FullRun], *, title: str, path: str, default: str, started: int = 0
+) -> FullAnswer:
+    """Return the full run's signal for the head and tree ``title`` names.
+
+    Judged by the run's bind and test jobs, not by the run's own conclusion, so a later
+    job (the one that wakes the gate) can neither fail a passed run nor keep it running.
+    A verified run whose two jobs passed passes. One whose bind passed and whose test has
+    not ended waits. Otherwise the newest verified run that is not stale (its bind job
+    failed: the pull request had moved on) decides: a test that failed, timed out or was
+    cancelled fails, and no new run is started: a person re-runs its failed jobs, so a
+    flaky test stays visible. With none, the gate starts one, until ``started`` (every run
+    named for this pull request, head and tree, verified or not) reaches
+    :data:`MAX_FULL_STARTS`.
+    """
+    ours = [run for run in runs if verified(run, title=title, path=path, default=default)]
+    if any(run.bind == "success" and run.test == "success" for run in ours):
+        return FullAnswer(Signal.PASSED, False, "full checks passed")
+    if any(run.bind in (None, "success") and run.test is None for run in ours):
+        return FullAnswer(Signal.WAITING, False, "full checks running")
+    judged = [run for run in ours if run.bind == "success"]
+    if judged:
+        newest = max(judged, key=lambda run: run.id)
+        how = newest.test or "no conclusion"
+        return FullAnswer(Signal.FAILED, False, f"full checks {how} (run {newest.id}); re-run it")
+    if started >= MAX_FULL_STARTS:
+        return FullAnswer(
+            Signal.FAILED, False, f"full checks did not finish cleanly in {started} runs"
+        )
+    return FullAnswer(Signal.WAITING, True, "full checks started")

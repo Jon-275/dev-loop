@@ -1,0 +1,57 @@
+# dev-loop's own full checks, through its shared full-checks.yml: every check once on a
+# pull request's exact head merged with main. Started only by workflow_dispatch on main
+# (by a maintainer today; the merge gate is to start it), so main's copy of this file and
+# of full-checks.yml decide what runs and with which permissions. It holds no secret. It
+# measures no coverage and no time budget: dev-loop's own suite sets neither.
+name: PR full checks
+
+'on':
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: The pull request number
+        required: true
+        type: string
+      head:
+        description: The head commit to test (40 hex)
+        required: true
+        type: string
+      merge:
+        description: The pull request's test merge commit (40 hex)
+        required: true
+        type: string
+      tree:
+        description: The test merge's tree (40 hex)
+        required: true
+        type: string
+
+run-name: "Full checks: PR ${{ inputs.pr }} at ${{ inputs.head }} tree ${{ inputs.tree }}"
+
+permissions: {}
+
+# A second dispatch for the same pull request and head replaces the first. One for another
+# head cannot cancel this run.
+concurrency:
+  group: full-checks-${{ inputs.pr }}-${{ inputs.head }}
+  cancel-in-progress: true
+
+jobs:
+  full:
+    uses: ./.github/workflows/full-checks.yml
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    with:
+      pr: ${{ inputs.pr }}
+      head: ${{ inputs.head }}
+      merge: ${{ inputs.merge }}
+      tree: ${{ inputs.tree }}
+      run: >-
+        uv sync --locked
+        && .venv/bin/ruff check .
+        && .venv/bin/ruff format --check .
+        && .venv/bin/mypy
+        && .venv/bin/python -m pytest -n auto --dist worksteal
+        && .venv/bin/mkdocs build --strict --site-dir "$RUNNER_TEMP/site"

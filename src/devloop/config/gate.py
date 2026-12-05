@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from devloop.config.review import BUILT_IN_REVIEWERS, Reviewer
 from devloop.config.values import ConfigError, _pos_int, _str, _strs
+from devloop.full_run import CONTEXT as FULL_CHECKS
 
 #: What a file under ``docs/`` may end with to be a document for the merge gate.
 GATE_DOCUMENTS = ("md", "svg", "png", "jpg", "jpeg", "gif", "webp")
@@ -45,6 +47,8 @@ class Gate:
     light_blocks: tuple[str, ...] = ("Review labels",)
     trusted_bots: tuple[str, ...] = ("dependabot[bot]",)
     max_light_files: int = 100
+    #: The workflow file (on the default branch) that runs full checks; empty: none.
+    full_workflow: str = ""
 
 
 _GATE_KEYS = {
@@ -56,7 +60,9 @@ _GATE_KEYS = {
     "light_blocks",
     "trusted_bots",
     "max_light_files",
+    "full_workflow",
 }
+_WORKFLOW_FILE = re.compile(r"[A-Za-z0-9._-]{1,100}\.ya?ml")
 
 
 def _globs(table: Mapping[str, Any], key: str, default: tuple[str, ...]) -> tuple[str, ...]:
@@ -83,7 +89,7 @@ def _gate_checks(value: object) -> tuple[GateCheck, ...]:
 
 
 #: Statuses other devloop jobs post, whatever the configuration.
-OTHER_STATUSES = ("Review labels", "Council review", "Base check")
+OTHER_STATUSES = ("Review labels", "Council review", "Base check", FULL_CHECKS)
 
 
 def _gate(
@@ -99,7 +105,9 @@ def _gate(
     strict lane must need something, every signal has its own name, and the gate never
     waits for its own status. Its status has a name no other devloop job posts (the
     labels check, the council, a reviewer or a ``labels.wait_for`` status): that job
-    would write its own result under the gate's name.
+    would write its own result under the gate's name. With ``full_workflow`` set, the
+    gate starts the full run itself, so neither it nor ``labels.wait_for`` may wait for a
+    Full checks status.
     """
     d = Gate()
     context = _str(table, "gate.context", "context", d.context)
@@ -119,6 +127,24 @@ def _gate(
     reviews = [f"{name.capitalize()} review" for name in (*BUILT_IN_REVIEWERS, *reviewers)]
     if context.casefold() in {name.casefold() for name in (*OTHER_STATUSES, *wait_for, *reviews)}:
         raise ConfigError(f"gate.context {context!r} is a status another devloop job posts")
+    full_workflow = table.get("full_workflow", d.full_workflow)
+    if not isinstance(full_workflow, str) or (
+        full_workflow and not _WORKFLOW_FILE.fullmatch(full_workflow)
+    ):
+        raise ConfigError(
+            "gate.full_workflow must be a workflow file name in .github/workflows, such as "
+            "pr-full-checks.yml"
+        )
+    # The gate starts the full run only once everything else it needs has passed, so a
+    # Full checks status or check among those would be waited for and never started; so
+    # would one in labels.wait_for, which keeps Review labels pending until it ends.
+    if full_workflow and FULL_CHECKS.casefold() in {
+        name.casefold() for name in (*needed, *wait_for)
+    }:
+        raise ConfigError(
+            f"gate.statuses, gate.checks and labels.wait_for may not name {FULL_CHECKS!r} "
+            "with gate.full_workflow set: the gate starts that run itself and would wait for it"
+        )
     return Gate(
         context=context,
         light=_globs(table, "light", gate_light(changelog_dir)),
@@ -130,4 +156,5 @@ def _gate(
         max_light_files=_pos_int(
             table.get("max_light_files", d.max_light_files), "gate.max_light_files"
         ),
+        full_workflow=full_workflow,
     )

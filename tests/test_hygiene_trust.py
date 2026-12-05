@@ -204,7 +204,7 @@ def test_a_base_configuration_that_cannot_be_used_fails_closed(
     root = ["--root", str(repo)]
     option = f"--config-from={rev}"
     assert main(["changes", *root, "--event", "pull_request", option]) == 2
-    assert out.read_text(encoding="utf-8") == "code=true\ndoc_tests=\n"  # never docs-only
+    assert out.read_text(encoding="utf-8") == "code=true\ndoc_tests=\nscope=full\n"  # never less
     assert main(["size", *root, "--event", "pull_request", option]) == 2
     assert main(["changelog", *root, "check", option]) == 2
     assert capsys.readouterr().err.count("base") >= 3

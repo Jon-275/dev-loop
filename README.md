@@ -54,7 +54,8 @@ devloop doctor --check    # check nothing has drifted; run this in CI
   `devloop release-wheel`: in CI, record the wheel built for that release, its SHA-256
   and the line that pins it.
 - `devloop changes`: in CI, say whether a pull request changes only documentation, so
-  the code checks can be skipped.
+  the code checks can be skipped; with `[checks]`, also which tests its push needs, read
+  from the module import graph ([quick and full checks](docs/checks.md)).
 - `devloop pr-open [branch ...]`: refuse to push to a branch whose pull request has
   already merged or closed. Set `ALLOW_PUSH_TO_FINISHED_PR=1` to push anyway.
   `devloop pr-open --install` makes it git's pre-push hook, once per clone. For a
@@ -108,6 +109,9 @@ Shared workflows run the checks, so every project's CI calls the same code:
   that also runs when a label is added or removed.
 - [`pr-hygiene.yml`](.github/workflows/pr-hygiene.yml): the two above in one workflow,
   for callers that already use it.
+- [`full-checks.yml`](.github/workflows/full-checks.yml): every check once on a pull
+  request's exact head merged with the default branch, started by `workflow_dispatch` on
+  the default branch; posts `Full checks` ([quick and full checks](docs/checks.md)).
 - [`drift-check.yml`](.github/workflows/drift-check.yml): the standalone doctor check for branch protection,
   called separately from label events.
 - [`review.yml`](.github/workflows/review.yml): `devloop review`, one job per reviewer,

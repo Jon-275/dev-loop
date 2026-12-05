@@ -55,6 +55,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+import devloop.git as git_module
 from devloop import job_log
 from devloop.config import CONFIG_FILE, load_config
 from devloop.git import file_at, git
@@ -247,7 +248,15 @@ def remote_tags(root: Path, remote: str = "origin") -> set[str]:
 
     """
     try:
-        listing = git(root, "ls-remote", "--tags", remote)
+        # A credential prompt fails at once instead of waiting out the timeout.
+        listing = git(
+            root,
+            "ls-remote",
+            "--tags",
+            remote,
+            timeout=git_module.NETWORK_TIMEOUT,
+            extra_env={"GIT_TERMINAL_PROMPT": "0"},
+        )
     except (OSError, subprocess.CalledProcessError) as error:
         reason = getattr(error, "stderr", "") or str(error)
         raise ReadError(f"could not read the tags of {remote}: {reason.strip()}") from None

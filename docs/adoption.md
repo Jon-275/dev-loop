@@ -31,6 +31,7 @@ the job to copy. The two workflows that take a secret, `review.yml` and
 | `pr-validation.yml` | code events and pushes to the default branch | doctor, changelog, docs-only detection |
 | `pr-size.yml` | a separate `pull_request` caller, including label changes | size and the approved exception |
 | `pr-hygiene.yml` | `pull_request` | combined advisory hygiene for existing callers |
+| `full-checks.yml` | a `workflow_dispatch` caller on the default branch | every check once on a pull request's head and test merge ([quick and full checks](checks.md)) |
 | `drift-check.yml` | separate `pull_request` workflow on code and review lifecycle events | repository drift verdict for branch protection |
 | `review.yml` | `pull_request_target` | one job per model reviewer ([model reviews](review.md)) |
 | `unapprove.yml` | the same `pull_request_target` workflow as the reviews | removes the approval label from an outside pull request on every push ([outside pull requests](review.md#outside-pull-requests)) |

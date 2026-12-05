@@ -76,6 +76,8 @@ from devloop.review.labels import write_outputs
 from devloop.review.run import pr_tier
 
 CONTEXT = "Council review"
+#: Seconds one gh lookup may take: ``gh auth token`` can wait on a keyring prompt.
+GH_TIMEOUT = 30.0
 #: CI's failure for a head it could not check. It has no binding, like the failure
 #: ``council.yml`` writes for a run that broke: the next run judges again.
 COULD_NOT_CHECK = "Council review could not check this head; see the run"
@@ -455,10 +457,25 @@ def publish(
     return verdict
 
 
+class GhUnanswered(Exception):
+    """A gh lookup did not answer within ``GH_TIMEOUT``."""
+
+
 def _gh(*args: str) -> str:
-    """Return the GitHub CLI's output for ``args``, or an empty string."""
+    """Return the GitHub CLI's output for ``args``; empty when gh is missing or failed.
+
+    Empty means "no token" or "no repository", which the caller reports with its remedy
+    (exit 2). A lookup that does not end in time is ``GhUnanswered``, named by its first
+    two words only: what it printed (part of a token) is never shown.
+    """
     try:
-        done = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+        done = subprocess.run(
+            ["gh", *args], capture_output=True, text=True, check=False, timeout=GH_TIMEOUT
+        )
+    except subprocess.TimeoutExpired:
+        raise GhUnanswered(
+            f"gh {' '.join(args[:2])} did not answer within {GH_TIMEOUT:g}s"
+        ) from None
     except OSError:
         return ""
     return done.stdout.strip() if done.returncode == 0 else ""
@@ -478,12 +495,16 @@ def cli(args: argparse.Namespace, root: Path) -> int:
     if args.pr is None:
         print("devloop council report: --post needs --pr", file=sys.stderr)
         return 2
-    token = os.environ.get("GITHUB_TOKEN") or _gh("auth", "token")
-    repo = (
-        args.repo
-        or os.environ.get("GITHUB_REPOSITORY")
-        or _gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner")
-    )
+    try:
+        token = os.environ.get("GITHUB_TOKEN") or _gh("auth", "token")
+        repo = (
+            args.repo
+            or os.environ.get("GITHUB_REPOSITORY")
+            or _gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner")
+        )
+    except GhUnanswered as error:
+        print(f"devloop council report: {error}", file=sys.stderr)
+        return 2
     if not token or "/" not in repo:
         print(
             "devloop council report: needs GITHUB_TOKEN (or gh signed in) and the "

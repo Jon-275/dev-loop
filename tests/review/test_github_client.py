@@ -83,7 +83,7 @@ def test_a_redirect_is_never_followed_and_never_read_as_a_reply(
 ) -> None:
     """Followed, a redirected POST becomes a GET whose 200 would read as "posted"."""
     handlers: list[object] = getattr(hc._OPENER, "handlers")  # noqa: B009 - untyped
-    assert any(isinstance(handler, hc._NoRedirect) for handler in handlers)
+    assert any(isinstance(handler, hc.NoRedirect) for handler in handlers)
 
     def redirected(*args: object, **kwargs: object) -> None:
         raise urllib.error.HTTPError(URL, status, "moved", Message(), None)
@@ -124,7 +124,7 @@ def _wired(
 ) -> _Wire:
     """Put the client's own redirect rule over a fake network, and return the network."""
     wire = _Wire(list(replies))
-    monkeypatch.setattr(hc, "_OPENER", urllib.request.build_opener(hc._NoRedirect, wire))
+    monkeypatch.setattr(hc, "_OPENER", urllib.request.build_opener(hc.NoRedirect, wire))
     return wire
 
 

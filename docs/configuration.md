@@ -136,6 +136,22 @@ nothing is limited.
 | `files` | Markdown and images in `docs/` | Globs of documentation files; a change to only these skips the code checks. |
 | `tests` | `["tests/*test_*.py"]` | Test files that still run on a docs-only change when they read a `.md` file. |
 
+## [checks]
+
+Which tests a pull request's push runs (`devloop changes`), read from the module import
+graph. Not to be confused with `[tiers]`, the council's risk tiers. With no `[checks]`
+table, `devloop changes` answers as before: documents only, or everything. The rules
+come from the base commit (`--config-from`), so a pull request cannot narrow its own
+selection. See [quick and full checks](checks.md).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `sources` | required | Folders that hold the project's packages, such as `["src"]`. |
+| `tests` | `test_*.py` and `*_test.py` under `tests/` | Globs of test files. A file under `test_paths` that pytest would collect and no glob matches runs every test. |
+| `test_paths` | `["tests"]` | Folders the tests import helpers from (pytest's `pythonpath`). |
+| `full` | `[]` | Globs of paths whose change runs every test, on top of the built-in list. |
+| `always` | `[]` | Globs of test files that run on every push that runs any test. |
+
 ## [gate]
 
 The merge gate: one commit status that says whether a pull request may merge, as far as
@@ -153,6 +169,7 @@ The gate reads this table from the default branch, never from the pull request.
 | `light_blocks` | `["Review labels"]` | Statuses that fail the light lane when they failed. The light lane does not wait for them. |
 | `trusted_bots` | `["dependabot[bot]"]` | Bot accounts whose pull requests are judged as a member's are, when they come from a branch of the repository itself. |
 | `max_light_files` | `100` | The most files a light pull request may change; more is strict. |
+| `full_workflow` | `""` | The workflow file on the default branch that runs full checks, such as `"pr-full-checks.yml"`. Set: the strict lane also needs one verified full run on the exact head and test merge, which the gate starts ([quick and full checks](checks.md#the-full-run)), so `statuses`, `checks` and `labels.wait_for` may not name `Full checks`. Empty: no full run is needed. |
 
 Do not list `Council review` in `statuses`. It gets there by default when `labels.wait_for`
 names it, so set `statuses` without it in that case. A maintainer posts the council's verdict

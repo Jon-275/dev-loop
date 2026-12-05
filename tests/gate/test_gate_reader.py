@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from budgets import quiet
 
+from devloop import full_run
 from devloop.cli import main as cli
 from devloop.config import ConfigError, Gate, parse_config
 from devloop.gate import reader, rules
@@ -783,3 +784,412 @@ def test_a_strict_lane_evaluation_with_two_statuses_and_one_check_makes_ten_read
     assert hub.asked == expected, f"{len(hub.asked)} reads; " + BUDGET.format(len(expected))
     assert len(GATE.statuses) == 2 and len(GATE.checks) == 1 and len(hub.posted) == 2
     assert "| `devloop gate`, strict lane, two statuses and one check | 10 | 0 | 2 | 12 |" in COST
+
+
+# --- the full-run requirement (gate.full_workflow) ------------------------------------
+#
+# In the strict lane with gate.full_workflow set, the gate passes only when a run of that
+# workflow, started by workflow_dispatch from the default branch at a commit the branch
+# contains, with the default branch's copy of the workflow file, names this pull request,
+# its head and the tree of its current test merge, and its bind and test jobs passed. A
+# Full checks status proves nothing. A push or a move of the default branch changes the
+# head or the tree, so an earlier run stops counting. A run whose test ended without
+# passing is never started again by the gate, and no more than MAX_FULL_STARTS runs are
+# started for one head and tree.
+
+MERGE, TREE, OTHER = "d" * 40, "e" * 40, "f" * 40
+PATH = ".github/workflows/pr-full-checks.yml"
+TITLE = full_run.title(7, HEAD, TREE)
+FULL_CONFIG = (
+    '[framework]\nversion = "0.1"\n[labels]\nwait_for = ["Alpha review"]\n'
+    '[gate]\nchecks = [{ name = "Outside Review", app = 4242 }]\n'
+    'full_workflow = "pr-full-checks.yml"\n'
+)
+FULL_GATE = rules.rules(parse_config(FULL_CONFIG))
+BLOB, OLD_BLOB = "4" * 40, "5" * 40
+
+
+class FullHub(Hub):
+    """The reader's fake GitHub, with a test merge and the full-checks workflow's runs."""
+
+    def __init__(self, files: list[dict[str, Any]], **pull: object) -> None:
+        """Start with a reviewed pull request whose test merge is MERGE with tree TREE."""
+        super().__init__(files)
+        self.pull.update({"mergeable": True, "merge_commit_sha": MERGE, **pull})
+        self.pull["created_at"] = "2026-12-01T00:00:00Z"
+        self.statuses, self.checks = list(PASSED), [_check("success")]
+        self.runs: list[dict[str, object]] = []
+        self.jobs: list[dict[str, Any]] = [
+            {
+                "name": "full / Bind the run to the pull request",
+                "status": "completed",
+                "conclusion": "success",
+            },
+            {"name": "full / Every check", "status": "completed", "conclusion": "success"},
+            {"name": "full / Wake the merge gate", "status": "completed", "conclusion": "failure"},
+        ]
+        self.on_main: dict[str, str] = {}
+        self.blobs: dict[str, str] = {}
+        self.parents = ["c" * 40, HEAD]
+        self.made = ""
+        self.later: list[dict[str, Any]] = []
+        self.slept: list[float] = []
+
+    def get(self, path: str) -> object:
+        """Answer the full-run reads, then the reader's usual ones."""
+        if self.fail and self.fail in path:
+            raise fb.FeedbackError(f"cannot read {path}")
+        if path == "repos/o/r/pulls/7" and self.later and self.pull_reads:
+            self.pull_reads += 1
+            self.pull = {**self.pull, **self.later.pop(0)}
+            return self.pull
+        if path == f"repos/o/r/git/commits/{MERGE}":
+            self.asked.append(path)
+            parents = [{"sha": p} for p in self.parents]
+            return {"tree": {"sha": TREE}, "parents": parents, "committer": {"date": self.made}}
+        if path.startswith("repos/o/r/actions/workflows/pr-full-checks.yml/runs?"):
+            self.asked.append(path)
+            page = int(path.rsplit("page=", 1)[1])
+            return {"workflow_runs": self.runs[(page - 1) * 100 : page * 100]}
+        if path.startswith("repos/o/r/compare/main..."):
+            self.asked.append(path)
+            return {"status": self.on_main.get(path.rsplit("...", 1)[1], "behind")}
+        if path.startswith("repos/o/r/contents/.github/workflows/pr-full-checks.yml?ref="):
+            self.asked.append(path)
+            return {"sha": self.blobs.get(path.rsplit("=", 1)[1], BLOB)}
+        if "/jobs?" in path:
+            self.asked.append(path)
+            return {"jobs": self.jobs}
+        return super().get(path)
+
+    def run_full(self, outputs: Path | None = None) -> int:
+        """Evaluate with the full-run requirement on."""
+        out = str(outputs or "")
+        return reader.evaluate(self, "o/r", 7, FULL_GATE, outputs=out, sleep=self.slept.append)
+
+
+def _api_run(**changed: object) -> dict[str, object]:
+    """Return one run of the full-checks workflow as the API lists it."""
+    run: dict[str, object] = {
+        "id": 99,
+        "display_title": TITLE,
+        "path": PATH,
+        "event": "workflow_dispatch",
+        "head_branch": "main",
+        "head_sha": "9" * 40,
+        "status": "completed",
+        "conclusion": "failure",  # the wake job failed: the run's own ending is not read
+    }
+    return run | changed
+
+
+def test_with_no_run_the_gate_waits_and_asks_for_one(tmp_path: Path) -> None:
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    assert hub.run_full(out) == 0
+    assert hub.last == (
+        "pending",
+        "Strict lane (files other than documents change): waiting for Full checks",
+    )
+    written = out.read_text(encoding="utf-8")
+    assert (
+        f"full_start=true\nfull_pr=7\nfull_head={HEAD}\nfull_merge={MERGE}\nfull_tree={TREE}\n"
+        in written
+    )
+    listing = next(path for path in hub.asked if "/runs?" in path)
+    assert "created=%3E%3D2026-12-01T00%3A00%3A00Z" in listing
+
+
+def test_a_verified_run_passes_even_when_a_later_job_failed(tmp_path: Path) -> None:
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.runs = [_api_run()]
+    assert hub.run_full(out) == 0
+    assert hub.last[0] == "success" and "full_start" not in out.read_text(encoding="utf-8")
+
+
+def test_the_full_checks_line_is_printed_once(capsys: pytest.CaptureFixture[str]) -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run()]
+    hub.run_full()
+    assert capsys.readouterr().out.count("- Full checks:") == 1
+
+
+def test_a_forged_full_checks_status_proves_nothing() -> None:
+    hub = FullHub([CORE])
+    hub.statuses = [*PASSED, _status("Full checks", "success")]
+    for forged in (_api_run(path=".github/workflows/mine.yml"), _api_run(event="push")):
+        hub.runs = [forged]
+        hub.run_full()
+        assert hub.last[0] == "pending"
+    hub.runs = [_api_run()]
+    hub.on_main = {"9" * 40: "diverged"}  # a run from a commit main does not contain
+    hub.run_full()
+    assert hub.last[0] == "pending"
+
+
+def test_a_run_of_an_older_copy_of_the_workflow_does_not_count() -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run()]
+    hub.blobs = {"9" * 40: OLD_BLOB}
+    hub.run_full()
+    assert hub.last[0] == "pending"
+    assert any("contents/.github/workflows/pr-full-checks.yml?ref=main" in p for p in hub.asked)
+
+
+def test_a_workflow_file_that_cannot_be_read_is_could_not_check() -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run()]
+    hub.fail = "contents/"
+    assert hub.run_full() == 1 and hub.last[0] == "failure"
+
+
+def test_a_failed_test_job_fails_the_gate_and_only_a_failed_bind_is_stale() -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run()]
+    hub.jobs[1] = {**hub.jobs[1], "conclusion": "failure"}
+    hub.run_full()
+    assert hub.last[0] == "failure" and "Full checks" in hub.last[1]
+    hub.jobs[0] = {**hub.jobs[0], "conclusion": "failure"}
+    hub.jobs[1] = {**hub.jobs[1], "conclusion": "skipped"}
+    hub.run_full()
+    assert hub.last[0] == "pending"
+
+
+def test_starts_are_bounded_by_every_run_named_for_the_head_verified_or_not(
+    tmp_path: Path,
+) -> None:
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.runs = [_api_run(id=1, path="x.yml"), _api_run(id=2, path="x.yml")]
+    hub.run_full(out)
+    assert hub.last[0] == "failure" and "full_start" not in out.read_text(encoding="utf-8")
+
+
+def test_runs_that_name_nothing_stop_the_gate_only_when_none_names_anything(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run(id=1, display_title="PR full checks"), _api_run(id=2, display_title="x")]
+    assert hub.run_full() == 1 and hub.last[0] == "failure"
+    assert "names what it tested" in capsys.readouterr().err
+
+
+def test_another_pull_request_s_run_or_a_mistyped_dispatch_is_no_business_of_this_one(
+    tmp_path: Path,
+) -> None:
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.runs = [
+        _api_run(id=3, display_title=full_run.title(8, OTHER, TREE)),
+        _api_run(id=2, display_title="Full checks: PR 7 at mistyped"),
+        _api_run(id=1, display_title="manual run"),
+    ]
+    assert hub.run_full(out) == 0
+    assert hub.last[0] == "pending" and "full_start=true" in out.read_text(encoding="utf-8")
+
+
+def test_a_run_with_no_jobs_yet_waits_and_a_finished_one_without_them_is_not_a_pass(
+    tmp_path: Path,
+) -> None:
+    """A run held by its concurrency group lists no jobs; so does one cancelled pending."""
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.runs = [_api_run(status="queued", conclusion=None)]
+    hub.jobs = []
+    assert hub.run_full(out) == 0
+    assert hub.last[0] == "pending" and "full_start" not in out.read_text(encoding="utf-8")
+    hub.runs = [_api_run(conclusion="cancelled")]
+    assert hub.run_full(out) == 0
+    assert hub.last[0] == "pending" and "full_start=true" in out.read_text(encoding="utf-8")
+    hub.runs = [_api_run(id=1, conclusion="cancelled"), _api_run(id=2, conclusion="failure")]
+    hub.run_full()
+    assert hub.last[0] == "failure"  # two starts that never ran: the bound is reached
+
+
+def test_the_jobs_are_found_by_their_exact_names_and_one_running_waits() -> None:
+    extra = FullHub([CORE])
+    extra.runs = [_api_run()]
+    extra.jobs.append({"name": "full / Every check summary", "status": "completed"})
+    extra.run_full()
+    assert extra.last[0] == "success"  # a job that only starts with the name is not it
+    twice = FullHub([CORE])
+    twice.runs = [_api_run()]
+    twice.jobs.append(dict(twice.jobs[1]))
+    assert twice.run_full() == 1  # two test jobs cannot be told apart
+    rerun = FullHub([CORE])
+    rerun.runs = [_api_run(status="in_progress")]
+    rerun.jobs[1] = {**rerun.jobs[1], "status": "in_progress"}  # its earlier ending stands
+    rerun.run_full()
+    assert rerun.last[0] == "pending"
+
+
+def test_runs_are_read_past_the_first_page_and_too_many_is_could_not_check() -> None:
+    hub = FullHub([CORE])
+    other = full_run.title(8, HEAD, TREE)
+    hub.runs = [_api_run(id=n, display_title=other) for n in range(150)] + [_api_run(id=500)]
+    hub.jobs[1] = {**hub.jobs[1], "conclusion": "failure"}
+    hub.run_full()
+    assert hub.last[0] == "failure"  # the failed run on page 2 was found
+    hub.runs = [_api_run(id=n, display_title=other) for n in range(1000)]  # all GitHub lists
+    assert hub.run_full() == 1  # a full tenth page: GitHub lists no more
+
+
+@pytest.mark.parametrize(
+    ("pull", "state"),
+    [
+        ({"mergeable": None}, "pending"),
+        ({"mergeable": False}, "failure"),
+        ({"merge_commit_sha": None}, "pending"),
+    ],
+)
+def test_no_test_merge_means_no_run(pull: dict[str, Any], state: str, tmp_path: Path) -> None:
+    hub, out = FullHub([CORE], **pull), tmp_path / "out"
+    hub.run_full(out)
+    assert hub.last[0] == state and "full_start" not in out.read_text(encoding="utf-8")
+    assert not any("actions/workflows" in path for path in hub.asked)
+
+
+def test_a_test_merge_github_has_not_computed_yet_is_read_again(tmp_path: Path) -> None:
+    hub, out = FullHub([CORE], mergeable=None), tmp_path / "out"
+    hub.later = [{"mergeable": None}, {"mergeable": True}, {}, {}, {}]
+    hub.run_full(out)
+    assert hub.slept[:2] == list(reader.MERGEABLE_WAITS[:2])
+    assert "full_start=true" in out.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("parents", [["c" * 40, OTHER], [HEAD]], ids=["head", "one"])
+def test_a_test_merge_of_another_head_or_base_is_waited_out(
+    parents: list[str], tmp_path: Path
+) -> None:
+    """GitHub's merge_commit_sha can lag a push or a move of the base."""
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.parents = parents
+    hub.run_full(out)
+    assert hub.last[0] == "pending" and "full_start" not in out.read_text(encoding="utf-8")
+
+
+def test_a_fork_s_head_fails_with_how_to_go_on() -> None:
+    hub = FullHub([CORE], head={"sha": HEAD, "repo": {"full_name": "fork/r"}})
+    hub.run_full()
+    assert hub.last[0] == "failure"
+
+
+def test_nothing_is_read_or_started_before_the_reviews_pass_or_in_the_light_lane(
+    tmp_path: Path,
+) -> None:
+    waiting, out = FullHub([CORE]), tmp_path / "out"
+    waiting.statuses = []
+    waiting.run_full(out)
+    assert waiting.last[0] == "pending" and "Full checks" not in waiting.last[1]
+    light = FullHub([_file()])
+    light.run_full()
+    assert light.last[0] == "success"
+    for hub in (waiting, light):
+        assert not any("actions/" in path for path in hub.asked)
+    assert "full_start" not in out.read_text(encoding="utf-8")
+
+
+def test_without_full_workflow_the_gate_is_as_before() -> None:
+    hub = FullHub([CORE])
+    assert hub.run() == 0 and hub.last[0] == "success"
+    assert not any("actions/" in path for path in hub.asked)
+
+
+def test_the_second_pass_judges_from_the_pull_request_read_again(tmp_path: Path) -> None:
+    """A test merge still unknown after the waits is judged again from the fresh read."""
+    hub, out = FullHub([CORE], mergeable=None), tmp_path / "out"
+    waits = len(reader.MERGEABLE_WAITS)
+    hub.later = [{"mergeable": None}] * waits + [{"mergeable": True}] + [{"mergeable": None}] * 9
+    hub.run_full(out)
+    assert "full_start=true" in out.read_text(encoding="utf-8")
+
+
+def test_the_test_merge_is_read_again_within_the_first_pass(tmp_path: Path) -> None:
+    """The first pass already judges the test merge GitHub has just computed."""
+    hub, out = FullHub([CORE], mergeable=None), tmp_path / "out"
+    hub.later = [{"mergeable": True}] * 10
+    hub.run_full(out)
+    assert hub.slept == [reader.MERGEABLE_WAITS[0]]  # one wait, then judged from that read
+    assert "full_start=true" in out.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        full_run.title(7, HEAD, OTHER),  # a parseable name with the wrong tree
+        full_run.title(7, HEAD, MERGE),  # the merge commit in place of the tree
+        full_run.title(7, HEAD, TREE) + " (nightly)",  # an unrelated suffix
+    ],
+    ids=["wrong-tree", "merge-for-tree", "suffix"],
+)
+def test_runs_for_this_head_that_never_count_stop_the_gate_after_the_bound(
+    shown: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """However the run-name is wrong, starting runs that never count is bounded."""
+    one, out = FullHub([CORE]), tmp_path / "out"
+    one.runs = [_api_run(id=1, display_title=shown)]
+    assert one.run_full(out) == 0 and "full_start=true" in out.read_text(encoding="utf-8")
+    two = FullHub([CORE])
+    two.runs = [_api_run(id=2, display_title=shown), _api_run(id=1, display_title=shown)]
+    assert two.run_full() == 1 and two.last[0] == "failure"
+    assert full_run.RUN_NAME in capsys.readouterr().err
+
+
+def test_runs_for_this_head_before_its_test_merge_was_made_do_not_count(
+    tmp_path: Path,
+) -> None:
+    """A move of the default branch makes a new test merge: earlier runs are its past."""
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.made = "2026-12-03T12:00:00Z"
+    old = full_run.title(7, HEAD, OTHER)
+    hub.runs = [
+        _api_run(id=n, display_title=old, created_at="2026-12-02T10:00:00Z") for n in (1, 2)
+    ]
+    assert hub.run_full(out) == 0 and "full_start=true" in out.read_text(encoding="utf-8")
+
+
+def test_one_run_whose_name_does_not_parse_does_not_stop_the_gate(tmp_path: Path) -> None:
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.runs = [_api_run(id=1, display_title="PR full checks")]
+    assert hub.run_full(out) == 0 and "full_start=true" in out.read_text(encoding="utf-8")
+
+
+def test_only_finished_runs_count_toward_the_bound(tmp_path: Path) -> None:
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    shown = full_run.title(7, HEAD, OTHER)
+    hub.runs = [
+        _api_run(id=2, display_title=shown, status="queued", conclusion=None),
+        _api_run(id=1, display_title=shown),
+    ]
+    assert hub.run_full(out) == 0 and "full_start=true" in out.read_text(encoding="utf-8")
+
+
+def test_a_base_that_moved_since_the_last_push_still_passes_a_verified_run() -> None:
+    """GitHub keeps base.sha at the base of the last push; the test merge has the new tip."""
+    hub = FullHub([CORE])
+    hub.parents = ["5" * 40, HEAD]  # the default branch's tip now, not the pull's base.sha
+    hub.runs = [_api_run()]
+    hub.run_full()
+    assert hub.last[0] == "success"
+
+
+def test_runs_named_for_this_exact_tree_count_even_from_before_the_test_merge() -> None:
+    hub = FullHub([CORE])
+    hub.made = "2026-12-03T12:00:00Z"
+    hub.jobs[0] = {**hub.jobs[0], "conclusion": "failure"}  # both stale: their bind failed
+    hub.jobs[1] = {**hub.jobs[1], "conclusion": "skipped"}
+    hub.runs = [_api_run(id=n, created_at="2026-12-02T10:00:00Z") for n in (1, 2)]
+    hub.run_full()
+    assert hub.last[0] == "failure"  # two starts already: the bound, not a third
+
+
+def test_runs_for_another_head_of_this_pull_request_do_not_count(tmp_path: Path) -> None:
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    other = full_run.title(7, OTHER, TREE)
+    hub.runs = [_api_run(id=n, display_title=other) for n in (1, 2)]
+    assert hub.run_full(out) == 0 and "full_start=true" in out.read_text(encoding="utf-8")
+
+
+def test_named_runs_that_are_never_verified_stop_the_gate_with_the_run_name(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run(id=n, path=".github/workflows/old.yml") for n in (1, 2)]
+    assert hub.run_full() == 1
+    assert full_run.RUN_NAME in capsys.readouterr().err

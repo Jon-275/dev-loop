@@ -12,6 +12,8 @@
 #     with:
 #       devloop: git+https://github.com/Jon-275/dev-loop@<tag>
 #       needs: ${{ toJSON(needs) }}
+#
+# Reports for one workflow run one at a time, queued, none cancelled.
 name: main health
 
 on:
@@ -37,6 +39,11 @@ jobs:
     permissions:
       contents: read
       issues: write
+    # One run at a time for each workflow, none dropped: two at once would each find no
+    # open issue and each open one.
+    concurrency:
+      group: devloop-main-health-${{ github.repository }}-${{ github.workflow }}
+      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

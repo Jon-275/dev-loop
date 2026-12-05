@@ -126,6 +126,11 @@ def standing(task: Task, record: Record, in_history: bool = True) -> str:
     return "stale" if record.state == "passed" and not (current and in_history) else record.state
 
 
+def blocked(record: Record) -> bool:
+    """Return whether the owner set the task aside: never chosen, judged, run or merged."""
+    return record.state == "blocked"
+
+
 def move(task: Task, record: Record, event: Passed | Failed) -> Record:
     """Return ``record`` after a judged run of ``task``: the only changes a run may make.
 
@@ -139,7 +144,7 @@ def move(task: Task, record: Record, event: Passed | Failed) -> Record:
         ValueError: the task is blocked, so no run of it is recorded.
 
     """
-    if record.state == "blocked":
+    if blocked(record):
         raise ValueError(f"{task.id} is blocked: a run of it is not recorded")
     if isinstance(event, Passed):
         state = "merged" if record.state == "merged" else "passed"
@@ -227,12 +232,12 @@ def next_task(file: TaskFile) -> Choice | Done | Stuck:
     )
     for reason, kind in kinds:
         for task in file.tasks:
-            if kind(task) and standings[task.id] != "blocked" and not unmerged(task):
+            if kind(task) and not blocked(file.record(task.id)) and not unmerged(task):
                 return Choice(task, reason)
     if all(state == "merged" for state in standings.values()):
         return Done()
     workable = [t for t in file.tasks if any(kind(t) for _, kind in kinds)]
-    return Stuck({t.id: unmerged(t) for t in workable if standings[t.id] != "blocked"})
+    return Stuck({t.id: unmerged(t) for t in workable if not blocked(file.record(t.id))})
 
 
 @dataclass(frozen=True)

@@ -14,7 +14,8 @@ other than 0 and 2 as "carry on", so the hook never exits with one.
 What it judges:
 
 - ``Bash``: every simple command the text runs must start with an allowed command's
-  words, and every file it redirects output to must be writable.
+  words, every file it redirects output to must be writable, and every program it runs
+  by path must be one the agent may not write.
 - ``Edit``, ``Write``, ``MultiEdit``, ``NotebookEdit``: the file must be writable.
 - ``WebFetch``, ``WebSearch``: only when ``network`` is true.
 - A short list of tools that only read or plan, and the tools the project lists in
@@ -70,6 +71,7 @@ PROTECTED = (
     ".envrc",
     ".vscode",
     ".idea",
+    ".venv",  # the project's virtual environment, whose programs path-named commands run
 )
 #: Protected at any depth, by their last parts, case-folded: tools read the instruction
 #: files in subfolders too. A ``.git`` part anywhere is protected as well: a nested
@@ -88,8 +90,10 @@ def deny_paths() -> list[str]:
     ``objects/info/alternates``), and a sandboxed command that could write any of them
     could make the owner's next ``git status`` run its code. So a sandboxed command can
     read git but not ``git add`` or ``git commit`` (docs/permissions.md says how).
+    ``.venv`` is protected from file tools only, since ``uv sync`` and ``uv run`` must
+    write it inside the sandbox.
     """
-    paths = [p for p in PROTECTED if p != ".devloop"]
+    paths = [p for p in PROTECTED if p not in (".devloop", ".venv")]
     # What sync and the task harness keep there; the task records are under .git.
     paths += [
         ".devloop/manifest.json",
@@ -185,6 +189,33 @@ def _protected(rel: str) -> bool:
     if ".git" in parts or folded.endswith(tuple(f"/{n}" for n in ANYWHERE)):
         return True  # a nested repository, a gitdir file, or a folder's own instructions
     return any(under(p) for p in PROTECTED) and not any(under(u) for u in UNPROTECTED)
+
+
+def _agent_may_write(rel: str, writable: Sequence[str]) -> bool:
+    """Return whether the project path ``rel`` falls under ``writable`` and is not protected.
+
+    Generous on purpose, the opposite of :func:`_writable`: case is folded on both sides
+    and the write check's other refusals are not applied, so a program counts as one the
+    agent might write whenever it might be, and is refused to run.
+    """
+    folded = rel.casefold()
+    inside = any(
+        w == "." or folded == w.casefold() or folded.startswith(w.casefold() + "/")
+        for w in writable
+    )
+    return inside and not _protected(rel)
+
+
+def _inside(real: Path, root: Path) -> str | None:
+    """Return ``real`` relative to ``root``, case-folded per part, or ``None`` if outside.
+
+    ``realpath`` keeps the case as typed, so on a disk that ignores case ``/PROJ/x`` is
+    inside ``/proj``. Comparing part by part keeps the parts after the root as typed.
+    """
+    top = len(root.parts)
+    if [p.casefold() for p in real.parts[:top]] != [p.casefold() for p in root.parts]:
+        return None
+    return Path(*real.parts[top:]).as_posix()
 
 
 def _link_steps(path: Path) -> list[Path]:
@@ -318,12 +349,22 @@ def _unwrap(words: list[str], check: Callable[[str], None]) -> list[str]:
 def _executable(name: str, context: Context, moved: bool) -> None:
     """Refuse a program the agent could have written.
 
-    That is a path run from anywhere but the project root, or a bare name found on
-    ``PATH`` inside the project.
+    That is a path run from anywhere but the project root, a path that leads (links
+    followed, case ignored) to a file under ``writable`` that is not protected, or a
+    bare name found on ``PATH`` inside the project.
     """
     if "/" in name:
         if moved or context.cwd != context.root:
             raise Refused(f"{name} is a path, run from outside the project root")
+        real = Path(os.path.realpath(context.root / name))  # an absolute name replaces root
+        rel = _inside(real, context.root)
+        writable = context.permissions.writable
+        if rel is not None and _agent_may_write(rel, writable):
+            raise Refused(
+                f"{name} is {rel}, which falls under agents.permissions.writable "
+                f"({', '.join(writable)}) and is not protected, so it could be a program "
+                f"the agent wrote; narrow writable so it does not cover {rel}"
+            )
         return
     found = context.which(name)
     if found is not None and Path(os.path.realpath(found)).is_relative_to(context.root):

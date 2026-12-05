@@ -156,7 +156,7 @@ def test_every_step_that_calls_gh_api_starts_with_the_same_function(path: Path) 
         assert "gh_api()" not in rest, f"{path.name}: {step.get('name')}: defined twice"
 
 
-def test_the_shared_workflows_call_gh_api_in_the_fourteen_known_steps() -> None:
+def test_the_shared_workflows_call_gh_api_in_the_sixteen_known_steps() -> None:
     """A new call is a new line here, so its retry and its failure are thought about."""
     found = {
         (path.name, str(step.get("name")))
@@ -169,6 +169,8 @@ def test_the_shared_workflows_call_gh_api_in_the_fourteen_known_steps() -> None:
         ("base.yml", "Report a run that could not check"),
         ("council.yml", "Find the head commit"),
         ("council.yml", "Report a run that could not check"),
+        ("full-checks.yml", "Check the run is for the pull request as it is now"),
+        ("full-checks.yml", "Post the status on the head"),
         ("gate.yml", "Find the head commit"),
         ("gate.yml", "Report a run that could not check"),
         ("labels.yml", "Check the pull request number and find its head"),
@@ -181,7 +183,7 @@ def test_the_shared_workflows_call_gh_api_in_the_fourteen_known_steps() -> None:
         ("unapprove.yml", "Remove the approval label"),
     }
     review = [s for s in _steps(WORKFLOWS / "review.yml") if s.get("name") == guard]
-    assert len(review) == 2  # the gate job's guard and the review job's: fourteen steps in all
+    assert len(review) == 2  # the gate job's guard and the review job's: sixteen steps in all
 
 
 def test_the_function_holds_no_expression_and_is_short() -> None:
