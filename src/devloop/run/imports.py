@@ -23,6 +23,8 @@ Limits:
   if the import ref names that bundle's head. A reused pid delays this until it exits.
   Recovery trusts what is under ``.git/devloop/``, which only the loop, or a Plain
   session running as the owner, can write.
+- Git builds a delta's result in memory at the size the delta declares, so a delta bomb
+  can use memory beyond the unpacked cap before it is refused.
 """
 
 from __future__ import annotations
@@ -233,7 +235,7 @@ def _checked(
         raise Refused(f"the bundle unpacks to {unpacked} bytes, over the cap of {caps.unpacked}")
     absent = "0" * len(head)
     moves = (
-        f"start\ncreate refs/devloop/import/{task}/{n} {head}\noption no-deref\n"
+        f"start\noption no-deref\ncreate refs/devloop/import/{task}/{n} {head}\noption no-deref\n"
         f"update refs/heads/run/{task} {head} {expect or absent}\nprepare\ncommit\n"
     )
     _ok(common, f"compare-and-set on run/{task} lost", "update-ref", "--stdin", data=moves.encode())

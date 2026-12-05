@@ -207,6 +207,14 @@ def test_a_symbolic_task_ref_never_moves_the_branch_it_names(
     assert run(clone, "rev-parse", "refs/heads/main") == given
 
 
+def test_a_symbolic_import_ref_never_creates_the_ref_it_names(tmp_path: Path) -> None:
+    clone, box, given = owner(tmp_path)
+    run(clone, "symbolic-ref", "refs/devloop/import/t/1", "refs/heads/escaped")
+    with pytest.raises(Refused, match="compare-and-set"):
+        accept(clone / ".git", "t", 1, bundle(box, given, "honest", 1), given, None, CAPS)
+    assert "refs/heads/escaped" not in _refs(clone)
+
+
 @pytest.mark.parametrize(
     ("task", "n", "given"),
     [("../x", 1, "a" * 40), ("T", 1, "a" * 40), ("t", 0, "a" * 40), ("t", 1, "HEAD")],
