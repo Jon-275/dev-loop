@@ -227,14 +227,7 @@ def test_plain_stops_a_session_at_its_time_limit_and_reaps_its_group(tmp_path: P
     assert time.monotonic() - began < 30  # stopped at its limit, not when it chose to end
     plain.reap(box)
     child = int((plain.folder(box) / "child").read_text())
-    for _ in range(500):  # the group was killed; the child may take a moment to go
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.01)
-    else:
-        pytest.fail("the session's child outlived its reap")
+    _wait_gone(child)
 
 
 def test_plain_destroys_a_box_whatever_the_session_left(tmp_path: Path) -> None:
@@ -258,15 +251,50 @@ def test_plain_destroys_a_box_whatever_the_session_left(tmp_path: Path) -> None:
     assert (outside / "keep").read_text() == "keep"
 
 
+def _zombie(stat_line: str) -> bool:
+    """Return whether a ``/proc/<pid>/stat`` line names a process that has exited.
+
+    The state follows the last ``)``: the name in parentheses may hold one itself.
+    """
+    return stat_line.rpartition(")")[2].split()[:1] == ["Z"]
+
+
+def _gone(pid: int) -> bool:
+    """Return whether ``pid`` has stopped running: no such process, or a zombie.
+
+    A killed process whose parent has not collected it (Linux, where pid 1 in a
+    container may not) still answers ``kill(pid, 0)``.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    stat_file = Path(f"/proc/{pid}/stat")
+    if stat_file.exists():
+        return _zombie(stat_file.read_text(errors="replace"))
+    shown = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return shown.stdout.strip().startswith("Z")
+
+
 def _wait_gone(pid: int) -> None:
-    """Fail unless process ``pid`` is gone within five seconds."""
+    """Fail unless process ``pid`` stops running within five seconds."""
     for _ in range(500):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        if _gone(pid):
             return
         time.sleep(0.01)
     pytest.fail(f"process {pid} outlived its box")
+
+
+def test_a_process_that_exited_but_was_not_collected_counts_as_gone() -> None:
+    assert _zombie("4242 (sh) Z 1 4242 4242 0 -1")
+    assert _zombie("4242 (odd) name) Z 1")
+    assert not _zombie("4242 (sh) S 1 4242 4242 0 -1")
+    child = subprocess.Popen(["true"])  # never waited on until the end: a zombie
+    try:
+        _wait_gone(child.pid)
+        os.kill(child.pid, 0)  # it still answers, as an uncollected child does
+    finally:
+        child.wait()
 
 
 def test_plain_gives_the_command_only_the_box_environment_and_no_input(
@@ -612,9 +640,51 @@ def test_plain_turns_a_lost_box_or_a_slow_git_into_a_box_error(
         """Run out of time."""
         raise subprocess.TimeoutExpired("git", 600)
 
-    monkeypatch.setattr(subprocess, "run", slow)
-    with pytest.raises(BoxError, match="600 s"):
+    monkeypatch.setattr(subprocess, "run", slow)  # not used: git is read as it runs
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "git").write_text("#!/bin/sh\nexec sleep 30\n")
+    (fake / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
+    monkeypatch.setattr(box_module, "_GIT_SECONDS", 0.5)
+    began = time.monotonic()
+    with pytest.raises(BoxError, match="took more than 0.5 s"):
         plain.export(box, 2**20)
+    assert time.monotonic() - began < 10
+
+
+def test_plain_stops_reading_git_once_it_passes_the_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    loud = tmp_path / "bin"
+    loud.mkdir()
+    (loud / "git").write_text("#!/bin/sh\nexec yes\n")  # writes for ever, unless stopped
+    (loud / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{loud}:{os.environ['PATH']}")
+    with pytest.raises(BoxError, match=f"more than {box_module.MAX_STATUS} bytes"):
+        plain.export(box, 2**20)
+
+
+def test_plain_makes_a_relative_root_absolute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, _, given, data = _plain(tmp_path)
+    monkeypatch.chdir(clone)
+    plain = Plain(Path(".git/devloop/run/boxes"))
+    assert plain.root.is_absolute()
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    script = (
+        'printf %s "$HOME" > ../home-was && echo x > g && git add g'
+        " && git -c user.name=a -c user.email=a@example.invalid commit -qm x"
+    )
+    assert plain.run(box, ["sh", "-c", script], 30.0) == Ran("exited", 0)
+    out = plain.export(box, 2**20)
+    assert out.bundle
+    assert (plain.folder(box) / "home-was").read_text() == str(plain.folder(box) / "home")
 
 
 def test_plain_keeps_data_files_to_plain_names_and_gives_no_remote(tmp_path: Path) -> None:
@@ -634,11 +704,4 @@ def test_plain_reap_kills_what_an_exited_command_left_in_its_group(tmp_path: Pat
     child = int((plain.folder(box) / "child").read_text())
     os.kill(child, 0)  # still there after its command exited
     plain.reap(box)
-    for _ in range(500):
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.01)
-    else:
-        pytest.fail("the session's child outlived its reap")
+    _wait_gone(child)

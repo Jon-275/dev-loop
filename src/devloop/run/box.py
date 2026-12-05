@@ -26,6 +26,8 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,6 +50,8 @@ _FILE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 #: The most passes Plain makes to unlock and remove a box; it stops sooner when a pass
 #: reaches exactly the paths the one before did. Only a tree that churns forever nears it.
 _PASSES = 1000
+#: How long one git command in a box may take.
+_GIT_SECONDS = 600.0
 #: The most bytes of tree status a box may hand back.
 MAX_STATUS = 1 << 20
 
@@ -274,19 +278,48 @@ def _git(
     env["GIT_CONFIG_COUNT"] = str(len(settings))
     for number, (key, value) in enumerate(settings):
         env[f"GIT_CONFIG_KEY_{number}"], env[f"GIT_CONFIG_VALUE_{number}"] = key, value
-    command = ["git", "-C", str(cwd), "--no-replace-objects"]
-    try:
-        done = subprocess.run(
-            [*command, *args], capture_output=True, check=False, env=env, timeout=600
-        )
-    except subprocess.TimeoutExpired as error:
-        raise BoxError(f"git {args[0]} took more than 600 s in the box") from error
-    except OSError as error:  # git itself cannot be started
-        raise BoxError(f"git cannot run for the box: {error}") from error
-    if done.returncode:
-        said = done.stderr.decode(errors="replace").strip()[:500]
-        raise BoxError(f"git {args[0]} failed in the box: {said}")
-    return done.stdout
+    command = ["git", "-C", str(cwd), "--no-replace-objects", *args]
+    with tempfile.TemporaryFile() as said:
+        try:
+            child = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=said, env=env
+            )
+        except OSError as error:  # git itself cannot be started
+            raise BoxError(f"git cannot run for the box: {error}") from error
+        late = threading.Timer(_GIT_SECONDS, child.kill)
+        late.start()
+        try:
+            out = _bounded(child, MAX_STATUS)
+        finally:
+            late.cancel()
+            child.kill()  # a no-op once it has exited
+            child.wait()
+            if child.stdout is not None:
+                child.stdout.close()
+        if out is None:
+            raise BoxError(f"git {args[0]} wrote more than {MAX_STATUS} bytes in the box")
+        if late.finished.is_set() and child.returncode < 0:
+            raise BoxError(f"git {args[0]} took more than {_GIT_SECONDS} s in the box")
+        if child.returncode:
+            said.seek(0)
+            text = said.read(500).decode(errors="replace").strip()
+            raise BoxError(f"git {args[0]} failed in the box: {text}")
+    return out
+
+
+def _bounded(child: subprocess.Popen[bytes], cap: int) -> bytes | None:
+    """Read ``child``'s output as it comes; None, and git killed, once it passes ``cap``."""
+    if child.stdout is None:  # not so: Popen was given stdout=PIPE
+        raise BoxError("git's output cannot be read")
+    chunks: list[bytes] = []
+    total = 0
+    while chunk := os.read(child.stdout.fileno(), 1 << 16):
+        total += len(chunk)
+        if total > cap:
+            child.kill()
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _unfiltered(folder: Path, work: Path) -> list[tuple[str, str]]:
@@ -347,8 +380,12 @@ class Plain:
     isolated = False
 
     def __init__(self, root: Path) -> None:
-        """Keep boxes under ``root``: ``<git common dir>/devloop/run/boxes``."""
-        self.root = root
+        """Keep boxes under ``root``: ``<git common dir>/devloop/run/boxes``.
+
+        The root is made absolute here: git runs with ``-C`` in the box, and a relative
+        ``GIT_DIR``, bundle path or ``HOME`` would be read from there.
+        """
+        self.root = Path(os.path.abspath(root))
         self._groups: dict[str, int] = {}
 
     def folder(self, box: str) -> Path:
