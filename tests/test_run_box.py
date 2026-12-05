@@ -661,7 +661,8 @@ def test_plain_stops_reading_git_once_it_passes_the_cap(
     plain.prepare(box, data, given, {})
     loud = tmp_path / "bin"
     loud.mkdir()
-    (loud / "git").write_text("#!/bin/sh\nexec yes\n")  # writes for ever, unless stopped
+    script = f"#!/bin/sh\nexec head -c {20 * box_module.MAX_STATUS} /dev/zero\n"
+    (loud / "git").write_text(script)  # twenty times the cap, unless stopped
     (loud / "git").chmod(0o755)
     monkeypatch.setenv("PATH", f"{loud}:{os.environ['PATH']}")
     with pytest.raises(BoxError, match=f"more than {box_module.MAX_STATUS} bytes"):
