@@ -10,9 +10,10 @@ writes a note that says why. The decisions behind it are
 
 It runs only on your machine, never in GitHub Actions (decisions
 [0006](decisions/0006-local-benchmark.md) and
-[0015](decisions/0015-acceptance-commands-local-and-fail-closed.md)), and only while you
-are there: sessions are not yet isolated from you, so nothing merges until you type
-`yes` (decision 0017).
+[0015](decisions/0015-acceptance-commands-local-and-fail-closed.md)), and is meant to run
+while you are there: sessions are not yet isolated from you, so with the default settings
+nothing merges until you type `yes` (decision 0017). `run.confirm_tiers` can take a tier
+off that question: see [Merge authority](#merge-authority).
 
 ## What you need
 
@@ -36,9 +37,10 @@ are there: sessions are not yet isolated from you, so nothing merges until you t
 2. Runs the acceptance commands of the merged tasks in a fresh checkout of the trusted
    commit, so a regression is found before anything new, an open pull request included.
 3. A task with an open pull request goes first, to its review (step 6), unless it waits
-   for you, or a task it depends on is not merged, fails on the base or waits for you.
+   for you, is `blocked` in its record, or a task it depends on is not merged, fails on
+   the base, waits for you or is `blocked`.
 4. Chooses the next task whose dependencies are merged (`devloop tasks`), passing over
-   the tasks that wait for you and those that depend on them.
+   the tasks that wait for you or are `blocked` and those that depend on them.
 5. Starts one agent session in the task's own worktree, on the branch `run/<id>`, with a
    short prompt that points at `devloop status`. When it ends, the loop itself runs the
    acceptance command and every `run.gates` command in a fresh checkout of the head, with
@@ -59,8 +61,9 @@ are there: sessions are not yet isolated from you, so nothing merges until you t
 
    The replies a session left are kept in the run ledger, with the threads it was given,
    until they are posted: at once when the session made no commit, else once its commit
-   is pushed, by the next run if this one stops first. Each is posted once; the file is
-   marked posted only after every post. They are dropped, never posted, when a later
+   is pushed, by the next run if this one stops first. Each is posted once, and one
+   already there with a newer comment after it leaves its thread open as it is; the file
+   is marked posted only after every post. They are dropped, never posted, when a later
    session starts before an unpushed commit is pushed, when the clone's git settings
    changed during the session, when the session was `interrupted` or never started,
    and when you `--release` the task (which says which session's replies it drops).
@@ -146,7 +149,8 @@ would. Until then a change can still, at tier 2:
 - reach a file through a name the shell or the tool finds at run time (`PATH`, an alias,
   a tool's own discovery) rather than one the command spells.
 
-Your typed `yes`, after reading the listed paths, is the check for each of these.
+Your typed `yes`, after reading the listed paths, is the check for each of these; a tier
+left out of `run.confirm_tiers` has no such check.
 
 ## Stop rules and waits
 
@@ -158,6 +162,10 @@ closed or merged outside the loop, a conflict with the base, a merged task that 
 acceptance command again, a merge you did not confirm. A missing design is looked at
 again by each run.
 
+A task whose record is `blocked` ([task file](tasks.md)) is left as it is: it is never
+run, its pull request is not judged, reviewed, pushed, answered or merged, and the tasks
+that depend on it wait. Only the stop "nothing more can be done" names it.
+
 The run stops, writing the stop to the ledger and then to a note with its reason and
 every task that waits for you, when:
 
@@ -165,7 +173,7 @@ every task that waits for you, when:
 |---|---|
 | Every task is merged. | 0 |
 | A task used its sessions (`run.sessions`) or its tokens (`run.tokens`), or its last `run.no_progress` sessions made no progress; this run started `run.run_sessions` sessions. | 1 |
-| Nothing more can be done (each task left is merged, waits for you or depends on one that does; the note lists each wait and its pull request), a pull request is ready but there is no terminal to ask on, a session's tokens are not known, or the clone's git settings or hooks changed during a session. | 3 |
+| Nothing more can be done (each task left is merged, waits for you, is blocked or depends on one that does; the note lists each wait and its pull request, and names each blocked task), a pull request is ready but there is no terminal to ask on, a session's tokens are not known, or the clone's git settings or hooks changed during a session. | 3 |
 | Not judged: a read of git, GitHub, the records or the ledger failed, the ledger was changed outside the loop, the reviewers did not finish in time, an agent session was interrupted, merged work that could not be judged on the base, or an error the loop did not expect (also raised). Also a stop (SIGTERM, a hangup, Ctrl-C) while the loop judges a head or checks merged work: the running command's process group is killed, no session starts, and the stop is written as usual; a hangup ignored under `nohup` does not stop it. | 3 |
 | It could not start: in GitHub Actions, no `devloop.toml`, a checkout with changes, another `devloop run` in the clone. | 2 |
 

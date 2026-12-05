@@ -45,3 +45,12 @@ def test_the_skills_page_lists_every_shipped_skill() -> None:
     text = (DOCS / "skills.md").read_text(encoding="utf-8")
     listed = set(re.findall(r"^\| `([a-z0-9-]+)` \|", text, re.MULTILINE))
     assert listed == set(framework_skills())
+
+
+def test_the_loop_page_never_promises_a_typed_yes_its_settings_can_remove() -> None:
+    """``run.confirm_tiers`` can take any tier off the question: every such promise says so."""
+    text = " ".join((DOCS / "run.md").read_text(encoding="utf-8").split())
+    promise = re.compile(r"nothing merges until|merges only with your typed|is the check for")
+    promises = [s for s in re.split(r"(?<=\.)\s+", text) if promise.search(s)]
+    assert len(promises) == 3
+    assert [s for s in promises if "default" not in s and "confirm_tiers" not in s] == []
