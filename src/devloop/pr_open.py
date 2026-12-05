@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from devloop import local_review
+from devloop.atomic import NotFlushed, replace_file
 
 #: Seconds to wait for ``gh``; past this the guard fails open.
 GH_TIMEOUT = 15.0
@@ -447,8 +448,13 @@ def install(run: Runner = subprocess.run) -> int:
             )
             return 2
     hook = resources.files("devloop").joinpath("templates", "hooks", "pre-push")
-    target.write_text(hook.read_text(encoding="utf-8"), encoding="utf-8")
-    target.chmod(0o755)
+    try:
+        replace_file(target, hook.read_text(encoding="utf-8"), mode=0o755)
+    except NotFlushed as error:
+        print(f"warning: {error}", file=sys.stderr)
+    except OSError as error:
+        print(f"error: could not write {target}: {error}; the hook is as it was", file=sys.stderr)
+        return 2
     active = _hooks_dir(run)
     if active is None or not _runs_guard(active):
         print(f"error: wrote {target}{where}, but git would not run it", file=sys.stderr)
