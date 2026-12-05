@@ -74,8 +74,8 @@ off that question: see [Merge authority](#merge-authority).
    GitHub, so a reply posted just before a crash still counts), the tier allows it and,
    where `council.require_status` names the tier, `Council review` has passed (the
    gate's status only from the workflow account; the council's from it, or a council's
-   verdict posted with `devloop council report --post` for this pull request and merge
-   base, which the workflow keeps), it asks you on the terminal when
+   verdict posted with `devloop council report --post` for this pull request, merge base
+   and tier, which the workflow keeps), it asks you on the terminal when
    `run.confirm_tiers` names the change's tier (every tier by default). The question
    says how many paths the change makes and lists the first 20, with any control
    character in a name written out as text. Anything typed before the question is thrown away; only `yes`,
