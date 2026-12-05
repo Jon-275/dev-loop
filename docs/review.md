@@ -306,6 +306,11 @@ collaborator counts.
   `review.feedback`. The reviewers learn from it: recent decisions become prompt
   examples, and a finding rejected three times is suppressed (listed in the summary, never
   a thread; a P1 never).
+- A feedback store or patterns file that does not exist adds nothing. One that exists but
+  cannot be used (unreadable, not UTF-8, not JSON, not a JSON object) is named, with the
+  reason, in the log and under **Feedback not applied** in the summary, and the review
+  runs without it, so a finding it would have held back is posted
+  ([decision 0026](decisions/0026-unread-feedback-runs-and-names-it.md)).
 
 ## Metrics
 

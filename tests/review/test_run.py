@@ -230,6 +230,23 @@ def test_a_suppressed_finding_is_named_and_a_p1_is_never_suppressed(repo: Path) 
     assert "P2 `app.py:2` Noisy: suppressed (rejected 4 times, [last rejection](u))." in body
 
 
+def test_unread_feedback_is_named_in_the_summary_never_the_prompt(repo: Path) -> None:
+    """The review runs: what the unread store would have held back is posted."""
+    unread = (("data/feedback.json", "suppressions and labelled examples", "not a JSON object"),)
+    reply = _reply(_finding("app.py", "Noisy"))
+    review = Run(repo, ["app.py"], lambda p, e: reply)
+    assert review(feedback=Feedback(unread=unread)) == (
+        "Posted Testbot review with 1 finding thread(s)."
+    )
+    [(body, comments)] = review.posted
+    assert len(comments) == 1 and "Noisy" in comments[0]["body"]
+    assert "**Feedback not applied:**" in body
+    assert (
+        "- `data/feedback.json` not a JSON object: its suppressions and labelled examples" in body
+    )
+    assert all("feedback.json" not in prompt for prompt, _ in review.asked)
+
+
 def test_usage_is_reported_at_the_end_of_the_summary(repo: Path) -> None:
     usage = Usage(run="9")
     usage.add(100, 20)

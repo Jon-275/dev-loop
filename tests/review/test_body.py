@@ -75,3 +75,42 @@ def test_an_incremental_review_says_what_it_left_out_and_why_the_counts_differ()
     assert "- `lib.py` (2 hunk(s))" in body
     assert "1 file(s) changed since then are back to the base version" in body
     assert body.splitlines()[-1].endswith(f"since={'e' * 40} -->")
+
+
+UNREAD = (
+    ("data/feedback.json", "suppressions and labelled examples", "not JSON (line 3, column 1)"),
+)
+
+
+def test_feedback_not_applied_is_named_after_the_summary_even_with_no_findings() -> None:
+    body = review_body(PROVIDER, Review("Adds a sync.", ()), "low", 0, unread=UNREAD)
+    lines = body.splitlines()
+    start = lines.index(
+        "**Feedback not applied:** this review ran without what these files would add, so any "
+        "finding they would hold back is posted:"
+    )
+    assert lines[start - 2 : start] == ["Adds a sync.", ""]
+    assert lines[start + 1] == (
+        "- `data/feedback.json` not JSON (line 3, column 1): its suppressions and labelled examples"
+    )
+    assert lines[start + 2] == "" and PROVIDER.no_findings in lines[start + 3 :]
+
+
+def test_feedback_not_applied_goes_before_the_findings() -> None:
+    body = review_body(PROVIDER, Review("S.", (BUG,)), "high", 1, unread=UNREAD)
+    assert body.index("**Feedback not applied:**") < body.index("**Findings:**")
+
+
+def test_the_unread_reason_and_file_are_made_safe_to_post() -> None:
+    unread = (("a`<!--b.json", "x", "@team <!-- hidden -->"),)
+    body = review_body(PROVIDER, Review("S.", ()), "low", 0, unread=unread)
+    assert f"- {code_place('a`<!--b.json')} @​team : its x" in body
+    assert body.count("<!--") == 1
+
+
+def test_a_review_with_all_its_feedback_read_is_unchanged() -> None:
+    review = Review("S.", (BUG, NIT))
+    assert review_body(PROVIDER, review, "low", 1, unread=()) == review_body(
+        PROVIDER, review, "low", 1
+    )
+    assert "Feedback not applied" not in review_body(PROVIDER, review, "low", 1)

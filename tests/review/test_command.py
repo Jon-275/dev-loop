@@ -85,6 +85,53 @@ def test_a_review_that_cannot_run_exits_2(
     assert message in capsys.readouterr().err
 
 
+def _with_store(branch: Path, content: bytes | None) -> None:
+    """Name ``data/feedback.json`` as the feedback store; write it unless ``content`` is None."""
+    (branch / "devloop.toml").write_text(TOML + '[review]\nfeedback = "data/feedback.json"\n')
+    if content is not None:
+        (branch / "data").mkdir(exist_ok=True)
+        (branch / "data" / "feedback.json").write_bytes(content)
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [(b"{not json", "not JSON (line 1, column 2)"), (b"\xff", "not UTF-8 text")],
+)
+def test_an_unread_feedback_store_is_named_and_the_review_still_runs(
+    branch: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    content: bytes,
+    reason: str,
+) -> None:
+    _fake_model(monkeypatch, [])
+    env = {"GEMINI_API_KEY": "k"}
+    _with_store(branch, b"{}")
+    assert command.review("gemini", branch, local=True, base="main", env=env) == 0
+    assert "warning" not in capsys.readouterr().err
+    _with_store(branch, content)
+    assert command.review("gemini", branch, local=True, base="main", env=env) == 0
+    captured = capsys.readouterr()
+    assert captured.err == (
+        f"devloop review: warning: data/feedback.json {reason}; this review runs without its "
+        "suppressions and labelled examples\n"
+    )
+    assert "**Feedback not applied:**" in captured.out
+    assert f"- `data/feedback.json` {reason}: its suppressions" in captured.out
+
+
+def test_a_missing_feedback_store_is_not_named(
+    branch: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _fake_model(monkeypatch, [])
+    _with_store(branch, None)
+    assert (
+        command.review("gemini", branch, local=True, base="main", env={"GEMINI_API_KEY": "k"}) == 0
+    )
+    captured = capsys.readouterr()
+    assert "warning" not in captured.err and "Feedback not applied" not in captured.out
+
+
 def test_a_ci_review_needs_the_pull_request_settings(
     branch: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

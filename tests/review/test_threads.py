@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -216,10 +217,100 @@ def test_the_top_lesson_classes_are_listed_first_in_rank_order(tmp_path: Path) -
     assert "Class 8" not in notes
 
 
-def test_no_feedback_or_an_unreadable_file_adds_nothing(tmp_path: Path) -> None:
-    (tmp_path / "bad.json").write_text("{not json")
+def test_no_feedback_or_a_missing_file_adds_nothing_and_names_nothing(tmp_path: Path) -> None:
     assert t.load_feedback(PROVIDER, None, None) == t.Feedback()
-    assert t.load_feedback(PROVIDER, tmp_path / "bad.json", tmp_path / "none.json") == t.Feedback()
+    missing = t.load_feedback(PROVIDER, tmp_path / "none.json", tmp_path / "gone.json")
+    assert missing == t.Feedback() and missing.unread == ()
+
+
+def _unreadable(tmp_path: Path, kind: str) -> tuple[Path, str]:
+    """Make a real file at ``data/feedback.json`` that cannot be used; return it and why."""
+    data = tmp_path / "data"
+    data.mkdir()
+    path = data / "feedback.json"
+    if kind == "folder":
+        path.mkdir()
+        return path, "cannot be read (IsADirectoryError: Is a directory)"
+    if kind == "parent is a file":
+        data.rmdir()
+        data.write_text("{}")
+        return path, "cannot be read (NotADirectoryError: Not a directory)"
+    if kind == "no permission":
+        path.write_text("{}")
+        path.chmod(0o000)
+        return path, "cannot be read (PermissionError: Permission denied)"
+    content, reason = {
+        "not json": (b"{not json", "not JSON (line 1, column 2)"),
+        "not an object": (b"[]", "not a JSON object"),
+        "not utf-8": (b"\xff\xfe{", "not UTF-8 text"),
+        "too deep": (b"[" * 100_000, "nested too deeply"),
+    }[kind]
+    path.write_bytes(content)
+    return path, reason
+
+
+UNREADABLE = [
+    "not json",
+    "not an object",
+    "folder",
+    "parent is a file",
+    pytest.param(
+        "no permission",
+        marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file"),
+    ),
+    "not utf-8",
+    "too deep",
+]
+
+
+@pytest.mark.parametrize("kind", UNREADABLE)
+def test_a_store_that_cannot_be_used_is_named_with_why(tmp_path: Path, kind: str) -> None:
+    store, reason = _unreadable(tmp_path, kind)
+    feedback = t.load_feedback(PROVIDER, store, None, root=tmp_path)
+    assert feedback.suppressed == {} and feedback.notes == ""
+    assert feedback.unread == (
+        ("data/feedback.json", "suppressions and labelled examples", reason),
+    )
+
+
+@pytest.mark.parametrize("kind", UNREADABLE)
+def test_a_lessons_file_that_cannot_be_used_is_named_with_why(tmp_path: Path, kind: str) -> None:
+    lessons, reason = _unreadable(tmp_path, kind)
+    feedback = t.load_feedback(PROVIDER, None, lessons)
+    assert "Known failure patterns" not in feedback.notes
+    assert feedback.unread == ((str(lessons), "known failure patterns", reason),)
+    assert t.failure_patterns(lessons) == []
+
+
+def test_both_files_unread_are_both_named_store_first(tmp_path: Path) -> None:
+    (tmp_path / "store.json").write_text("[]")
+    (tmp_path / "lessons.json").write_text("7")
+    feedback = t.load_feedback(
+        PROVIDER, tmp_path / "store.json", tmp_path / "lessons.json", root=tmp_path
+    )
+    assert [(name, lost) for name, lost, _ in feedback.unread] == [
+        ("store.json", "suppressions and labelled examples"),
+        ("lessons.json", "known failure patterns"),
+    ]
+
+
+def test_nothing_from_an_unread_file_reaches_the_prompt_or_the_reason(tmp_path: Path) -> None:
+    store = tmp_path / "store.json"
+    store.write_bytes(b'{"records": [INJECT-MARKER\n')
+    lessons = tmp_path / "lessons.json"
+    lessons.write_bytes(b"INJECT-MARKER \xff")
+    feedback = t.load_feedback(PROVIDER, store, lessons)
+    assert len(feedback.unread) == 2
+    assert "INJECT-MARKER" not in repr(feedback)
+
+
+def test_a_readable_store_is_read_as_before_and_names_nothing(tmp_path: Path) -> None:
+    store = _store(tmp_path, "Testbot", ("P2", "Noisy"))
+    lessons = tmp_path / "lessons.json"
+    lessons.write_text(json.dumps({"classes": [{"title": "T", "rule": "R"}]}))
+    feedback = t.load_feedback(PROVIDER, store, lessons, root=tmp_path)
+    assert feedback.unread == () and len(feedback.suppressed) == 1
+    assert feedback.notes.startswith("Known failure patterns") and "Noisy nit" in feedback.notes
 
 
 def test_the_prompt_takes_the_latest_labelled_examples(tmp_path: Path) -> None:

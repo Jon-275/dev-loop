@@ -56,3 +56,4 @@ nav:
       - Session isolation: decisions/0023-session-isolation.md
       - The loop's authority is configuration: decisions/0024-loop-authority-is-configuration.md
       - Writable defaults to the project: decisions/0025-writable-defaults-to-the-project.md
+      - Unread review feedback runs and is named: decisions/0026-unread-feedback-runs-and-names-it.md
