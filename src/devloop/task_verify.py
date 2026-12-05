@@ -378,7 +378,6 @@ def _noting() -> Iterator[list[int]]:
         _stops.append(number)
 
     before = {number: signal.getsignal(number) for number in STOPPING}
-    default = {signal.SIGINT: signal.default_int_handler}
     for number, handler in before.items():
         if handler != signal.SIG_IGN:
             signal.signal(number, note)
@@ -389,8 +388,10 @@ def _noting() -> Iterator[list[int]]:
             signal.signal(number, signal.SIG_DFL if handler is None else handler)
         noted.extend(_stops)  # read after the handlers are back, so no stop is lost
         _stops.clear()
+        # Only a function the caller set is its own handler: SIG_DFL, and Python's
+        # default_int_handler for Ctrl-C, are defaults, and this run reports the stop.
         caller = {
-            int(n) for n, h in before.items() if h not in (None, default.get(n, signal.SIG_DFL))
+            int(n) for n, h in before.items() if callable(h) and h is not signal.default_int_handler
         }
         own = [n for n in noted if n in caller]
         if own:  # the caller's own handler gets its stop, now the group is killed
