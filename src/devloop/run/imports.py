@@ -7,15 +7,17 @@ that the bundle names one ``HEAD``, needs only commits the clone has, descends f
 head the box was given, and that its new objects, with every object its pack carries
 that the clone lacks, unpack to no more than the cap. Only then, in one ref transaction,
 it creates ``refs/devloop/import/<task>/<n>`` and moves ``refs/heads/run/<task>``, never
-a ref it names, by compare-and-set: both change, or neither does. Only the call whose
-transaction commits keeps its bundle.
+a ref it names, by compare-and-set: both change, or neither does. The call whose
+transaction commits keeps its bundle as the record.
 
 A refusal (:class:`Refused`) writes no ref. If the transaction fails, times out, cannot
 start, or its record cannot be moved into place, git is gone by then, and the call reads
-the import ref back: if it names the head, the transaction committed, so the record is
-moved into place and the head returned; if it is absent, the bundle is refused. Only if
-that read, or the move, fails is it :class:`Unsettled`: the refs may have moved, so the
-caller re-reads ``run/<task>``, and the next call, in this process or another, records it.
+the refs back: if the import ref and ``run/<task>`` both name the head, the import
+stands, so the record is placed (never over one already there) and the head returned;
+if the import ref does not name it, the bundle is refused. If that read or the placing
+fails, or only the import ref moved, it is :class:`Unsettled`: the refs may have moved,
+so the caller re-reads ``run/<task>``, and the next call, in this process or another,
+records it. A rival call for the same import with the same head is told it stands.
 
 Git runs here with no system or global settings and no hooks, so nothing the loop does
 not choose runs while a box's objects are read.
@@ -52,8 +54,10 @@ from devloop.task_file import ID
 
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 WORK = re.compile(r"\.([1-9][0-9]*)-([1-9][0-9]{0,8})-[a-z0-9_]+")  # .<n>-<pid>-<mkdtemp's>
-#: The work folders of this process's calls still running, so recovery leaves them be.
-_LIVE: set[Path] = set()
+#: The work folders of this process's calls still running, so recovery leaves them be,
+#: by device and inode, which every spelling of the clone's path shares. A count, as a
+#: freed inode can be given to a new folder before the old call forgets it.
+_LIVE: dict[tuple[int, int], int] = {}
 _LIVE_LOCK = threading.Lock()
 
 
@@ -150,10 +154,9 @@ def accept(
         folder.mkdir(parents=True, exist_ok=True)
         _recover(common, task, folder)
         with _LIVE_LOCK:  # made and marked live at once, so no recovery takes it
-            work = Path(
-                os.path.abspath(tempfile.mkdtemp(prefix=f".{n}-{os.getpid()}-", dir=folder))
-            )
-            _LIVE.add(work)
+            work = Path(tempfile.mkdtemp(prefix=f".{n}-{os.getpid()}-", dir=folder))
+            live = _inode(work)
+            _LIVE[live] = _LIVE.get(live, 0) + 1
     except OSError as error:
         raise Refused(f"the bundle cannot be stored: {error}") from error
     keep = False  # whether the refs may have moved with the record not yet in place
@@ -190,28 +193,47 @@ def accept(
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
         with _LIVE_LOCK:
-            _LIVE.discard(work)
+            _LIVE[live] -= 1
+            if not _LIVE[live]:
+                del _LIVE[live]
+
+
+def _inode(path: Path) -> tuple[int, int]:
+    """Return the device and inode of ``path``, the same under any spelling of it."""
+    seen = os.stat(path)
+    return seen.st_dev, seen.st_ino
 
 
 def _settle(common: Path, task: str, n: int, head: str, work: Path, why: str) -> None:
     """Read back whether the ref transaction of ``work`` committed, as git is gone now.
 
-    If the import ref names ``head``, move the record into place. Raise :class:`Refused`
-    if it does not name it, and :class:`Unsettled` if it cannot be read or the record
-    cannot be moved.
+    If the import ref names ``head`` and so does ``run/<task>``, the import stands: place
+    the record unless one is there. A rival call for the same ``n`` and head that lost
+    the compare-and-set lands here too and is told the import stands, which it does; it
+    keeps the record a committed call placed, but if the committer's own git also ended
+    uncleanly, either bundle, both checked, may be the record. Raise :class:`Refused` if
+    the import ref does not name ``head``, and :class:`Unsettled` if the refs cannot be
+    read, only the import ref moved, or the record cannot be placed.
     """
-    ref = f"refs/devloop/import/{task}/{n}"
+    ref, branch = f"refs/devloop/import/{task}/{n}", f"refs/heads/run/{task}"
     unsettled = f"the refs may have moved: re-read run/{task} and import {n} ({why})"
     try:
-        read = _git(common, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", ref)
+        read = _git(
+            common, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", ref, branch
+        )
     except (Refused, OSError) as error:
         raise Unsettled(f"{unsettled}: {error}") from error
     if read.returncode:
-        raise Unsettled(f"{unsettled}: the import ref cannot be read")
-    if f"{ref} {head} " not in read.stdout.decode(errors="replace").splitlines():
+        raise Unsettled(f"{unsettled}: the refs cannot be read")
+    lines = read.stdout.decode(errors="replace").splitlines()
+    if f"{ref} {head} " not in lines:
         raise Refused(f"compare-and-set on run/{task} lost: {why}")
+    if f"{branch} {head} " not in lines:
+        raise Unsettled(f"{unsettled}: run/{task} does not name {head}")
     try:
-        (work / "bundle").replace(work.parent / f"{n}.bundle")  # committed: the record
+        os.link(work / "bundle", work.parent / f"{n}.bundle")  # never over another's record
+    except FileExistsError:
+        pass  # placed by the call that committed, or by its rival with the same head
     except OSError as error:
         raise Unsettled(f"{unsettled}: the record cannot be kept: {error}") from error
 
@@ -228,8 +250,11 @@ def _recover(common: Path, task: str, folder: Path) -> None:
         n, pid = name.groups()
         if int(pid) == os.getpid():
             with _LIVE_LOCK:
-                if Path(os.path.abspath(stale)) in _LIVE:
-                    continue  # a call in this process is still using it
+                try:
+                    if _inode(stale) in _LIVE:
+                        continue  # a call in this process is still using it
+                except FileNotFoundError:
+                    continue  # its call has removed it
         else:
             try:
                 os.kill(int(pid), 0)
