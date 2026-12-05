@@ -117,9 +117,11 @@ contract the backends will keep:
   from the head the box was given and from where `run/<task>` stands, and stay under
   both caps. It then moves `run/<task>` by compare-and-set, in one ref transaction with
   `refs/devloop/import/<task>/<n>`. A refused bundle writes no ref, but the objects it
-  brought stay in the object store, unreachable, until gc prunes them. A git timeout or
-  a disk error once the ref transaction is sent is not a refusal: the refs may have
-  moved, so the loop re-reads `run/<task>`.
+  brought stay in the object store, unreachable, until gc prunes them. If the ref
+  transaction fails, times out or its record cannot be kept, the loop reads the import
+  ref back: if it names the head, the import stands and its record is kept; if not, the
+  bundle is refused. Only if that read fails is the import unsettled, and the loop
+  re-reads `run/<task>`.
 
 - **The `Plain` backend**, today's behaviour: a box is a folder under
   `<git common dir>/devloop/run/boxes/`, run as you. It is not isolated: the work can

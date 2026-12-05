@@ -10,9 +10,12 @@ it creates ``refs/devloop/import/<task>/<n>`` and moves ``refs/heads/run/<task>`
 a ref it names, by compare-and-set: both change, or neither does. Only the call whose
 transaction commits keeps its bundle.
 
-A refusal (:class:`Refused`) writes no ref. Once the transaction is sent, a timeout or a
-disk error is :class:`Unsettled` instead: the refs may have moved, so the caller re-reads
-``run/<task>`` rather than taking the bundle as refused.
+A refusal (:class:`Refused`) writes no ref. If the transaction fails, times out, cannot
+start, or its record cannot be moved into place, git is gone by then, and the call reads
+the import ref back: if it names the head, the transaction committed, so the record is
+moved into place and the head returned; if it is absent, the bundle is refused. Only if
+that read, or the move, fails is it :class:`Unsettled`: the refs may have moved, so the
+caller re-reads ``run/<task>``, and the next call, in this process or another, records it.
 
 Git runs here with no system or global settings and no hooks, so nothing the loop does
 not choose runs while a box's objects are read.
@@ -22,9 +25,10 @@ Limits:
 - The objects of a bundle refused after its fetch (another history, too large once
   unpacked) stay in the object store, unreachable, until gc prunes them. They passed
   fsck, and the unpacked cap still counts them if a later bundle names them.
-- A call killed mid-way leaves its ``.<n>-<pid>-*`` folder. The next call for the task
-  removes it once that process is gone, first moving its bundle into place as the record
-  if the import ref names that bundle's head. A reused pid delays this until it exits.
+- A call killed mid-way, or left unsettled, leaves its ``.<n>-<pid>-*`` folder. The next
+  call for the task removes it once that call is over (its process is gone, or, in this
+  process, the call has returned), first moving its bundle into place as the record if
+  the import ref names that bundle's head. A reused pid delays this until it exits.
   Recovery trusts what is under ``.git/devloop/``, which only the loop, or a Plain
   session running as the owner, can write.
 - Git builds a delta's result in memory at the size the delta declares, so a delta bomb
@@ -39,6 +43,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +52,9 @@ from devloop.task_file import ID
 
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 WORK = re.compile(r"\.([1-9][0-9]*)-([1-9][0-9]{0,8})-[a-z0-9_]+")  # .<n>-<pid>-<mkdtemp's>
+#: The work folders of this process's calls still running, so recovery leaves them be.
+_LIVE: set[Path] = set()
+_LIVE_LOCK = threading.Lock()
 
 
 class Refused(Exception):
@@ -54,7 +62,7 @@ class Refused(Exception):
 
 
 class Unsettled(Exception):
-    """The ref transaction was sent but did not finish cleanly: the refs may have moved."""
+    """The ref transaction was sent, and whether it committed cannot be read back."""
 
 
 def _parsed[T](what: str, parse: Callable[[], T]) -> T:
@@ -120,8 +128,9 @@ def accept(
     ``given`` is the head the box was given, and ``expect`` the commit ``run/<task>``
     pointed at then (None: it did not exist). Raise :class:`Refused`, with no ref
     written, unless every check holds and the branch has not moved since. Raise
-    :class:`Unsettled` when git times out or the disk fails once the ref transaction is
-    sent: the refs may have moved, and the bundle is left for the next call to record.
+    :class:`Unsettled` when the ref transaction did not finish cleanly and the import ref
+    cannot be read back, or the record cannot be moved into place: the refs may have
+    moved, and the bundle is left for the next call to record.
     """
     if not ID.fullmatch(task) or n < 1 or not COMMIT.fullmatch(given):
         raise Refused(f"session {n} of task {task!r} given {given!r} is not one the loop names")
@@ -140,7 +149,11 @@ def accept(
     try:
         folder.mkdir(parents=True, exist_ok=True)
         _recover(common, task, folder)
-        work = Path(tempfile.mkdtemp(prefix=f".{n}-{os.getpid()}-", dir=folder))  # its own
+        with _LIVE_LOCK:  # made and marked live at once, so no recovery takes it
+            work = Path(
+                os.path.abspath(tempfile.mkdtemp(prefix=f".{n}-{os.getpid()}-", dir=folder))
+            )
+            _LIVE.add(work)
     except OSError as error:
         raise Refused(f"the bundle cannot be stored: {error}") from error
     keep = False  # whether the refs may have moved with the record not yet in place
@@ -156,40 +169,75 @@ def accept(
             f"option no-deref\nupdate refs/heads/run/{task} {head} {expect or absent}\n"
             "prepare\ncommit\n"
         )
-        keep = True  # an interrupt, a timeout or a failed move leaves it for _recover
-        unsettled = f"the refs may have moved: re-read run/{task} and import {n}"
+        keep = True  # an interrupt, or an unsettled end, leaves it for _recover
         try:
             done = _git(common, "update-ref", "--stdin", data=moves.encode(), late=Unsettled)
-            if done.returncode:  # git's transaction failed whole: no ref moved
+            if done.returncode == 0:
+                (work / "bundle").replace(folder / f"{n}.bundle")  # kept as the record
                 keep = False
-                said = done.stderr.decode(errors="replace").strip()[:300]
-                raise Refused(f"compare-and-set on run/{task} lost: {said}")
-            (work / "bundle").replace(folder / f"{n}.bundle")  # committed: kept as the record
-        except OSError as error:  # git could not run, or the record could not be moved
-            raise Unsettled(f"{unsettled}: {error}") from error
-        except Unsettled as error:
-            raise Unsettled(f"{unsettled}: {error}") from error
+                return head
+            why = f"git said: {done.stderr.decode(errors='replace').strip()[:300]}"
+        except (Unsettled, OSError) as error:  # timed out (git killed and reaped), or a disk error
+            why = str(error)
+        try:
+            _settle(common, task, n, head, work, why)
+        except Refused:
+            keep = False  # it did not commit: nothing moved, nothing to record
+            raise
         keep = False
         return head
     finally:
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
+        with _LIVE_LOCK:
+            _LIVE.discard(work)
+
+
+def _settle(common: Path, task: str, n: int, head: str, work: Path, why: str) -> None:
+    """Read back whether the ref transaction of ``work`` committed, as git is gone now.
+
+    If the import ref names ``head``, move the record into place. Raise :class:`Refused`
+    if it does not name it, and :class:`Unsettled` if it cannot be read or the record
+    cannot be moved.
+    """
+    ref = f"refs/devloop/import/{task}/{n}"
+    unsettled = f"the refs may have moved: re-read run/{task} and import {n} ({why})"
+    try:
+        read = _git(common, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", ref)
+    except (Refused, OSError) as error:
+        raise Unsettled(f"{unsettled}: {error}") from error
+    if read.returncode:
+        raise Unsettled(f"{unsettled}: the import ref cannot be read")
+    if f"{ref} {head} " not in read.stdout.decode(errors="replace").splitlines():
+        raise Refused(f"compare-and-set on run/{task} lost: {why}")
+    try:
+        (work / "bundle").replace(work.parent / f"{n}.bundle")  # committed: the record
+    except OSError as error:
+        raise Unsettled(f"{unsettled}: the record cannot be kept: {error}") from error
 
 
 def _recover(common: Path, task: str, folder: Path) -> None:
-    """Finish or remove the folders in ``folder`` left by calls whose process is gone."""
+    """Finish or remove the folders in ``folder`` left by calls that are over.
+
+    A call is over when its process is gone or, for this process, when it has returned.
+    """
     for stale in folder.glob(".*"):
         name = WORK.fullmatch(stale.name)
         if not name or int(name[2]) < 2:
             continue  # not a work folder this module makes
         n, pid = name.groups()
-        try:
-            os.kill(int(pid), 0)
-            continue  # its call may still be running
-        except ProcessLookupError:
-            pass
-        except PermissionError:
-            continue
+        if int(pid) == os.getpid():
+            with _LIVE_LOCK:
+                if Path(os.path.abspath(stale)) in _LIVE:
+                    continue  # a call in this process is still using it
+        else:
+            try:
+                os.kill(int(pid), 0)
+                continue  # its call may still be running
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                continue
         ref = _git(common, "rev-parse", "-q", "--verify", f"refs/devloop/import/{task}/{n}")
         heads = _git(common, "bundle", "list-heads", str(stale / "bundle")).stdout.split()
         record = folder / f"{n}.bundle"

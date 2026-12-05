@@ -793,12 +793,33 @@ def test_plain_stops_reading_git_once_it_passes_the_cap(
     plain.prepare(box, data, given, {})
     loud = tmp_path / "bin"
     loud.mkdir()
-    script = f"#!/bin/sh\nexec head -c {20 * box_module.MAX_STATUS} /dev/zero\n"
+    alarm = "exec perl -e 'alarm 20; exec @ARGV'"  # a kill that never comes ends it at 20 s
+    script = f"#!/bin/sh\n{alarm} head -c {20 * box_module.MAX_STATUS} /dev/zero\n"
     (loud / "git").write_text(script)  # twenty times the cap, unless stopped
     (loud / "git").chmod(0o755)
     monkeypatch.setenv("PATH", f"{loud}:{os.environ['PATH']}")
+    began = time.monotonic()
     with pytest.raises(BoxError, match=f"more than {box_module.MAX_STATUS} bytes"):
         plain.export(box, 2**20)
+    assert time.monotonic() - began < 10  # git was killed at the cap, not left to block
+
+
+def test_plain_lets_git_exit_after_it_closes_its_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_git(tmp_path, monkeypatch, "printf ok\nexec 1>&-\nsleep 0.3\nexit 0")
+    assert box_module._git(tmp_path, tmp_path, "status") == b"ok"
+
+
+def test_plain_times_out_a_git_that_closes_its_output_but_does_not_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_git(tmp_path, monkeypatch, "exec 1>&-\nexec sleep 30")
+    monkeypatch.setattr(box_module, "_GIT_SECONDS", 0.5)
+    began = time.monotonic()
+    with pytest.raises(BoxError, match="took more than 0.5 s"):
+        box_module._git(tmp_path, tmp_path, "status")
+    assert time.monotonic() - began < 10
 
 
 def test_plain_makes_a_relative_root_absolute(

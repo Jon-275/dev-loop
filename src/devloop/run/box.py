@@ -290,8 +290,12 @@ def _run_git(command: list[str], env: dict[str, str], verb: str) -> bytes:
     """Run git's ``command``, its output under the cap and its time under the limit.
 
     The read itself keeps the limit, so a process that left git's group (``setsid``)
-    and holds its output cannot outlast it. Git's group is killed in this thread, before
-    git is reaped, so no kill can reach a pid the system has given to another process.
+    and holds its output cannot outlast it. Once its output ends, git has until the limit
+    to exit; then its group is killed in this thread, for anything it left there, and it
+    is reaped. On a timeout, the cap or an error the kill comes before the reap. After a
+    clean exit it comes after. A group id is not reused while any member lives, so it
+    reaches what git left; if git left nothing, the system could in principle have given
+    the id to a new group by then, the limit Plain's export and reap already have.
     """
     with tempfile.TemporaryFile() as said:
         try:
@@ -305,8 +309,13 @@ def _run_git(command: list[str], env: dict[str, str], verb: str) -> bytes:
             )
         except OSError as error:  # git itself cannot be started
             raise BoxError(f"git cannot run for the box: {error}") from error
+        deadline = time.monotonic() + _GIT_SECONDS
         try:
-            out = _bounded(child, verb, time.monotonic() + _GIT_SECONDS)
+            out = _bounded(child, verb, deadline)
+            try:  # its output is closed: let it finish, not kill it mid-exit
+                child.wait(max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired as error:
+                raise BoxError(f"git {verb} took more than {_GIT_SECONDS} s in the box") from error
         finally:
             _stop(child)  # git, and anything it left in its group
             child.wait()

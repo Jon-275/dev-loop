@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -156,12 +157,12 @@ def test_a_call_killed_after_its_transaction_leaves_its_record_for_the_next_one(
         accept(clone / ".git", "t", 1, data, given, None, CAPS)
     head = run(clone, "rev-parse", "refs/devloop/import/t/1")
     folder = clone / ".git" / "devloop" / "run" / "imports" / "t"
-    (folder / f".3-{os.getpid()}-live").mkdir()  # a call still running keeps its folder
+    (folder / f".3-{os.getppid()}-live").mkdir()  # a live process's call keeps its folder
     (folder / f".4-{dead.pid}-early").mkdir()  # a call killed before its transaction
     (folder / f".4-{dead.pid}-early" / "bundle").write_bytes(data)  # records nothing
     accept(clone / ".git", "t", 2, bundle(box, head, "honest", 2), head, head, CAPS)
     assert sorted(f.name for f in folder.iterdir()) == [
-        f".3-{os.getpid()}-live",
+        f".3-{os.getppid()}-live",
         "1.bundle",
         "2.bundle",
     ]
@@ -251,31 +252,80 @@ def test_git_that_runs_too_long_refuses_the_bundle(
         accept(clone / ".git", "t", 1, data, given, None, CAPS)
 
 
-def test_a_timeout_once_the_refs_moved_is_unsettled_not_a_refusal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("committed", [True, False])
+def test_a_timeout_of_the_transaction_is_settled_by_reading_the_import_ref_back(
+    committed: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clone, box, given = owner(tmp_path)
-    data, real = bundle(box, given, "honest", 1), subprocess.run
-    dead = subprocess.Popen(["true"])
-    dead.wait()
+    data, real, before = bundle(box, given, "honest", 1), subprocess.run, _refs(clone)
 
     def late(
         command: list[str], *, input: bytes, env: dict[str, str], **_: object
     ) -> subprocess.CompletedProcess[bytes]:
-        """Commit the ref transaction, then run out of time as if git had hung after it."""
-        done = real(command, input=input, env=env, capture_output=True, check=False)
+        """Run out of time on the ref transaction, after it commits or before it runs."""
         if "update-ref" in command:
+            if committed:
+                real(command, input=input, env=env, capture_output=True, check=False)
             raise subprocess.TimeoutExpired("git", 600)
-        return done
+        return real(command, input=input, env=env, capture_output=True, check=False)
 
-    with monkeypatch.context() as patch, pytest.raises(Unsettled, match="re-read run/t") as caught:
-        patch.setattr(os, "getpid", lambda: dead.pid)  # its folder is a dead call's
+    folder = clone / ".git" / "devloop" / "run" / "imports" / "t"
+    with monkeypatch.context() as patch:
         patch.setattr(subprocess, "run", late)
+        if committed:
+            head = accept(clone / ".git", "t", 1, data, given, None, CAPS)
+        else:
+            with pytest.raises(Refused, match="600 s"):
+                accept(clone / ".git", "t", 1, data, given, None, CAPS)
+    if committed:  # the refs moved, so the import stands and its record is kept
+        assert (
+            run(clone, "rev-parse", "refs/heads/run/t", "refs/devloop/import/t/1").split()
+            == [head] * 2
+        )
+        assert [(f.name, f.read_bytes()) for f in folder.iterdir()] == [("1.bundle", data)]
+    else:
+        assert (_refs(clone), list(folder.iterdir())) == (before, [])
+
+
+def test_git_killed_after_its_transaction_commits_still_records_the_import(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, box, given = owner(tmp_path)
+    data, real = bundle(box, given, "honest", 1), shutil.which("git")
+    wrapper = tmp_path / "bin"
+    wrapper.mkdir()
+    (wrapper / "git").write_text(  # the real git, killed by a signal once update-ref is done
+        f'#!/bin/sh\ncase " $* " in *" update-ref "*) {real} "$@"; kill -9 $$;;\n'
+        f'*) exec {real} "$@";; esac\n'
+    )
+    (wrapper / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{wrapper}:{os.environ['PATH']}")
+    head = accept(clone / ".git", "t", 1, data, given, None, CAPS)
+    monkeypatch.undo()
+    assert (
+        run(clone, "rev-parse", "refs/heads/run/t", "refs/devloop/import/t/1").split() == [head] * 2
+    )
+    folder = clone / ".git" / "devloop" / "run" / "imports" / "t"
+    assert [(f.name, f.read_bytes()) for f in folder.iterdir()] == [("1.bundle", data)]
+
+
+def test_an_unsettled_import_is_recorded_by_the_next_call_in_the_same_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, box, given = owner(tmp_path)
+    data = bundle(box, given, "honest", 1)
+
+    def full(*args: object) -> None:
+        """Fail every move of the record into place: the disk is full."""
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch, pytest.raises(Unsettled, match="re-read run/t"):
+        patch.setattr(Path, "replace", full)
         accept(clone / ".git", "t", 1, data, given, None, CAPS)
-    assert not isinstance(caught.value, Refused)  # not taken for a refusal by a caller
     head = run(clone, "rev-parse", "refs/devloop/import/t/1")
     assert run(clone, "rev-parse", "refs/heads/run/t") == head  # the refs did move
     later = accept(clone / ".git", "t", 2, bundle(box, head, "honest", 2), head, head, CAPS)
     folder = clone / ".git" / "devloop" / "run" / "imports" / "t"
     assert sorted(f.name for f in folder.iterdir()) == ["1.bundle", "2.bundle"]
+    assert (folder / "1.bundle").read_bytes() == data
     assert run(clone, "rev-parse", "refs/heads/run/t") == later
