@@ -2,8 +2,9 @@
 
 Invariants. gate-full.yml's gate job is gate.yml's, word for word, with ``actions: read``
 added. Only jobs that check out nothing hold ``actions: write``, and each starts a
-workflow on the default branch only, with values it checked first. A full run is started
-once per name: a start looks for an unfinished run of that name first. A start that fails
+workflow on the default branch only, with values it checked first. A start whose head
+or test merge has moved starts nothing. A full run is started once per name: a start
+looks for an unfinished run of that name first. A start that fails
 leaves a failure on the head, never "waiting". A full-checks caller without the gate
 grants no ``actions: write``. On a push to the default branch, the refresh starts the gate
 again for every pull request whose gate is a strict-lane success or waits on full checks,
@@ -90,7 +91,7 @@ def test_the_dispatch_runs_only_when_the_gate_asked_for_it() -> None:
     dispatch = _flow("gate-full.yml")["jobs"]["dispatch"]
     assert dispatch["needs"] == "gate"
     assert dispatch["if"] == "${{ needs.gate.outputs.full_start == 'true' }}"
-    assert dispatch["permissions"] == {"actions": "write"}
+    assert dispatch["permissions"] == {"actions": "write", "pull-requests": "read"}
 
 
 DISPATCH = {
@@ -108,17 +109,22 @@ RUNS = (
     "api repos/o/r/actions/workflows/pr-full-checks.yml/runs?event=workflow_dispatch&branch=main"
     '&per_page=100 --jq .workflow_runs[] | select(.status != "completed") | .display_title'
 )
+PULL = 'api repos/o/r/pulls/7 --jq [.head.sha, (.merge_commit_sha // "")] | @tsv'
 START = (
     "api -X POST repos/o/r/actions/workflows/pr-full-checks.yml/dispatches -f ref=main "
     f"-f inputs[pr]=7 -f inputs[head]={HEAD} -f inputs[merge]={MERGE} -f inputs[tree]={TREE}"
 )
 
 
-def _listing(tmp_path: Path, before: str, after: str) -> str:
-    """Return a fake gh whose unfinished runs are ``before`` until the start, then ``after``."""
+def _listing(tmp_path: Path, before: str, after: str, head: str = HEAD, merge: str = MERGE) -> str:
+    """Return a fake gh whose unfinished runs are ``before`` until the start, then ``after``.
+
+    The pull request reads as at ``head`` with the test merge ``merge``.
+    """
     sent = tmp_path / "sent"
     return (
         f'case "$*" in *dispatches*) touch "{sent}" ;; '
+        f'*/pulls/7*) printf "{head}\\t{merge}\\n" ;; '
         f'*/runs?*) if [ -e "{sent}" ]; then printf "{after}"; else printf "{before}"; fi ;; esac'
     )
 
@@ -129,7 +135,7 @@ def test_the_dispatch_starts_the_full_run_on_the_default_branch(tmp_path: Path) 
     gh = _listing(tmp_path, other, f"{other}{TITLE}\\n")
     code, asked = _bash(tmp_path, _only_step("gate-full.yml", "dispatch"), DISPATCH, gh)
     assert code == 0
-    assert asked == [RUNS, START, RUNS]
+    assert asked == [PULL, RUNS, START, RUNS]
 
 
 def test_the_dispatch_starts_nothing_while_a_run_of_the_name_is_unfinished(
@@ -138,20 +144,41 @@ def test_the_dispatch_starts_nothing_while_a_run_of_the_name_is_unfinished(
     """Two evaluations asked before either started it: the second start finds the first."""
     gh = _listing(tmp_path, f"{TITLE}\\n", f"{TITLE}\\n")
     code, asked = _bash(tmp_path, _only_step("gate-full.yml", "dispatch"), DISPATCH, gh)
-    assert (code, asked) == (0, [RUNS])
+    assert (code, asked) == (0, [PULL, RUNS])
 
 
 def test_the_dispatch_fails_when_the_runs_cannot_be_read(tmp_path: Path) -> None:
-    gh = 'case "$*" in */runs?*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac'
+    gh = (
+        f'case "$*" in */pulls/7*) printf "{HEAD}\\t{MERGE}\\n" ;; '
+        '*/runs?*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac'
+    )
     code, asked = _bash(tmp_path, _only_step("gate-full.yml", "dispatch"), DISPATCH, gh)
-    assert (code, asked) == (1, [RUNS])
+    assert (code, asked) == (1, [PULL, RUNS])
 
 
 def test_the_dispatch_warns_when_the_run_it_started_is_not_listed(tmp_path: Path) -> None:
     code, asked = _bash(
         tmp_path, _only_step("gate-full.yml", "dispatch"), DISPATCH, _listing(tmp_path, "", "")
     )
-    assert (code, asked) == (0, [RUNS, START, RUNS, RUNS, RUNS])
+    assert (code, asked) == (0, [PULL, RUNS, START, RUNS, RUNS, RUNS])
+
+
+@pytest.mark.parametrize(
+    ("head", "merge"), [("d" * 40, MERGE), (HEAD, "d" * 40), (HEAD, "")], ids=str
+)
+def test_a_start_for_a_head_or_test_merge_that_moved_starts_nothing(
+    tmp_path: Path, head: str, merge: str
+) -> None:
+    """A delayed start must not cancel the current tree's run through the caller's group."""
+    gh = _listing(tmp_path, "", "", head=head, merge=merge)
+    code, asked = _bash(tmp_path, _only_step("gate-full.yml", "dispatch"), DISPATCH, gh)
+    assert (code, asked) == (0, [PULL])
+
+
+def test_a_start_that_cannot_read_the_pull_request_fails(tmp_path: Path) -> None:
+    gh = 'case "$*" in */pulls/7*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac'
+    code, asked = _bash(tmp_path, _only_step("gate-full.yml", "dispatch"), DISPATCH, gh)
+    assert (code, asked) == (1, [PULL])
 
 
 def test_starts_for_one_pull_request_go_one_at_a_time_outside_the_gate_s_queue() -> None:
