@@ -235,6 +235,32 @@ def test_replies_stay_due_until_posted_and_a_later_session_supersedes_them(
     assert ledger.next_number("a") == second + 1 and ledger.spent("a").sessions == 3
 
 
+def test_each_thread_s_last_comment_when_handed_is_kept_with_the_replies(tmp_path: Path) -> None:
+    """So a reply repeated in a later round is told from one posted before a crash."""
+    path = tmp_path / "ledger.jsonl"
+    ledger = Ledger(path)
+    last = {"T1": "C9"}  # T2 was handed with no comment read
+    replies = {"pr": 7, "threads": ["T1", "T2"], "after": "h", "committed": False, "last": last}
+    ledger.append("start", "a", n=1, kind="review")
+    ledger.append("end", "a", n=1, ended="exited", tokens=1, progress=True, replies=replies)
+    due = Ledger(path).unposted("a")
+    assert due == Pending(1, 7, frozenset({"T1", "T2"}), "h", False, {"T1": "C9"})
+    assert due.handed == {"T1": "C9", "T2": ""}
+    _review(ledger, "a")  # as written before: none kept, so each whole thread is looked at
+    again = Ledger(path).unposted("a")
+    assert again is not None and again.handed == {"T1": "", "T2": ""}
+
+
+@pytest.mark.parametrize("last", [{"T3": "C1"}, {"T1": ""}, {"T1": 5}, ["T1"], {"T1": "C" * 201}])
+def test_a_last_comment_not_as_the_loop_writes_it_is_never_written(
+    last: object, tmp_path: Path
+) -> None:
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    replies = {"pr": 7, "threads": ["T1"], "after": "h", "committed": False, "last": last}
+    with pytest.raises(LedgerError, match="not a run event"):
+        ledger.append("end", "a", n=1, ended="exited", tokens=1, progress=True, replies=replies)
+
+
 def test_a_ledger_written_before_replies_were_kept_has_none_due(tmp_path: Path) -> None:
     """A ledger written by an earlier devloop (no ``replies``, no ``posted``) still loads."""
     lines = [

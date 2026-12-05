@@ -231,11 +231,14 @@ def _stands(
         now = api.current(head)
     except fb.FeedbackError:
         return False
-    return (now is not None and now == ours) or _covers(now, number, base, tier)
+    return (now is not None and now == ours) or covers(now, number, base, tier)
 
 
-def _covers(standing: Verdict | None, number: int, base: str | None, tier: int | None) -> bool:
-    """Return whether ``standing`` is a council's verdict for this change (:func:`_stands`)."""
+def covers(standing: Verdict | None, number: int, base: str | None, tier: int | None) -> bool:
+    """Return whether ``standing`` is a council's verdict for this change (:func:`_stands`).
+
+    ``devloop run`` reads a verdict another account posted with it too.
+    """
     said = _verdict_for(standing, number)
     return said is not None and base in (None, said.base) and tier in (None, said.tier)
 
@@ -386,7 +389,7 @@ def publish(
         if report is None:  # CI's status must say something on every head it was asked about
             last = api.closing()  # the reserve: tried even when the work used up its time
             if not _stands(last, head, number, base, tier, ours):  # a verdict is not replaced
-                covered = partial(_covers, number=number, base=base, tier=tier)
+                covered = partial(covers, number=number, base=base, tier=tier)
                 last.post(head, Verdict("failure", COULD_NOT_CHECK), run_url, keep=covered)
             write_outputs(outputs, result="could-not-check")
 

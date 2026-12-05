@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import subprocess
 from collections.abc import Sequence
@@ -9,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from devloop.run.api import Checks, PullRequest, WorldError
-from devloop.run.github import GitHub
+from devloop.run.api import Checks, PullRequest, Status, WorldError
+from devloop.run.github import GitHub, render
 from devloop.task_file import Task
 
 TASK = Task("a", "Do A", 2, ("src/*",), "make check")
@@ -107,14 +108,23 @@ def test_open_and_merge_name_the_branch_and_the_head() -> None:
     ]
 
 
-def _statuses(*rows: tuple[str, str, str]) -> Checks:
-    """Return the checks read from these statuses, newest first."""
-    lines = "".join("\t".join(row) + "\n" for row in rows)
-    return GitHub("main", "o/r", FakeGh(api___paginate=lines)).checks(PR, PR.head, "Merge gate")
+BASE = "b" * 40
+#: The ``gh`` call that reads the merge base of the pull request's head with its base.
+COMPARE = f"api_repos/o/r/compare/main...{PR.head}"
+
+
+def _statuses(*rows: tuple[str, ...], merge_base: str = BASE) -> Checks:
+    """Return the checks read from these statuses, newest first: context, state, author, text."""
+    lines = "".join("\t".join((*row, "")[:4]) + "\n" for row in rows)
+    fake = FakeGh(api___paginate=lines, **{COMPARE: merge_base + "\n"})
+    return GitHub("main", "o/r", fake).checks(PR, PR.head, "Merge gate")
+
+
+BOT = "github-actions[bot]"
 
 
 def test_the_newest_gate_status_from_the_workflow_account_counts() -> None:
-    bot = "github-actions[bot]"
+    bot = BOT
     assert _statuses() == Checks("pending", "pending")
     assert _statuses(("Merge gate", "success", bot)) == Checks("success", "pending")
     assert _statuses(("Merge gate", "failure", bot), ("Merge gate", "success", bot)).gate == (
@@ -124,6 +134,47 @@ def test_the_newest_gate_status_from_the_workflow_account_counts() -> None:
     assert _statuses(("Merge gate", "success", "someone")).gate == "pending"
     assert _statuses(("Council review", "success", bot)).council == "success"
     assert _statuses(("Council review", "success", "someone")).council == "pending"
+
+
+def _verdict(said: str = "safe: P0 0, P1 0", pr: int = 7, base: str = BASE) -> str:
+    """Return a council's verdict as ``devloop council report --post`` writes it."""
+    return f"{said} [#{pr} base {base} tier 1]"
+
+
+@pytest.mark.parametrize("state", ["success", "failure"])
+def test_a_council_verdict_a_maintainer_posted_for_this_change_counts(state: Status) -> None:
+    """The workflow keeps it rather than posting again, so it is the newest status."""
+    said = _verdict("safe: P0 0" if state == "success" else "not safe: P0 1")
+    rows = [("Council review", state, "owner", said), ("Council review", "pending", BOT)]
+    assert _statuses(*rows) == Checks("pending", state)
+    assert _statuses(("Merge gate", "success", "owner", said), *rows).gate == "pending"
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "safe: P0 0, P1 0",  # no binding: posted by hand, or by an older devloop
+        _verdict(pr=8),  # another pull request's
+        _verdict(base="c" * 40),  # judged against another merge base
+        _verdict("council review not required"),  # not a verdict
+        _verdict("not safe: P0 1"),  # a failure's words on a success
+    ],
+)
+def test_a_council_status_not_bound_to_this_change_is_never_a_pass(said: str) -> None:
+    rows = [("Council review", "success", "owner", said), ("Council review", "success", BOT)]
+    assert _statuses(*rows).council == "pending"
+
+
+def test_the_newest_council_status_decides_and_a_bad_merge_base_is_not_judged() -> None:
+    newer = ("Council review", "pending", BOT, "no council report")
+    assert _statuses(newer, ("Council review", "success", "owner", _verdict())).council == (
+        "pending"
+    )
+    with pytest.raises(WorldError, match="merge base"):
+        _statuses(("Council review", "success", "owner", _verdict()), merge_base="main")
+    fake = FakeGh(api___paginate=f"Merge gate\tsuccess\t{BOT}\n")
+    with pytest.raises(WorldError, match="cannot be read"):
+        GitHub("main", "o/r", fake).checks(PR, PR.head, "Merge gate")
 
 
 def _threads(*threads: dict[str, object]) -> str:
@@ -137,10 +188,26 @@ def _thread(
 ) -> dict[str, object]:
     """Return one review thread with these comments; the first one's author is ``association``."""
     comments = [
-        {"body": b, "path": "a.py", "author": {"login": "gemini"}, "authorAssociation": association}
-        for b in bodies
+        {
+            "id": f"{thread_id}c{n}",
+            "body": b,
+            "path": "a.py",
+            "author": {"login": "gemini"},
+            "authorAssociation": association,
+        }
+        for n, b in enumerate(bodies, 1)
     ]
     return {"id": thread_id, "isResolved": resolved, "comments": {"nodes": comments}}
+
+
+def _posted(fake: FakeGh) -> list[str]:
+    """Return the bodies of the replies ``fake`` was asked to post."""
+    return [c[7].removeprefix("body=") for c in fake.calls if len(c) > 7 and "mutation" in c[3]]
+
+
+def _resolved(fake: FakeGh) -> int:
+    """Return how many threads ``fake`` was asked to resolve."""
+    return sum("resolveReviewThread" in str(c) for c in fake.calls)
 
 
 REPO = json.dumps({"owner": {"login": "o"}, "name": "r"})
@@ -151,7 +218,7 @@ def test_a_review_session_gets_only_the_open_threads(tmp_path: Path) -> None:
         repo_view=REPO, threads=_threads(_thread("T1", "x"), _thread("T2", "y", resolved=True))
     )
     handed = GitHub("main", "o/r", fake).write_threads(PR, tmp_path / "threads.json")
-    assert handed == {"T1"}
+    assert handed == {"T1": "T1c1"}  # each thread's last comment when it was handed
     written = json.loads((tmp_path / "threads.json").read_text())
     assert [t["thread"] for t in written] == ["T1"]
     assert written[0]["comments"][0]["body"] == "x"
@@ -160,14 +227,14 @@ def test_a_review_session_gets_only_the_open_threads(tmp_path: Path) -> None:
 def test_a_rejected_finding_is_posted_left_open_and_waits_for_the_owner(tmp_path: Path) -> None:
     fake = FakeGh(repo_view=REPO, threads=_threads(_thread("T1", "finding")), mutation="{}")
     (tmp_path / "replies.json").write_text(json.dumps([{"thread": "T1", "reply": "rejected: no"}]))
-    handed = frozenset({"T1"})
+    handed = {"T1": "T1c1"}
     assert GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", handed) is False
     assert sum("resolveReviewThread" in str(c) for c in fake.calls) == 0
 
 
 def test_no_replies_file_is_nothing_to_post(tmp_path: Path) -> None:
     fake = FakeGh()
-    assert GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", frozenset()) is True
+    assert GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", {}) is True
     assert fake.calls == []
 
 
@@ -186,10 +253,10 @@ def test_a_reply_links_and_mentions_nothing_and_a_maintainer_s_thread_stays_open
     fake = FakeGh(threads=_threads(owner), mutation="{}")
     reply = "accepted: see #12, @x and ![i](https://x.example/a.png) https://y.example"
     (tmp_path / "replies.json").write_text(json.dumps([{"thread": "T1", "reply": reply}]))
-    GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", frozenset({"T1"}))
-    bodies = [c[7] for c in fake.calls if len(c) > 7 and c[7].startswith("body=")]
-    assert bodies == ["body=accepted: see `#`12, `@`x and (link removed) (link removed)"]
-    assert sum("resolveReviewThread" in str(c) for c in fake.calls) == 0
+    GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", {"T1": "T1c1"})
+    text = "see #12, @x and ![i](https://x.example/a.png) https://y.example"
+    assert _posted(fake) == [f"accepted:\n\n```text\n{text}\n```"]
+    assert _resolved(fake) == 0
 
 
 def test_gh_runs_in_the_clone_and_names_its_repository(
@@ -222,15 +289,31 @@ def test_a_rejection_on_github_is_seen_and_a_resolved_one_is_not() -> None:
 
 
 @pytest.mark.parametrize(
-    "link", ["<img src=//x.example/a.png>", "//x.example/a.png", "ftp://x.example/a"]
+    "text",
+    [
+        "see [details][d]\n\n[d]: /owner/repo/issues/1",  # a reference link
+        "see [details](/owner/repo/issues/1) and ![i](//x.example/a.png)",  # inline links
+        "see <https://x.example/a> and https://y.example, www.z.example, a@b.example",
+        "<img src=//x.example/a.png> <a href=x>y</a>, @someone #12",
+        "List<str> a//b ``` and ````` close early?\n```\n[d]: /x\n~~~",  # no fence ends it
+        "rejected://evil",
+    ],
 )
-def test_links_of_every_form_are_dropped(link: str, tmp_path: Path) -> None:
-    fake = FakeGh(threads=_threads(_thread("T1", "finding")), mutation="{}")
-    reply = f"accepted: see {link}"
-    (tmp_path / "replies.json").write_text(json.dumps([{"thread": "T1", "reply": reply}]))
-    GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", frozenset({"T1"}))
-    bodies = [c[7] for c in fake.calls if len(c) > 7 and c[7].startswith("body=")]
-    assert bodies == ["body=accepted: see (link removed)"]
+def test_a_reply_renders_no_link_and_its_label_reads_back(text: str, tmp_path: Path) -> None:
+    """The reply is the label, then the text whole in one fence longer than any it holds."""
+    for label in ("accepted", "rejected"):
+        fake = FakeGh(threads=_threads(_thread("T1", "finding")), mutation="{}")
+        reply = f"{label}: {text}"
+        (tmp_path / "replies.json").write_text(json.dumps([{"thread": "T1", "reply": reply}]))
+        GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", {"T1": "T1c1"})
+        [body] = _posted(fake)
+        head, fence, rest = body.partition("\n\n")[2].partition("text\n")
+        assert body.startswith(f"{label}:\n\n") and set(head) == {"`"} and len(head) >= 3
+        assert rest == f"{text}\n{head}" and head not in text and fence
+        html = importlib.import_module("markdown").markdown(body, extensions=["fenced_code"])
+        assert "<a" not in html and "<img" not in html
+        posted = _threads(_thread("T1", "finding", body))
+        assert GitHub("main", "o/r", FakeGh(threads=posted)).rejected(PR) is (label == "rejected")
 
 
 def test_a_thread_longer_than_one_page_of_comments_is_not_judged() -> None:
@@ -269,17 +352,18 @@ def test_an_overlong_rejection_is_cut_and_still_rejects(tmp_path: Path) -> None:
         {"thread": "T2", "reply": "accepted: " + "x" * 3000},
     ]
     (tmp_path / "replies.json").write_text(json.dumps(replies))
-    handed = frozenset({"T1", "T2"})
+    handed = {"T1": "T1c1", "T2": "T2c1"}
     assert GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", handed) is False
-    bodies = [c[7] for c in fake.calls if len(c) > 7 and c[7].startswith("body=")]
-    assert len(bodies) == 1 and bodies[0].endswith(" (cut)") and len(bodies[0]) == 5 + 2000
-    assert not [c for c in fake.calls if "resolveReviewThread" in str(c)]
+    [body] = _posted(fake)
+    assert body.endswith(" (cut)\n```") and body.startswith("rejected:")
+    assert len(body.split("\n")[3]) == 2000 - len("rejected: ")
+    assert _resolved(fake) == 0
 
 
 def test_only_labelled_replies_to_open_threads_are_posted_once(tmp_path: Path) -> None:
     threads = _threads(
         _thread("T1", "finding"),
-        _thread("T2", "finding", "accepted: done before"),
+        _thread("T2", "finding", render("accepted: done before")),
         _thread("T3", "finding", resolved=True),
         _thread("T5", "finding"),
     )
@@ -291,12 +375,11 @@ def test_only_labelled_replies_to_open_threads_are_posted_once(tmp_path: Path) -
         {"thread": "T5", "reply": "rejected"},  # no colon: not a label rejected() reads
     ]
     (tmp_path / "replies.json").write_text(json.dumps(replies))
-    handed = frozenset({"T1", "T2", "T3", "T5"})
+    handed = {"T1": "T1c1", "T2": "T2c1", "T3": "T3c1", "T5": "T5c1"}
     assert GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", handed) is True
     sent = [(c[5].removeprefix("thread="), c[3][6:14]) for c in fake.calls if "mutation" in str(c)]
     assert sent == [("T1", "mutation"), ("T1", "mutation"), ("T2", "mutation")]
-    bodies = [c[7] for c in fake.calls if len(c) > 7 and c[6] == "-f" and c[7].startswith("body=")]
-    assert bodies == ["body=accepted: fixed, `@`someone"]
+    assert _posted(fake) == [render("accepted: fixed, @someone")]
 
 
 @pytest.mark.parametrize(
@@ -321,7 +404,7 @@ def test_a_replies_file_with_a_stray_or_a_second_reply_is_refused_whole(
     fake = FakeGh(threads=_threads(_thread("T1", "finding")), mutation="{}")
     (tmp_path / "replies.json").write_text(json.dumps(replies))
     with pytest.raises(WorldError, match=said):
-        GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", frozenset({"T1"}))
+        GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", {"T1": "T1c1"})
     assert not [c for c in fake.calls if "mutation" in str(c)]
 
 
@@ -330,8 +413,31 @@ def test_a_posted_reply_a_reviewer_answered_since_is_not_posted_again_nor_resolv
 ) -> None:
     """After a crash, the reviewer corrected and reopened the thread: it waits for a round."""
     said = "accepted: fixed"
-    threads = _threads(_thread("T1", "finding", said, "no: the fix misses the other caller"))
+    threads = _threads(_thread("T1", "finding", render(said), "no: it misses the other caller"))
     fake = FakeGh(repo_view=REPO, threads=threads, mutation="{}")
     (tmp_path / "replies.json").write_text(json.dumps([{"thread": "T1", "reply": said}]))
-    assert GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", frozenset({"T1"}))
+    assert GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", {"T1": "T1c1"})
     assert not [c for c in fake.calls if "mutation" in str(c)]
+
+
+def test_a_reopened_thread_gets_a_new_reply_that_repeats_the_last_round_s(
+    tmp_path: Path,
+) -> None:
+    """The earlier copy is before the comment the session was handed: it is not this one."""
+    said = "accepted: fixed"
+    threads = _threads(_thread("T1", "finding", render(said), "no: it misses the other caller"))
+    fake = FakeGh(threads=threads, mutation="{}")
+    (tmp_path / "replies.json").write_text(json.dumps([{"thread": "T1", "reply": said}]))
+    github = GitHub("main", "o/r", fake)
+    assert github.replies(PR, tmp_path / "replies.json", {"T1": "T1c3"})
+    assert _posted(fake) == [render(said)] and _resolved(fake) == 1
+
+
+@pytest.mark.parametrize("last", ["T1c1", ""])
+def test_a_reply_posted_before_a_crash_is_not_posted_twice(last: str, tmp_path: Path) -> None:
+    """With the comment handed, or none known (a ledger written before), it is resolved only."""
+    said = "accepted: fixed"
+    fake = FakeGh(threads=_threads(_thread("T1", "finding", render(said))), mutation="{}")
+    (tmp_path / "replies.json").write_text(json.dumps([{"thread": "T1", "reply": said}]))
+    assert GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", {"T1": last})
+    assert _posted(fake) == [] and _resolved(fake) == 1

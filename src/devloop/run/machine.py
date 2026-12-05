@@ -255,7 +255,8 @@ class Machine:
         ``rejected:`` reply, read on GitHub, so a crash after posting one cannot start
         another. Its replies are posted once: at once when it made no commit, else when
         its commit is pushed. Until then the threads it was handed and the head it left
-        are in the session's ``end`` event; a later session of the task supersedes them.
+        are in the session's ``end`` event, with each thread's last comment when it was handed;
+        a later session of the task supersedes them.
         """
         self.ledger.check()
         if pr is not None and self.world.rejected(pr):
@@ -284,7 +285,8 @@ class Machine:
         if pr is not None and threads is not None and outcome.ended in POSTED:
             committed = after_head != before_head
             mine = {"pr": pr.number, "threads": sorted(threads), "after": after_head}
-            due["replies"] = {**mine, "committed": committed}
+            last = {thread: comment for thread, comment in sorted(threads.items()) if comment}
+            due["replies"] = {**mine, "committed": committed, "last": last}
         self.ledger.append(
             "end",
             task.id,
@@ -319,7 +321,7 @@ class Machine:
             return False
         if pending.committed and not self.world.contains(pr.head, pending.after):
             return True  # its commit is not on GitHub yet: posted after the push
-        answered = self.world.replies(task, pr, pending.n, pending.threads)
+        answered = self.world.replies(task, pr, pending.n, pending.handed)
         if not answered:
             self._hold(task, f"the agent rejected a finding on #{pr.number}", True)
         self.ledger.append("posted", task.id, n=pending.n)
