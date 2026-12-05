@@ -337,3 +337,22 @@ def test_files_whose_folder_cannot_be_flushed_are_all_named_and_in_place(
         atomic.replace_files([(a, "new a"), (b, "new b")])
     assert _texts(a, b) == ["new a", "new b"] and not _temps(tmp_path)
     assert f"{a} and {b} were written, but their folder could not be flushed" in str(raised.value)
+
+
+def test_an_interrupt_right_after_a_rename_keeps_a_file_put_at_the_freed_temp_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, b = _pair(tmp_path)
+    real = os.replace
+
+    def replace(src: str, dst: str) -> None:
+        real(src, dst)
+        Path(src).write_text("someone else's", encoding="utf-8")  # the freed name, taken
+        raise KeyboardInterrupt  # as a signal handler raising before the call is counted
+
+    monkeypatch.setattr(os, "replace", replace)
+    with pytest.raises(KeyboardInterrupt):
+        atomic.replace_files([(a, "new a"), (b, "new b")])
+    monkeypatch.undo()
+    assert _texts(a, b) == ["new a", "old b"]
+    assert _texts(*_temps(tmp_path)) == ["someone else's"]  # b's temp is gone; this one kept

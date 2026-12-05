@@ -236,7 +236,9 @@ def test_a_stop_during_a_save_leaves_a_true_scorecard(
     )
     real, calls = atomic._stage, [0]
 
-    def flaky(path: Path, data: str | bytes, mode: int | None, follow: bool) -> tuple[str, str]:
+    def flaky(
+        path: Path, data: str | bytes, mode: int | None, follow: bool
+    ) -> tuple[str, str, tuple[int, int]]:
         calls[0] += 1
         if calls[0] == stop_at:
             raise KeyboardInterrupt

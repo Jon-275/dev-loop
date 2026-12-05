@@ -91,8 +91,15 @@ def replace_files(
     Every new file is written whole and flushed under its own temp name first; only then
     is each renamed over its target, in order, and then each distinct folder is flushed
     once. So a failure before the first rename leaves every target old and no temp of this
-    call. A rename that fails, or a kill, between two renames is the one window: the files
-    already renamed are new, the rest old (their temps are removed and the error raised).
+    call. A rename that fails between two renames leaves the files already renamed new
+    and the rest old; their temps are removed and the error raised. A kill there leaves
+    the same split, and the temps not yet renamed stay behind.
+
+    The cleanup removes a temp name only while it still holds the file this call wrote,
+    so a file someone else puts at a name a rename freed is kept. Limits: a kill leaves
+    its temps (dot-named ``.tmp`` files, never swept); so does an interrupt raised in the
+    one step between :func:`_stage` returning and its temp being recorded; and a file
+    swapped in at a temp name between that check and the unlink is removed.
 
     Raises:
         NotFlushed: every new file is in place, but a folder flush failed; ``filename``
@@ -100,20 +107,20 @@ def replace_files(
         OSError: as above, nothing was written unless a rename after the first failed.
 
     """
-    staged: list[tuple[str, str]] = []
+    staged: list[tuple[str, str, tuple[int, int]]] = []
     renamed = 0
     try:
         for path, data in items:
             staged.append(_stage(path, data, mode, follow_links))
-        for temp, real in staged:
+        for temp, real, _ in staged:
             os.replace(temp, real)
             renamed += 1
     except BaseException:
-        for temp, _ in staged[renamed:]:  # each a name this call created and still holds
-            Path(temp).unlink(missing_ok=True)
+        for temp, _, written in staged[renamed:]:
+            _remove_own(temp, written)
         raise
     folders: dict[str, list[str]] = {}
-    for _, real in staged:
+    for _, real, _ in staged:
         folders.setdefault(os.path.dirname(real), []).append(real)
     failed: OSError | None = None
     unflushed: list[str] = []
@@ -128,8 +135,27 @@ def replace_files(
         raise NotFlushed(failed.errno, failed.strerror, names) from failed
 
 
-def _stage(path: Path, data: str | bytes, mode: int | None, follow_links: bool) -> tuple[str, str]:
-    """Write ``data`` to a new flushed temp beside ``path``; return (temp, real target).
+def _remove_own(temp: str, written: tuple[int, int]) -> None:
+    """Remove ``temp`` only if it is still the file this call wrote (device and inode).
+
+    A rename that returned before it was counted has freed the name, and someone else may
+    have taken it since: that file is not this call's to remove.
+    """
+    try:
+        info = os.lstat(temp)
+    except FileNotFoundError:
+        return
+    if (info.st_dev, info.st_ino) == written:
+        Path(temp).unlink(missing_ok=True)
+
+
+def _stage(
+    path: Path, data: str | bytes, mode: int | None, follow_links: bool
+) -> tuple[str, str, tuple[int, int]]:
+    """Write ``data`` to a new flushed temp beside ``path``.
+
+    Return the temp, the real target, and the temp's (device, inode), which name the file
+    written for as long as it exists.
 
     The temp has its final mode before any byte is written. On any error the temp this
     call created is removed, and a name it did not create is never removed.
@@ -164,6 +190,7 @@ def _stage(path: Path, data: str | bytes, mode: int | None, follow_links: bool) 
             out.write(data.encode("utf-8") if isinstance(data, str) else data)
             out.flush()
             os.fsync(out.fileno())
+            info = os.fstat(out.fileno())
     except BaseException:
         if handle >= 0:  # never remove a name this call did not create
             if out is None:
@@ -171,4 +198,4 @@ def _stage(path: Path, data: str | bytes, mode: int | None, follow_links: bool) 
                     os.close(handle)
             Path(temp).unlink(missing_ok=True)
         raise
-    return temp, real
+    return temp, real, (info.st_dev, info.st_ino)
