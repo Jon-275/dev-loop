@@ -16,6 +16,7 @@ from pathlib import Path
 
 from devloop.config.agents import Agents, _targets, _tools
 from devloop.config.changelog import DEFAULT_SECTIONS, Changelog, _changelog
+from devloop.config.checks import Checks, _checks
 from devloop.config.council import Council, _require_status
 from devloop.config.docs import Docs
 from devloop.config.framework import Framework
@@ -84,6 +85,7 @@ __all__ = [
     "TIERS",
     "Agents",
     "Changelog",
+    "Checks",
     "Config",
     "ConfigError",
     "Council",
@@ -127,6 +129,7 @@ class Config:
     github: GitHub = field(default_factory=GitHub)
     run: Run = field(default_factory=Run)
     verify: Verify = field(default_factory=Verify)
+    checks: Checks | None = None
 
     @classmethod
     def default(cls, version: str) -> Config:
@@ -165,6 +168,7 @@ def parse_config(text: str) -> Config:
         "github",
         "run",
         "verify",
+        "checks",
     }
     for name in data:
         if name not in sections:
@@ -280,4 +284,5 @@ def parse_config(text: str) -> Config:
         github=_github(_table(data, "github", {f.name for f in fields(GitHub)})),
         run=_run(_table(data, "run", set(_RUN_KEYS))),
         verify=_verify(_table(data, "verify", {"commands"})),
+        checks=_checks(data),
     )
