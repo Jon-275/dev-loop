@@ -100,6 +100,13 @@ The scope is `full`, with the reason, when:
   collect doctests;
 - nothing would be selected, or everything would.
 
+One layout doubts on every change, a known over-selection: two folders in
+`checks.test_paths` with no `__init__.py` (say `tests` and `integration`), each with a
+`conftest.py` at its top. pytest loads both, but to the graph both are the module
+`conftest`, a module in two places, so every test runs. Give each folder an
+`__init__.py`, or put both under one test root (`tests/unit`, `tests/integration`), and
+selection works.
+
 ## What the markers do not catch
 
 The signs that a test reaches code past its imports are read from the code as written.
