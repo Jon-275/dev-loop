@@ -311,6 +311,7 @@ def test_plain_export_runs_no_command_the_box_set(
         " && echo 3 > f && echo new > g && touch -t 200001010000 f"  # same size: git must read it
     )
     assert plain.run(box, ["sh", "-c", script], 30.0).how == "exited"
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "nowhere"))  # the loop's, not the box's
     out = plain.export(box, 2**20)
     assert " M f" in out.status
     assert not marker.exists()
