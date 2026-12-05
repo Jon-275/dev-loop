@@ -161,8 +161,11 @@ class World(Protocol):
         """Open the task's pull request."""
         ...
 
-    def checks(self, pr: PullRequest, head: str) -> Checks:
-        """Return the gate's and the council's statuses at ``head``."""
+    def checks(self, pr: PullRequest, head: str, tier: int) -> Checks:
+        """Return the gate's and the council's statuses at ``head``, a change of ``tier``.
+
+        A council's verdict counts only for the tier it was judged at.
+        """
         ...
 
     def wait(self, seconds: float) -> None:

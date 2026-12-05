@@ -306,7 +306,7 @@ class FakeWorld:
         if self.rng.random() < 0.1:
             raise WorldError("gh said it failed, after opening it")
 
-    def checks(self, pr: PullRequest, head: str) -> Checks:
+    def checks(self, pr: PullRequest, head: str, tier: int) -> Checks:
         """Play ``checks``: see :class:`devloop.run.machine.World`."""
         self._tick("checks")
         if self.rng.random() < 0.03:  # the owner merges or closes it meanwhile
@@ -322,7 +322,7 @@ class FakeWorld:
         checks = Checks(self.rng.choice(gates), self.rng.choice(councils))
         if pr.number in self.stuck:
             checks = Checks("pending", checks.council)
-        self.log.append(("checks", self.run_id, pr.number, head, checks))
+        self.log.append(("checks", self.run_id, pr.number, head, checks, tier))
         return checks
 
     def wait(self, seconds: float) -> None:

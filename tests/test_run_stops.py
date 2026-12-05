@@ -90,7 +90,7 @@ class Scripted(FakeWorld):
         """Open it, with no fault."""
         self.prs[len(self.prs) + 1] = FakePR(task.id, head)
 
-    def checks(self, pr: PullRequest, head: str) -> Checks:
+    def checks(self, pr: PullRequest, head: str, tier: int) -> Checks:
         """Return the statuses the test set."""
         self._tick("checks")
         self.log.append(("checks", self.run_id, pr.number, head))
