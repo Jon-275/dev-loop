@@ -179,9 +179,9 @@ class Real:
         """Open the task's pull request."""
         self.github.open_pr(task, head)
 
-    def checks(self, pr: PullRequest, head: str) -> Checks:
-        """Return the statuses at ``head``."""
-        return self.github.checks(pr, head, self.gate)
+    def checks(self, pr: PullRequest, head: str, tier: int) -> Checks:
+        """Return the statuses at ``head``; a council's verdict counts for ``tier`` only."""
+        return self.github.checks(pr, head, self.gate, tier)
 
     def wait(self, seconds: float) -> None:
         """Wait before looking again."""
