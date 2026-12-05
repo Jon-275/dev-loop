@@ -78,7 +78,7 @@ own `version`, apart from the task file's. A record has one of five states:
 | `in_progress` | Being worked on, or passed once and failing now. |
 | `passed` | Its acceptance command exited 0 on a recorded commit. |
 | `merged` | Its pull request merged. |
-| `blocked` | Set aside; it is never chosen and never run. |
+| `blocked` | Set aside; it is never chosen and never run. With a pull request open, the pull request is left as it is (not judged, reviewed, pushed, answered or merged), the tasks that depend on it wait, and `devloop run` names it when it stops because nothing more can be done. |
 
 A pass is recorded with the commit it ran on and a hash of the task's text. If the task
 is edited afterwards, the pass is for another text: the task reads as `stale`, which is
@@ -180,7 +180,11 @@ on your own machine only, as the owner decided
 ([decision 0015](decisions/0015-acceptance-commands-local-and-fail-closed.md)).
 
 To set a task aside, set its record's `state` to `blocked` in the records file by hand;
-there is no command for it yet.
+there is no command for it yet. To take it back, set the state it had before, by hand too
+(`devloop run --release` does not lift a block). `devloop run` reads the record again
+after each long wait (a session, the acceptance command, the wait for reviewers, your
+typed yes) and before each push, reply and merge, so a block made while it runs stops the
+task there.
 
 ## Which task is next
 

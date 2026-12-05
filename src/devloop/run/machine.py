@@ -15,7 +15,9 @@ and GitHub.
 A task that waits for the owner is set aside with every task that depends on it, and
 the others go on (decision 0017). A wait about its pull request is written to the ledger
 and lasts until ``devloop run --release <id>``; a missing design is looked at again by
-the next run.
+the next run. A task the owner blocked in its record is left as it is, with its pull
+request and its replies, and holds the tasks that depend on it; its record is read again
+after each long wait, before the next step that cannot be taken back.
 
 ``tests/test_run_machine.py`` checks the loop's invariants over random runs.
 """
@@ -44,7 +46,7 @@ from devloop.run.api import (
 from devloop.run.ledger import Ledger, LedgerError
 from devloop.run.tiers import effective_tier, protected
 from devloop.task_file import Task
-from devloop.task_records import Choice, Done, Stuck, TaskFile, next_task
+from devloop.task_records import Choice, Done, Stuck, TaskFile, UnknownTask, blocked, next_task
 
 __all__ = [
     "Answer",
@@ -83,6 +85,9 @@ class Machine:
     judged: dict[str, str] = field(default_factory=dict)
     #: Tasks this run set aside, with why (those in the ledger's waits are set aside too).
     waiting: dict[str, str] = field(default_factory=dict)
+    #: Tasks a re-check found blocked and said so; a re-check that finds one unblocked
+    #: takes it out, so a later block is said again.
+    told: set[str] = field(default_factory=set)
 
     def loop(self) -> Stop:
         """Work until a stop rule fires; write the stop to the ledger, then a note.
@@ -156,7 +161,7 @@ class Machine:
                 continue
             pr = self.world.find_pr(task)
             if pr is not None and pr.state == "open":
-                self._post(task, pr)
+                self._post(task, pr, trusted)
 
     def _aside(self) -> dict[str, str]:
         """Return every task set aside: this run's, and the ledger's waits."""
@@ -190,6 +195,9 @@ class Machine:
         aside = self._aside()
         for task in file.tasks:
             record = file.record(task.id)
+            if blocked(record):  # the owner's: left as it is, and judged again once unblocked
+                self.judged.pop(task.id, None)
+                continue
             if record.pr is not None and record.state != "merged" and task.id not in aside:
                 if not self._unmet(file, task, aside):
                     return self._review(task, trusted)
@@ -201,7 +209,7 @@ class Machine:
         if isinstance(choice, Done):
             return Stop("done", "every task is merged")
         if isinstance(choice, Stuck):
-            return self._stuck(choice, aside)
+            return self._stuck(choice, aside, file)
         return self._build(choice, trusted)
 
     @staticmethod
@@ -217,9 +225,23 @@ class Machine:
             if d in aside or file.standing(d) != "merged" or file.record(d).regressed
         ]
 
-    def _stuck(self, stuck: Stuck, aside: Mapping[str, str]) -> Stop:
-        """Return the stop when nothing is left to work on, naming what waits and why."""
-        parts = [f"{task} waits for you: {why}" for task, why in sorted(aside.items())]
+    def _stuck(self, stuck: Stuck, aside: Mapping[str, str], file: TaskFile) -> Stop:
+        """Return the stop when nothing is left to work on, naming what waits and why.
+
+        ``file`` is the task file this turn read, so each task the owner blocked is
+        named, with the pull request left as it is: once, with its wait if it has one.
+        """
+        held: dict[str, str] = {}
+        for task in file.tasks:
+            record = file.record(task.id)
+            if blocked(record):
+                pr = "" if record.pr is None else f", and #{record.pr} is left as it is"
+                held[task.id] = f"{task.id} is blocked in its record{pr}"
+        parts = [
+            f"{task} waits for you: {why}" + (f", and {held.pop(task)}" if task in held else "")
+            for task, why in sorted(aside.items())
+        ]
+        parts += held.values()
         parts += [
             f"{task} waits for {', '.join(after)}"
             for task, after in stuck.waiting.items()
@@ -228,6 +250,32 @@ class Machine:
         return Stop(
             "owner", f"nothing more can be done: {'; '.join(parts) or 'every task is blocked'}"
         )
+
+    def _halted(self, task: Task, trusted: str) -> bool:
+        """Read the task's record again: True, said once per run, when the owner blocked it.
+
+        Called after each long wait (a session, the judge, the wait for checks, the
+        owner's yes) and before the next step that cannot be taken back, so a block made
+        meanwhile ends the task's turn there. The task loses this process's pass: once
+        unblocked, it is judged again before any merge. A failed read raises
+        :class:`WorldError`, so the run stops not judged; so does a base that no longer
+        defines the task (it can move while the owner is asked to confirm).
+        """
+        try:
+            record = self.world.tasks(trusted).record(task.id)
+        except UnknownTask as error:
+            self.judged.pop(task.id, None)
+            why = f"{task.id} is not in the task file at {trusted[:12]}: it is not merged"
+            raise WorldError(why) from error
+        if not blocked(record):
+            self.told.discard(task.id)
+            return False
+        self.judged.pop(task.id, None)
+        if task.id not in self.told:
+            self.told.add(task.id)
+            pr = "" if record.pr is None else f"; #{record.pr} is left as it is"
+            self.world.warn(f"{task.id} is blocked in its record: nothing more is done on it{pr}")
+        return True
 
     def _budget(self, task: Task) -> Stop | None:
         """Return the stop a new session for ``task`` would break, or None."""
@@ -248,7 +296,7 @@ class Machine:
             return Stop("budget", why, task.id)
         return None
 
-    def _session(self, task: Task, kind: str, pr: PullRequest | None) -> Stop | None:
+    def _session(self, task: Task, kind: str, pr: PullRequest | None, trusted: str) -> Stop | None:
         """Start one session, if the budget allows, and record what it cost.
 
         A review session (``pr`` given) never starts on a pull request that holds a
@@ -256,7 +304,10 @@ class Machine:
         another. Its replies are posted once: at once when it made no commit, else when
         its commit is pushed. Until then the threads it was handed and the head it left
         are in the session's ``end`` event; a later session of the task supersedes them.
+        None is returned, and nothing started, for a task the owner blocked.
         """
+        if self._halted(task, trusted):
+            return None
         self.ledger.check()
         if pr is not None and self.world.rejected(pr):
             self._hold(task, f"a finding on #{pr.number} was rejected", True)
@@ -299,20 +350,23 @@ class Machine:
         if outcome.ended == "not_started":
             return Stop("not_judged", f"the agent for {task.id} could not be started", task.id)
         if pr is not None and after_head == before_head:  # nothing to push: post them now
-            self._post(task, pr)
+            self._post(task, pr, trusted)
         return None
 
-    def _post(self, task: Task, pr: PullRequest) -> bool:
+    def _post(self, task: Task, pr: PullRequest, trusted: str) -> bool:
         """Post the replies of the task's newest session, if due, once its commit is pushed.
 
         ``pr`` is the task's open pull request, with the head GitHub has. Return False,
         the task set aside, when one rejects a finding, or when they were left for
         another pull request. The wait is written before ``posted``, so a crash between
-        the two cannot lose the rejection.
+        the two cannot lose the rejection. Return False, the replies kept in the ledger,
+        when the owner blocked the task.
         """
         pending = self.ledger.unposted(task.id)
         if pending is None:
             return True
+        if self._halted(task, trusted):
+            return False
         if pending.pr != pr.number:
             why = f"session {pending.n}'s replies are for #{pending.pr}, not #{pr.number}"
             self._hold(task, why, True, pending.n)
@@ -331,8 +385,11 @@ class Machine:
         Not after a session that did not exit by itself (killed by the watchdog, timed
         out, signalled, or never ended): its work is not judged until a session that
         exits has had the branch. A head that changes a path outside the task's
-        ``files`` is not judged either: the task is set aside for the owner.
+        ``files`` is not judged either: the task is set aside for the owner. Nor is a task
+        the owner blocked.
         """
+        if self._halted(task, trusted):
+            return None
         if head == trusted or self.ledger.spent(task.id).last not in (None, "exited"):
             return None
         changes = self.world.changes(trusted, head)
@@ -349,7 +406,11 @@ class Machine:
         return verdict
 
     def _build(self, choice: Choice, trusted: str) -> Stop | None:
-        """Work on the chosen task until it has a judged pass, then go to its review."""
+        """Work on the chosen task until it has a judged pass, then go to its review.
+
+        The record is read again between the judge and the review, which writes a wait
+        for a pull request merged or closed meanwhile: none for a task the owner blocked.
+        """
         task = choice.task
         if choice.reason == "regression" and self.world.tasks(trusted).record(task.id).pr:
             self._hold(task, "it fails its acceptance command after it merged", True)
@@ -361,14 +422,14 @@ class Machine:
                 return None
         head = self.world.prepare(task, trusted)
         if self._judge(task, trusted, head):
-            return self._review(task, trusted)
+            return None if self._halted(task, trusted) else self._review(task, trusted)
         if task.id in self.waiting:
             return None
-        stop = self._session(task, "build", None)
+        stop = self._session(task, "build", None, trusted)
         if stop is not None:
             return stop
         if self._judge(task, trusted, self.world.head(task)):
-            return self._review(task, trusted)
+            return None if self._halted(task, trusted) else self._review(task, trusted)
         return None  # the next turn decides: another session, or a stop
 
     def _review(self, task: Task, trusted: str) -> Stop | None:
@@ -388,8 +449,10 @@ class Machine:
             if task.id in self.waiting:
                 return None
             if pr is None:
-                return self._session(task, "build", None)
-            return self._session(task, "review", pr)
+                return self._session(task, "build", None, trusted)
+            return self._session(task, "review", pr, trusted)
+        if self._halted(task, trusted):  # the judge can take minutes
+            return None
         if not self.world.contains(head, trusted):
             if self.world.catch_up(task, trusted) is None:
                 self._hold(task, "its branch conflicts with the base", True)
@@ -413,7 +476,7 @@ class Machine:
                 if isinstance(opened, Stop):
                     return opened
                 pr = opened
-        if not self._post(task, replace(pr, head=head)):  # its commit is pushed: now its replies
+        if not self._post(task, replace(pr, head=head), trusted):  # pushed: now its replies
             return None
         self.world.record(task, pr.number, merged=False)
         return self._decide(task, trusted, pr, head)
@@ -426,7 +489,9 @@ class Machine:
             why = f"the reviewers of #{pr.number} did not finish within {minutes} minutes"
             return Stop("not_judged", why, task.id)
         if checks.gate != "success":
-            return self._session(task, "review", pr)
+            return self._session(task, "review", pr, trusted)
+        if self._halted(task, trusted):  # nothing asked, held or merged for a blocked task
+            return None
         if self.world.rejected(pr):  # read on GitHub: it survives a crash after posting
             self._hold(task, f"a finding on #{pr.number} was rejected", True)
             return None
@@ -512,6 +577,10 @@ class Machine:
             return None
         if tier in self.run.confirm_tiers:
             answer = self.world.confirm(task, pr, head, tier, paths)
+            # Read before the answer is handled: a "no" to a task blocked meanwhile must
+            # not write a wait that unblocking alone would not lift.
+            if self._halted(task, self.world.trusted()):
+                return None
             if answer == "no terminal":
                 why = f"#{pr.number} is ready to merge, and a run with no terminal never merges"
                 return Stop("owner", why, task.id)

@@ -456,7 +456,7 @@ def _judge(root: Path, task: Task, head: str, run: Runner, log: Path) -> Outcome
     """
     before = read_records(root)
     record = before.get(task.id, Record())
-    if record.state == "blocked":
+    if tr.blocked(record):
         return Outcome(task.id, "not run", "blocked")
     started = time.monotonic()
     ran = run(task, root, log)

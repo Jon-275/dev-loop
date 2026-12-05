@@ -2,8 +2,9 @@
 
 One random source drives it: sessions that end every way, commits that pass or fail,
 crashes, GitHub's faults, a base that moves between any two calls, a session that sets
-a git hook or forges the run ledger. Everything that happens is kept in ``log``, which
-the loop's tests check their invariants against.
+a git hook or forges the run ledger. A second one plays the owner, who blocks a task by
+hand in its record, between runs or at the end of a long wait. Everything that happens
+is kept in ``log``, which the loop's tests check their invariants against.
 """
 
 from __future__ import annotations
@@ -101,6 +102,13 @@ class FakeWorld:
     posted: set[tuple[str, int]] = field(default_factory=set)
     #: No chance at all: no crash, no fault, the base never moves unless a test moves it.
     still: bool = False
+    #: The owner blocks and unblocks tasks now and then, drawn from ``block_rng`` only.
+    blocks: bool = False
+    block_rng: random.Random = field(default_factory=lambda: random.Random(0))
+    #: A call at whose end the owner blocks the task at hand, once, whatever ``still`` says.
+    block_after: str | None = None
+    #: Each task the owner blocked, with the state its record had before.
+    unblocked: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Start with one base commit, and keep the tasks as they were at the start."""
@@ -220,16 +228,22 @@ class FakeWorld:
             self.log.append(("forged", self.run_id, task.id))
         after = self.branches.get(task.id, self.base)
         self.log.append(("ended", self.run_id, task.id, ended, after != before, number, after))
+        self.owner_blocks(False, task.id, "session")
         return SessionOutcome(ended, tokens)
 
     def judge(self, task: Task, trusted: str, head: str) -> bool | None:
         """Play ``judge``: see :class:`devloop.run.machine.World`."""
         self._tick("judge")
-        if self.rng.random() < 0.02:  # the owner stops the run while a command is judged
+        if self.records.get(task.id, Record()).state == "blocked":  # verify: "not run"
+            self.log.append(("judge", self.run_id, task.id, head, None))
+            return None
+        if not self.still and self.rng.random() < 0.02:  # the owner stops the run meanwhile
             self.log.append(("interrupted", self.run_id, task.id))
             raise Interrupted(signal.SIGTERM)
-        verdict = None if self.rng.random() < 0.05 else self.commits[head].good
+        unjudged = not self.still and self.rng.random() < 0.05
+        verdict = None if unjudged else self.commits[head].good
         self.log.append(("judge", self.run_id, task.id, head, verdict))
+        self.owner_blocks(False, task.id, "judge")
         return verdict
 
     def changes(self, trusted: str, head: str) -> Changes:
@@ -323,11 +337,13 @@ class FakeWorld:
         if pr.number in self.stuck:
             checks = Checks("pending", checks.council)
         self.log.append(("checks", self.run_id, pr.number, head, checks))
+        self.owner_blocks(False, self.prs[pr.number].task, "checks")
         return checks
 
     def wait(self, seconds: float) -> None:
         """Play ``wait``: see :class:`devloop.run.machine.World`."""
         self.log.append(("wait", self.run_id, seconds))
+        self.owner_blocks(False, None, "wait")
 
     def replies(self, task: Task, pr: PullRequest, number: int, threads: frozenset[str]) -> bool:
         """Play ``replies``: post once, to the threads handed over; again, post nothing.
@@ -367,6 +383,7 @@ class FakeWorld:
         answers: list[Answer] = [*yes, "no", "no terminal"]
         answer = self.rng.choice(answers)
         self.log.append(("confirm", self.run_id, task.id, head, answer))
+        self.owner_blocks(False, task.id, "confirm")
         return answer
 
     def merge(self, pr: PullRequest, head: str) -> None:
@@ -421,6 +438,54 @@ class FakeWorld:
             tasks[index] = replace(task, depends_on=(*task.depends_on, on))
             self.tasks_ = tuple(tasks)
             self.log.append(("depends", self.run_id, task.id, on))
+
+    def owner_blocks(self, between: bool, task: str | None = None, call: str = "between") -> None:
+        """Now and then the owner sets a task aside by hand: its record's state to ``blocked``.
+
+        Between runs (``between``) a block is lifted now and then too, restoring the state
+        the record had. In a run, a block comes at the end of ``call``, one of the long
+        waits the loop reads the record again after (most often while the owner is asked
+        to confirm); mostly on ``task``, the task at hand, else mostly on one with an open
+        pull request. Never on a merged task.
+        """
+        if task is not None and call == self.block_after:
+            self.block_after = None
+            self._block(task, call)
+            return
+        if not self.blocks or self.still:
+            return
+        rng = self.block_rng
+        if between:
+            for name in sorted(self.unblocked):
+                if rng.random() < 0.5:
+                    state = self.unblocked.pop(name)
+                    self.records[name] = replace(self.records[name], state=state)
+                    self.log.append(("owner unblocked", self.run_id, name))
+        if rng.random() >= {"between": 0.3, "confirm": 0.3}.get(call, 0.05):
+            return
+        free = [
+            t.id
+            for t in self.tasks_
+            if self.records.get(t.id, Record()).state not in ("merged", "blocked")
+        ]
+        opened = [t for t in free if self._open(t)]
+        pool = [task] if task is not None and task in free and rng.random() < 0.8 else []
+        pool = pool or (opened if rng.random() < 0.8 else []) or free
+        if pool:
+            self._block(rng.choice(pool), call)
+
+    def _open(self, task: str) -> bool:
+        """Return whether ``task`` has an open pull request."""
+        return any(pr.task == task and pr.state == "open" for pr in self.prs.values())
+
+    def _block(self, task: str, call: str) -> None:
+        """Block ``task`` in its record, and log it with its push and pull requests as they are."""
+        old = self.records.get(task, Record())
+        self.unblocked[task] = old.state
+        self.records[task] = replace(old, state="blocked")
+        mine = tuple((n, pr.state, pr.head) for n, pr in self.prs.items() if pr.task == task)
+        left = (self.remote.get(task), mine)
+        self.log.append(("owner blocked", self.run_id, task, call, self._open(task), left))
 
     def _merged_and_sound(self, task: str) -> bool:
         """Return whether ``task`` is recorded merged and passes on the base."""
