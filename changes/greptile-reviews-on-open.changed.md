@@ -1,0 +1,1 @@
+- **Greptile reviews dev-loop's own pull requests when they open.** It no longer reviews every push; the maintainer asks for one more review before merge when the review rounds changed code ([decision 0027](docs/decisions/0027-greptile-reviews-on-open.md)). Projects that use devloop are not affected.
