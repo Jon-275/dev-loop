@@ -102,8 +102,11 @@ class Unreadable(ReviewError):
     """
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Follow no redirect: the token goes where it was sent and nowhere else."""
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow no redirect: a request goes only where it was sent.
+
+    Shared by every urllib sender (this client and the model sender, ``review/http.py``).
+    """
 
     def redirect_request(
         self,
@@ -118,7 +121,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_OPENER = urllib.request.build_opener(_NoRedirect)
+_OPENER = urllib.request.build_opener(NoRedirect)
 
 
 def http(

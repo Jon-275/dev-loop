@@ -15,10 +15,14 @@ import urllib.request
 from collections.abc import Mapping
 from typing import Any
 
+from devloop.github_client import NoRedirect
 from devloop.review.model import MODEL_TRANSIENT_STATUS
 
 #: An error code safe to log: a short identifier, never free text.
 _SAFE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+#: The model sender's own opener: it follows no redirect, so the prompt goes only to the
+#: reviewer's endpoint and nothing another host answers is read as the review.
+_OPENER = urllib.request.build_opener(NoRedirect)
 
 
 class ModelError(Exception):
@@ -48,10 +52,11 @@ def post_json(
 ) -> dict[str, Any]:
     """Send ``body`` as JSON and return the JSON object the API answers with.
 
-    Credentials go in ``headers``, which are never redirected to another host.
+    Credentials go in ``headers``, sent as unredirected headers. No redirect is
+    followed: a 3xx is a ``ModelError`` that keeps only its status.
 
     Raises:
-        ModelError: the API answered with an error status.
+        ModelError: the API answered with an error status or a redirect.
         TimeoutError, OSError: the request timed out or the connection failed.
         ValueError: the answer is not a JSON object.
 
@@ -65,9 +70,11 @@ def post_json(
     for name, value in headers.items():
         request.add_unredirected_header(name, value)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _OPENER.open(request, timeout=timeout) as response:
             raw = response.read()
     except urllib.error.HTTPError as error:
+        if 300 <= error.code < 400:  # its body and headers are another host's words
+            raise ModelError(error.code, None, {}) from None
         text = error.read()
         try:
             parsed: object = json.loads(text) if text else None
@@ -104,6 +111,8 @@ def is_retryable_status(error: ModelError, extra: frozenset[int] = frozenset()) 
 def describe(error: BaseException) -> str:
     """Return a log-safe name for ``error``: the HTTP status and error code, or its type."""
     if isinstance(error, ModelError):
+        if 300 <= error.status < 400:
+            return f"HTTP {error.status} redirect not followed"
         code = next((c for c in error.codes() if _SAFE_CODE.fullmatch(c.lower())), None)
         return f"HTTP {error.status}" + (f" {code}" if code else "")
     return type(error).__name__
