@@ -533,6 +533,7 @@ class _Green(FakeWorld):
     """The fake with no chance in its checks or its confirm: ``gate``, then the owner's yes."""
 
     gate: Status = "success"
+    answer: Answer = "yes"
 
     def checks(self, pr: PullRequest, head: str) -> Checks:
         """Return ``gate`` and a passing council, and block now if told to."""
@@ -545,11 +546,11 @@ class _Green(FakeWorld):
     def confirm(
         self, task: Task, pr: PullRequest, head: str, tier: int, paths: Sequence[str]
     ) -> Answer:
-        """Answer yes, and block now if told to."""
+        """Answer ``answer``, and block now if told to."""
         self._tick("confirm")
-        self.log.append(("confirm", self.run_id, task.id, head, "yes"))
+        self.log.append(("confirm", self.run_id, task.id, head, self.answer))
         self.owner_blocks(False, task.id, "confirm")
-        return "yes"
+        return self.answer
 
 
 def _ready(
@@ -631,6 +632,22 @@ def test_a_task_blocked_during_the_confirm_is_not_merged(tmp_path: Path) -> None
     assert world.prs[1] == FakePR("a", head) and "a" not in machine.judged
     warned = [str(e[2]) for e in world.log if e[0] == "warn"]
     assert warned == ["a is blocked in its record: nothing more is done on it; #1 is left as it is"]
+
+
+@pytest.mark.parametrize("answer", ["no", "no terminal"])
+def test_a_task_blocked_during_the_confirm_then_refused_gets_no_wait(
+    answer: Answer, tmp_path: Path
+) -> None:
+    """The record is read before the answer: a "no" writes no wait, a stop asks nothing.
+
+    A wait in the ledger would outlast the block: unblocking alone would not resume it.
+    """
+    world, machine, head = _ready(tmp_path, Record(pr=1))
+    world.block_after, world.answer = "confirm", answer
+    assert machine._turn() is None
+    assert [e[0] for e in _steps(world)] == ["checks", "confirm"]
+    assert machine.ledger.events() == [] and machine.waiting == {}
+    assert world.prs[1] == FakePR("a", head)
 
 
 @pytest.mark.parametrize("gate", ["failure", "success"])

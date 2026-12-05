@@ -577,14 +577,16 @@ class Machine:
             return None
         if tier in self.run.confirm_tiers:
             answer = self.world.confirm(task, pr, head, tier, paths)
+            # Read before the answer is handled: a "no" to a task blocked meanwhile must
+            # not write a wait that unblocking alone would not lift.
+            if self._halted(task, self.world.trusted()):
+                return None
             if answer == "no terminal":
                 why = f"#{pr.number} is ready to merge, and a run with no terminal never merges"
                 return Stop("owner", why, task.id)
             if answer != "yes":
                 self._hold(task, f"you did not confirm the merge of #{pr.number}", True)
                 return None
-        if self._halted(task, self.world.trusted()):  # blocked while asked to confirm
-            return None
         if not self.world.contains(head, self.world.trusted()):
             return None
         try:
