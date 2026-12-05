@@ -164,6 +164,13 @@ def test_a_git_that_hangs_fails_the_read_not_an_empty_file() -> None:
     assert time.monotonic() - start < 5
 
 
+def test_a_timeout_says_only_its_message_on_every_python() -> None:
+    """Never the raw arguments: they hold the pull request's paths and revisions."""
+    error = gitread.GitUnanswered(["cat-file", "blob", "sha:secret/path"], 0.5)
+    message = "git cat-file did not answer within 0.5s"
+    assert (str(error), error.args) == (message, (message,))
+
+
 def test_a_timeout_is_both_a_review_error_and_an_os_error() -> None:
     error = gitread.GitUnanswered(["diff"], 1)
     assert isinstance(error, ReviewError) and isinstance(error, OSError)

@@ -36,6 +36,15 @@ class GitUnanswered(ReviewError, GitTimeout):
     run" (an ``OSError``) handles it too.
     """
 
+    def __init__(self, args: Sequence[str], seconds: float) -> None:
+        """Say which git command did not answer within ``seconds``, and nothing more.
+
+        ``RuntimeError`` (through ``ReviewError``) comes first in the method order and,
+        before Python 3.14, has its own ``__init__``: without this one, the message would
+        be the raw arguments, paths and revisions included.
+        """
+        GitTimeout.__init__(self, args, seconds)
+
 
 def git_environment() -> dict[str, str]:
     """Return this process's environment without any ``GIT_*`` variable.
