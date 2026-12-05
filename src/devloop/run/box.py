@@ -12,17 +12,26 @@ every move in the run ledger and refuses any other. ``recorded`` is on disk befo
 backend first sees a box, and every other move is recorded after the backend made it,
 so a loop killed at any point leaves the box named, and the next start's sweep
 destroys it. A backend error makes a box ``failed``: its work is not judged.
+
+:class:`Plain` is today's behaviour and is not isolated: the work runs as the owner.
 """
 
 from __future__ import annotations
 
 import hashlib
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import NoReturn, Protocol, TypeVar
 
 from devloop.run.api import Ended
-from devloop.run.ledger import BOX_KINDS, BoxSeen, Ledger
+from devloop.run.ledger import BOX_ID, BOX_KINDS, BoxSeen, Ledger
 
 T = TypeVar("T")
 _LINE = ("recorded", "prepared", "running", "ended", "exported", "reaped", "destroyed")
@@ -33,6 +42,8 @@ MOVES: frozenset[tuple[str, str]] = frozenset(
     | set(zip(_LINE, _LINE[1:], strict=False))
     | {(state, "failed") for state in _LINE[:-1]}
 )
+#: A data file's name: one plain name, never a path.
+_FILE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 #: The most bytes of tree status a box may hand back.
 MAX_STATUS = 1 << 20
 
@@ -233,3 +244,147 @@ def _capped(out: Exported, cap: int) -> Exported:
     if len(out.status.encode()) > MAX_STATUS:
         raise BoxError(f"the box handed back a tree status over the cap ({MAX_STATUS} bytes)")
     return out
+
+
+def _git(cwd: Path, *args: str) -> bytes:
+    """Run git in ``cwd`` with no system or global settings and no hooks; return its output."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, LC_ALL="C")
+    off = ("core.hooksPath=/dev/null", "core.fsmonitor=false", "core.attributesFile=/dev/null")
+    command = ["git", "-C", str(cwd), "--no-replace-objects"]
+    for setting in off:
+        command += ["-c", setting]
+    done = subprocess.run([*command, *args], capture_output=True, check=False, env=env, timeout=600)
+    if done.returncode:
+        said = done.stderr.decode(errors="replace").strip()[:500]
+        raise BoxError(f"git {args[0]} failed in the box: {said}")
+    return done.stdout
+
+
+class Plain:
+    """Today's behaviour: a box is a folder under the clone's common dir, run as the owner.
+
+    It is not isolated. The work can change anything the owner can; git in the box reads
+    the box's own settings; and reap kills only the process group the box started, so a
+    process that left it (``setsid``), or one left by a loop killed with SIGKILL, lives on.
+    Every start says so (:meth:`Boxes.start`).
+    """
+
+    name = "plain"
+    isolated = False
+
+    def __init__(self, root: Path) -> None:
+        """Keep boxes under ``root``: ``<git common dir>/devloop/run/boxes``."""
+        self.root = root
+        self._groups: dict[str, int] = {}
+
+    def folder(self, box: str) -> Path:
+        """Return the box's folder; a name that is not a box id is refused."""
+        if not BOX_ID.fullmatch(box):
+            raise BoxError(f"{box!r} is not a box id")
+        return self.root / box
+
+    def prepare(self, box: str, bundle: bytes, given: str, files: Mapping[str, bytes]) -> None:
+        """Make the box: the clone in ``work``, the data files in ``data``, its own home."""
+        folder = self.folder(box)
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            folder.mkdir(mode=0o700)
+            for part in ("data", "home", "tmp"):
+                (folder / part).mkdir()
+            (folder / "given.bundle").write_bytes(bundle)
+            (folder / "given").write_text(given)
+            for name, data in files.items():
+                if not _FILE.fullmatch(name):
+                    raise BoxError(f"{name!r} is not a plain file name")
+                (folder / "data" / name).write_bytes(data)
+        except OSError as error:
+            raise BoxError(f"box {box} cannot be made: {error}") from error
+        _git(folder, "clone", "-q", "--no-hardlinks", "given.bundle", "work")
+        _git(folder / "work", "checkout", "-q", "--detach", given)
+        _git(folder / "work", "remote", "remove", "origin")
+
+    def run(self, box: str, argv: Sequence[str], seconds: float) -> Ran:
+        """Run ``argv`` in the box's clone, in a group of its own, with the box's home."""
+        folder = self.folder(box)
+        env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8"}
+        env.update(HOME=str(folder / "home"), TMPDIR=str(folder / "tmp"))
+        try:
+            with open(folder / "log", "ab") as log:
+                child = subprocess.Popen(
+                    argv,
+                    cwd=folder / "work",
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+        except OSError as error:
+            raise BoxError(f"the command cannot start in box {box}: {error}") from error
+        self._groups[box] = child.pid
+        try:
+            code = child.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            self._kill(box)
+            child.wait()
+            return Ran("timed_out", None)
+        return Ran("signalled", None) if code < 0 else Ran("exited", code)
+
+    def export(self, box: str, cap: int) -> Exported:
+        """Return the commits since the given head as a bundle, and the tree status."""
+        folder = self.folder(box)
+        work, given = folder / "work", (folder / "given").read_text()
+        status = _git(work, "status", "--porcelain", "--untracked-files=all").decode(
+            errors="replace"
+        )
+        if _git(work, "rev-parse", "HEAD").decode().strip() == given:
+            return Exported(None, status)
+        _git(work, "bundle", "create", "-q", str(folder / "out.bundle"), "HEAD", f"^{given}")
+        out = folder / "out.bundle"
+        if out.stat().st_size > cap:
+            raise BoxError(f"box {box} handed back more than the cap ({cap} bytes)")
+        return Exported(out.read_bytes(), status)
+
+    def _kill(self, box: str) -> None:
+        """Kill the process group the box's command started, if it is still there."""
+        group = self._groups.get(box)
+        if group is not None:
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except PermissionError as error:
+                raise BoxError(f"box {box}'s processes cannot be stopped: {error}") from error
+
+    def reap(self, box: str) -> None:
+        """Kill the box's process group; Plain cannot see a process that left it."""
+        self._kill(box)
+        self._groups.pop(box, None)
+
+    def destroy(self, box: str) -> None:
+        """Remove the box's folder, clearing the flags and modes a session may have set."""
+        folder = self.folder(box)
+        if not folder.exists():
+            return
+        try:
+            for top, folders, names in os.walk(folder):  # a folder is opened after its mode
+                for path in [Path(top), *(Path(top) / n for n in folders + names)]:
+                    if not path.is_symlink():
+                        if hasattr(os, "chflags"):
+                            os.chflags(path, 0)
+                        path.chmod(stat.S_IRWXU)
+            shutil.rmtree(folder)
+        except OSError as error:
+            raise BoxError(f"box {box} cannot be removed: {error}") from error
+
+    def present(self) -> list[str]:
+        """Return every box under the root; anything else there is refused."""
+        try:
+            names = sorted(p.name for p in self.root.iterdir()) if self.root.exists() else []
+        except OSError as error:
+            raise BoxError(f"{self.root} cannot be read: {error}") from error
+        strays = [n for n in names if not BOX_ID.fullmatch(n)]
+        if strays:
+            raise BoxError(f"{self.root} holds what is not a box: {', '.join(strays)}")
+        return names

@@ -1,13 +1,17 @@
-"""Boxes: their ledger events, and the moves the loop makes them through."""
+"""Boxes: their ledger events, the moves the loop makes them through, and the Plain backend."""
 
 from __future__ import annotations
 
+import os
+import stat
+import time
 from pathlib import Path
 
 import pytest
-from box_fakes import FakeBox, owner
+from box_fakes import FakeBox, owner, run
 
-from devloop.run.box import Boxes, BoxFailed, box_id
+from devloop.run.box import BoxError, Boxes, BoxFailed, Plain, Ran, box_id
+from devloop.run.imports import Caps, accept
 from devloop.run.ledger import Ledger, LedgerError
 
 LINE = ["recorded", "prepared", "running", "ended", "exported", "reaped", "destroyed"]
@@ -169,3 +173,87 @@ def test_a_start_destroys_a_named_box_the_backend_no_longer_holds(
     Boxes(Ledger(ledger.path), fake, "clone", print).start()
     assert _states(Ledger(ledger.path), box)[-2:] == ["failed", "destroyed"]
     _reaped_first(fake, box)
+
+
+def _plain(tmp: Path) -> tuple[Path, Plain, str, bytes]:
+    """Return the owner's clone, a Plain backend in its common dir, its head and a bundle of it."""
+    clone, _, given = owner(tmp)
+    run(clone, "bundle", "create", "-q", str(tmp / "given.bundle"), "HEAD")
+    plain = Plain(clone / ".git" / "devloop" / "run" / "boxes")
+    return clone, plain, given, (tmp / "given.bundle").read_bytes()
+
+
+def test_plain_runs_a_session_whose_work_comes_back_as_a_bundle(tmp_path: Path) -> None:
+    clone, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {"prompt.md": b"do it\n"})
+    folder = plain.folder(box)
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+    script = (
+        'cp ../data/prompt.md got && printf %s "$HOME" > ../home-was && git add got'
+        " && git -c user.name=a -c user.email=a@example.invalid commit -qm x && echo > loose"
+    )
+    assert plain.run(box, ["sh", "-c", script], 30.0).how == "exited"
+    out = plain.export(box, 2**20)
+    assert out.bundle and "?? loose" in out.status
+    assert (folder / "home-was").read_text() == str(folder / "home")
+    head = accept(clone / ".git", "t", 1, out.bundle, given, None, Caps(2**20, 2**20))
+    assert run(clone, "show", f"{head}:got") == "do it"
+    assert plain.present() == [box]
+    plain.reap(box)
+    plain.destroy(box)
+    assert plain.present() == []
+
+
+def test_plain_exports_nothing_when_the_session_made_no_commit(tmp_path: Path) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    assert plain.run(box, ["sh", "-c", "exit 3"], 30.0) == Ran("exited", 3)
+    assert plain.export(box, 2**20).bundle is None
+
+
+def test_plain_stops_a_session_at_its_time_limit_and_reaps_its_group(tmp_path: Path) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    ran = plain.run(box, ["sh", "-c", "sleep 60 & echo $! > ../child; wait"], 1.0)
+    assert ran.how == "timed_out"
+    plain.reap(box)
+    child = int((plain.folder(box) / "child").read_text())
+    for _ in range(500):  # the group was killed; the child may take a moment to go
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.01)
+    else:
+        pytest.fail("the session's child outlived its reap")
+
+
+def test_plain_destroys_a_box_whatever_the_session_left(tmp_path: Path) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    folder, outside = plain.folder(box), tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("keep")
+    (folder / "link").symlink_to(outside)
+    locked = folder / "work" / "locked"
+    locked.write_text("x")
+    os.chflags(locked, stat.UF_IMMUTABLE)
+    os.chmod(folder / "work", 0o500)
+    plain.destroy(box)
+    assert not folder.exists()
+    assert (outside / "keep").read_text() == "keep"
+
+
+@pytest.mark.parametrize("name", ["../x", "Build-1", "x" * 81])
+def test_plain_refuses_a_name_that_is_not_a_box_id(name: str, tmp_path: Path) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    with pytest.raises(BoxError):
+        plain.prepare(name, data, given, {})
+    plain.root.mkdir(parents=True, exist_ok=True)
+    (plain.root / name.replace("/", "_")).mkdir()
+    with pytest.raises(BoxError, match="not a box"):
+        plain.present()

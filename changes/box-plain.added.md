@@ -1,0 +1,1 @@
+- **The `Plain` box backend.** Today's behaviour behind the box contract: each box is a folder under the clone's common dir, run as the owner, and every start says that sessions are not isolated. Nothing uses it yet (decision 0023).

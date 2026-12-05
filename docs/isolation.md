@@ -119,5 +119,10 @@ contract the backends will keep:
   `refs/devloop/import/<task>/<n>`. A refused bundle writes no ref, but the objects it
   brought stay in the object store, unreachable, until gc prunes them.
 
+- **The `Plain` backend**, today's behaviour: a box is a folder under
+  `<git common dir>/devloop/run/boxes/`, run as you. It is not isolated: the work can
+  change anything you can, git in the box reads the box's own settings, and a process
+  that leaves the box's process group lives on. Every start says so.
+
 A ledger with a `box` event cannot be read by a release from before boxes: that release
 stops with "not judged".
