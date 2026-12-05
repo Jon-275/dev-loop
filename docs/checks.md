@@ -125,7 +125,10 @@ ways are read (a star import whose `__all__` is a literal list, the `__init__.py
 pytest loads for a test in a package, `exec()`, `eval()` and `compile()` called by name);
 some run everything (pytest's `python_files`, doctests set at the root, a `conftest.py`
 that defines `pytest_collect_file` or `pytest_collect_directory`, a star import whose
-`__all__` is not a literal list); the rest are not seen. That is why the full run before
+`__all__` is not a literal list or of a package beside a test, a `pytest_plugins` bound
+any way but a literal assignment); the rest are not seen. With a test root at `.`
+(`test_paths = ["."]`), any file may be a test helper, so every file gets a test's
+checks. That is why the full run before
 merge exists: a selection can miss a test, and the full run never does (decision 0020).
 
 In dev-loop itself every change selects every test: `tests/conftest.py` starts `git`
