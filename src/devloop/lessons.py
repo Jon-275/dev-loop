@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from devloop.atomic import replace_file
 from devloop.config import Lessons
 
 TOP_RULES = 10
@@ -399,13 +400,25 @@ def main(root: Path, notes: Path | None) -> int:
     except (LessonsError, OSError, UnicodeDecodeError) as error:
         print(f"devloop lessons: {error}; nothing written", file=sys.stderr)
         return 2
-    try:
-        for rel, text in ((settings.doc, out.doc), (review.lessons, out.patterns)):
+    outputs = (
+        (settings.doc, out.doc),
+        (review.lessons, out.patterns),
+        (settings.agents, out.agents),
+    )
+    written: list[str] = []
+    for rel, text in outputs:
+        try:
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
-            (root / rel).write_text(text, encoding="utf-8")
-        agents.write_text(out.agents, encoding="utf-8")
-    except (OSError, UnicodeError) as error:
-        print(f"devloop lessons: could not write the outputs: {error}", file=sys.stderr)
-        return 2
+            replace_file(root / rel, text)
+        except (OSError, UnicodeError) as error:
+            rest = [name for name, _ in outputs[len(written) :]]
+            print(
+                f"devloop lessons: could not write {rel}: {error}; written: "
+                f"{', '.join(written) or 'none'}; not written: {', '.join(rest)}. "
+                "Each file is whole; run it again to write the rest.",
+                file=sys.stderr,
+            )
+            return 2
+        written.append(rel)
     print(f"Wrote the lessons to {settings.doc}, {settings.agents} and {review.lessons}")
     return 0

@@ -30,6 +30,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from devloop.atomic import replace_file
 from devloop.github_client import (
     GITHUB_API,
     GITHUB_GRAPHQL,
@@ -595,10 +596,10 @@ def load_store(path: Path) -> dict[str, Any]:
 
 
 def main(root: Path, env: Mapping[str, str]) -> int:
-    """Update the store ``review.feedback`` names; 0 when written, 1 on a failed read, 2 on setup.
+    """Update the store ``review.feedback`` names; 0 when written, 1 on a failed read or write.
 
-    Nothing is written when any read fails, so a store never loses records to a partial
-    read.
+    2 on bad setup. Nothing is written when any read fails, so a store never loses records
+    to a partial read, and the store is replaced whole, so a failed write leaves it as it was.
     """
     import sys
 
@@ -624,8 +625,15 @@ def main(root: Path, env: Mapping[str, str]) -> int:
     except FeedbackError as error:
         print(f"devloop feedback: {error}; nothing written", file=sys.stderr)
         return 1
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(store, indent=2) + "\n", encoding="utf-8")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        replace_file(path, json.dumps(store, indent=2) + "\n")
+    except OSError as error:
+        print(
+            f"devloop feedback: could not write {path}: {error}; the store is as it was",
+            file=sys.stderr,
+        )
+        return 1
     held = len(store["suppressed"])
     print(f"Collected feedback: {len(store['records'])} records, {held} suppressed.")
     return 0

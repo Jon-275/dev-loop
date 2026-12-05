@@ -161,6 +161,13 @@ def test_a_write_that_fails_leaves_the_old_file_and_no_temporary_one(
     assert not list(records_file(repo).parent.glob("*.tmp"))
 
 
+def test_the_records_file_stays_private_to_its_owner(repo: Path) -> None:
+    store.update_record(repo, "parse-header", Record(), Record("in_progress"))
+    records_file(repo).chmod(0o644)
+    store.update_record(repo, "parse-header", Record("in_progress"), PASSED)
+    assert records_file(repo).stat().st_mode & 0o777 == 0o600
+
+
 def test_the_check_and_the_write_happen_under_the_lock(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

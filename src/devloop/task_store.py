@@ -19,13 +19,13 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
 
 from devloop import task_file as tf
 from devloop import task_records as tr
+from devloop.atomic import replace_file
 from devloop.task_file import Task
 from devloop.task_records import PassedAt, Record, Regressed, TaskFile
 
@@ -215,16 +215,7 @@ def update_record(root: Path, task_id: str, expected: Record, new: Record) -> bo
             raise StoreError(
                 f"recording {task_id} would leave records no read accepts: {error}"
             ) from error
-        handle, name = tempfile.mkstemp(dir=path.parent, prefix="task-records.", suffix=".tmp")
-        try:
-            with os.fdopen(handle, "w", encoding="utf-8") as temporary:
-                temporary.write(text)
-                temporary.flush()
-                os.fsync(temporary.fileno())
-            os.replace(name, path)
-        except BaseException:
-            Path(name).unlink(missing_ok=True)
-            raise
+        replace_file(path, text, mode=0o600)
     return True
 
 
