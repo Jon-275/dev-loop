@@ -278,3 +278,30 @@ def test_plain_turns_a_lost_box_or_a_slow_git_into_a_box_error(
     monkeypatch.setattr(subprocess, "run", slow)
     with pytest.raises(BoxError, match="600 s"):
         plain.export(box, 2**20)
+
+
+def test_plain_keeps_data_files_to_plain_names_and_gives_no_remote(tmp_path: Path) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    with pytest.raises(BoxError, match="plain file name"):
+        plain.prepare(box_id("clone", "t", 1, "build"), data, given, {"../x": b""})
+    box = box_id("clone", "t", 2, "build")
+    plain.prepare(box, data, given, {"prompt.md": b""})
+    assert run(plain.folder(box) / "work", "remote") == ""
+
+
+def test_plain_reap_kills_what_an_exited_command_left_in_its_group(tmp_path: Path) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    assert plain.run(box, ["sh", "-c", "sleep 60 & echo $! > ../child"], 30.0).how == "exited"
+    child = int((plain.folder(box) / "child").read_text())
+    os.kill(child, 0)  # still there after its command exited
+    plain.reap(box)
+    for _ in range(500):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.01)
+    else:
+        pytest.fail("the session's child outlived its reap")
