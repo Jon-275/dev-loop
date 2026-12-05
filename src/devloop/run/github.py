@@ -222,7 +222,9 @@ class GitHub:
         ``@`` and ``#`` quoted so it mentions and links nothing, and links dropped; an
         unlabelled one is not. An accepted finding's thread is resolved, unless a
         maintainer started it; a rejected one is left for the owner. A reply already
-        there is not posted again. No file: nothing to post.
+        there is not posted again; if a comment came after it (the reviewer answered it
+        and reopened the thread), the thread is left open as it is, for a review round.
+        No file: nothing to post.
         """
         if not path.exists():
             return True
@@ -265,7 +267,10 @@ class GitHub:
             thread = threads[thread_id]
             body = _LINK.sub("(link removed)", reply).replace("@", "`@`").replace("#", "`#`")
             comments = thread["comments"]["nodes"]
-            if body not in [c.get("body") for c in comments]:
+            bodies = [c.get("body") for c in comments]
+            if body in bodies and bodies[-1] != body:
+                continue  # posted before a crash and answered since: left for a round
+            if body not in bodies:
                 self._mutate(REPLY, thread_id, body)
             started = comments[0].get("authorAssociation") if comments else None
             if label == "accepted" and started not in MAINTAINERS:

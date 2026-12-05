@@ -323,3 +323,15 @@ def test_a_replies_file_with_a_stray_or_a_second_reply_is_refused_whole(
     with pytest.raises(WorldError, match=said):
         GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", frozenset({"T1"}))
     assert not [c for c in fake.calls if "mutation" in str(c)]
+
+
+def test_a_posted_reply_a_reviewer_answered_since_is_not_posted_again_nor_resolved(
+    tmp_path: Path,
+) -> None:
+    """After a crash, the reviewer corrected and reopened the thread: it waits for a round."""
+    said = "accepted: fixed"
+    threads = _threads(_thread("T1", "finding", said, "no: the fix misses the other caller"))
+    fake = FakeGh(repo_view=REPO, threads=threads, mutation="{}")
+    (tmp_path / "replies.json").write_text(json.dumps([{"thread": "T1", "reply": said}]))
+    assert GitHub("main", "o/r", fake).replies(PR, tmp_path / "replies.json", frozenset({"T1"}))
+    assert not [c for c in fake.calls if "mutation" in str(c)]
