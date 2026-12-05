@@ -14,10 +14,11 @@ A refusal (:class:`Refused`) writes no ref. If the transaction fails, times out,
 start, or its record cannot be moved into place, git is gone by then, and the call reads
 the refs back: if the import ref and ``run/<task>`` both name the head, the import
 stands, so the record is placed (never over one already there) and the head returned;
-if the import ref does not name it, the bundle is refused. If that read or the placing
-fails, or only the import ref moved, it is :class:`Unsettled`: the refs may have moved,
-so the caller re-reads ``run/<task>``, and the next call, in this process or another,
-records it. A rival call for the same import with the same head is told it stands.
+if the import ref does not name it, the bundle is refused. It is :class:`Unsettled`
+when the read fails, when the record cannot be placed, or when the import ref names the
+head but ``run/<task>`` does not: the refs may have moved, so the caller re-reads
+``run/<task>``, and the next call, in this process or another, records it. A rival
+call for the same import with the same head is told it stands.
 
 Git runs here with no system or global settings and no hooks, so nothing the loop does
 not choose runs while a box's objects are read.

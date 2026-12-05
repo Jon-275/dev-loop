@@ -120,9 +120,9 @@ contract the backends will keep:
   brought stay in the object store, unreachable, until gc prunes them. If the ref
   transaction fails, times out or its record cannot be kept, the loop reads the refs
   back: if the import ref and `run/<task>` both name the head, the import stands and its
-  record is kept; if the import ref does not, the bundle is refused. Only if that read
-  fails, or only the import ref moved, is the import unsettled, and the loop re-reads
-  `run/<task>`.
+  record is kept; if the import ref does not, the bundle is refused. The import is
+  unsettled when the read fails, when the record cannot be placed, or when the import
+  ref names the head but `run/<task>` does not; the loop then re-reads `run/<task>`.
 
 - **The `Plain` backend**, today's behaviour: a box is a folder under
   `<git common dir>/devloop/run/boxes/`, run as you. It is not isolated: the work can
