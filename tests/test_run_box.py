@@ -653,6 +653,40 @@ def test_plain_turns_a_lost_box_or_a_slow_git_into_a_box_error(
     assert time.monotonic() - began < 10
 
 
+def _fake_git(tmp: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> None:
+    """Put a git that runs ``script`` first on the path."""
+    folder = tmp / "fake-bin"
+    folder.mkdir()
+    (folder / "git").write_text(f"#!/bin/sh\n{script}\n")
+    (folder / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+
+
+def test_plain_bounds_a_git_that_leaves_a_process_holding_its_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    _fake_git(tmp_path, monkeypatch, "sleep 20 &\nexit 0")
+    monkeypatch.setattr(box_module, "_GIT_SECONDS", 1.0)
+    began = time.monotonic()
+    with pytest.raises(BoxError, match="took more than"):
+        plain.export(box, 2**20)
+    assert time.monotonic() - began < 8  # the group is killed at the limit, not at 20 s
+
+
+def test_plain_does_not_call_a_git_killed_by_a_signal_a_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    _fake_git(tmp_path, monkeypatch, "kill -TERM $$")
+    with pytest.raises(BoxError, match="failed in the box"):
+        plain.export(box, 2**20)
+
+
 def test_plain_stops_reading_git_once_it_passes_the_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

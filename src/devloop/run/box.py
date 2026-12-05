@@ -282,23 +282,36 @@ def _git(
     with tempfile.TemporaryFile() as said:
         try:
             child = subprocess.Popen(
-                command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=said, env=env
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=said,
+                env=env,
+                start_new_session=True,  # its group is killed whole: nothing it left keeps the pipe
             )
         except OSError as error:  # git itself cannot be started
             raise BoxError(f"git cannot run for the box: {error}") from error
-        late = threading.Timer(_GIT_SECONDS, child.kill)
+        expired = threading.Event()
+
+        def expire() -> None:
+            """Mark git as out of time, and stop it and all it started."""
+            expired.set()
+            _stop(child)
+
+        late = threading.Timer(_GIT_SECONDS, expire)
         late.start()
         try:
             out = _bounded(child, MAX_STATUS)
         finally:
             late.cancel()
-            child.kill()  # a no-op once it has exited
+            late.join()  # the timer's kill is done before the pid is reaped
+            _stop(child)  # git, and anything it left running
             child.wait()
             if child.stdout is not None:
                 child.stdout.close()
         if out is None:
             raise BoxError(f"git {args[0]} wrote more than {MAX_STATUS} bytes in the box")
-        if late.finished.is_set() and child.returncode < 0:
+        if expired.is_set():
             raise BoxError(f"git {args[0]} took more than {_GIT_SECONDS} s in the box")
         if child.returncode:
             said.seek(0)
@@ -316,10 +329,18 @@ def _bounded(child: subprocess.Popen[bytes], cap: int) -> bytes | None:
     while chunk := os.read(child.stdout.fileno(), 1 << 16):
         total += len(chunk)
         if total > cap:
-            child.kill()
+            _stop(child)
             return None
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+def _stop(child: subprocess.Popen[bytes]) -> None:
+    """Kill ``child``'s process group; it is not reaped yet, so its pid is still its own."""
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass  # the group is empty already (macOS says EPERM for a group of zombies)
 
 
 def _unfiltered(folder: Path, work: Path) -> list[tuple[str, str]]:
