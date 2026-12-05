@@ -250,3 +250,16 @@ def test_a_role_card_s_reviewer_that_ends_in_a_line_break_is_refused() -> None:
     """
     with pytest.raises(CouncilError, match="reviewer must be lower-case"):
         parse_card(_card("architect", reviewer='"core\\n"'), "architect")
+
+
+def test_selection_without_a_full_run_is_warned_about() -> None:
+    from devloop.config import parse_config
+    from devloop.council import checks_warnings
+
+    base = '[framework]\nversion = "0.1"\n'
+    assert checks_warnings(parse_config(base)) == []
+    selecting = base + '[checks]\nsources = ["src"]\n'
+    (warning,) = checks_warnings(parse_config(selecting))
+    assert "gate.full_workflow is not set" in warning
+    guarded = selecting + '[gate]\nfull_workflow = "pr-full-checks.yml"\n'
+    assert checks_warnings(parse_config(guarded)) == []

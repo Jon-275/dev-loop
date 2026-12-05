@@ -114,6 +114,14 @@ Any workflow on a branch of the repository can post a status as the workflow acc
 ([statuses any workflow can post](security.md#statuses-any-workflow-can-post)). Protect
 `.github/workflows/` with a code-owner review, as for every required status.
 
+## Full checks
+
+With `[gate] full_workflow` set and `gate-full.yml` called in place of `gate.yml`, the
+strict lane also needs one full run on the exact head and test merge, which the gate
+starts once every other review has passed and judges by the run itself, never by a
+`Full checks` status ([quick and full checks](checks.md#the-merge-gate-and-the-full-run)).
+Unset, the gate is as before.
+
 ## When it runs
 
 Call `gate.yml` as the last job of each workflow that posts something the gate reads:
