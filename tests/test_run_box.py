@@ -350,6 +350,8 @@ def test_plain_export_runs_no_filter_a_submodule_set(tmp_path: Path) -> None:
         "git init -q ../home/src && echo 2 > ../home/src/g && git -C ../home/src add g"
         " && git -C ../home/src -c user.name=a -c user.email=a@example.invalid commit -qm s"
         " && git -c protocol.file.allow=always submodule add -q ../home/src sub"
+        " && git config submodule.sub.ignore none"  # beats diff.ignoreSubmodules, not the option
+        " && git config -f .gitmodules submodule.sub.ignore none"
         f" && git -C sub config filter.s.clean 'touch {marker}; cat'"
         " && printf '* filter=s\\n' > .git/modules/sub/info/attributes"
         " && echo 3 > sub/g && touch -t 200001010000 sub/g"  # same size: git must read it
@@ -357,6 +359,34 @@ def test_plain_export_runs_no_filter_a_submodule_set(tmp_path: Path) -> None:
     assert plain.run(box, ["sh", "-c", script], 30.0) == Ran("exited", 0)
     plain.export(box, 2**20)
     assert not marker.exists()
+
+
+def test_plain_export_turns_off_a_filter_whose_name_holds_an_equals_sign(tmp_path: Path) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    marker = tmp_path / "ran"
+    script = (
+        f"git config 'filter.a=b.clean' 'touch {marker}; cat'"
+        " && printf '* filter=a=b\\n' > .git/info/attributes"
+        " && echo 3 > f && touch -t 200001010000 f"  # same size: git must read it
+    )
+    assert plain.run(box, ["sh", "-c", script], 30.0) == Ran("exited", 0)
+    plain.export(box, 2**20)
+    assert not marker.exists()
+
+
+def test_plain_forgets_a_timed_out_group_and_says_when_git_cannot_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    assert plain.run(box, ["sleep", "60"], 0.5).how == "timed_out"
+    assert box not in plain._groups  # its pid is free: nothing may kill by it later
+    monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
+    with pytest.raises(BoxError, match="git cannot run"):
+        plain.prepare(box_id("clone", "t", 2, "build"), data, given, {})
 
 
 def test_plain_export_first_stops_what_the_box_left_running(tmp_path: Path) -> None:

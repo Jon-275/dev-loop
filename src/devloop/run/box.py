@@ -254,35 +254,40 @@ def _env(folder: Path) -> dict[str, str]:
     return env
 
 
-def _git(folder: Path, cwd: Path, *args: str, off: Sequence[str] = ()) -> bytes:
+def _git(folder: Path, cwd: Path, *args: str, off: Sequence[tuple[str, str]] = ()) -> bytes:
     """Run git in ``cwd`` of box ``folder``, with the box's environment; return its output.
 
     No system or global settings, no hooks, no fsmonitor, and the settings in ``off``.
+    They go through ``GIT_CONFIG_KEY_<n>``, which carries any key whole; ``-c`` would
+    split a key holding ``=``.
     """
     env = {**_env(folder), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    settings = [("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false"), *off]
+    env["GIT_CONFIG_COUNT"] = str(len(settings))
+    for number, (key, value) in enumerate(settings):
+        env[f"GIT_CONFIG_KEY_{number}"], env[f"GIT_CONFIG_VALUE_{number}"] = key, value
     command = ["git", "-C", str(cwd), "--no-replace-objects"]
-    for setting in ("core.hooksPath=/dev/null", "core.fsmonitor=false", *off):
-        command += ["-c", setting]
     try:
         done = subprocess.run(
             [*command, *args], capture_output=True, check=False, env=env, timeout=600
         )
     except subprocess.TimeoutExpired as error:
         raise BoxError(f"git {args[0]} took more than 600 s in the box") from error
+    except OSError as error:  # git itself cannot be started
+        raise BoxError(f"git cannot run for the box: {error}") from error
     if done.returncode:
         said = done.stderr.decode(errors="replace").strip()[:500]
         raise BoxError(f"git {args[0]} failed in the box: {said}")
     return done.stdout
 
 
-def _unfiltered(folder: Path, work: Path) -> list[str]:
-    """Return settings that turn off every filter driver the box's clone names."""
+def _unfiltered(folder: Path, work: Path) -> list[tuple[str, str]]:
+    """Return settings that turn off the filter drivers the box's clone names now."""
     named = _git(folder, work, "config", "--name-only", "--list", "-z").split(b"\0")
-    keys = [key.decode(errors="replace") for key in named]
-    drivers = {key.rpartition(".")[0] for key in keys if key.startswith("filter.")}
-    return [f"{d}.{key}=" for d in sorted(drivers) for key in ("clean", "smudge", "process")] + [
-        f"{d}.required=false" for d in sorted(drivers)
-    ]
+    keys = [key.decode(errors="surrogateescape") for key in named]
+    drivers = sorted({key.rpartition(".")[0] for key in keys if key.startswith("filter.")})
+    off = [(f"{d}.{key}", "") for d in drivers for key in ("clean", "smudge", "process")]
+    return off + [(f"{d}.required", "false") for d in drivers]
 
 
 def _unlock(folder: Path) -> None:
@@ -306,12 +311,14 @@ class Plain:
     left by a loop killed with SIGKILL, lives on. Every start says so (:meth:`Boxes.start`).
 
     Export kills the box's process group first, then runs git as the owner with the
-    box's environment, no hooks, no fsmonitor, no submodules, and every filter driver
-    the box's settings name when it starts turned off. That guards against what the
-    session left in its settings, not against a process that left the group: one can
-    still change the settings while the export runs, and then a filter can run as the
-    owner. Reap kills the group by the pid it started with, which the system could in
-    principle have given to another group by then.
+    box's environment, no submodules, and, as a best effort, the hooks, fsmonitor and
+    the filter drivers the box's settings name turned off. It is not a boundary: a
+    process that left the group (``setsid``) can change the settings during the read,
+    and a session may find another route to run a command as the owner. The user
+    backend closes them, by running the box, and git in it, as another user.
+
+    Export and reap kill the group by the pid the command started with, which the
+    system could in principle have given to another group by then.
     """
 
     name = "plain"
@@ -371,6 +378,7 @@ class Plain:
         except subprocess.TimeoutExpired:
             self._kill(box)
             child.wait()
+            self._groups.pop(box, None)  # its pid is free now; nothing may kill by it later
             return Ran("timed_out", None)
         return Ran("signalled", None) if code < 0 else Ran("exited", code)
 
@@ -384,8 +392,8 @@ class Plain:
             for path in (work, work / ".git"):
                 if path.is_symlink() or not path.is_dir():
                     raise BoxError(f"box {box}'s {path.name} is not a folder of its own")
-            off = [*_unfiltered(folder, work), "submodule.recurse=false"]
-            off.append("diff.ignoreSubmodules=all")
+            off = [*_unfiltered(folder, work), ("submodule.recurse", "false")]
+            off.append(("diff.ignoreSubmodules", "all"))
             raw = _git(
                 folder,
                 work,
