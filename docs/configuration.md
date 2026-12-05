@@ -169,6 +169,7 @@ The gate reads this table from the default branch, never from the pull request.
 | `light_blocks` | `["Review labels"]` | Statuses that fail the light lane when they failed. The light lane does not wait for them. |
 | `trusted_bots` | `["dependabot[bot]"]` | Bot accounts whose pull requests are judged as a member's are, when they come from a branch of the repository itself. |
 | `max_light_files` | `100` | The most files a light pull request may change; more is strict. |
+| `full_workflow` | `""` | The workflow file on the default branch that runs full checks, such as `"pr-full-checks.yml"`. Set: the strict lane also needs one verified full run on the exact head and test merge, which the gate starts ([quick and full checks](checks.md#the-full-run)). Empty: no full run is needed. |
 
 Do not list `Council review` in `statuses`. It gets there by default when `labels.wait_for`
 names it, so set `statuses` without it in that case. A maintainer posts the council's verdict
