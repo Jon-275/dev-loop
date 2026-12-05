@@ -142,7 +142,7 @@ Which tests a pull request's push runs (`devloop changes`), read from the module
 graph. Not to be confused with `[tiers]`, the council's risk tiers. With no `[checks]`
 table, `devloop changes` answers as before: documents only, or everything. The rules
 come from the base commit (`--config-from`), so a pull request cannot narrow its own
-selection.
+selection. See [quick and full checks](checks.md).
 
 | Key | Default | Meaning |
 |---|---|---|

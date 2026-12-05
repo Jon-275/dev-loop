@@ -30,7 +30,9 @@ Invariants:
 from __future__ import annotations
 
 import ast
+import configparser
 import re
+import tomllib
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
@@ -82,14 +84,74 @@ class Scope:
         return len(self.selected) + len(self.deselected)
 
 
+def _table_of(data: object, name: str, *keys: str) -> dict[str, object]:
+    """Return the TOML table at ``keys`` ({} when absent); anything not a table is a doubt."""
+    for key in keys:
+        if not isinstance(data, dict):
+            raise Doubt(f"{name}: {'.'.join(keys)} is not a table")
+        data = data.get(key, {})
+    if not isinstance(data, dict):
+        raise Doubt(f"{name}: {'.'.join(keys)} is not a table")
+    return data
+
+
+def _names(value: object, where: str) -> list[str]:
+    """Return a ``python_files`` value as names: a string or a list of strings."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return value.split()
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return list(value)
+    raise Doubt(f"{where}'s python_files is neither text nor a list of text")
+
+
+def _pytest_files(files: Iterable[str], read: Callable[[str], str]) -> tuple[str, ...]:
+    """Return every file name pytest may collect tests from.
+
+    pytest's defaults, always, and every ``python_files`` any settings file at the root
+    sets (``pyproject.toml``, ``pytest.toml``, ``pytest.ini``, their dot-prefixed forms,
+    ``setup.cfg``, ``tox.ini``): pytest reads only one of them, and a pattern too many
+    only runs more.
+    A settings file that cannot be read, or holds a value of the wrong kind, is a doubt.
+    """
+    listed = set(files)
+    found: list[str] = list(PYTEST_FILES)
+    for name in PYTEST_SETTINGS:
+        if name not in listed:
+            continue
+        try:
+            text = read(name)
+            if name.endswith(".toml"):
+                data = tomllib.loads(text)
+                where = ("pytest",) if name.endswith("pytest.toml") else ("tool", "pytest")
+                native = _table_of(data, name, *where)
+                # pytest 9 reads its native table; the ini_options table as before.
+                found += _names(native.get("python_files"), name)
+                options = _table_of(native, name, "ini_options")
+                found += _names(options.get("python_files"), name)
+            else:
+                parser = configparser.ConfigParser(interpolation=None)
+                parser.read_string(text)
+                section = "tool:pytest" if name == "setup.cfg" else "pytest"
+                found += parser.get(section, "python_files", fallback="").split()
+        except (OSError, UnicodeDecodeError, ValueError, configparser.Error) as error:
+            raise Doubt(f"{name} could not be read: {type(error).__name__}") from None
+    return tuple(dict.fromkeys(found))
+
+
 def _no_stray_tests(
-    files: Iterable[str], tests: set[str], checks: Checks, read: Callable[[str], str]
+    files: Iterable[str],
+    tests: set[str],
+    checks: Checks,
+    read: Callable[[str], str],
+    patterns: tuple[str, ...] = PYTEST_FILES,
 ) -> None:
     """Refuse a file pytest would collect as tests that ``checks.tests`` misses.
 
     Such a file is never selected, counted or named, so its tests would go unseen: any
-    tracked Python file, anywhere, named as pytest names test files (``test_*.py``,
-    ``*_test.py``), or one under ``test_paths`` defining a ``test`` function or a
+    tracked Python file, anywhere, named as pytest names test files (``patterns``: its
+    ``python_files``), or one under ``test_paths`` defining a ``test`` function or a
     ``Test`` class, that no ``checks.tests`` glob matches.
     """
     roots = tuple(f"{root.rstrip('/')}/" for root in checks.test_paths)
@@ -97,7 +159,7 @@ def _no_stray_tests(
         if path in tests or not path.endswith(".py"):
             continue
         name = PurePosixPath(path).name
-        if any(fnmatchcase(name, pattern) for pattern in PYTEST_FILES):
+        if any(fnmatchcase(name, pattern) for pattern in patterns):
             raise Doubt(f"{path} is named as a test file but matches no checks.tests glob")
         if name == "conftest.py" or not path.startswith(roots):
             continue
@@ -141,6 +203,24 @@ def _no_doctests(files: Iterable[str], read: Callable[[str], str]) -> None:
                 raise Doubt(f"{name} could not be read: {type(error).__name__}") from None
             if "doctest-modules" in text or "doctest-glob" in text:
                 raise Doubt(f"{name} has pytest collect doctests, which are not selected")
+
+
+#: The pytest hooks by which a ``conftest.py`` collects tests from files of its choosing.
+COLLECT_HOOKS = re.compile(r"\bdef\s+pytest_collect_(file|directory)\b")
+
+
+def _no_collect_hooks(files: Iterable[str], read: Callable[[str], str]) -> None:
+    """Refuse a selection when a ``conftest.py`` collects tests the selector never names."""
+    for path in files:
+        if PurePosixPath(path).name != "conftest.py":
+            continue
+        try:
+            text = read(path)
+        except (OSError, UnicodeDecodeError) as error:
+            raise Doubt(f"{path} could not be read: {type(error).__name__}") from None
+        hook = COLLECT_HOOKS.search(text)
+        if hook is not None:
+            raise Doubt(f"{path} collects tests itself (pytest_collect_{hook.group(1)})")
 
 
 def _forces_full(path: str, checks: Checks) -> str | None:
@@ -195,8 +275,9 @@ def _select(
     tests = {path for path in files if any(fnmatchcase(path, p) for p in checks.tests)}
     if not tests:
         raise Doubt("no test file matches checks.tests")
-    _no_stray_tests(files, tests, checks, read)
+    _no_stray_tests(files, tests, checks, read, _pytest_files(files, read))
     _no_doctests(files, read)
+    _no_collect_hooks(files, read)
     graph = build(files, tests, checks, read)
     changed_tests: set[str] = set()
     changed_modules: set[str] = set()

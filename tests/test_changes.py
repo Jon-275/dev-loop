@@ -93,7 +93,14 @@ def test_the_command_writes_code_and_doc_tests_to_the_output(
     out = tmp_path / "out.txt"
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
     assert main(["changes", "--root", str(repo), "--event", "pull_request"]) == 0
-    assert out.read_text(encoding="utf-8") == "code=false\ndoc_tests=tests/test_readme.py\n"
+    assert out.read_text(encoding="utf-8").splitlines() == [
+        "code=false",
+        "doc_tests=tests/test_readme.py",
+        "scope=docs",
+        "reason=every changed file is a document",
+        "selected_count=0",
+        "total_count=0",
+    ]
 
 
 def test_skill_folders_are_code_not_documentation(merge_repo: MergeRepo) -> None:

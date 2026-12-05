@@ -54,7 +54,8 @@ devloop doctor --check    # check nothing has drifted; run this in CI
   `devloop release-wheel`: in CI, record the wheel built for that release, its SHA-256
   and the line that pins it.
 - `devloop changes`: in CI, say whether a pull request changes only documentation, so
-  the code checks can be skipped.
+  the code checks can be skipped; with `[checks]`, also which tests its push needs, read
+  from the module import graph ([quick and full checks](docs/checks.md)).
 - `devloop pr-open [branch ...]`: refuse to push to a branch whose pull request has
   already merged or closed. Set `ALLOW_PUSH_TO_FINISHED_PR=1` to push anyway.
   `devloop pr-open --install` makes it git's pre-push hook, once per clone. For a
