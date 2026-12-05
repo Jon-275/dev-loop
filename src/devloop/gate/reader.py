@@ -220,8 +220,8 @@ def _full_runs(
     :data:`RUN_PAGES` pages (GitHub lists at most 1000); a full last page is "could not
     check", never "missing". The second value counts the runs named for this pull
     request and head that finished and were created since the test merge was made
-    (``made``), whatever tree or other text they carry, verified or not, with those named
-    for this exact tree. A run named for another pull request, or whose name does not parse (a
+    (``made``), whatever tree or other text they carry, verified or not, plus every run
+    named for this exact tree, finished or not. A run named for another pull request, or whose name does not parse (a
     mistyped dispatch by hand), is no business of this one. The read fails, so the gate
     stops starting runs it cannot recognise, when no run since the pull request opened
     has a name that parses and there are :data:`rules.MAX_FULL_STARTS` or more, and when
@@ -291,8 +291,9 @@ def _full_runs(
         rules.verified(run, title=title, path=path, default=default) for run in found
     ):
         raise fb.FeedbackError(
-            f"{started} finished runs of {gate.full_workflow} named this pull request and "
-            "head since its test merge was made, and none counts for that test merge: "
+            f"{started} runs of {gate.full_workflow} named this pull request and head "
+            "(finished since its test merge was made, or named for its tree), and none "
+            "counts for that test merge: "
             f"check the caller's run-name is {full_run.RUN_NAME!r}; if the default branch "
             "moved while a run was starting, re-run the gate"
         )
