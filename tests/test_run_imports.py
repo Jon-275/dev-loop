@@ -1,0 +1,79 @@
+"""A box's work enters the owner's clone only as a checked bundle (invariant I8)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from box_fakes import KINDS, UNPACKED, bundle, owner, run
+
+from devloop.run.imports import Caps, Refused, accept
+
+CAPS = Caps(bundle=2**20, unpacked=UNPACKED)
+
+
+def _refs(clone: Path) -> str:
+    """Return every ref in the clone, with its commit."""
+    return run(clone, "for-each-ref")
+
+
+def test_an_honest_bundle_moves_the_task_branch_and_records_the_import(tmp_path: Path) -> None:
+    clone, box, given = owner(tmp_path)
+    head = accept(clone / ".git", "t", 1, bundle(box, given, "honest", 1), given, None, CAPS)
+    assert (
+        run(clone, "rev-parse", "refs/heads/run/t", "refs/devloop/import/t/1").split() == [head] * 2
+    )
+    assert (clone / ".git" / "devloop" / "run" / "imports" / "t" / "1.bundle").is_file()
+    later = accept(clone / ".git", "t", 2, bundle(box, head, "honest", 2), head, head, CAPS)
+    assert run(clone, "rev-parse", "refs/heads/run/t") == later
+    run(clone, "merge-base", "--is-ancestor", head, later)
+
+
+@pytest.mark.parametrize("kind", [k for k in KINDS if k != "honest"])
+def test_a_hostile_bundle_is_refused_and_writes_no_ref(kind: str, tmp_path: Path) -> None:
+    clone, box, given = owner(tmp_path)
+    before = _refs(clone)
+    with pytest.raises(Refused):
+        accept(clone / ".git", "t", 1, bundle(box, given, kind, 1), given, None, CAPS)
+    assert _refs(clone) == before
+
+
+def test_a_bundle_over_the_byte_cap_is_refused_before_it_is_stored(tmp_path: Path) -> None:
+    clone, box, given = owner(tmp_path)
+    data = bundle(box, given, "honest", 1)
+    with pytest.raises(Refused, match="byte cap"):
+        accept(clone / ".git", "t", 1, data, given, None, Caps(len(data) - 1, UNPACKED))
+    assert not (clone / ".git" / "devloop").exists()
+    assert accept(clone / ".git", "t", 1, data, given, None, Caps(len(data), UNPACKED))
+
+
+def test_a_task_branch_that_moved_since_the_box_got_its_head_is_not_moved(tmp_path: Path) -> None:
+    clone, box, given = owner(tmp_path)
+    first = accept(clone / ".git", "t", 1, bundle(box, given, "honest", 1), given, None, CAPS)
+    before = _refs(clone)
+    with pytest.raises(Refused, match="compare-and-set"):  # the box was given the base
+        accept(clone / ".git", "t", 2, bundle(box, first, "honest", 2), first, given, CAPS)
+    with pytest.raises(Refused, match="compare-and-set"):  # nor may it appear from nowhere
+        accept(clone / ".git", "u", 2, bundle(box, given, "honest", 3), given, given, CAPS)
+    assert _refs(clone) == before
+
+
+def test_an_import_number_is_used_once(tmp_path: Path) -> None:
+    clone, box, given = owner(tmp_path)
+    first = accept(clone / ".git", "t", 1, bundle(box, given, "honest", 1), given, None, CAPS)
+    before = _refs(clone)
+    with pytest.raises(Refused, match="compare-and-set"):
+        accept(clone / ".git", "t", 1, bundle(box, first, "honest", 2), first, first, CAPS)
+    assert _refs(clone) == before
+
+
+@pytest.mark.parametrize(
+    ("task", "n", "given"),
+    [("../x", 1, "a" * 40), ("T", 1, "a" * 40), ("t", 0, "a" * 40), ("t", 1, "HEAD")],
+)
+def test_a_bad_task_number_or_commit_is_refused_before_git_runs(
+    task: str, n: int, given: str, tmp_path: Path
+) -> None:
+    with pytest.raises(Refused):
+        accept(tmp_path / "nowhere", task, n, b"", given, None, CAPS)
+    assert list(tmp_path.iterdir()) == []
