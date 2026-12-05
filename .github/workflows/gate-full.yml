@@ -12,8 +12,9 @@
 #     with: { devloop: "git+https://github.com/Jon-275/dev-loop@<sha>" }
 #
 # Security: the gate job is gate.yml's, word for word, with actions: read added. The
-# dispatch job holds only actions: write, checks out nothing, checks every value the gate
-# wrote, and starts the run on the default branch only, so the default branch's copy of
+# dispatch job holds only actions: write and pull-requests: read, checks out nothing,
+# checks every value the gate wrote, starts nothing once the head or test merge has
+# moved, and starts the run on the default branch only, so the default branch's copy of
 # the full-checks workflow decides what runs. When the dispatch fails, a last job that
 # holds only statuses: write and pull-requests: read and checks out nothing posts a
 # failure, so the gate's status does not stay "waiting for Full checks"; it posts only
@@ -185,6 +186,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write
+      pull-requests: read
     # Two gate evaluations can each ask for the same run before either starts it. Starts
     # for one pull request go one at a time, and each first looks for a run of the same
     # name that has not finished, so the second does not start a duplicate that would
@@ -229,6 +231,18 @@ jobs:
           done
           [[ "$FILE" =~ ^[A-Za-z0-9._-]{1,100}\.ya?ml$ ]] || fail "the full-checks workflow is not a file name"
           [[ "$DEFAULT" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || fail "the default branch has an odd name"
+          # The pull request as it is now. A start that waited past a newer evaluation
+          # would start an old tree, and the caller's group (per pull request and head)
+          # would cancel the current tree's run with it. So a head or test merge that has
+          # moved starts nothing: the gate run for the new head, or the refresh after the
+          # default branch moved (gate-refresh.yml), starts the current one.
+          now="$(gh_api "repos/${GITHUB_REPOSITORY}/pulls/${PR}" --jq '[.head.sha, (.merge_commit_sha // "")] | @tsv')" \
+            || fail "the pull request could not be read"
+          IFS=$'\t' read -r head merge <<< "$now"
+          if [ "$head" != "$HEAD" ] || [ "$merge" != "$MERGE" ]; then
+            echo "The head or the test merge has moved since the gate asked: nothing is started."
+            exit 0
+          fi
           title="Full checks: PR ${PR} at ${HEAD} tree ${TREE}"  # the caller's run-name
           runs="repos/${GITHUB_REPOSITORY}/actions/workflows/${FILE}/runs?event=workflow_dispatch&branch=${DEFAULT}&per_page=100"
           # How many runs of this name have not finished; a listing that fails is an error.
