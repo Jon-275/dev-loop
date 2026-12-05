@@ -150,6 +150,8 @@ def test_a_call_killed_after_its_transaction_leaves_its_record_for_the_next_one(
     head = run(clone, "rev-parse", "refs/devloop/import/t/1")
     folder = clone / ".git" / "devloop" / "run" / "imports" / "t"
     (folder / f".3-{os.getpid()}-live").mkdir()  # a call still running keeps its folder
+    (folder / f".4-{dead.pid}-early").mkdir()  # a call killed before its transaction
+    (folder / f".4-{dead.pid}-early" / "bundle").write_bytes(data)  # records nothing
     accept(clone / ".git", "t", 2, bundle(box, head, "honest", 2), head, head, CAPS)
     assert sorted(f.name for f in folder.iterdir()) == [
         f".3-{os.getpid()}-live",
@@ -157,6 +159,31 @@ def test_a_call_killed_after_its_transaction_leaves_its_record_for_the_next_one(
         "2.bundle",
     ]
     assert (folder / "1.bundle").read_bytes() == data
+
+
+def test_recovery_skips_names_it_did_not_make_and_a_folder_another_call_took(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, box, given = owner(tmp_path)
+    data, dead = bundle(box, given, "honest", 1), subprocess.Popen(["true"])
+    dead.wait()
+    accept(clone / ".git", "t", 1, data, given, None, CAPS)
+    folder, real = clone / ".git" / "devloop" / "run" / "imports" / "t", imports._git
+    odd, mine = [".x-y-z", ".1-0-x", ".1-1-x", f".1-{'9' * 20}-x"], f".1-{dead.pid}-x"
+    for name in (*odd, mine):
+        (folder / name).mkdir()
+    (folder / "1.bundle").replace(folder / mine / "bundle")
+
+    def rival(common: Path, *args: str, data: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+        """Let another recovery take the folder once this one has read it."""
+        done = real(common, *args, data=data)
+        if args[0] == "bundle":
+            (folder / mine).rename(tmp_path / "taken")
+        return done
+
+    monkeypatch.setattr(imports, "_git", rival)
+    imports._recover(clone / ".git", "t", folder)
+    assert sorted(f.name for f in folder.iterdir()) == sorted(odd)
 
 
 @pytest.mark.parametrize("raced", [False, True])

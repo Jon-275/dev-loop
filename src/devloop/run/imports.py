@@ -20,11 +20,14 @@ Limits:
   fsck, and the unpacked cap still counts them if a later bundle names them.
 - A call killed mid-way leaves its ``.<n>-<pid>-*`` folder. The next call for the task
   removes it once that process is gone, first moving its bundle into place as the record
-  if the import ref names that bundle's head.
+  if the import ref names that bundle's head. A reused pid delays this until it exits.
+  Recovery trusts what is under ``.git/devloop/``, which only the loop, or a Plain
+  session running as the owner, can write.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
@@ -36,6 +39,7 @@ from pathlib import Path
 from devloop.task_file import ID
 
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+WORK = re.compile(r"\.([1-9][0-9]*)-([1-9][0-9]{0,8})-[a-z0-9_]+")  # .<n>-<pid>-<mkdtemp's>
 
 
 class Refused(Exception):
@@ -126,8 +130,11 @@ def accept(
 
 def _recover(common: Path, task: str, folder: Path) -> None:
     """Finish or remove the folders in ``folder`` left by calls whose process is gone."""
-    for stale in folder.glob(".*-*-*"):
-        n, pid = stale.name[1:].split("-")[:2]
+    for stale in folder.glob(".*"):
+        name = WORK.fullmatch(stale.name)
+        if not name or int(name[2]) < 2:
+            continue  # not a work folder this module makes
+        n, pid = name.groups()
         try:
             os.kill(int(pid), 0)
             continue  # its call may still be running
@@ -139,7 +146,8 @@ def _recover(common: Path, task: str, folder: Path) -> None:
         heads = _git(common, "bundle", "list-heads", str(stale / "bundle")).stdout.split()
         record = folder / f"{n}.bundle"
         if heads[:1] == ref.stdout.split() and heads and not record.exists():
-            (stale / "bundle").replace(record)  # killed after its transaction committed
+            with contextlib.suppress(FileNotFoundError):  # another call took it first
+                (stale / "bundle").replace(record)  # killed after its transaction committed
         shutil.rmtree(stale, ignore_errors=True)
 
 
