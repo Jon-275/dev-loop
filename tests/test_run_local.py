@@ -662,3 +662,81 @@ def test_a_submodule_conflict_is_a_conflict_whatever_diff_ignore_submodules_says
     before = clone.head(TASK)
     assert clone.catch_up(TASK, clone.trusted()) is None
     assert clone.head(TASK) == before
+
+
+def test_a_clean_catch_up_merges_whatever_the_owner_s_merge_ff_says(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``merge.ff=only`` would refuse the merge commit both sides' new commits need."""
+    _home(tmp_path, monkeypatch, "[merge]\n\tff = only\n")
+    clone.snapshot()
+    moved = _moved_base(clone, tmp_path)
+    head = clone.catch_up(TASK, moved)
+    assert head is not None and clone.contains(head, moved)
+
+
+@pytest.mark.parametrize("setting", ["followTags = true", "gpgSign = true"])
+def test_a_push_sends_the_one_branch_whatever_the_owner_s_push_settings_say(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    """No tag goes with it, and no signed push, which most servers (GitHub's) refuse."""
+    _home(tmp_path, monkeypatch, f"[push]\n\t{setting}\n")
+    clone.snapshot()
+    clone.prepare(TASK, clone.trusted())
+    head = _commit(clone.worktree("a"), "src/done")
+    git(clone.root, "tag", "-a", "-m", "release", "v1", head)
+    clone.push(TASK, head)
+    assert git(clone.root, "ls-remote", "origin", "run/a").split()[0] == head
+    assert git(clone.root, "ls-remote", "--tags", "origin") == ""
+
+
+def _submodule(tmp_path: Path, into: Path) -> tuple[Path, Path]:
+    """Add a submodule at ``vendor/lib`` in ``into``; return its origin and its checkout."""
+    origin, seed = tmp_path / "lib.git", tmp_path / "lib-seed"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(seed))
+    _commit(seed, "lib.txt")
+    git(seed, "push", "-q", "origin", "main")
+    git(
+        into,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        str(origin),
+        "vendor/lib",
+    )
+    _commit(into)
+    return origin, into / "vendor" / "lib"
+
+
+def test_a_push_never_pushes_a_submodule_whatever_the_owner_s_settings_say(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``push.recurseSubmodules=on-demand`` would publish the submodule's commits too."""
+    origin, lib = _submodule(tmp_path, clone.root)
+    git(clone.root, "push", "-q", "origin", "main")
+    _home(tmp_path, monkeypatch, "[push]\n\trecurseSubmodules = on-demand\n")
+    clone.snapshot()
+    clone.prepare(TASK, clone.trusted())
+    published = git(origin, "rev-parse", "main").strip()
+    moved = _commit(lib, "lib.txt", "new")  # in the clone's own checkout of it
+    path = clone.worktree("a")
+    git(path, "update-index", "--cacheinfo", f"160000,{moved},vendor/lib")
+    head = _commit(path, "src/done")
+    clone.push(TASK, head)
+    assert git(clone.root, "ls-remote", "origin", "run/a").split()[0] == head
+    assert git(origin, "rev-parse", "main").strip() == published
+
+
+def test_a_changed_submodule_is_dirty_whatever_diff_ignore_submodules_says(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's ``diff.ignoreSubmodules=all`` would hide it from ``git status``."""
+    _, lib = _submodule(tmp_path, clone.root)
+    _home(tmp_path, monkeypatch, "[diff]\n\tignoreSubmodules = all\n")
+    clone.snapshot()
+    assert clone.dirty() == []
+    (lib / "lib.txt").write_text("changed", encoding="utf-8")
+    assert clone.dirty() == [" M vendor/lib"]
