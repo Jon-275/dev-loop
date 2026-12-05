@@ -37,6 +37,7 @@ def test_a_hostile_bundle_is_refused_and_writes_no_ref(kind: str, tmp_path: Path
     with pytest.raises(Refused):
         accept(clone / ".git", "t", 1, bundle(box, given, kind, 1), given, None, CAPS)
     assert _refs(clone) == before
+    assert list((clone / ".git" / "devloop" / "run" / "imports" / "t").iterdir()) == []
 
 
 def test_a_bundle_over_the_byte_cap_is_refused_before_it_is_stored(tmp_path: Path) -> None:

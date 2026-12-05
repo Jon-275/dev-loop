@@ -80,7 +80,7 @@ def test_a_move_out_of_order_is_refused(tmp_path: Path) -> None:
     assert fake.calls == []
 
 
-@pytest.mark.parametrize("fault", ["error", "oversize", "run"])
+@pytest.mark.parametrize("fault", ["error", "oversize", "run", "wide-status"])
 def test_a_backend_error_or_an_export_over_its_cap_fails_the_box(
     fault: str, tmp_path: Path
 ) -> None:
@@ -90,7 +90,7 @@ def test_a_backend_error_or_an_export_over_its_cap_fails_the_box(
     fake.broken = {"run"} if fault == "run" else set()
     with pytest.raises(BoxFailed):
         boxes.run(box, ["agent"], 1.0)
-        fake.broken, fake.kind = ({"export"}, "honest") if fault == "error" else (set(), "oversize")
+        fake.broken, fake.kind = ({"export"}, "honest") if fault == "error" else (set(), fault)
         boxes.finish(box, 2**20)
     assert _states(ledger, box)[-2:] == ["failed", "destroyed"]  # B4
     assert fake.present() == []

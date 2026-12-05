@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TypeVar
 
-from devloop.run.box import BoxError, Exported, Ran
+from devloop.run.box import MAX_STATUS, BoxError, Exported, Ran
 
 T = TypeVar("T")
 #: Each kind of bundle a box can hand back; only ``honest`` may be accepted.
@@ -159,6 +159,8 @@ class FakeBox:
         self.exported[box] = kind
         if kind == "oversize":
             return self._step("export", box, lambda: Exported(b"x" * (cap + 1), ""))
+        if kind == "wide-status":  # fewer characters than the cap, more bytes
+            return self._step("export", box, lambda: Exported(None, "\u00e9" * (MAX_STATUS - 1)))
         if kind == "nothing":
             return self._step("export", box, lambda: Exported(None, ""))
         data = bundle(self.repo, self.held[box], kind, self.serial)

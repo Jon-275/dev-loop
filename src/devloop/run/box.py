@@ -227,7 +227,9 @@ class Boxes:
 
 
 def _capped(out: Exported, cap: int) -> Exported:
-    """Return ``out`` if it is within ``cap`` and :data:`MAX_STATUS`; raise BoxError if not."""
-    if len(out.bundle or b"") > cap or len(out.status) > MAX_STATUS:
-        raise BoxError(f"the box handed back more than the cap ({cap} bytes)")
+    """Return ``out`` if within ``cap`` and :data:`MAX_STATUS` bytes; raise BoxError if not."""
+    if len(out.bundle or b"") > cap:
+        raise BoxError(f"the box handed back a bundle over the cap ({cap} bytes)")
+    if len(out.status.encode()) > MAX_STATUS:
+        raise BoxError(f"the box handed back a tree status over the cap ({MAX_STATUS} bytes)")
     return out

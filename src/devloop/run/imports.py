@@ -13,7 +13,7 @@ not choose runs while a box's objects are read.
 
 A limit: the objects of a bundle refused after its fetch (another history, too large
 once unpacked) stay in the object store, unreachable, until gc prunes them. They passed
-fsck, and both caps still count them if a later bundle names them.
+fsck, and the unpacked cap still counts them if a later bundle names them.
 """
 
 from __future__ import annotations
@@ -102,6 +102,17 @@ def accept(
         part.replace(stored)
     except OSError as error:
         raise Refused(f"the bundle cannot be stored: {error}") from error
+    try:
+        return _checked(common, task, n, stored, given, expect, caps)
+    except Refused:
+        stored.unlink(missing_ok=True)  # only an accepted bundle is kept, as its record
+        raise
+
+
+def _checked(
+    common: Path, task: str, n: int, stored: Path, given: str, expect: str | None, caps: Caps
+) -> str:
+    """Check the bundle at ``stored`` and take it in, as :func:`accept` says; return its head."""
     _ok(
         common,
         "the bundle is malformed or needs commits the clone lacks",
