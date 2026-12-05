@@ -88,7 +88,9 @@ class Permissions:
     """``[agents.permissions]``: the allowed commands, network, writable paths and tools.
 
     ``commands`` holds each allowed command as its words: a command is allowed when its
-    words start with one entry's words. ``writable`` is relative to the project root.
+    words start with one entry's words. ``writable`` is relative to the project root and
+    defaults to the whole project (``.``), the owner's choice in decision 0025; a program
+    run by a path under it is refused.
     ``tools`` names further tools the hook lets through as they are.
     """
 

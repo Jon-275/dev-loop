@@ -49,6 +49,8 @@ from pathlib import Path
 from types import FrameType
 from typing import Literal
 
+from devloop.atomic import NotFlushed, replace_file
+
 State = Literal["exited", "signalled", "timed_out", "stalled", "interrupted"]
 #: The variables a session inherits by default; none of them is a login or a token.
 MINIMAL = (
@@ -64,6 +66,9 @@ MINIMAL = (
     "TMPDIR",
     "TZ",
 )
+#: The variables Claude Code signs in with, passed when set; its stored login is found
+#: through ``HOME``. ``devloop run`` and ``devloop bench`` both use this one list.
+CLAUDE_LOGIN = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
 #: The harness's signals that end a session; SIGKILL cannot be handled.
 STOPPING = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 #: How often the wait looks for a signal, and how long a killed agent may take to go.
@@ -89,9 +94,10 @@ _NEW_LOG = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_APPEND
 
 @dataclass(frozen=True)
 class Environment:
-    """What a session starts with: built by :func:`minimal_env` or :func:`inherited_env`."""
+    """What a session starts with: built by :func:`minimal_env`."""
 
-    #: ``minimal`` or ``inherited``.
+    #: ``minimal``. Before this change, Claude Code's benchmark sessions were ``inherited``
+    #: (docs/benchmark.md says which records show it).
     mode: str
     values: Mapping[str, str]
     #: How many of the caller's variables were not passed.
@@ -265,19 +271,6 @@ def minimal_env(
     values.update(extra or {})
     values["PATH"] = _devloop_first(values.get("PATH", ""))
     return Environment("minimal", values, len(set(source) - set(values)))
-
-
-def inherited_env(environ: Mapping[str, str] | None = None) -> Environment:
-    """Return the caller's whole environment, with this devloop first on ``PATH``.
-
-    The caller's ``GIT_*`` variables and ``VIRTUAL_ENV`` are dropped, so the agent's git
-    acts on its own working folder. Everything else passes, any token included.
-    """
-    source = os.environ if environ is None else environ
-    values = {k: v for k, v in source.items() if not k.startswith("GIT_")}
-    values["PATH"] = _devloop_first(values.get("PATH", ""))
-    values.pop("VIRTUAL_ENV", None)
-    return Environment("inherited", values, len(set(source) - set(values)))
 
 
 @dataclass(frozen=True)
@@ -1001,18 +994,14 @@ def _stop(agent: subprocess.Popen[bytes]) -> tuple[bool | None, bool]:
 
 
 def _write(record: Path, data: Mapping[str, object]) -> None:
-    """Replace the record in one step, through a new private file with a random name.
+    """Replace the record whole, private, through a new file with a random name.
 
     Written in place, a write that was cut short would leave half a record; and a file
-    with a known name could be a link someone left. A failed write leaves no file behind.
+    with a known name could be a link someone left. A failed write leaves the old record
+    and no file behind. A link at the record is itself replaced, never written through. A
+    folder that cannot be flushed is a warning: the record is in place.
     """
-    handle, name = tempfile.mkstemp(dir=record.parent, prefix=f"{record.name}.", suffix=".part")
     try:
-        with os.fdopen(handle, "w", encoding="utf-8") as out:
-            out.write(json.dumps(data, indent=2) + "\n")
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(name, record)
-    except BaseException:
-        Path(name).unlink(missing_ok=True)
-        raise
+        replace_file(record, json.dumps(data, indent=2) + "\n", mode=0o600, follow_links=False)
+    except NotFlushed as error:  # the record is in place
+        print(f"warning: {error}", file=sys.stderr)

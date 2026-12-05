@@ -52,9 +52,20 @@ COMPARE = (
 )
 #: The issue step after the retry function, word for word.
 REST = r"""issues="repos/${GITHUB_REPOSITORY}/issues"
-open_issues() {  # every open issue with the label and exactly this title, oldest first
-  gh_api -X GET "$issues" -f state=open -f labels="$LABEL" -f per_page=100 \
-    --jq '[.[] | select(.pull_request == null and .title == env.TITLE) | .number] | sort | .[]'
+open_issues() {  # every open issue with the label and exactly this title, oldest first, every page
+  local listed  # read whole before sorting: no pipe may hide a failed listing
+  listed="$(gh_api graphql --paginate -f owner="${GITHUB_REPOSITORY%%/*}" \
+    -f name="${GITHUB_REPOSITORY#*/}" -f label="$LABEL" -f query='
+      query($owner: String!, $name: String!, $label: String!, $endCursor: String) {
+        repository(owner: $owner, name: $name) {
+          issues(states: OPEN, labels: [$label], first: 100, after: $endCursor) {
+            nodes { number title }
+            pageInfo { hasNextPage endCursor }
+          }
+        }
+      }' \
+    --jq '.data.repository.issues.nodes[] | select(.title == env.TITLE) | .number')" || return 1
+  if [ -n "$listed" ]; then printf '%s\n' "$listed" | sort -n; fi
 }
 numbers="$(open_issues)"
 # shellcheck disable=SC2086  # the numbers are split into one argument each
@@ -173,6 +184,18 @@ def _load(name: str) -> dict[Any, Any]:
     return data
 
 
+def _shell(name: str) -> list[str]:
+    """Return how GitHub runs the step called ``name`` on Linux, from its ``shell:`` key.
+
+    With no ``shell:`` it is ``bash -e {0}``, without ``pipefail``; only ``shell: bash``
+    adds it. So a pipe that hides a failure fails a test here as it would on the runner.
+    """
+    steps = _load("settings-check.yml")["jobs"]["check"]["steps"]
+    (step,) = [step for step in steps if step.get("name") == name]
+    shells = {None: ["bash", "-e"], "bash": ["bash", "--noprofile", "--norc", "-eo", "pipefail"]}
+    return [*shells[step.get("shell")], "-c"]
+
+
 def _on(data: dict[Any, Any]) -> dict[str, Any]:
     """Return the workflow's triggers (YAML 1.1 reads a bare ``on`` as true)."""
     trigger: dict[str, Any] = data["on"] if "on" in data else data[True]
@@ -249,6 +272,8 @@ def test_dev_loop_calls_it_weekly_and_by_hand_with_the_default_token() -> None:
 TITLE = "Repository settings differ from devloop.toml"
 LABEL = "repository-settings"
 ISSUES = "repos/o/r/issues"
+#: The call that lists the open labelled issues.
+LIST = "POST graphql"
 #: A fake ``gh api``: issues and labels live in ``$STATE``; ``$FAIL`` names a call to refuse.
 FAKE_GH = r"""
 import json, os, sys
@@ -269,9 +294,11 @@ for index, arg in enumerate(args[1:], start=1):
         skip = 1
     elif arg == "--jq":
         fields["--jq"], skip = [args[index + 1]], 1
+    elif arg == "--paginate":
+        fields["--paginate"] = []
     else:
         path = arg
-method = method or ("POST" if set(fields) - {"--jq"} else "GET")
+method = method or ("POST" if set(fields) - {"--jq", "--paginate"} else "GET")
 state["calls"].append(f"{method} {path}")
 json.dump(state, open(state_file, "w"))
 if os.environ.get("FAIL") and os.environ["FAIL"] in f"{method} {path}":
@@ -286,11 +313,23 @@ if fault == "drop":
     sys.exit("gh: Server Error (HTTP 502)")
 one = lambda key: fields[key][0]
 parts = path.split("/")
-if (method, path) == ("GET", "repos/o/r/issues"):
+labelled = lambda label: [
+    issue for issue in state["issues"] if issue["state"] == "open" and label in issue["labels"]
+]
+if (method, path) == ("GET", "repos/o/r/issues"):  # REST: pull requests too, newest first
     assert (one("state"), one("labels")) == ("open", os.environ["LABEL"])
-    for issue in sorted(state["issues"], key=lambda issue: issue["number"]):
-        mine = one("labels") in issue["labels"] and issue["title"] == os.environ["TITLE"]
-        if issue["state"] == "open" and mine and "pull_request" not in issue:
+    listed = sorted(labelled(one("labels")), key=lambda issue: -issue["number"])
+    page = listed[: int(fields.get("per_page", ["30"])[0])]
+    for issue in sorted(page, key=lambda issue: issue["number"]):
+        if issue["title"] == os.environ["TITLE"] and "pull_request" not in issue:
+            print(issue["number"])
+elif (method, path) == ("POST", "graphql"):  # issues only, oldest first, 100 a page
+    assert (one("owner"), one("name"), one("label")) == ("o", "r", os.environ["LABEL"])
+    assert "issues(states: OPEN, labels: [$label], first: 100" in one("query")
+    listed = [issue for issue in labelled(one("label")) if "pull_request" not in issue]
+    listed.sort(key=lambda issue: issue["number"])
+    for issue in listed if "--paginate" in fields else listed[:100]:
+        if issue["title"] == os.environ["TITLE"]:
             print(issue["number"])
 elif (method, path) == ("POST", "repos/o/r/issues"):
     number = 1 + max([issue["number"] for issue in state["issues"]], default=0)
@@ -355,7 +394,7 @@ class Repo:
             "LABEL": LABEL,
             "RUN_URL": "https://example.invalid/run",
         }
-        script = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", REPORT]
+        script = [*_shell("Open, update or close the issue"), REPORT]
         return subprocess.run(script, env=env, capture_output=True, check=False).returncode
 
     def read(self, key: str) -> list[Any]:
@@ -368,8 +407,9 @@ class Repo:
         return [issue for issue in self.read("issues") if issue["state"] == "open"]
 
     def writes(self) -> list[str]:
-        """Return the calls that were not reads."""
-        return [call for call in self.read("calls") if not call.startswith("GET ")]
+        """Return the calls that were not reads (a GraphQL query is a read)."""
+        reads = ("GET ", LIST)
+        return [call for call in self.read("calls") if not call.startswith(reads)]
 
 
 def _issue(number: int, title: str = TITLE, **more: object) -> dict[str, Any]:
@@ -403,23 +443,47 @@ def test_a_clean_report_with_no_open_issue_writes_nothing(tmp_path: Path) -> Non
     others = [_issue(1, "main is red: CI"), _issue(2, state="closed"), _issue(3, pull_request={})]
     repo = Repo(tmp_path, *others)
     assert repo.run(0, "ok") == 0
-    assert repo.read("calls") == [f"GET {ISSUES}"]
+    assert repo.read("calls") == [LIST]
     assert repo.read("issues") == others
 
 
+def _others(count: int, start: int = 2) -> list[dict[str, Any]]:
+    """Return ``count`` open issues with the label and another title, from #``start``."""
+    return [_issue(number, f"other {number}") for number in range(start, start + count)]
+
+
+@pytest.mark.parametrize("others", [0, 150])
 @pytest.mark.parametrize(
     "codes", [(1, 1, 1), (0, 1, 0, 3), (3, 0, 0, 1), (1, 3, 1, 0), (0, 0), (3, 1, 0, 1, 3)]
 )
 def test_after_any_runs_one_issue_is_open_exactly_when_the_last_report_was_not_clean(
-    tmp_path: Path, codes: tuple[int, ...]
+    tmp_path: Path, codes: tuple[int, ...], others: int
 ) -> None:
-    repo = Repo(tmp_path, _issue(1, "main is red: CI"))
+    """Past the first page of labelled issues too."""
+    repo = Repo(tmp_path, _issue(1, "main is red: CI"), *_others(others))
     for turn, code in enumerate(codes):
         assert repo.run(code, f"report {turn}") == 0
         mine = [issue for issue in repo.open() if issue["title"] == TITLE]
         assert len(mine) == (0 if code == 0 else 1)
         assert all(f"report {turn}\n" in issue["body"] for issue in mine)
-    assert [issue["number"] for issue in repo.open() if issue["title"] != TITLE] == [1]
+    assert [issue["number"] for issue in repo.open() if issue["title"] != TITLE] == [
+        1,
+        *range(2, 2 + others),
+    ]
+
+
+@pytest.mark.parametrize("match", [20, 130])
+def test_the_open_issue_is_found_past_the_first_100(tmp_path: Path, match: int) -> None:
+    """150 open labelled issues: the one with the title is found wherever it is listed."""
+    issues = [_issue(n) if n == match else _issue(n, f"other {n}") for n in range(1, 151)]
+    repo = Repo(tmp_path, *issues)
+    assert repo.run(1, "differs    x") == 0
+    assert f"POST {ISSUES}" not in repo.writes()
+    (mine,) = [issue for issue in repo.open() if issue["title"] == TITLE]
+    assert mine["number"] == match and "differs    x" in mine["body"]
+    assert repo.run(0, "ok") == 0
+    assert [issue for issue in repo.open() if issue["title"] == TITLE] == []
+    assert repo.read("issues")[match - 1]["state"] == "closed"
 
 
 def test_a_second_open_issue_is_closed_and_the_oldest_kept(tmp_path: Path) -> None:
@@ -434,11 +498,11 @@ def test_a_second_open_issue_is_closed_and_the_oldest_kept(tmp_path: Path) -> No
 @pytest.mark.parametrize(
     ("code", "fail", "issues"),
     [
-        (1, f"GET {ISSUES}", 0),
+        (1, LIST, 0),
         (1, f"POST {ISSUES}", 0),
         (1, "POST repos/o/r/labels", 0),
         (1, f"PATCH {ISSUES}/1", 1),
-        (0, f"GET {ISSUES}", 1),
+        (0, LIST, 1),
         (0, f"POST {ISSUES}/1/comments", 1),
         (0, f"PATCH {ISSUES}/1", 1),
     ],
@@ -454,20 +518,21 @@ def test_a_gh_call_that_fails_fails_the_step(
     assert [issue["body"] for issue in repo.open()] == ["old"] * issues
 
 
-def test_the_list_filter_keeps_only_this_issue_and_never_a_pull_request() -> None:
+def test_the_list_filter_keeps_only_this_issue() -> None:
     jq = shutil.which("jq")
     if jq is None:
         pytest.skip("jq is not installed: the filter text is pinned, but was not run")
-    expression = REST.split("--jq '")[1].split("'\n")[0]
-    listed = [
-        {"number": 8, "title": TITLE},
-        {"number": 5, "title": TITLE, "pull_request": {"url": "x"}},
-        {"number": 3, "title": TITLE + " "},
+    expression = REST.split("--jq '")[1].split("'")[0]
+    nodes = [
         {"number": 2, "title": TITLE},
+        {"number": 3, "title": TITLE + " "},
+        {"number": 5, "title": "main is red: CI"},
+        {"number": 8, "title": TITLE},
     ]
+    page = {"data": {"repository": {"issues": {"nodes": nodes}}}}
     done = subprocess.run(
         [jq, expression],
-        input=json.dumps(listed),
+        input=json.dumps(page),
         env={"TITLE": TITLE},
         capture_output=True,
         text=True,
@@ -492,7 +557,7 @@ def test_the_report_step_passes_the_exit_code_on_and_fails_on_any_other(
         "RUNNER_TEMP": str(tmp_path),
         "GITHUB_OUTPUT": str(output),
     }
-    script = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", COMPARE]
+    script = [*_shell("Compare the settings with devloop.toml"), COMPARE]
     done = subprocess.run(script, env=env, capture_output=True, text=True, check=False)
     assert done.stdout == "report for o/r\n"
     assert (done.returncode, output.read_text()) == ((0, f"code={code}\n") if passes else (2, ""))
@@ -511,7 +576,7 @@ def test_a_create_whose_reply_is_lost_ends_with_exactly_one_open_issue(tmp_path:
     assert repo.run(1, "differs    x", once=f"lose:POST {ISSUES}") == 0
     assert [issue["title"] for issue in repo.open()] == [TITLE]
     assert repo.read("calls").count(f"POST {ISSUES}") == 1
-    assert repo.read("calls")[-1] == f"GET {ISSUES}"
+    assert repo.read("calls")[-1] == LIST
     assert (tmp_path / "slept").read_text().split() == ["2"]
     assert repo.run(3, "not judged y") == 0 and len(repo.open()) == 1
 
@@ -573,3 +638,16 @@ def test_a_clean_run_with_an_informational_line_says_it_is_still_not_judged(
         "line(s) still not judged here; an administrator judges them with a local doctor "
         "--repo)"
     ]
+
+
+def test_the_steps_run_in_the_runners_shell() -> None:
+    """No step sets ``shell:``, so the tests run each as ``bash -e`` with no ``pipefail``."""
+    assert _shell("Open, update or close the issue") == ["bash", "-e", "-c"]
+    assert _shell("Compare the settings with devloop.toml") == ["bash", "-e", "-c"]
+
+
+def test_a_failed_listing_never_reads_as_no_issue(tmp_path: Path) -> None:
+    """The listing fails: no second issue is opened, and the step fails."""
+    repo = Repo(tmp_path, _issue(1))
+    assert repo.run(1, "differs    x", fail=LIST) != 0
+    assert repo.writes() == [] and [issue["number"] for issue in repo.open()] == [1]

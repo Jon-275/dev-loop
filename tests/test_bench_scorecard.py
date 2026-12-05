@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from test_bench_runner import FAKE_CLAUDE
 
-from devloop import __version__, session
+from devloop import __version__, atomic, session
 from devloop.bench import checks, hidden, runner, scorecard
 from devloop.bench.tasks import TASKS, Task
 from devloop.cli import main
@@ -56,6 +56,13 @@ def test_every_trial_is_shown_and_a_task_s_figure_is_its_trials_passed_never_its
     assert "| fix-bug | 1 | 2 of 2 | 4 of 4 |" in report
     assert "| fix-bug | 2 | 1 of 2 | 1 of 4 |" in report
     assert "- fix-bug trial 2: hidden tests pass: 1 of 4 hidden tests passed; x" in report
+
+
+def test_a_scorecard_says_minimal_unless_told_otherwise() -> None:
+    """The default is the environment every session now gets; ``inherited`` is never implied."""
+    scored = scorecard.card([_run("fix-bug", 1, PASS)], "claude")
+    assert scored.environment == "minimal"
+    assert "environment: minimal;" in scorecard.markdown(scored)
 
 
 def test_trials_not_judged_stopped_and_not_run_count_against_the_ones_asked() -> None:
@@ -227,15 +234,17 @@ def test_a_stop_during_a_save_leaves_a_true_scorecard(
         "run_task",
         lambda task, tool, command, out, timeout, version, trial, **k: _run(task.name, trial, PASS),
     )
-    real, calls = runner._part, [0]
+    real, calls = atomic._stage, [0]
 
-    def flaky(path: Path, text: str) -> Path:
+    def flaky(
+        path: Path, data: str | bytes, mode: int | None, follow: bool
+    ) -> tuple[str, str, tuple[int, int]]:
         calls[0] += 1
         if calls[0] == stop_at:
             raise KeyboardInterrupt
-        return real(path, text)
+        return real(path, data, mode, follow)
 
-    monkeypatch.setattr(runner, "_part", flaky)
+    monkeypatch.setattr(atomic, "_stage", flaky)
     out = tmp_path / "out"
     with pytest.raises(KeyboardInterrupt):
         main(

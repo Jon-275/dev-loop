@@ -127,12 +127,20 @@ def test_an_overload_or_timeout_is_retried_and_counted_as_failed() -> None:
         (_status(503, **{"x-should-retry": "false"}), False),
         (_status(400, "invalid_request_error"), False),
         (_status(401, "authentication_error"), False),
+        (_status(307), False),  # a redirect, not followed: the same request gets it again
         (ConnectionResetError(), True),
         (ValueError("a bug"), False),
     ],
 )
 def test_only_errors_retrying_can_fix_are_retried(error: BaseException, retried: bool) -> None:
     assert PROVIDER.is_transient(error) is retried
+
+
+def test_a_redirect_is_named_apart_from_an_error_event_in_a_stream() -> None:
+    assert claude.describe(_status(307)) == "HTTP 307 redirect not followed"
+    in_stream = _status(200, "overloaded_error")  # the SDK reports these on the 200
+    assert claude.describe(in_stream) == "stream error overloaded_error"
+    assert claude.is_transient(in_stream)
 
 
 def test_a_final_error_names_its_status_and_type_only() -> None:
@@ -176,10 +184,18 @@ def test_the_sdk_sends_the_request_with_the_beta_header_and_no_retry(
     real = anthropic.Anthropic
 
     def client(
-        *, api_key: str, base_url: str, max_retries: int, timeout: float
+        *,
+        api_key: str,
+        base_url: str,
+        max_retries: int,
+        timeout: float,
+        http_client: httpx2.Client,
     ) -> anthropic.Anthropic:
         """Build the SDK client on a transport that never reaches the network."""
-        http_client = anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(refuse))
+        assert http_client.follow_redirects is False
+        http_client = anthropic.DefaultHttpxClient(
+            transport=httpx2.MockTransport(refuse), follow_redirects=False
+        )
         return real(
             api_key=api_key,
             base_url=base_url,

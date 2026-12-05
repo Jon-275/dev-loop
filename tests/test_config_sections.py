@@ -19,6 +19,7 @@ from devloop.config import (
     PR,
     Agents,
     Changelog,
+    Checks,
     Config,
     ConfigError,
     Council,
@@ -64,6 +65,7 @@ PUBLIC_NAMES = {
     "TIERS",
     "Agents",
     "Changelog",
+    "Checks",
     "Config",
     "ConfigError",
     "Council",
@@ -103,6 +105,7 @@ SECTIONS = (
     "github",
     "run",
     "verify",
+    "checks",
 )
 
 #: The configuration of a project that sets only the version, every value written out.
@@ -359,6 +362,7 @@ checks = [{ name = "Outside Review", app = 4242 }]
 light_blocks = []
 trusted_bots = []
 max_light_files = 5
+full_workflow = "pr-full-checks.yml"
 
 [github]
 required_checks = ["check"]
@@ -399,6 +403,12 @@ confirm_tiers = []
 
 [verify]
 commands = [{ name = "tests", run = ["pytest", "-q"], slow = true, timeout = 60 }]
+[checks]
+sources = ["lib", "./more"]
+tests = ["t/*_test.py"]
+test_paths = ["t"]
+full = ["data/**"]
+always = ["t/slow_test.py"]
 """
 
 EVERY_KEY_READ = Config(
@@ -469,6 +479,7 @@ EVERY_KEY_READ = Config(
         light_blocks=(),
         trusted_bots=(),
         max_light_files=5,
+        full_workflow="pr-full-checks.yml",
     ),
     github=GitHub(
         required_checks=("check",),
@@ -508,6 +519,13 @@ EVERY_KEY_READ = Config(
         confirm_tiers=(),
     ),
     verify=Verify(commands=(VerifyCommand("tests", ("pytest", "-q"), slow=True, timeout=60),)),
+    checks=Checks(
+        sources=("lib", "more"),
+        tests=("t/*_test.py",),
+        test_paths=("t",),
+        full=("data/**",),
+        always=("t/slow_test.py",),
+    ),
 )
 
 
@@ -547,7 +565,7 @@ def test_a_project_that_sets_only_the_version_gets_these_defaults(section: str) 
     assert getattr(Config.default("0.1"), section) == getattr(DEFAULTS, section)
 
 
-def test_the_sections_are_the_fifteen() -> None:
+def test_the_sections_are_the_sixteen() -> None:
     """``Config`` has one field per section, in the order the file documents them."""
     assert tuple(f.name for f in fields(Config)) == SECTIONS
 
@@ -560,8 +578,11 @@ def test_every_key_of_a_section_is_read(section: str) -> None:
 
 def test_every_key_differs_from_its_default() -> None:
     """So the test above cannot pass by reading a default in place of the file."""
+    assert DEFAULTS.checks is None and EVERY_KEY_READ.checks is not None  # absent: today's rules
+    default_checks = Checks(sources=())
     for section in (name for name in SECTIONS if name not in ("framework", "tiers")):
         read, default = getattr(EVERY_KEY_READ, section), getattr(DEFAULTS, section)
+        default = default_checks if section == "checks" else default
         same = [f.name for f in fields(read) if getattr(read, f.name) == getattr(default, f.name)]
         # run.tool has one value it may take while devloop knows one agent CLI.
         assert same == ([] if section != "run" else ["tool"]), section
@@ -630,6 +651,51 @@ def test_the_loop_s_own_code_is_tier_1_here_and_summons_the_harness_role(path: s
     assert pr_tier([path], config.tiers) == 1
     cards = council.load_cards(root / config.council.roles_dir)
     assert "agent-harness" in {card.name for card in council.plan(cards, [path], 1).roles}
+
+
+@pytest.mark.parametrize(
+    ("table", "message"),
+    [
+        ("[checks]\n", "checks.sources is required"),
+        ("[checks]\nsources = []\n", "checks.sources may not be empty"),
+        ('[checks]\nsources = ["/abs"]\n', "relative path"),
+        ('[checks]\nsources = ["src"]\ntests = []\n', "checks.tests may not be empty"),
+        ('[checks]\nsources = ["src"]\ntest_paths = []\n', "checks.test_paths may not be empty"),
+        ('[checks]\nsources = ["src"]\nfull = ["../x"]\n', "relative path"),
+        ('[checks]\nsources = ["src"]\ntiers = 1\n', "unknown key checks.tiers"),
+    ],
+)
+def test_a_checks_table_that_would_select_from_nothing_is_refused(table: str, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        parse_config(BASE + table)
+
+
+@pytest.mark.parametrize("value", ['"../x.yml"', '"x"', '"a b.yml"', "3"])
+def test_a_full_workflow_that_is_not_a_workflow_file_is_refused(value: str) -> None:
+    with pytest.raises(ConfigError, match="gate.full_workflow"):
+        parse_config(BASE + f"[gate]\nfull_workflow = {value}\n")
+
+
+def test_the_gate_cannot_be_named_full_checks() -> None:
+    with pytest.raises(ConfigError, match="another devloop job posts"):
+        parse_config(BASE + '[gate]\ncontext = "Full checks"\n')
+
+
+@pytest.mark.parametrize(
+    "tables",
+    [
+        '[gate]\nstatuses = ["Review labels", "Full checks"]\n',
+        '[gate]\nchecks = [{ name = "full checks", app = 1 }]\n',
+        # Review labels waits for what wait_for names, and the gate waits for Review labels.
+        '[labels]\nwait_for = ["Full checks"]\n[gate]\nstatuses = ["Review labels"]\n',
+    ],
+)
+def test_the_gate_cannot_wait_for_the_full_run_it_starts_itself(tables: str) -> None:
+    """It starts the run once all else passed: a Full checks prerequisite would never pass."""
+    with pytest.raises(ConfigError, match="the gate starts that run itself"):
+        parse_config(BASE + tables + 'full_workflow = "pr-full-checks.yml"\n')
+    # With no full_workflow some other job posts it, so waiting for it is allowed.
+    assert parse_config(BASE + tables).gate.full_workflow == ""
 
 
 def test_tier1_merge_lets_merge_tiers_name_tier_1_and_defaults_to_every_tier() -> None:

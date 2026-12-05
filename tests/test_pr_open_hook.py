@@ -6,8 +6,10 @@ fake ssh sends the push to a bare repository on disk.
 
 from __future__ import annotations
 
+import functools
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from collections.abc import Callable
@@ -15,7 +17,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from fsize_helpers import fail_folder_flush, run_limited
 
+from devloop import pr_open
 from devloop.pr_open import PRE_COMMIT_MARKER
 
 FAKE_GH = """#!/bin/sh
@@ -157,6 +161,53 @@ def test_another_tools_hook_is_never_replaced(clone: Clone, hooks_path: str | No
 def test_reinstalling_is_idempotent(clone: Clone) -> None:
     assert clone.install().returncode == 0
     assert clone.install().returncode == 0
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["fresh", "reinstall"])
+def test_the_hook_is_executable_from_the_moment_it_has_its_name(
+    clone: Clone, monkeypatch: pytest.MonkeyPatch, again: bool
+) -> None:
+    hooks = clone.work / ".git" / "hooks"
+    if again:
+        assert clone.install().returncode == 0
+    seen: list[tuple[int, Path, Path, bool]] = []
+    real = os.replace
+
+    def spy(src: str, dst: str) -> None:
+        mode = stat.S_IMODE(os.stat(src).st_mode)
+        seen.append((mode, Path(src).parent, Path(dst), Path(dst).exists()))
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", spy)
+    assert pr_open.install(functools.partial(subprocess.run, cwd=clone.work, env=clone.env)) == 0
+    monkeypatch.undo()
+    assert seen == [(0o755, hooks, hooks / "pre-push", again)]
+    assert pr_open._runs_guard(hooks)
+
+
+def test_a_hook_write_cut_short_leaves_no_hook(clone: Clone) -> None:
+    done = run_limited(
+        "from devloop.pr_open import install\nlimit(1000)\nraise SystemExit(install())\n",
+        clone.work,
+        clone.env,
+    )
+    hook = clone.work / ".git" / "hooks" / "pre-push"
+    assert not hook.exists()
+    assert done.returncode == 2
+    assert f"could not write {hook}: " in done.stderr and "the hook is as it was" in done.stderr
+
+
+def test_a_hook_written_but_not_flushed_is_still_checked_and_installed(
+    clone: Clone, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hooks = clone.work / ".git" / "hooks"
+    fail_folder_flush(monkeypatch)
+    assert pr_open.install(functools.partial(subprocess.run, cwd=clone.work, env=clone.env)) == 0
+    monkeypatch.undo()
+    assert pr_open._runs_guard(hooks)
+    out = capsys.readouterr()
+    assert "was written, but its folder could not be flushed to disk" in out.err
+    assert "as it was" not in out.err and "installed the pre-push guard" in out.out
 
 
 def test_under_pre_commit_the_guard_becomes_the_legacy_hook(clone: Clone) -> None:

@@ -30,6 +30,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from devloop.github_client import GITHUB_API, Http, http, job_reads
+from devloop.pr_open import LOCAL_TIMEOUT
 from devloop.review import feedback as fb
 
 #: The most runs one report reads (one page of GitHub's run listing).
@@ -194,8 +195,16 @@ def measure(
     return report
 
 
+class SetupError(Exception):
+    """The repository could not be found out: a local read did not answer in time."""
+
+
 def repository(root: Path, given: str | None, env: Mapping[str, str]) -> str | None:
-    """Return ``owner/name`` from ``--repo``, ``GITHUB_REPOSITORY`` or the ``origin`` remote."""
+    """Return ``owner/name`` from ``--repo``, ``GITHUB_REPOSITORY`` or the ``origin`` remote.
+
+    ``None`` when there is none (no origin, or not on github.com); a ``git`` that does not
+    answer within ``LOCAL_TIMEOUT`` is ``SetupError``, never "no origin".
+    """
     text = given or env.get("GITHUB_REPOSITORY", "")
     if not text:
         from devloop.pr_open import repo_from_url
@@ -206,7 +215,12 @@ def repository(root: Path, given: str | None, env: Mapping[str, str]) -> str | N
                 capture_output=True,
                 text=True,
                 check=True,
+                timeout=LOCAL_TIMEOUT,
             ).stdout.strip()
+        except subprocess.TimeoutExpired:
+            raise SetupError(
+                f"git remote get-url origin did not answer within {LOCAL_TIMEOUT:g}s"
+            ) from None
         except (OSError, subprocess.CalledProcessError):
             return None
         found = repo_from_url(url, run=subprocess.run) or ""
@@ -226,9 +240,14 @@ def main(
 ) -> int:
     """Print the report; 0 read in full, 3 not judged in full, 1 the listing failed, 2 bad setup.
 
-    Not judged in full: a run whose jobs were not read, or no time measured at all.
+    Bad setup includes a ``git`` that did not answer in time. Not judged in full: a run
+    whose jobs were not read, or no time measured at all.
     """
-    found = repository(root, repo, env)
+    try:
+        found = repository(root, repo, env)
+    except SetupError as error:
+        err(f"devloop ci-time: {error}")
+        return 2
     token = env.get("GITHUB_TOKEN", "")
     if found is None or not token or not 1 <= runs <= MAX_RUNS:
         err(

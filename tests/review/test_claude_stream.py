@@ -83,10 +83,18 @@ def _serve(
     real = anthropic.Anthropic
 
     def client(
-        *, api_key: str, base_url: str, max_retries: int, timeout: float
+        *,
+        api_key: str,
+        base_url: str,
+        max_retries: int,
+        timeout: float,
+        http_client: httpx2.Client,
     ) -> anthropic.Anthropic:
-        """Build the SDK client on a mock transport."""
-        http_client = anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(handler))
+        """Build the SDK client on a mock transport, following no redirect as the real one."""
+        assert http_client.follow_redirects is False
+        http_client = anthropic.DefaultHttpxClient(
+            transport=httpx2.MockTransport(handler), follow_redirects=False
+        )
         return real(
             api_key=api_key,
             base_url=base_url,

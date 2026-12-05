@@ -13,6 +13,7 @@ import os
 import random
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -606,6 +607,61 @@ def test_a_caller_s_stop_inside_the_start_is_handed_back_after_the_kill(
     finally:
         signal.signal(signal.SIGTERM, before)
     assert_gone(pid.read_text().strip())
+
+
+def test_ctrl_c_at_sig_dfl_is_a_default_and_the_run_reports_the_stop(world: World) -> None:
+    """SIGINT at SIG_DFL is a default: the run reports the stop and the caller lives.
+
+    The command's group is killed and the result is interrupted; no Ctrl-C is sent back
+    to the caller, which SIG_DFL would end.
+    """
+    pid = world.ledger / "pid"
+    command = f"sleep 300 & echo $! > {pid}.new; mv {pid}.new {pid}; kill -INT $PPID; sleep 1"
+    world.plan({"a": {"acceptance": command}})
+    caller = (
+        "import json, signal, sys\n"
+        "from pathlib import Path\n"
+        "from devloop import task_verify as tv\n"
+        "signal.signal(signal.SIGINT, signal.SIG_DFL)\n"
+        "report = tv.verify(Path(sys.argv[1]), rev='HEAD', ids=['a'])\n"
+        "print(json.dumps({o.id: f'{o.verdict}: {o.cause}' for o in report.outcomes}))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", caller, str(world.root)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 0, (done.returncode, done.stderr)
+    assert json.loads(done.stdout) == {"a": "not judged: interrupted"}
+    assert_gone(pid.read_text().strip())
+
+
+def test_ctrl_c_at_python_s_own_handler_is_reported_not_raised(world: World) -> None:
+    """With Python's default Ctrl-C handler, the stop is the run's: no KeyboardInterrupt."""
+    world.plan({"a": {"acceptance": "kill -INT $PPID; sleep 1"}})
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        report = tv.verify(world.root, rev="HEAD", ids=["a"])
+    except KeyboardInterrupt:
+        pytest.fail("the stop was sent back to the caller instead of reported")
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert causes(report) == {"a": "not judged: interrupted"}
+
+
+def test_a_caller_s_own_ctrl_c_function_gets_its_stop_back_once(world: World) -> None:
+    """A Ctrl-C function the caller set is its own handler: the stop is handed back once."""
+    world.plan({"a": {"acceptance": "kill -INT $PPID; sleep 1"}})
+    calls: list[int] = []
+    before = signal.signal(signal.SIGINT, lambda number, frame: calls.append(number))
+    try:
+        report = tv.verify(world.root, rev="HEAD", ids=["a"])
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert causes(report) == {"a": "not judged: interrupted"}
+    assert calls == [signal.SIGINT]
 
 
 def test_a_caller_s_own_handler_gets_the_stop_exactly_once(world: World) -> None:

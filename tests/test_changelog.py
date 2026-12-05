@@ -1,10 +1,13 @@
 """Tests for ``devloop changelog``: fragments in ``changes/`` built into ``CHANGELOG.md``."""
 
+import errno
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
 from conftest import MergeRepo
+from fsize_helpers import fail_folder_flush, run_limited
 
 from devloop import changelog
 from devloop.cli import main
@@ -228,3 +231,75 @@ def test_a_symlinked_fragment_is_refused_and_never_read(tmp_path: Path) -> None:
 def test_a_path_that_ends_in_a_line_break_is_no_fragment() -> None:
     assert changelog.is_fragment("changes/a.added.md", LOG)
     assert not changelog.is_fragment("changes/a.added.md\n", LOG)
+
+
+# ``build`` replaces the changelog whole; a fragment goes only once its entry is in place.
+
+FRAGMENTS = {"a.added.md": "- new added\n", "b.changed.md": "- new changed\n"}
+
+
+def _fragments(root: Path) -> list[str]:
+    """Return the fragment names left in ``root``."""
+    return sorted(path.name for path in (root / "changes").iterdir() if path.name != "README.md")
+
+
+def _temps(root: Path) -> list[Path]:
+    """Return the temporary files a replace left beside the changelog."""
+    return list(root.glob(".*.tmp"))
+
+
+def test_a_build_cut_short_by_a_full_disk_leaves_the_changelog_and_every_fragment(
+    tmp_path: Path,
+) -> None:
+    root = _repo(tmp_path, FRAGMENTS)
+    size = len(changelog.build(root, LOG, dry_run=True).encode())
+    done = run_limited(
+        "from pathlib import Path\nfrom devloop import changelog\n"
+        "from devloop.config import Changelog\n"
+        f"limit({size - 10})\nchangelog.build(Path('.'), Changelog())\n",
+        root,
+    )
+    assert done.returncode != 0 and "File too large" in done.stderr
+    assert _log(root) == CHANGELOG
+    assert _fragments(root) == sorted(FRAGMENTS) and not _temps(root)
+
+
+def test_a_rename_that_fails_leaves_the_changelog_and_every_fragment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _repo(tmp_path, FRAGMENTS)
+
+    def full(*args: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "replace", full)
+    with pytest.raises(OSError, match="No space left"):
+        changelog.build(root, LOG)
+    monkeypatch.undo()
+    assert _log(root) == CHANGELOG
+    assert _fragments(root) == sorted(FRAGMENTS) and not _temps(root)
+
+
+def test_a_folder_that_cannot_be_flushed_warns_and_the_build_completes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _repo(tmp_path, FRAGMENTS)
+    fail_folder_flush(monkeypatch)
+    result = changelog.build(root, LOG)
+    assert "- new added" in result and _log(root) == result
+    assert _fragments(root) == []
+    assert "CHANGELOG.md was written, but its folder could not be flushed" in (
+        capsys.readouterr().err
+    )
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write any file")
+def test_a_changelog_the_user_may_not_write_is_refused_and_every_fragment_kept(
+    tmp_path: Path,
+) -> None:
+    root = _repo(tmp_path, FRAGMENTS)
+    (root / "CHANGELOG.md").chmod(0o444)
+    with pytest.raises(PermissionError):
+        changelog.build(root, LOG)
+    assert _log(root) == CHANGELOG
+    assert _fragments(root) == sorted(FRAGMENTS) and not _temps(root)
