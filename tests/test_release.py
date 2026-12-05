@@ -16,6 +16,7 @@ import pytest
 from review_helpers import run
 
 from devloop import cli, release
+from devloop import git as gitmod
 
 CHANGELOG = """\
 # Changelog
@@ -456,7 +457,7 @@ def test_relative_paths_are_under_the_root_and_the_wheel_output_is_absolute(
 def test_a_tag_listing_that_hangs_is_a_read_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(release, "NETWORK_TIMEOUT", 0.5)
+    monkeypatch.setattr(gitmod, "NETWORK_TIMEOUT", 0.5)
     start = time.monotonic()
     with pytest.raises(release.ReadError, match="git ls-remote did not answer within 0.5s"):
         release.remote_tags(tmp_path)

@@ -13,7 +13,7 @@ import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from devloop.git import LOCAL_TIMEOUT
+import devloop.git as git_module
 from devloop.review.gitread import (
     EMPTY_TREE,
     SAFE_DIFF,
@@ -57,6 +57,7 @@ def _git_code(args: list[str]) -> subprocess.CompletedProcess[str]:
         GitUnanswered: git did not answer within :data:`~devloop.git.LOCAL_TIMEOUT`.
 
     """
+    seconds = git_module.LOCAL_TIMEOUT  # read now: a project may raise it
     try:
         return subprocess.run(  # nosec B603 - fixed git arguments
             ["git", *args],
@@ -64,10 +65,10 @@ def _git_code(args: list[str]) -> subprocess.CompletedProcess[str]:
             capture_output=True,
             env=git_environment(),
             check=False,
-            timeout=LOCAL_TIMEOUT,
+            timeout=seconds,
         )
     except subprocess.TimeoutExpired:
-        raise GitUnanswered(args, LOCAL_TIMEOUT) from None
+        raise GitUnanswered(args, seconds) from None
 
 
 def is_ancestor(older: str, newer: str) -> bool:

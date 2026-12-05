@@ -42,7 +42,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, NamedTuple
 
 from devloop.config import CONFIG_FILE, Config, ConfigError, load_config, parse_config
-from devloop.git import git
+from devloop.git import GitTimeout, git
 from devloop.review.gitread import every_changed
 
 if TYPE_CHECKING:
@@ -481,10 +481,17 @@ def plan_unlisted(cards: Mapping[str, RoleCard], required: Sequence[int]) -> Pla
 
 
 def project_files(root: Path) -> list[str]:
-    """Return the project's files: git's tracked and unignored ones, or a walk without git."""
+    """Return the project's files: git's tracked and unignored ones, or a walk without git.
+
+    Raises:
+        GitTimeout: git did not answer in time.
+
+    """
     try:
         out = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
         return [p for p in out.split("\0") if p]
+    except GitTimeout:  # git is there but did not answer: never a walk that lists ignored files
+        raise
     except (OSError, subprocess.CalledProcessError):
         return [
             p.relative_to(root).as_posix()

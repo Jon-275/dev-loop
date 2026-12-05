@@ -42,9 +42,26 @@ def ref_ok(ref: object) -> bool:
     return 0 < size <= 255 and not _BAD_REF.search(ref)
 
 
+#: git's global options whose value is the next argument, never the command.
+_TAKES_VALUE = frozenset(
+    {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"}
+)
+
+
 def _verb(args: Sequence[str]) -> str:
-    """Return the git command in ``args``: the first argument that is not an option."""
-    return next((arg for arg in args if not arg.startswith("-")), "git")
+    """Return the git command in ``args``, or ``"git"`` when there is none.
+
+    It is the first argument that is neither an option nor a global option's value.
+    """
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg in _TAKES_VALUE:
+            skip = True
+        elif not arg.startswith("-"):
+            return arg
+    return "git"
 
 
 class GitTimeout(TimeoutError):

@@ -22,7 +22,8 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from devloop.git import LOCAL_TIMEOUT, GitTimeout
+import devloop.git as git_module
+from devloop.git import GitTimeout
 from devloop.review.model import DiffLines, ReviewError
 
 SYMLINK_MODE = "120000"
@@ -58,6 +59,7 @@ def run_git(args: list[str], cwd: str | Path | None = None) -> str:
         subprocess.CalledProcessError: git failed.
 
     """
+    seconds = git_module.LOCAL_TIMEOUT  # read now: a project may raise it
     try:
         done = subprocess.run(  # nosec B603 - fixed git arguments
             ["git", *args],
@@ -65,10 +67,10 @@ def run_git(args: list[str], cwd: str | Path | None = None) -> str:
             check=False,
             cwd=Path.cwd() if cwd is None else cwd,
             env=git_environment(),
-            timeout=LOCAL_TIMEOUT,
+            timeout=seconds,
         )
     except subprocess.TimeoutExpired:
-        raise GitUnanswered(args, LOCAL_TIMEOUT) from None
+        raise GitUnanswered(args, seconds) from None
     if done.stderr:  # git quotes paths as bytes: a name that is not UTF-8 is still shown
         sys.stderr.write(done.stderr.decode("utf-8", "backslashreplace"))
     # Standard output as text mode read it: the locale's encoding, strictly, and every

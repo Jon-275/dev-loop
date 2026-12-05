@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from review_helpers import DIFF, PROVIDER, commit, run, section
 
+from devloop import git as gitmod
 from devloop.config import REVIEWED_FILES
 from devloop.git import GitTimeout
 from devloop.review import gitread
@@ -152,7 +153,7 @@ def test_changed_between_shows_both_sides_of_a_rename(repo: Path) -> None:
 @pytest.fixture()
 def short(monkeypatch: pytest.MonkeyPatch) -> None:
     """Give a git read half a second."""
-    monkeypatch.setattr(gitread, "LOCAL_TIMEOUT", 0.5)
+    monkeypatch.setattr(gitmod, "LOCAL_TIMEOUT", 0.5)
 
 
 @pytest.mark.usefixtures("hanging_git", "short")

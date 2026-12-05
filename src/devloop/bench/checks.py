@@ -22,9 +22,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+import devloop.git as git_module
 from devloop import changelog
 from devloop.config import CONFIG_FILE, load_config
-from devloop.git import LOCAL_TIMEOUT, GitTimeout, git
+from devloop.git import GitTimeout, git
 from devloop.size import measure, verdict
 
 from . import hidden
@@ -205,15 +206,16 @@ def _base_bytes(root: Path, base: str, path: str) -> bytes:
         GitTimeout: git did not answer within :data:`~devloop.git.LOCAL_TIMEOUT`.
 
     """
+    seconds = git_module.LOCAL_TIMEOUT  # read now: a project may raise it
     try:
         return subprocess.run(
             ["git", "-C", str(root), "show", f"{base}:{path}"],
             capture_output=True,
             check=True,
-            timeout=LOCAL_TIMEOUT,
+            timeout=seconds,
         ).stdout
     except subprocess.TimeoutExpired:
-        raise GitTimeout(["show"], LOCAL_TIMEOUT) from None
+        raise GitTimeout(["show"], seconds) from None
 
 
 def changelog_fragment(root: Path, base: str) -> Result:

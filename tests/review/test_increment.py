@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from review_helpers import run
 
+from devloop import git as gitmod
 from devloop.config import REVIEWED_FILES
 from devloop.review import increment as inc
 from devloop.review.gitread import GitUnanswered, changed_files, run_git_diff
@@ -201,7 +202,7 @@ def test_anything_else_gets_a_full_review(pr: Path, case: str) -> None:
 @pytest.fixture()
 def short(monkeypatch: pytest.MonkeyPatch) -> None:
     """Give a git call half a second."""
-    monkeypatch.setattr(inc, "LOCAL_TIMEOUT", 0.5)
+    monkeypatch.setattr(gitmod, "LOCAL_TIMEOUT", 0.5)
 
 
 @pytest.mark.usefixtures("hanging_git", "short")

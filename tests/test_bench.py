@@ -583,7 +583,6 @@ def test_a_base_read_that_hangs_fails_its_check_with_the_reason(
     root = tmp_path / "work"
     base = materialize(root, "claude")
     good_fix(root)
-    monkeypatch.setattr(checks, "LOCAL_TIMEOUT", 0.5)
     monkeypatch.setattr(gitmod, "LOCAL_TIMEOUT", 0.5)
     results = checks.run(TASKS["fix-bug"], root, base, hidden.load(TASKS["fix-bug"]))
     assert [r.name for r in results] == [*TASKS["fix-bug"].checks, checks.HIDDEN]
