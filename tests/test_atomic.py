@@ -76,6 +76,21 @@ def test_a_new_file_gets_the_mode_write_text_gives(tmp_path: Path) -> None:
     assert _mode(tmp_path / "new") == _mode(tmp_path / "plain")
 
 
+def test_the_file_and_then_its_folder_are_flushed_to_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flushed: list[str] = []
+    real = os.fsync
+
+    def spy(handle: int) -> None:
+        flushed.append("folder" if stat.S_ISDIR(os.fstat(handle).st_mode) else "file")
+        real(handle)
+
+    monkeypatch.setattr(os, "fsync", spy)
+    atomic.replace_file(tmp_path / "f.txt", "x")
+    assert flushed == ["file", "folder"]
+
+
 def test_a_given_mode_is_set_before_the_file_has_its_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -136,3 +151,4 @@ def test_a_longest_name_is_replaced(tmp_path: Path, name: str) -> None:
     atomic.replace_file(target, "new")
     assert target.read_text(encoding="utf-8") == "new"
     assert not _temps(tmp_path)
+    assert len(os.fsencode(atomic._temp_name(name))) <= 255  # macOS counts characters

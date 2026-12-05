@@ -5,7 +5,6 @@ Standard library only, and nothing from devloop, so every layer can use it.
 
 from __future__ import annotations
 
-import errno
 import os
 import secrets
 import stat
@@ -51,10 +50,8 @@ def replace_file(path: Path, data: str | bytes, *, mode: int | None = None) -> N
 
     """
     real = os.path.realpath(path)
-    if os.path.islink(real):
-        raise OSError(errno.ELOOP, "too many levels of symbolic links", str(path))
     try:
-        info = os.stat(real)
+        info = os.stat(real)  # a link loop raises here (ELOOP), before anything is written
         final = mode if mode is not None or not stat.S_ISREG(info.st_mode) else info.st_mode
     except FileNotFoundError:
         final = mode

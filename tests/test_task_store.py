@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import random
+import stat
 from pathlib import Path
 
 import pytest
@@ -166,6 +167,21 @@ def test_the_records_file_stays_private_to_its_owner(repo: Path) -> None:
     records_file(repo).chmod(0o644)
     store.update_record(repo, "parse-header", Record("in_progress"), PASSED)
     assert records_file(repo).stat().st_mode & 0o777 == 0o600
+
+
+def test_the_records_folder_is_flushed_so_the_new_name_survives_a_power_loss(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folders: list[bool] = []
+    real = os.fsync
+
+    def spy(handle: int) -> None:
+        folders.append(stat.S_ISDIR(os.fstat(handle).st_mode))
+        real(handle)
+
+    monkeypatch.setattr(os, "fsync", spy)
+    store.update_record(repo, "parse-header", Record(), Record("in_progress"))
+    assert folders[-1]
 
 
 def test_the_check_and_the_write_happen_under_the_lock(
