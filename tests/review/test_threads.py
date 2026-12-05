@@ -302,7 +302,7 @@ def test_both_files_unread_are_both_named_store_first(tmp_path: Path) -> None:
     ]
 
 
-@pytest.mark.parametrize("value", [5, "x", {"a": 1}])
+@pytest.mark.parametrize("value", [5, "x", {"a": 1}, False, 0, "", {}])
 @pytest.mark.parametrize("key", ["records", "suppressed"])
 def test_a_store_whose_list_has_the_wrong_type_is_named(
     tmp_path: Path, key: str, value: object
@@ -313,7 +313,7 @@ def test_a_store_whose_list_has_the_wrong_type_is_named(
     assert feedback.unread == (("store.json", t.STORE_UNREAD, f'its "{key}" is not a list'),)
 
 
-@pytest.mark.parametrize("value", [5, "x"])
+@pytest.mark.parametrize("value", [5, "x", {"a": 1}, False, 0, "", {}])
 def test_a_lessons_file_whose_classes_have_the_wrong_type_is_named(
     tmp_path: Path, value: object
 ) -> None:

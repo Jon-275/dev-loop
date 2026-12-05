@@ -312,8 +312,11 @@ collaborator counts.
   is named, with the reason, in the log and under **Feedback not applied** in the
   summary, and the review runs without it
   ([decision 0026](decisions/0026-unread-feedback-runs-and-names-it.md)). Without the
-  store its suppressions are not applied, so a finding they would hold back is posted;
-  without the patterns file the review runs without its known failure patterns.
+  store its suppressions and labelled examples are not applied, so a finding they would
+  hold back is posted; without the patterns file the review runs without its known
+  failure patterns. Entries inside a list are not checked one by one: an entry that is
+  not an object is skipped, and an object whose fields have the wrong type is used with
+  each field turned into text (a known gap, out of scope of decision 0026).
 
 ## Metrics
 

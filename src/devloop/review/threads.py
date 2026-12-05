@@ -242,7 +242,10 @@ def _example(record: Mapping[str, Any]) -> str:
 
 #: What a review runs without when each feedback file is unread, as the summary says it
 #: (decision 0026): a store holds findings back, a lessons file points the model at them.
-STORE_UNREAD = "its suppressions are not applied, so a finding they would hold back is posted"
+STORE_UNREAD = (
+    "its suppressions and labelled examples are not applied, so a finding they would hold "
+    "back is posted"
+)
 LESSONS_UNREAD = "the review runs without its known failure patterns"
 
 _BOM = b"\xef\xbb\xbf"

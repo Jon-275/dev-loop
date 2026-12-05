@@ -33,8 +33,8 @@ reading, which can change without a new decision:
   long to read, is nested too deeply, is not a JSON object, or whose `records`,
   `suppressed` or `classes` is not a list, is named, with the reason, on stderr and in a
   "Feedback not applied" paragraph of the posted summary. The review runs without it.
-- Each named file says what the review lost: an unread store means its suppressions are
-  not applied, so a finding they would hold back is posted; an unread lessons file means
+- Each named file says what the review lost: an unread store means its suppressions and
+  labelled examples are not applied, so a finding they would hold back is posted; an unread lessons file means
   the review runs without its known failure patterns.
 - The reason is the error's kind and position, never the file's bytes, and it never
   reaches the model's prompt.
@@ -42,8 +42,12 @@ reading, which can change without a new decision:
   [decision 0003](0003-fail-closed.md): the review can still judge the diff, and the
   feedback it ran without is named.
 - It does not cover `devloop feedback` or `devloop lessons`, which write those files and
-  still stop on a store they cannot read, nor a malformed entry inside a list that was
-  read, which is skipped as before.
+  still stop on a store they cannot read.
+- Known and out of scope: entries inside a list that was read are not checked one by
+  one. An entry that is not a JSON object is skipped without a word. An object entry
+  whose fields have the wrong type is used as it is: a field is turned into text, so a
+  `title` or `rule` that is a list or an object appears in the prompt as that text, and
+  a `rejections` of `true` passes as a count and is shown as "rejected True times".
 
 ## Scope
 
