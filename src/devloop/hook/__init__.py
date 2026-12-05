@@ -192,10 +192,11 @@ def _protected(rel: str) -> bool:
 
 
 def _agent_may_write(rel: str, writable: Sequence[str]) -> bool:
-    """Return whether the agent's file tools may write the project path ``rel``.
+    """Return whether the project path ``rel`` falls under ``writable`` and is not protected.
 
-    Generous on purpose, the opposite of :func:`_writable`: case is folded on both sides,
-    so a program counts as writable whenever it might be, and is refused to run.
+    Generous on purpose, the opposite of :func:`_writable`: case is folded on both sides
+    and the write check's other refusals are not applied, so a program counts as one the
+    agent might write whenever it might be, and is refused to run.
     """
     folded = rel.casefold()
     inside = any(
@@ -203,6 +204,18 @@ def _agent_may_write(rel: str, writable: Sequence[str]) -> bool:
         for w in writable
     )
     return inside and not _protected(rel)
+
+
+def _inside(real: Path, root: Path) -> str | None:
+    """Return ``real`` relative to ``root``, case-folded per part, or ``None`` if outside.
+
+    ``realpath`` keeps the case as typed, so on a disk that ignores case ``/PROJ/x`` is
+    inside ``/proj``. Comparing part by part keeps the parts after the root as typed.
+    """
+    top = len(root.parts)
+    if [p.casefold() for p in real.parts[:top]] != [p.casefold() for p in root.parts]:
+        return None
+    return Path(*real.parts[top:]).as_posix()
 
 
 def _link_steps(path: Path) -> list[Path]:
@@ -337,22 +350,21 @@ def _executable(name: str, context: Context, moved: bool) -> None:
     """Refuse a program the agent could have written.
 
     That is a path run from anywhere but the project root, a path that leads (links
-    followed) to a file the agent may write, or a bare name found on ``PATH`` inside the
+    followed, case ignored) to a file under ``writable`` that is not protected, or a bare name found on ``PATH`` inside the
     project.
     """
     if "/" in name:
         if moved or context.cwd != context.root:
             raise Refused(f"{name} is a path, run from outside the project root")
         real = Path(os.path.realpath(context.root / name))  # an absolute name replaces root
-        if real.is_relative_to(context.root):
-            rel = real.relative_to(context.root).as_posix()
-            writable = context.permissions.writable
-            if _agent_may_write(rel, writable):
-                raise Refused(
-                    f"{name} is {rel}, which the agent may write (agents.permissions.writable: "
-                    f"{', '.join(writable)}), so it could run a program it wrote; narrow "
-                    f"writable so it does not cover {rel}"
-                )
+        rel = _inside(real, context.root)
+        writable = context.permissions.writable
+        if rel is not None and _agent_may_write(rel, writable):
+            raise Refused(
+                f"{name} is {rel}, which falls under agents.permissions.writable "
+                f"({', '.join(writable)}) and is not protected, so it could be a program "
+                f"the agent wrote; narrow writable so it does not cover {rel}"
+            )
         return
     found = context.which(name)
     if found is not None and Path(os.path.realpath(found)).is_relative_to(context.root):

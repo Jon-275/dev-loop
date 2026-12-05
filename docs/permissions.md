@@ -19,7 +19,7 @@ tools = ["mcp__docs__search"]
 |---|---|---|
 | `commands` | `[]` | The commands the agent may run. A command is allowed when its words start with one entry's words: `git status` allows `git status -s`, not `git push`. Words are compared exactly, so `git` and `/usr/bin/git` are different commands. An entry may hold only letters, digits and `_ . / : = @ % + , -`, and may not start with a word that runs other text (`sudo`, `env`, `timeout`, `xargs`, `bash`, `cd`, ...): list the command it would run instead. |
 | `network` | `false` | Whether the agent may use the network. When false the hook refuses `WebFetch` and `WebSearch`. |
-| `writable` | `["."]` | The paths, relative to the project root, that file tools and shell redirections may write. With `.` (the default, [decision 0025](decisions/0025-writable-defaults-to-the-project.md)), a program run by its path is refused unless it is protected, such as `.venv/bin/ruff`: narrow `writable` to run `scripts/check.sh`. |
+| `writable` | `["."]` | The paths, relative to the project root, that file tools and shell redirections may write. With `.` (the default, [decision 0025](decisions/0025-writable-defaults-to-the-project.md)), a program run by its path is refused unless it is protected, such as `.venv/bin/ruff`, or outside the project, such as `/usr/bin/git`: narrow `writable` to run `scripts/check.sh`. |
 | `tools` | `[]` | Other tools, by exact name (an MCP tool, say), that the hook lets through. |
 
 ## What the hook does
@@ -65,8 +65,10 @@ protected paths are:
 
 A program run by its path (`.venv/bin/ruff`, `./scripts/check.sh`, an absolute path) is
 refused from any folder but the project root. It is also refused when the file it leads
-to is one the agent may write: inside a `writable` path and not protected. Links are
-followed and case is ignored, so a link or a case variant does not change the answer.
+to is inside the project, inside a `writable` path and not protected, so the agent might
+have written it. Links are followed and case is ignored, the project root's included, so
+a link or a case variant does not change the answer. A program outside the project, such
+as `/usr/bin/git`, is not judged this way.
 The refusal names the file and says to narrow `writable` so it does not cover it.
 
 A bare command (`git`, not `.venv/bin/ruff`) found on `PATH` inside the project is

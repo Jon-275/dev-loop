@@ -7,7 +7,7 @@ Status: accepted, 2026-12-04.
 On 4 December 2026 the owner was asked what `agents.permissions.writable` should be when
 `[agents.permissions]` gives none, and answered:
 
-> Keep "." default.
+> Keep "." default
 
 The alternative offered was to require `writable` to be listed explicitly.
 
@@ -36,15 +36,15 @@ reading, which can change without a new decision:
   protected from file tools only, not in the sandbox's `denyWrite`, since `uv sync` and
   `uv run` must write it there.
 - [Agent permissions](../permissions.md) recommends listing `writable`.
+- It does not cover the sandbox's `denyWrite`.
+- Revisit it if sessions run in isolation ([decision 0023](0023-session-isolation.md)).
 
 ## Scope
 
-It covers `[agents.permissions]` and `devloop hook pre-tool`. It does not cover the
-sandbox's `denyWrite`. Revisit it if sessions run in isolation
-([decision 0023](0023-session-isolation.md)).
+It covers `[agents.permissions]` and `devloop hook pre-tool`.
 
 ## Date and source
 
 4 December 2026, the owner's answer in the maintainer's session, while the fix that
-refuses path-named programs the agent may write (`fix/hook-path-executables`) was being
+refuses path-named programs under `writable` (`fix/hook-path-executables`) was being
 designed.

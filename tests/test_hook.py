@@ -477,7 +477,7 @@ def test_a_program_the_agent_may_write_is_refused(name: str, root: Path) -> None
     name = f"{root}/scripts/check.sh" if name == "ABS" else name
     with pytest.raises(Refused) as caught:
         _runs(name, root, name, (".",))
-    assert "may write" in str(caught.value)
+    assert "falls under" in str(caught.value)
     assert "narrow writable" in str(caught.value)
     assert "scripts/check.sh" in str(caught.value)
 
@@ -485,7 +485,7 @@ def test_a_program_the_agent_may_write_is_refused(name: str, root: Path) -> None
 def test_narrowing_writable_lets_a_program_outside_it_run(root: Path) -> None:
     _programs(root)
     _runs("scripts/check.sh", root, "scripts/check.sh", ("src",))
-    with pytest.raises(Refused, match="may write"):
+    with pytest.raises(Refused, match="falls under"):
         _runs("src/check.sh", root, "src/check.sh", ("src",))
 
 
@@ -506,14 +506,14 @@ def test_a_writable_program_is_refused_through_wrappers_and_shells(
     command: str, root: Path
 ) -> None:
     _programs(root)
-    with pytest.raises(Refused, match="may write"):
+    with pytest.raises(Refused, match="falls under"):
         _runs(command, root, "scripts/check.sh", (".",))
 
 
 def test_a_program_is_judged_by_where_its_links_lead(root: Path) -> None:
     _programs(root)
     (root / "bin/check").symlink_to("../src/check.sh")
-    with pytest.raises(Refused, match="may write") as caught:
+    with pytest.raises(Refused, match="falls under") as caught:
         _runs("bin/check", root, "bin/check", ("src",))
     assert "bin/check is src/check.sh" in str(caught.value)
     (root / "src/run").symlink_to("../bin/tool")
@@ -547,7 +547,7 @@ def test_a_case_variant_of_a_writable_program_is_refused(name: str, root: Path) 
     _programs(root)
     if not (root / "SRC").exists():
         pytest.skip("this disk tells case apart, so SRC is not src")
-    with pytest.raises(Refused, match="may write"):
+    with pytest.raises(Refused, match="falls under"):
         _runs(name, root, name, ("src",))
 
 
@@ -555,7 +555,7 @@ def test_a_program_in_the_hand_off_notes_is_refused(root: Path) -> None:
     notes = root / ".devloop/notes"
     notes.mkdir(parents=True)
     (notes / "run.sh").write_text("#!/bin/sh\n", encoding="utf-8")
-    with pytest.raises(Refused, match="may write"):
+    with pytest.raises(Refused, match="falls under"):
         _runs(".devloop/notes/run.sh", root, ".devloop/notes/run.sh", (".",))
 
 
@@ -574,3 +574,16 @@ def test_the_default_writable_refuses_a_path_named_program(root: Path) -> None:
     stdin = json.dumps(_bash("scripts/check.sh", root)).encode()
     with pytest.raises(Refused, match="narrow writable"):
         hook.pre_tool(stdin, {"CLAUDE_PROJECT_DIR": str(root)})
+
+
+def test_a_case_variant_of_the_project_root_is_still_the_project(root: Path) -> None:
+    _programs(root)
+    upper = Path(str(root).upper())
+    if not upper.exists() or str(upper) == str(root):
+        pytest.skip("this disk tells case apart, so the upper-cased root is another folder")
+    name = f"{upper}/src/check.sh"
+    with pytest.raises(Refused, match="falls under"):
+        _runs(name, root, name, ("src",))
+    (root / "bin/abs_upper").symlink_to(name)
+    with pytest.raises(Refused, match="falls under"):
+        _runs("bin/abs_upper", root, "bin/abs_upper", ("src",))
