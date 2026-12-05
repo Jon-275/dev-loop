@@ -305,10 +305,13 @@ class Plain:
     the process group the box started, so a process that left it (``setsid``), or one
     left by a loop killed with SIGKILL, lives on. Every start says so (:meth:`Boxes.start`).
 
-    Git in the box, as the owner, reads the box's own settings but runs none of the
-    commands they name (hooks, fsmonitor, filter drivers), and gets the box's environment.
-    Reap kills the group by the pid it started with, which the system could in principle
-    have given to another group by then.
+    Export kills the box's process group first, then runs git as the owner with the
+    box's environment, no hooks, no fsmonitor, no submodules, and every filter driver
+    the box's settings name when it starts turned off. That guards against what the
+    session left in its settings, not against a process that left the group: one can
+    still change the settings while the export runs, and then a filter can run as the
+    owner. Reap kills the group by the pid it started with, which the system could in
+    principle have given to another group by then.
     """
 
     name = "plain"
@@ -375,12 +378,23 @@ class Plain:
         """Return the commits since the given head as a bundle, and the tree status."""
         folder = self.folder(box)
         work, out = folder / "work", folder / "out.bundle"
+        self._kill(box)  # nothing left in the box's group changes it while git reads it
         try:
             given = (folder / "given").read_text()
-            if (work / ".git").is_symlink() or not (work / ".git").is_dir():
-                raise BoxError(f"box {box}'s clone has no .git folder of its own")
-            off = _unfiltered(folder, work)
-            raw = _git(folder, work, "status", "--porcelain", "--untracked-files=all", off=off)
+            for path in (work, work / ".git"):
+                if path.is_symlink() or not path.is_dir():
+                    raise BoxError(f"box {box}'s {path.name} is not a folder of its own")
+            off = [*_unfiltered(folder, work), "submodule.recurse=false"]
+            off.append("diff.ignoreSubmodules=all")
+            raw = _git(
+                folder,
+                work,
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--ignore-submodules=all",
+                off=off,
+            )
             status = raw.decode(errors="replace")
             if _git(folder, work, "rev-parse", "HEAD", off=off).decode().strip() == given:
                 return Exported(None, status)
@@ -410,17 +424,18 @@ class Plain:
     def destroy(self, box: str) -> None:
         """Remove the box's folder, clearing the flags and modes a session may have set."""
         folder = self.folder(box)
-        if not folder.is_dir() or folder.is_symlink():
-            if folder.is_symlink():
-                folder.unlink()
-            return
         try:
+            if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+                folder.unlink()  # a link or a file the session left in the box's place
+                return
+            if not folder.exists():
+                return
             _unlock(folder)
             if sys.platform == "darwin":  # strip the ACLs (a "deny delete" among them)
                 subprocess.run(["/bin/chmod", "-R", "-N", str(folder)], check=False, timeout=600)
                 _unlock(folder)
             shutil.rmtree(folder)
-        except OSError as error:
+        except (OSError, subprocess.TimeoutExpired) as error:
             raise BoxError(f"box {box} cannot be removed: {error}") from error
 
     def present(self) -> list[str]:

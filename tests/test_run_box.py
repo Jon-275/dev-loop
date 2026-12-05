@@ -324,8 +324,88 @@ def test_plain_refuses_a_clone_whose_git_folder_points_elsewhere(tmp_path: Path)
     work = plain.folder(box) / "work"
     shutil.rmtree(work / ".git")
     (work / ".git").write_text(f"gitdir: {clone / '.git'}\n")
-    with pytest.raises(BoxError, match="no .git folder"):
+    with pytest.raises(BoxError, match="not a folder of its own"):
         plain.export(box, 2**20)
+
+
+def test_plain_refuses_a_work_folder_that_is_a_link_to_another_clone(tmp_path: Path) -> None:
+    clone, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    work = plain.folder(box) / "work"
+    work.rename(work.with_name("work.real"))
+    work.symlink_to(clone)
+    index = (clone / ".git" / "index").stat().st_mtime_ns
+    with pytest.raises(BoxError, match="not a folder of its own"):
+        plain.export(box, 2**20)
+    assert (clone / ".git" / "index").stat().st_mtime_ns == index
+
+
+def test_plain_export_runs_no_filter_a_submodule_set(tmp_path: Path) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    marker = tmp_path / "ran"
+    script = (
+        "git init -q ../home/src && echo 2 > ../home/src/g && git -C ../home/src add g"
+        " && git -C ../home/src -c user.name=a -c user.email=a@example.invalid commit -qm s"
+        " && git -c protocol.file.allow=always submodule add -q ../home/src sub"
+        f" && git -C sub config filter.s.clean 'touch {marker}; cat'"
+        " && printf '* filter=s\\n' > .git/modules/sub/info/attributes"
+        " && echo 3 > sub/g && touch -t 200001010000 sub/g"  # same size: git must read it
+    )
+    assert plain.run(box, ["sh", "-c", script], 30.0) == Ran("exited", 0)
+    plain.export(box, 2**20)
+    assert not marker.exists()
+
+
+def test_plain_export_first_stops_what_the_box_left_running(tmp_path: Path) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    assert plain.run(box, ["sh", "-c", "sleep 300 & echo $! > ../child"], 30.0).how == "exited"
+    child = int((plain.folder(box) / "child").read_text())
+    plain.export(box, 2**20)  # a process left in the group could change the settings
+    _wait_gone(child)
+
+
+def test_plain_destroys_a_file_or_a_link_left_in_a_box_place(tmp_path: Path) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    plain.root.mkdir(parents=True)
+    file, link = (
+        plain.folder(box_id("c", "t", 1, "build")),
+        plain.folder(box_id("c", "t", 2, "build")),
+    )
+    file.write_text("x")
+    link.symlink_to(tmp_path)
+    for box in (file.name, link.name):
+        plain.destroy(box)
+    assert plain.present() == []
+    assert tmp_path.is_dir()
+    link.symlink_to(tmp_path)
+    plain.root.chmod(0o500)
+    try:
+        with pytest.raises(BoxError, match="cannot be removed"):
+            plain.destroy(link.name)
+    finally:
+        plain.root.chmod(0o700)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="ACLs are stripped on macOS only")
+def test_plain_turns_a_slow_acl_strip_into_a_box_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+
+    def slow(*args: object, **kwargs: object) -> None:
+        """Run out of time."""
+        raise subprocess.TimeoutExpired("chmod", 600)
+
+    monkeypatch.setattr(subprocess, "run", slow)
+    with pytest.raises(BoxError, match="cannot be removed"):
+        plain.destroy(box)
 
 
 def test_a_failed_plain_box_leaves_nothing_running_in_its_group(tmp_path: Path) -> None:

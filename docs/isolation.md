@@ -123,8 +123,12 @@ contract the backends will keep:
   `<git common dir>/devloop/run/boxes/`, run as you. It is not isolated: the work can
   change anything you can, and a process that leaves the box's process group lives on.
   Every start says so. The command gets only a path, a language, and the box's own home
-  and temporary folder, with no input. When the loop reads the work back, git reads the
-  box's settings but runs none of the commands they name (hooks, fsmonitor, filters).
+  and temporary folder, with no input. When the loop reads the work back, it first
+  kills the box's process group. Git then reads the box's settings but turns off the
+  hooks, fsmonitor, submodules and every filter driver they name when it starts. That
+  guards against what the session left behind, not against a process that left the
+  box's group: such a process can change the settings during the read, and a filter
+  can then run as you.
 
 A ledger with a `box` event cannot be read by a release from before boxes: that release
 stops with "not judged".
