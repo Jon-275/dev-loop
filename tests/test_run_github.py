@@ -113,11 +113,11 @@ BASE = "b" * 40
 COMPARE = f"api_repos/o/r/compare/main...{PR.head}"
 
 
-def _statuses(*rows: tuple[str, ...], merge_base: str = BASE) -> Checks:
+def _statuses(*rows: tuple[str, ...], merge_base: str = BASE, tier: int = 1) -> Checks:
     """Return the checks read from these statuses, newest first: context, state, author, text."""
     lines = "".join("\t".join((*row, "")[:4]) + "\n" for row in rows)
     fake = FakeGh(api___paginate=lines, **{COMPARE: merge_base + "\n"})
-    return GitHub("main", "o/r", fake).checks(PR, PR.head, "Merge gate")
+    return GitHub("main", "o/r", fake).checks(PR, PR.head, "Merge gate", tier)
 
 
 BOT = "github-actions[bot]"
@@ -136,9 +136,9 @@ def test_the_newest_gate_status_from_the_workflow_account_counts() -> None:
     assert _statuses(("Council review", "success", "someone")).council == "pending"
 
 
-def _verdict(said: str = "safe: P0 0, P1 0", pr: int = 7, base: str = BASE) -> str:
+def _verdict(said: str = "safe: P0 0, P1 0", pr: int = 7, base: str = BASE, tier: int = 1) -> str:
     """Return a council's verdict as ``devloop council report --post`` writes it."""
-    return f"{said} [#{pr} base {base} tier 1]"
+    return f"{said} [#{pr} base {base} tier {tier}]"
 
 
 @pytest.mark.parametrize("state", ["success", "failure"])
@@ -165,6 +165,15 @@ def test_a_council_status_not_bound_to_this_change_is_never_a_pass(said: str) ->
     assert _statuses(*rows).council == "pending"
 
 
+@pytest.mark.parametrize(("judged", "change"), [(3, 1), (2, 1), (1, 2), (3, 2)])
+def test_a_council_verdict_for_another_tier_is_never_a_pass(judged: int, change: int) -> None:
+    """As CI keeps it: a verdict judged at another tier may have summoned other reviewers."""
+    row = ("Council review", "success", "owner", _verdict(tier=judged))
+    assert _statuses(row, tier=change).council == "pending"
+    row = ("Council review", "success", "owner", _verdict(tier=change))
+    assert _statuses(row, tier=change).council == "success"
+
+
 def test_the_newest_council_status_decides_and_a_bad_merge_base_is_not_judged() -> None:
     newer = ("Council review", "pending", BOT, "no council report")
     assert _statuses(newer, ("Council review", "success", "owner", _verdict())).council == (
@@ -174,7 +183,7 @@ def test_the_newest_council_status_decides_and_a_bad_merge_base_is_not_judged() 
         _statuses(("Council review", "success", "owner", _verdict()), merge_base="main")
     fake = FakeGh(api___paginate=f"Merge gate\tsuccess\t{BOT}\n")
     with pytest.raises(WorldError, match="cannot be read"):
-        GitHub("main", "o/r", fake).checks(PR, PR.head, "Merge gate")
+        GitHub("main", "o/r", fake).checks(PR, PR.head, "Merge gate", 1)
 
 
 def _threads(*threads: dict[str, object]) -> str:
@@ -431,6 +440,12 @@ def test_a_reopened_thread_gets_a_new_reply_that_repeats_the_last_round_s(
     github = GitHub("main", "o/r", fake)
     assert github.replies(PR, tmp_path / "replies.json", {"T1": "T1c3"})
     assert _posted(fake) == [render(said)] and _resolved(fake) == 1
+
+
+def test_a_reply_s_line_ends_are_posted_as_github_keeps_them() -> None:
+    """GitHub stores a body's line ends as newlines: a copy posted before must match."""
+    posted = render("accepted: one\r\ntwo\rthree\n")
+    assert posted == "accepted:\n\n```text\none\ntwo\nthree\n```" and "\r" not in posted
 
 
 @pytest.mark.parametrize("last", ["T1c1", ""])
