@@ -1,7 +1,7 @@
 # Full checks: every test, once, on a pull request's exact head merged with the default
 # branch (its test merge), shared by every project that uses devloop. It is started with
-# workflow_dispatch on the default branch (by a maintainer today; the merge gate is to
-# start it once the reviews are done, docs/checks.md), so the default branch's copy of
+# workflow_dispatch on the default branch (by gate-full.yml once the reviews are done, or
+# by a maintainer; docs/checks.md), so the default branch's copy of
 # the caller decides what runs and with which permissions. The pull request decides the
 # code under test, and that code can still write a cache in the default branch's scope
 # through the runner's own credential: no job that reads a cache should trust one.
@@ -12,9 +12,11 @@
 #   on:
 #     workflow_dispatch:
 #       inputs: { pr: { required: true }, head: { required: true }, merge: { required: true }, tree: { required: true } }
-#   run-name: Full checks: PR ${{ inputs.pr }} at ${{ inputs.head }} tree ${{ inputs.tree }}
+#   run-name: "Full checks: PR ${{ inputs.pr }} at ${{ inputs.head }} tree ${{ inputs.tree }}"
 #   permissions: {}
-#   concurrency: { group: full-checks-${{ inputs.pr }}-${{ inputs.head }}, cancel-in-progress: true }
+#   concurrency:
+#     group: "full-checks-${{ inputs.pr }}-${{ inputs.head }}"
+#     cancel-in-progress: true
 #   jobs:
 #     full:
 #       uses: Jon-275/dev-loop/.github/workflows/full-checks.yml@<sha>
@@ -25,6 +27,12 @@
 #         merge: ${{ inputs.merge }}
 #         tree: ${{ inputs.tree }}
 #         run: uv sync --locked && .venv/bin/python -m pytest
+#     wake:  # with gate-full.yml only: once this run has reported, the gate judges again
+#       needs: [full]
+#       if: always()
+#       uses: Jon-275/dev-loop/.github/workflows/gate-wake.yml@<sha>
+#       permissions: { actions: write }
+#       with: { gate-workflow: gate-run.yml, pr: "${{ inputs.pr }}" }
 #
 # Jobs. `bind` holds a read token and no checkout: it checks the inputs are a number and
 # commit ids, and that the pull request is open, from a branch here, into the default

@@ -462,7 +462,8 @@ def evaluate(
             pull = again  # the second pass judges from the fresh read
         if start:
             # The dispatch job, which alone holds actions: write, starts this full run.
-            write_outputs(outputs, full_start="true", **{f"full_{k}": v for k, v in start.items()})
+            values = {f"full_{k}": v for k, v in start.items()}
+            write_outputs(outputs, full_start="true", full_workflow=gate.full_workflow, **values)
     except Exception as error:
         # Anything unexpected is "could not check": a failure on the head and a failed run.
         hub.closing().post(sha, "failure", "The merge gate could not check this head; re-run it")
