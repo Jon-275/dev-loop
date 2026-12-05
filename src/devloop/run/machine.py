@@ -422,7 +422,9 @@ class Machine:
 
     def _decide(self, task: Task, trusted: str, pr: PullRequest, head: str) -> Stop | None:
         """Wait for the reviewers on ``head``, then merge, set aside or start a round."""
-        checks = self._wait(pr, head)
+        changes = self.world.changes(trusted, head)
+        tier = self._tier(task, trusted, head, changes)
+        checks = self._wait(pr, head, tier)
         if checks is None:
             minutes = self.run.review_wait_minutes
             why = f"the reviewers of #{pr.number} did not finish within {minutes} minutes"
@@ -432,8 +434,6 @@ class Machine:
         if self.world.rejected(pr):  # read on GitHub: it survives a crash after posting
             self._hold(task, f"a finding on #{pr.number} was rejected", True)
             return None
-        changes = self.world.changes(trusted, head)
-        tier = self._tier(task, trusted, head, changes)
         if tier not in self.run.merge_tiers:
             self._hold(task, f"#{pr.number} is tier {tier}: you merge it", True)
             return None
@@ -478,11 +478,11 @@ class Machine:
             return Stop("not_judged", f"{task.id}'s pull request could not be opened", task.id)
         return found
 
-    def _wait(self, pr: PullRequest, head: str) -> Checks | None:
+    def _wait(self, pr: PullRequest, head: str, tier: int) -> Checks | None:
         """Look at the statuses at most ``ceil(wait / poll)`` times; None if still pending."""
         polls = math.ceil(self.run.review_wait_minutes * 60 / self.run.poll_seconds)
         for poll in range(polls):
-            checks = self.world.checks(pr, head)
+            checks = self.world.checks(pr, head, tier)
             if checks.gate != "pending":
                 return checks
             if poll + 1 < polls:

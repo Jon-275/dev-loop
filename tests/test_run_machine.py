@@ -239,8 +239,10 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop], run: Run = CONFI
             if tier in run.confirm_tiers:
                 assert said and said[-1][4] == "yes", (at, entry)
             # The last statuses read at this head: a green gate, and the council if needed.
-            checks = [e[4] for e in log[:at] if e[0] == "checks" and e[3] == head]
+            read = [e for e in log[:at] if e[0] == "checks" and e[3] == head]
+            checks = [e[4] for e in read]
             assert checks and isinstance(checks[-1], Checks) and checks[-1].gate == "success"
+            assert read[-1][5] == tier, ("the council read for another tier", at, read[-1])
             # I2, by hand: only a tier run.merge_tiers names, and tier 1 (a tier-1 task,
             # path or protected path, .github/ included) only under tier1 = "merge"; every
             # path inside the task's files.

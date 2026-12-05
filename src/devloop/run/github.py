@@ -9,10 +9,10 @@ after the comment the session was handed.
 A pull request is the task's only when its head branch is ``run/<id>``, its base is the
 loop's base and it comes from this repository, not a fork: a forged record cannot point
 the loop at another pull request. The gate's status counts only from the workflow account;
-the council's from it, or as a council's verdict bound to this change, as the council's
-own status keeps it (:func:`devloop.council_status.covers`). ``gh`` runs in the clone and
-names its repository each time, so the folder the loop was started from, or ``gh``'s own
-choice of remote, never picks another.
+the council's from it, or as a council's verdict bound to this change and its tier, as
+the council's own status keeps it (:func:`devloop.council_status.covers`). ``gh`` runs in
+the clone and names its repository each time, so the folder the loop was started from, or
+``gh``'s own choice of remote, never picks another.
 """
 
 from __future__ import annotations
@@ -145,16 +145,17 @@ class GitHub:
         args = ["pr", "create", "-R", self.repo, "--base", self.base, "--head", branch(task.id)]
         self.run([*args, "--title", task.title, "--body", body])
 
-    def checks(self, pr: PullRequest, head: str, gate: str) -> Checks:
+    def checks(self, pr: PullRequest, head: str, gate: str, tier: int) -> Checks:
         """Return the gate's and the council's statuses at ``head``: the newest of each.
 
         The gate's counts only from the workflow account. The council's is its newest
         status, as GitHub's required check reads it: the workflow account's, or a
         council's verdict another account posted (``devloop council report --post``,
-        which the workflow keeps) that is bound to this pull request and the merge base
-        of ``head`` with the base, read from GitHub. Anything else counts as pending: a
-        verdict with no binding, or another change's. The tier the verdict names is the
-        workflow's to hold: it judges the head again on each push and change of base.
+        which the workflow keeps) that is bound to this pull request, the merge base of
+        ``head`` with the base, read from GitHub, and ``tier``, the change's tier, as the
+        workflow keeps a verdict. Anything else counts as pending: a verdict with no
+        binding, another change's, or one judged at another tier, whose council may have
+        been smaller than this tier needs.
         A status not there yet, or still pending, is ``pending``; ``error`` is ``failure``.
 
         Raises:
@@ -174,7 +175,7 @@ class GitHub:
         if councils:
             _, state, author, said = councils[0]
             mine = author == WORKFLOW_ACCOUNT
-            if mine or covers(Verdict(state, said), pr.number, self._merge_base(head), None):
+            if mine or covers(Verdict(state, said), pr.number, self._merge_base(head), tier):
                 council = _STATUS.get(state, "pending")
         return Checks(_STATUS.get(gates[0], "pending") if gates else "pending", council)
 
