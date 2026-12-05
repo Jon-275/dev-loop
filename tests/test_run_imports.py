@@ -1,0 +1,241 @@
+"""A box's work enters the owner's clone only as a checked bundle (invariant I8)."""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import subprocess
+import threading
+from pathlib import Path
+
+import pytest
+from box_fakes import KINDS, UNPACKED, Crash, bundle, owner, run
+
+from devloop.run import imports
+from devloop.run.imports import Caps, Refused, accept
+
+CAPS = Caps(bundle=2**20, unpacked=UNPACKED)
+
+
+def _refs(clone: Path) -> str:
+    """Return every ref in the clone, with its commit."""
+    return run(clone, "for-each-ref")
+
+
+def test_an_honest_bundle_moves_the_task_branch_and_records_the_import(tmp_path: Path) -> None:
+    clone, box, given = owner(tmp_path)
+    head = accept(clone / ".git", "t", 1, bundle(box, given, "honest", 1), given, None, CAPS)
+    assert (
+        run(clone, "rev-parse", "refs/heads/run/t", "refs/devloop/import/t/1").split() == [head] * 2
+    )
+    assert (clone / ".git" / "devloop" / "run" / "imports" / "t" / "1.bundle").is_file()
+    later = accept(clone / ".git", "t", 2, bundle(box, head, "honest", 2), head, head, CAPS)
+    assert run(clone, "rev-parse", "refs/heads/run/t") == later
+    run(clone, "merge-base", "--is-ancestor", head, later)
+
+
+@pytest.mark.parametrize("kind", [k for k in KINDS if k != "honest"])
+def test_a_hostile_bundle_is_refused_and_writes_no_ref(kind: str, tmp_path: Path) -> None:
+    clone, box, given = owner(tmp_path)
+    before = _refs(clone)
+    with pytest.raises(Refused):
+        accept(clone / ".git", "t", 1, bundle(box, given, kind, 1), given, None, CAPS)
+    assert _refs(clone) == before
+    assert list((clone / ".git" / "devloop" / "run" / "imports" / "t").iterdir()) == []
+
+
+def test_a_bundle_over_the_byte_cap_is_refused_before_it_is_stored(tmp_path: Path) -> None:
+    clone, box, given = owner(tmp_path)
+    data = bundle(box, given, "honest", 1)
+    with pytest.raises(Refused, match="byte cap"):
+        accept(clone / ".git", "t", 1, data, given, None, Caps(len(data) - 1, UNPACKED))
+    assert not (clone / ".git" / "devloop").exists()
+    assert accept(clone / ".git", "t", 1, data, given, None, Caps(len(data), UNPACKED))
+
+
+def test_a_task_branch_that_moved_since_the_box_got_its_head_is_not_moved(tmp_path: Path) -> None:
+    clone, box, given = owner(tmp_path)
+    first = accept(clone / ".git", "t", 1, bundle(box, given, "honest", 1), given, None, CAPS)
+    before = _refs(clone)
+    with pytest.raises(Refused, match="compare-and-set"):  # the box was given the base
+        accept(clone / ".git", "t", 2, bundle(box, first, "honest", 2), first, given, CAPS)
+    with pytest.raises(Refused, match="compare-and-set"):  # nor may it appear from nowhere
+        accept(clone / ".git", "u", 2, bundle(box, given, "honest", 3), given, given, CAPS)
+    assert _refs(clone) == before
+
+
+def test_the_task_branch_only_fast_forwards_whatever_head_the_box_was_given(
+    tmp_path: Path,
+) -> None:
+    clone, box, given = owner(tmp_path)
+    first = accept(clone / ".git", "t", 1, bundle(box, given, "honest", 1), given, None, CAPS)
+    before = _refs(clone)
+    with pytest.raises(Refused, match="does not descend"):  # given the base, not run/t
+        accept(clone / ".git", "t", 2, bundle(box, given, "honest", 2), given, first, CAPS)
+    assert _refs(clone) == before
+
+
+def test_an_import_number_is_used_once(tmp_path: Path) -> None:
+    clone, box, given = owner(tmp_path)
+    data = bundle(box, given, "honest", 1)
+    first = accept(clone / ".git", "t", 1, data, given, None, CAPS)
+    before = _refs(clone)
+    with pytest.raises(Refused, match="compare-and-set"):
+        accept(clone / ".git", "t", 1, bundle(box, first, "honest", 2), first, first, CAPS)
+    assert _refs(clone) == before
+    stored = clone / ".git" / "devloop" / "run" / "imports" / "t" / "1.bundle"
+    assert stored.read_bytes() == data  # the record of the accepted import is kept
+
+
+def test_an_import_that_loses_the_race_keeps_the_winners_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, box, given = owner(tmp_path)
+    mine, theirs = bundle(box, given, "honest", 1), bundle(box, given, "honest", 2)
+    ready, done, real, lost = threading.Event(), threading.Event(), imports._git, []
+
+    def held(common: Path, *args: str, data: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+        """Hold the first ref transaction until the rival import has committed its own."""
+        if args[0] == "update-ref" and not ready.is_set():
+            ready.set()
+            assert done.wait(60)
+        return real(common, *args, data=data)
+
+    def first() -> None:
+        """Import ``mine``, which loses."""
+        with contextlib.suppress(Refused):
+            lost.append(accept(clone / ".git", "t", 1, mine, given, None, CAPS))
+
+    monkeypatch.setattr(imports, "_git", held)
+    thread = threading.Thread(target=first)
+    thread.start()
+    assert ready.wait(60)
+    head = accept(clone / ".git", "t", 1, theirs, given, None, CAPS)
+    done.set()
+    thread.join()
+    folder = clone / ".git" / "devloop" / "run" / "imports" / "t"
+    assert (lost, run(clone, "rev-parse", "refs/heads/run/t")) == ([], head)
+    assert [(f.name, f.read_bytes()) for f in folder.iterdir()] == [("1.bundle", theirs)]
+
+
+def test_the_cap_counts_no_object_the_clone_already_has(tmp_path: Path) -> None:
+    clone, box, given = owner(tmp_path)
+    big = bytes(UNPACKED * 3 // 4)  # the old and new file are each under the cap, not both
+    for content in (big, big + b"one more line\n"):
+        (box / "f").write_bytes(content)
+        run(box, "commit", "-qam", "big")
+    run(box, "push", "-q", str(clone), "HEAD~:refs/heads/big")
+    run(box, "bundle", "create", "-q", str(tmp_path / "edit"), "HEAD", "^HEAD~")
+    base = run(box, "rev-parse", "HEAD~")
+    accept(clone / ".git", "t", 1, (tmp_path / "edit").read_bytes(), base, None, CAPS)
+
+
+@pytest.mark.parametrize("error", [Crash, KeyboardInterrupt, OSError])
+def test_a_call_killed_after_its_transaction_leaves_its_record_for_the_next_one(
+    error: type[BaseException], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, box, given = owner(tmp_path)
+    data, dead = bundle(box, given, "honest", 1), subprocess.Popen(["true"])
+    dead.wait()
+
+    def killed(*args: object) -> None:
+        """Fail to move the record into place, once the refs have moved."""
+        raise error
+
+    with monkeypatch.context() as patch, pytest.raises(error):
+        patch.setattr(os, "getpid", lambda: dead.pid)
+        patch.setattr(Path, "replace", killed)
+        accept(clone / ".git", "t", 1, data, given, None, CAPS)
+    head = run(clone, "rev-parse", "refs/devloop/import/t/1")
+    folder = clone / ".git" / "devloop" / "run" / "imports" / "t"
+    (folder / f".3-{os.getpid()}-live").mkdir()  # a call still running keeps its folder
+    (folder / f".4-{dead.pid}-early").mkdir()  # a call killed before its transaction
+    (folder / f".4-{dead.pid}-early" / "bundle").write_bytes(data)  # records nothing
+    accept(clone / ".git", "t", 2, bundle(box, head, "honest", 2), head, head, CAPS)
+    assert sorted(f.name for f in folder.iterdir()) == [
+        f".3-{os.getpid()}-live",
+        "1.bundle",
+        "2.bundle",
+    ]
+    assert (folder / "1.bundle").read_bytes() == data
+
+
+def test_recovery_skips_names_it_did_not_make_and_a_folder_another_call_took(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, box, given = owner(tmp_path)
+    data, dead = bundle(box, given, "honest", 1), subprocess.Popen(["true"])
+    dead.wait()
+    accept(clone / ".git", "t", 1, data, given, None, CAPS)
+    folder, real = clone / ".git" / "devloop" / "run" / "imports" / "t", imports._git
+    odd, mine = [".x-y-z", ".1-0-x", ".1-1-x", f".1-{'9' * 20}-x"], f".1-{dead.pid}-x"
+    for name in (*odd, mine):
+        (folder / name).mkdir()
+    (folder / "1.bundle").replace(folder / mine / "bundle")
+
+    def rival(common: Path, *args: str, data: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+        """Let another recovery take the folder once this one has read it."""
+        done = real(common, *args, data=data)
+        if args[0] == "bundle":
+            (folder / mine).rename(tmp_path / "taken")
+        return done
+
+    monkeypatch.setattr(imports, "_git", rival)
+    imports._recover(clone / ".git", "t", folder)
+    assert sorted(f.name for f in folder.iterdir()) == sorted(odd)
+
+
+@pytest.mark.parametrize("raced", [False, True])
+def test_a_symbolic_task_ref_never_moves_the_branch_it_names(
+    raced: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, box, given = owner(tmp_path)
+    run(clone, "symbolic-ref", "refs/heads/run/t", "refs/heads/main")
+    real = imports._git
+
+    def unseen(common: Path, *args: str, data: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+        """Miss that the ref is symbolic, as if it turned so after the check."""
+        if args[0] == "symbolic-ref":
+            return subprocess.CompletedProcess(args, 1)
+        return real(common, *args, data=data)
+
+    if raced:
+        monkeypatch.setattr(imports, "_git", unseen)
+    with contextlib.nullcontext() if raced else pytest.raises(Refused, match="symbolic"):
+        accept(clone / ".git", "t", 1, bundle(box, given, "honest", 1), given, given, CAPS)
+    assert run(clone, "rev-parse", "refs/heads/main") == given
+
+
+def test_a_symbolic_import_ref_never_creates_the_ref_it_names(tmp_path: Path) -> None:
+    clone, box, given = owner(tmp_path)
+    run(clone, "symbolic-ref", "refs/devloop/import/t/1", "refs/heads/escaped")
+    with pytest.raises(Refused, match="compare-and-set"):
+        accept(clone / ".git", "t", 1, bundle(box, given, "honest", 1), given, None, CAPS)
+    assert "refs/heads/escaped" not in _refs(clone)
+
+
+@pytest.mark.parametrize(
+    ("task", "n", "given"),
+    [("../x", 1, "a" * 40), ("T", 1, "a" * 40), ("t", 0, "a" * 40), ("t", 1, "HEAD")],
+)
+def test_a_bad_task_number_or_commit_is_refused_before_git_runs(
+    task: str, n: int, given: str, tmp_path: Path
+) -> None:
+    with pytest.raises(Refused):
+        accept(tmp_path / "nowhere", task, n, b"", given, None, CAPS)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_git_that_runs_too_long_refuses_the_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, box, given = owner(tmp_path)
+    data = bundle(box, given, "honest", 1)
+
+    def slow(*args: object, **kwargs: object) -> None:
+        """Run out of time."""
+        raise subprocess.TimeoutExpired("git", 600)
+
+    monkeypatch.setattr(subprocess, "run", slow)
+    with pytest.raises(Refused, match="600 s"):
+        accept(clone / ".git", "t", 1, data, given, None, CAPS)

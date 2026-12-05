@@ -1,7 +1,7 @@
 # Session isolation: invariants
 
 `devloop run` can run each agent session, and each judgment, in an isolated box
-([decision 0023](decisions/0023-session-isolation.md)); unattended runs must (answer 8). Isolation is not built yet. These
+([decision 0023](decisions/0023-session-isolation.md)); unattended runs must (answer 8). Isolation is not built yet (see Built so far). These
 are the invariants it must keep, each written as a test. Isolation relaxes nothing (no
 unattended session or judgment) until every one holds and its test passes.
 
@@ -99,3 +99,25 @@ also checks that the target is unchanged.
     of a tier in `confirm_tiers` had a recorded `yes`
     ([decision 0024](decisions/0024-loop-authority-is-configuration.md)). With the default
     settings, every merge has a recorded `yes`.
+
+## Built so far
+
+Nothing uses boxes yet: `devloop run` still runs sessions as it did. What exists is the
+contract the backends will keep:
+
+- **A box's states**, each recorded in the run ledger as a `box` event:
+  `recorded`, `prepared`, `running`, `ended`, `exported`, `reaped`, `destroyed`, with
+  `failed` from any state but `destroyed`. `recorded` is on disk before the backend
+  first sees the box. A backend error makes the box `failed`, and its work is not judged.
+- **The sweep on every start.** Every box the ledger names that is not `destroyed` is
+  marked `failed`, reaped and destroyed. Any other box the backend holds is reaped,
+  destroyed and named in a warning. A box that fails is reaped and destroyed at once.
+- **The import (I8).** A box's work enters the clone only as a bundle. It must pass fsck
+  (`.git` entries included), name one `HEAD`, need only commits the clone has, descend
+  from the head the box was given and from where `run/<task>` stands, and stay under
+  both caps. It then moves `run/<task>` by compare-and-set, in one ref transaction with
+  `refs/devloop/import/<task>/<n>`. A refused bundle writes no ref, but the objects it
+  brought stay in the object store, unreachable, until gc prunes them.
+
+A ledger with a `box` event cannot be read by a release from before boxes: that release
+stops with "not judged".
