@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 from devloop.config import Checks, Config, Permissions, Reviewer
+from devloop.run.world import SHOWN
 from devloop.skills import framework_skills
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
@@ -56,3 +57,11 @@ def test_the_loop_page_never_promises_a_typed_yes_its_settings_can_remove() -> N
     promises = [s for s in re.split(r"(?<=\.)\s+", text) if promise.search(s)]
     assert len(promises) == 3
     assert [s for s in promises if "default" not in s and "confirm_tiers" not in s] == []
+
+
+def test_the_loop_page_says_the_merge_question_lists_only_some_paths() -> None:
+    """The question lists the first ``SHOWN`` paths: the page never says it lists every one."""
+    text = " ".join((DOCS / "run.md").read_text(encoding="utf-8").split())
+    assert "lists every path" not in text and "after reading the listed paths" not in text
+    assert text.count(f"first {SHOWN}") == 2
+    assert "read the full diff before you type `yes`" in text

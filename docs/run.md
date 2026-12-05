@@ -137,7 +137,8 @@ A change to a path outside the task's `files` is never judged: the task waits fo
 A pass means the acceptance command and the gates exited 0, nothing more. Code the change
 adds can set that exit status itself (for example an `atexit` hook that calls
 `os._exit(0)` after a test failed), and no tier rule can see that. Your typed `yes` rests
-on reading the change: the question lists every path it touches. A tier you leave out
+on reading the change: the question says how many paths it touches but lists only the
+first 20, so read the full diff before you type `yes`. A tier you leave out
 of `run.confirm_tiers` has no such check: until sessions are isolated (decision 0023),
 its changes reach your base branch with no human reading them.
 
@@ -154,7 +155,7 @@ would. Until then a change can still, at tier 2:
 - reach a file through a name the shell or the tool finds at run time (`PATH`, an alias,
   a tool's own discovery) rather than one the command spells.
 
-Your typed `yes`, after reading the listed paths, is the check for each of these; a tier
+Your typed `yes`, after reading the full diff, is the check for each of these; a tier
 left out of `run.confirm_tiers` has no such check.
 
 ## Stop rules and waits
