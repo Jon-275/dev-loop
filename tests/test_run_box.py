@@ -426,6 +426,50 @@ def test_plain_destroys_an_immutable_file_with_acls_under_a_folder_that_denies_l
     assert not plain.folder(box).exists()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="flags and ACLs are macOS's")
+@pytest.mark.parametrize("taper", [(8, 6, 4, 2, 0), (4, 3, 2, 1, 0)])
+def test_plain_destroys_a_locked_chain_whose_passes_reach_as_much_as_they_remove(
+    taper: tuple[int, ...], tmp_path: Path
+) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    levels = ["/".join(f"d{n}" for n in range(depth + 1)) for depth in range(5)]
+    steps = [f"mkdir -p {levels[-1]}"]
+    for level, files in zip(levels, taper, strict=True):  # fewer at each level down
+        for n in range(files):
+            path = f"{level}/f{n}"
+            steps.append(f"touch {path} && chmod +a 'everyone deny delete' {path}")
+            steps.append(f"chflags uchg {path}")
+    for level in reversed(levels):
+        steps.append(f"chmod +a 'everyone deny list,search,delete_child,delete' {level}")
+        steps.append(f"chflags uchg {level}")
+    assert plain.run(box, ["sh", "-c", " && ".join(steps)], 60.0) == Ran("exited", 0)
+    plain.destroy(box)  # a pass may reach as many new paths as the last one removed
+    assert not plain.folder(box).exists()
+
+
+def test_plain_stops_destroying_a_box_no_pass_can_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    passes: list[int] = []
+
+    def stuck(path: Path) -> None:
+        """Remove nothing, as a tree that never becomes removable."""
+        passes.append(1)
+        raise PermissionError(1, "Operation not permitted", str(path))
+
+    monkeypatch.setattr(shutil, "rmtree", stuck)
+    with pytest.raises(BoxError, match="cannot be removed"):
+        plain.destroy(box)
+    assert len(passes) == 2  # the second pass reached what the first did, and stopped
+    monkeypatch.undo()
+    plain.destroy(box)
+
+
 def test_plain_export_first_stops_what_the_box_left_running(tmp_path: Path) -> None:
     _, plain, given, data = _plain(tmp_path)
     box = box_id("clone", "t", 1, "build")
