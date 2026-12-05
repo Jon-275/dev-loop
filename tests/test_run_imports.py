@@ -329,3 +329,40 @@ def test_an_unsettled_import_is_recorded_by_the_next_call_in_the_same_process(
     assert sorted(f.name for f in folder.iterdir()) == ["1.bundle", "2.bundle"]
     assert (folder / "1.bundle").read_bytes() == data
     assert run(clone, "rev-parse", "refs/heads/run/t") == later
+
+
+def test_recovery_leaves_a_folder_this_process_is_still_using(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, box, given = owner(tmp_path)
+    data, real, out = bundle(box, given, "honest", 1), imports._git, []
+    held: list[str] = []
+    done: list[str] = []
+    ready, go = threading.Event(), threading.Event()
+
+    def holding(
+        common: Path, *args: str, data: bytes = b"", late: type[Exception] = Refused
+    ) -> subprocess.CompletedProcess[bytes]:
+        """Hold the ref transaction until a recovery in this process has run."""
+        if args[0] == "update-ref":
+            ready.set()
+            assert go.wait(60)
+        return real(common, *args, data=data, late=late)
+
+    def first() -> None:
+        """Import the bundle, which a recovery must not take while it runs."""
+        out.append(accept(clone / ".git", "t", 1, data, given, None, CAPS))
+
+    monkeypatch.setattr(imports, "_git", holding)
+    thread = threading.Thread(target=first)
+    thread.start()
+    assert ready.wait(60)
+    folder = clone / ".git" / "devloop" / "run" / "imports" / "t"
+    held.extend(f.name for f in folder.iterdir())
+    imports._recover(clone / ".git", "t", folder)
+    done.extend(f.name for f in folder.iterdir())
+    go.set()
+    thread.join()
+    assert (len(held), done) == (1, held)  # the running call's folder is left alone
+    assert [(f.name, f.read_bytes()) for f in folder.iterdir()] == [("1.bundle", data)]
+    assert out == [run(clone, "rev-parse", "refs/heads/run/t")]
