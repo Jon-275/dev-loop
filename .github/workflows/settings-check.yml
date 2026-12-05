@@ -178,8 +178,9 @@ jobs:
           }
           issues="repos/${GITHUB_REPOSITORY}/issues"
           open_issues() {  # every open issue with the label and exactly this title, oldest first, every page
-            gh_api graphql --paginate -f owner="${GITHUB_REPOSITORY%%/*}" -f name="${GITHUB_REPOSITORY#*/}" \
-              -f label="$LABEL" -f query='
+            local listed  # read whole before sorting: no pipe may hide a failed listing
+            listed="$(gh_api graphql --paginate -f owner="${GITHUB_REPOSITORY%%/*}" \
+              -f name="${GITHUB_REPOSITORY#*/}" -f label="$LABEL" -f query='
                 query($owner: String!, $name: String!, $label: String!, $endCursor: String) {
                   repository(owner: $owner, name: $name) {
                     issues(states: OPEN, labels: [$label], first: 100, after: $endCursor) {
@@ -188,7 +189,8 @@ jobs:
                     }
                   }
                 }' \
-              --jq '.data.repository.issues.nodes[] | select(.title == env.TITLE) | .number' | sort -n
+              --jq '.data.repository.issues.nodes[] | select(.title == env.TITLE) | .number')" || return 1
+            if [ -n "$listed" ]; then printf '%s\n' "$listed" | sort -n; fi
           }
           numbers="$(open_issues)"
           # shellcheck disable=SC2086  # the numbers are split into one argument each

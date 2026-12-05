@@ -53,8 +53,9 @@ COMPARE = (
 #: The issue step after the retry function, word for word.
 REST = r"""issues="repos/${GITHUB_REPOSITORY}/issues"
 open_issues() {  # every open issue with the label and exactly this title, oldest first, every page
-  gh_api graphql --paginate -f owner="${GITHUB_REPOSITORY%%/*}" -f name="${GITHUB_REPOSITORY#*/}" \
-    -f label="$LABEL" -f query='
+  local listed  # read whole before sorting: no pipe may hide a failed listing
+  listed="$(gh_api graphql --paginate -f owner="${GITHUB_REPOSITORY%%/*}" \
+    -f name="${GITHUB_REPOSITORY#*/}" -f label="$LABEL" -f query='
       query($owner: String!, $name: String!, $label: String!, $endCursor: String) {
         repository(owner: $owner, name: $name) {
           issues(states: OPEN, labels: [$label], first: 100, after: $endCursor) {
@@ -63,7 +64,8 @@ open_issues() {  # every open issue with the label and exactly this title, oldes
           }
         }
       }' \
-    --jq '.data.repository.issues.nodes[] | select(.title == env.TITLE) | .number' | sort -n
+    --jq '.data.repository.issues.nodes[] | select(.title == env.TITLE) | .number')" || return 1
+  if [ -n "$listed" ]; then printf '%s\n' "$listed" | sort -n; fi
 }
 numbers="$(open_issues)"
 # shellcheck disable=SC2086  # the numbers are split into one argument each
@@ -180,6 +182,18 @@ def _load(name: str) -> dict[Any, Any]:
     """Return the parsed workflow ``name``."""
     data: dict[Any, Any] = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
     return data
+
+
+def _shell(name: str) -> list[str]:
+    """Return how GitHub runs the step called ``name`` on Linux, from its ``shell:`` key.
+
+    With no ``shell:`` it is ``bash -e {0}``, without ``pipefail``; only ``shell: bash``
+    adds it. So a pipe that hides a failure fails a test here as it would on the runner.
+    """
+    steps = _load("settings-check.yml")["jobs"]["check"]["steps"]
+    (step,) = [step for step in steps if step.get("name") == name]
+    shells = {None: ["bash", "-e"], "bash": ["bash", "--noprofile", "--norc", "-eo", "pipefail"]}
+    return [*shells[step.get("shell")], "-c"]
 
 
 def _on(data: dict[Any, Any]) -> dict[str, Any]:
@@ -380,7 +394,7 @@ class Repo:
             "LABEL": LABEL,
             "RUN_URL": "https://example.invalid/run",
         }
-        script = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", REPORT]
+        script = [*_shell("Open, update or close the issue"), REPORT]
         return subprocess.run(script, env=env, capture_output=True, check=False).returncode
 
     def read(self, key: str) -> list[Any]:
@@ -543,7 +557,7 @@ def test_the_report_step_passes_the_exit_code_on_and_fails_on_any_other(
         "RUNNER_TEMP": str(tmp_path),
         "GITHUB_OUTPUT": str(output),
     }
-    script = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", COMPARE]
+    script = [*_shell("Compare the settings with devloop.toml"), COMPARE]
     done = subprocess.run(script, env=env, capture_output=True, text=True, check=False)
     assert done.stdout == "report for o/r\n"
     assert (done.returncode, output.read_text()) == ((0, f"code={code}\n") if passes else (2, ""))
@@ -624,3 +638,16 @@ def test_a_clean_run_with_an_informational_line_says_it_is_still_not_judged(
         "line(s) still not judged here; an administrator judges them with a local doctor "
         "--repo)"
     ]
+
+
+def test_the_steps_run_in_the_runners_shell() -> None:
+    """No step sets ``shell:``, so the tests run each as ``bash -e`` with no ``pipefail``."""
+    assert _shell("Open, update or close the issue") == ["bash", "-e", "-c"]
+    assert _shell("Compare the settings with devloop.toml") == ["bash", "-e", "-c"]
+
+
+def test_a_failed_listing_never_reads_as_no_issue(tmp_path: Path) -> None:
+    """The listing fails: no second issue is opened, and the step fails."""
+    repo = Repo(tmp_path, _issue(1))
+    assert repo.run(1, "differs    x", fail=LIST) != 0
+    assert repo.writes() == [] and [issue["number"] for issue in repo.open()] == [1]
