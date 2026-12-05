@@ -651,12 +651,25 @@ def test_a_task_blocked_during_the_wait_for_checks_goes_no_further(
 
 
 def test_a_task_blocked_during_the_judge_is_not_pushed(tmp_path: Path) -> None:
-    """The judge passes its new head, then the owner blocks it: ``_review`` pushes nothing."""
+    """The judge passes its new head, then the owner blocks it: nothing is pushed or opened.
+
+    Chosen by ``_build``, it is the re-check between the judge and ``_review``.
+    """
     world, machine, head = _ready(tmp_path, Record(), pr=False, judged=False)
     world.block_after = "judge"
     assert machine._turn() is None
     assert [e[0] for e in _steps(world)] == ["judge"]
     assert "a" not in world.remote and world.prs == {} and "a" not in machine.judged
+
+
+def test_a_task_blocked_during_its_review_judge_is_not_pushed(tmp_path: Path) -> None:
+    """Its open PR is at an older head: ``_review`` judges the new one, then pushes nothing."""
+    world, machine, old = _ready(tmp_path, Record(pr=1), judged=False)
+    head = world.branches["a"] = world._commit([old], True, ("docs/a.md",))
+    world.block_after = "judge"
+    assert machine._turn() is None
+    assert [e[:4] for e in _steps(world)] == [("judge", 0, "a", head)]
+    assert world.remote["a"] == old and world.prs[1] == FakePR("a", old)
 
 
 def test_the_replies_of_a_blocked_task_wait_until_it_is_unblocked(tmp_path: Path) -> None:
@@ -741,23 +754,30 @@ class _Gone(FakeWorld):
         return verdict
 
 
+@pytest.mark.parametrize("session", [False, True])
 @pytest.mark.parametrize("ends", ["merged", "closed"])
 def test_a_task_blocked_during_its_first_judge_gets_no_wait(
-    ends: Literal["merged", "closed"], tmp_path: Path
+    ends: Literal["merged", "closed"], session: bool, tmp_path: Path
 ) -> None:
     """``_build`` reads the record before ``_review`` looks at the PR: no wait for a blocked task.
 
-    The PR was opened but never recorded (a crash), so ``_build`` chooses the task.
+    The PR was opened but never recorded (a crash), so ``_build`` chooses the task. The
+    judge comes at once, on the head it has, or after a build session made one.
     """
     world = _Gone(random.Random(1), (Task("a", "A", 3, FILES, "true"),), frozenset(), still=True)
     world.ends = ends
     head = world._commit(["c0"], True, ("docs/a.md",))
-    world.branches["a"] = world.remote["a"] = head
+    world.remote["a"] = head
     world.prs = {1: FakePR("a", head)}
+    if session:
+        world.rng = random.Random(3)  # a session that exits with a commit inside its files
+    else:
+        world.branches["a"] = head
     machine = Machine(CONFIG, TIERS, (1, 2), world, Ledger(tmp_path / "l.jsonl"))
     assert machine._turn() is None
-    assert [e[0] for e in _steps(world)] == ["judge"]
-    assert machine.ledger.events() == [] and machine.waiting == {}
+    assert [e[0] for e in _steps(world)] == ["session", "judge"] if session else ["judge"]
+    assert [e["event"] for e in machine.ledger.events()] == (["start", "end"] if session else [])
+    assert machine.waiting == {}
 
 
 def test_a_task_blocked_again_after_an_unblock_is_said_again(tmp_path: Path) -> None:
