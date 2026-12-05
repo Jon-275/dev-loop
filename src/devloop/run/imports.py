@@ -7,8 +7,18 @@ that the bundle names one ``HEAD``, needs only commits the clone has, descends f
 head the box was given, and that its new objects, with every object its pack carries
 that the clone lacks, unpack to no more than the cap. Only then, in one ref transaction,
 it creates ``refs/devloop/import/<task>/<n>`` and moves ``refs/heads/run/<task>``, never
-a ref it names, by compare-and-set: both change, or neither does. Only the call whose
-transaction commits keeps its bundle.
+a ref it names, by compare-and-set: both change, or neither does. The call whose
+transaction commits keeps its bundle as the record.
+
+A refusal (:class:`Refused`) writes no ref. If the transaction fails, times out, cannot
+start, or its record cannot be moved into place, git is gone by then, and the call reads
+the refs back: if the import ref and ``run/<task>`` both name the head, the import
+stands, so the record is placed (never over one already there) and the head returned;
+if the import ref does not name it, the bundle is refused. It is :class:`Unsettled`
+when the read fails, when the record cannot be placed, or when the import ref names the
+head but ``run/<task>`` does not: the refs may have moved, so the caller re-reads
+``run/<task>``, and the next call, in this process or another, records it. A rival
+call for the same import with the same head is told it stands.
 
 Git runs here with no system or global settings and no hooks, so nothing the loop does
 not choose runs while a box's objects are read.
@@ -18,9 +28,10 @@ Limits:
 - The objects of a bundle refused after its fetch (another history, too large once
   unpacked) stay in the object store, unreachable, until gc prunes them. They passed
   fsck, and the unpacked cap still counts them if a later bundle names them.
-- A call killed mid-way leaves its ``.<n>-<pid>-*`` folder. The next call for the task
-  removes it once that process is gone, first moving its bundle into place as the record
-  if the import ref names that bundle's head. A reused pid delays this until it exits.
+- A call killed mid-way, or left unsettled, leaves its ``.<n>-<pid>-*`` folder. The next
+  call for the task removes it once that call is over (its process is gone, or, in this
+  process, the call has returned), first moving its bundle into place as the record if
+  the import ref names that bundle's head. A reused pid delays this until it exits.
   Recovery trusts what is under ``.git/devloop/``, which only the loop, or a Plain
   session running as the owner, can write.
 - Git builds a delta's result in memory at the size the delta declares, so a delta bomb
@@ -35,6 +46,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,10 +55,19 @@ from devloop.task_file import ID
 
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 WORK = re.compile(r"\.([1-9][0-9]*)-([1-9][0-9]{0,8})-[a-z0-9_]+")  # .<n>-<pid>-<mkdtemp's>
+#: The work folders of this process's calls still running, so recovery leaves them be,
+#: by device and inode, which every spelling of the clone's path shares. A count, as a
+#: freed inode can be given to a new folder before the old call forgets it.
+_LIVE: dict[tuple[int, int], int] = {}
+_LIVE_LOCK = threading.Lock()
 
 
 class Refused(Exception):
     """The bundle was refused: no ref was written."""
+
+
+class Unsettled(Exception):
+    """The ref transaction was sent, and whether it committed cannot be read back."""
 
 
 def _parsed[T](what: str, parse: Callable[[], T]) -> T:
@@ -65,8 +86,14 @@ class Caps:
     unpacked: int = 500 * 2**20
 
 
-def _git(common: Path, *args: str, data: bytes = b"") -> subprocess.CompletedProcess[bytes]:
-    """Run git on the clone at ``common`` with no outside settings and no hooks."""
+def _git(
+    common: Path, *args: str, data: bytes = b"", late: type[Exception] = Refused
+) -> subprocess.CompletedProcess[bytes]:
+    """Run git on the clone at ``common`` with no outside settings and no hooks.
+
+    A git that runs too long raises ``late``: :class:`Refused` unless it may have
+    written a ref.
+    """
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, LC_ALL="C")
     command = ["git", f"--git-dir={common}", "--no-replace-objects"]
@@ -86,7 +113,7 @@ def _git(common: Path, *args: str, data: bytes = b"") -> subprocess.CompletedPro
             [*command, *args], input=data, capture_output=True, check=False, env=env, timeout=600
         )
     except subprocess.TimeoutExpired as error:
-        raise Refused(f"git {args[0]} took more than 600 s") from error
+        raise late(f"git {args[0]} took more than 600 s") from error
 
 
 def _ok(common: Path, why: str, *args: str, data: bytes = b"") -> str:
@@ -105,7 +132,10 @@ def accept(
 
     ``given`` is the head the box was given, and ``expect`` the commit ``run/<task>``
     pointed at then (None: it did not exist). Raise :class:`Refused`, with no ref
-    written, unless every check holds and the branch has not moved since.
+    written, unless every check holds and the branch has not moved since. Raise
+    :class:`Unsettled` when the ref transaction did not finish cleanly and the import ref
+    cannot be read back, or the record cannot be moved into place: the refs may have
+    moved, and the bundle is left for the next call to record.
     """
     if not ID.fullmatch(task) or n < 1 or not COMMIT.fullmatch(given):
         raise Refused(f"session {n} of task {task!r} given {given!r} is not one the loop names")
@@ -124,7 +154,10 @@ def accept(
     try:
         folder.mkdir(parents=True, exist_ok=True)
         _recover(common, task, folder)
-        work = Path(tempfile.mkdtemp(prefix=f".{n}-{os.getpid()}-", dir=folder))  # its own
+        with _LIVE_LOCK:  # made and marked live at once, so no recovery takes it
+            work = Path(tempfile.mkdtemp(prefix=f".{n}-{os.getpid()}-", dir=folder))
+            live = _inode(work)
+            _LIVE[live] = _LIVE.get(live, 0) + 1
     except OSError as error:
         raise Refused(f"the bundle cannot be stored: {error}") from error
     keep = False  # whether the refs may have moved with the record not yet in place
@@ -140,34 +173,97 @@ def accept(
             f"option no-deref\nupdate refs/heads/run/{task} {head} {expect or absent}\n"
             "prepare\ncommit\n"
         )
-        keep = True  # an interrupt, a timeout or a failed move leaves it for _recover
-        done = _git(common, "update-ref", "--stdin", data=moves.encode())
-        if done.returncode:
-            keep = False
-            said = done.stderr.decode(errors="replace").strip()[:300]
-            raise Refused(f"compare-and-set on run/{task} lost: {said}")
-        (work / "bundle").replace(folder / f"{n}.bundle")  # committed: kept as the record
+        keep = True  # an interrupt, or an unsettled end, leaves it for _recover
+        try:
+            done = _git(common, "update-ref", "--stdin", data=moves.encode(), late=Unsettled)
+            if done.returncode == 0:
+                (work / "bundle").replace(folder / f"{n}.bundle")  # kept as the record
+                keep = False
+                return head
+            why = f"git said: {done.stderr.decode(errors='replace').strip()[:300]}"
+        except (Unsettled, OSError) as error:  # timed out (git killed and reaped), or a disk error
+            why = str(error)
+        try:
+            _settle(common, task, n, head, work, why)
+        except Refused:
+            keep = False  # it did not commit: nothing moved, nothing to record
+            raise
         keep = False
         return head
     finally:
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
+        with _LIVE_LOCK:
+            _LIVE[live] -= 1
+            if not _LIVE[live]:
+                del _LIVE[live]
+
+
+def _inode(path: Path) -> tuple[int, int]:
+    """Return the device and inode of ``path``, the same under any spelling of it."""
+    seen = os.stat(path)
+    return seen.st_dev, seen.st_ino
+
+
+def _settle(common: Path, task: str, n: int, head: str, work: Path, why: str) -> None:
+    """Read back whether the ref transaction of ``work`` committed, as git is gone now.
+
+    If the import ref names ``head`` and so does ``run/<task>``, the import stands: place
+    the record unless one is there. A rival call for the same ``n`` and head that lost
+    the compare-and-set lands here too and is told the import stands, which it does; it
+    keeps the record a committed call placed, but if the committer's own git also ended
+    uncleanly, either bundle, both checked, may be the record. Raise :class:`Refused` if
+    the import ref does not name ``head``, and :class:`Unsettled` if the refs cannot be
+    read, only the import ref moved, or the record cannot be placed.
+    """
+    ref, branch = f"refs/devloop/import/{task}/{n}", f"refs/heads/run/{task}"
+    unsettled = f"the refs may have moved: re-read run/{task} and import {n} ({why})"
+    try:
+        read = _git(
+            common, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", ref, branch
+        )
+    except (Refused, OSError) as error:
+        raise Unsettled(f"{unsettled}: {error}") from error
+    if read.returncode:
+        raise Unsettled(f"{unsettled}: the refs cannot be read")
+    lines = read.stdout.decode(errors="replace").splitlines()
+    if f"{ref} {head} " not in lines:
+        raise Refused(f"compare-and-set on run/{task} lost: {why}")
+    if f"{branch} {head} " not in lines:
+        raise Unsettled(f"{unsettled}: run/{task} does not name {head}")
+    try:
+        os.link(work / "bundle", work.parent / f"{n}.bundle")  # never over another's record
+    except FileExistsError:
+        pass  # placed by the call that committed, or by its rival with the same head
+    except OSError as error:
+        raise Unsettled(f"{unsettled}: the record cannot be kept: {error}") from error
 
 
 def _recover(common: Path, task: str, folder: Path) -> None:
-    """Finish or remove the folders in ``folder`` left by calls whose process is gone."""
+    """Finish or remove the folders in ``folder`` left by calls that are over.
+
+    A call is over when its process is gone or, for this process, when it has returned.
+    """
     for stale in folder.glob(".*"):
         name = WORK.fullmatch(stale.name)
         if not name or int(name[2]) < 2:
             continue  # not a work folder this module makes
         n, pid = name.groups()
-        try:
-            os.kill(int(pid), 0)
-            continue  # its call may still be running
-        except ProcessLookupError:
-            pass
-        except PermissionError:
-            continue
+        if int(pid) == os.getpid():
+            with _LIVE_LOCK:
+                try:
+                    if _inode(stale) in _LIVE:
+                        continue  # a call in this process is still using it
+                except FileNotFoundError:
+                    continue  # its call has removed it
+        else:
+            try:
+                os.kill(int(pid), 0)
+                continue  # its call may still be running
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                continue
         ref = _git(common, "rev-parse", "-q", "--verify", f"refs/devloop/import/{task}/{n}")
         heads = _git(common, "bundle", "list-heads", str(stale / "bundle")).stdout.split()
         record = folder / f"{n}.bundle"

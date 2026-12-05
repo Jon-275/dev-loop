@@ -21,13 +21,14 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import selectors
 import shutil
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
-import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -286,7 +287,16 @@ def _git(
 
 
 def _run_git(command: list[str], env: dict[str, str], verb: str) -> bytes:
-    """Run git's ``command``, its output under the cap and its time under the limit."""
+    """Run git's ``command``, its output under the cap and its time under the limit.
+
+    The read itself keeps the limit, so a process that left git's group (``setsid``)
+    and holds its output cannot outlast it. Once its output ends, git has until the limit
+    to exit; then its group is killed in this thread, for anything it left there, and it
+    is reaped. On a timeout, the cap or an error the kill comes before the reap. After a
+    clean exit it comes after. A group id is not reused while any member lives, so it
+    reaches what git left; if git left nothing, the system could in principle have given
+    the id to a new group by then, the limit Plain's export and reap already have.
+    """
     with tempfile.TemporaryFile() as said:
         try:
             child = subprocess.Popen(
@@ -295,32 +305,22 @@ def _run_git(command: list[str], env: dict[str, str], verb: str) -> bytes:
                 stdout=subprocess.PIPE,
                 stderr=said,
                 env=env,
-                start_new_session=True,  # its group is killed whole: nothing it left keeps the pipe
+                start_new_session=True,  # its group is killed whole
             )
         except OSError as error:  # git itself cannot be started
             raise BoxError(f"git cannot run for the box: {error}") from error
-        expired = threading.Event()
-
-        def expire() -> None:
-            """Mark git as out of time, and stop it and all it started."""
-            expired.set()
-            _stop(child)
-
-        late = threading.Timer(_GIT_SECONDS, expire)
-        late.start()
+        deadline = time.monotonic() + _GIT_SECONDS
         try:
-            out = _bounded(child, MAX_STATUS)
+            out = _bounded(child, verb, deadline)
+            try:  # its output is closed: let it finish, not kill it mid-exit
+                child.wait(max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired as error:
+                raise BoxError(f"git {verb} took more than {_GIT_SECONDS} s in the box") from error
         finally:
-            late.cancel()
-            late.join()  # the timer's kill is done before the pid is reaped
-            _stop(child)  # git, and anything it left running
+            _stop(child)  # git, and anything it left in its group
             child.wait()
             if child.stdout is not None:
                 child.stdout.close()
-        if out is None:
-            raise BoxError(f"git {verb} wrote more than {MAX_STATUS} bytes in the box")
-        if expired.is_set():
-            raise BoxError(f"git {verb} took more than {_GIT_SECONDS} s in the box")
         if child.returncode:
             said.seek(0)
             text = said.read(500).decode(errors="replace").strip()
@@ -328,19 +328,25 @@ def _run_git(command: list[str], env: dict[str, str], verb: str) -> bytes:
     return out
 
 
-def _bounded(child: subprocess.Popen[bytes], cap: int) -> bytes | None:
-    """Read ``child``'s output as it comes; None, and git killed, once it passes ``cap``."""
+def _bounded(child: subprocess.Popen[bytes], verb: str, deadline: float) -> bytes:
+    """Read ``child``'s output to its end, under :data:`MAX_STATUS` bytes and by ``deadline``."""
     if child.stdout is None:  # not so: Popen was given stdout=PIPE
         raise BoxError("git's output cannot be read")
     chunks: list[bytes] = []
     total = 0
-    while chunk := os.read(child.stdout.fileno(), 1 << 16):
-        total += len(chunk)
-        if total > cap:
-            _stop(child)
-            return None
-        chunks.append(chunk)
-    return b"".join(chunks)
+    with selectors.DefaultSelector() as ready:  # not select(): any descriptor number works
+        ready.register(child.stdout, selectors.EVENT_READ)
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0 or not ready.select(left):
+                raise BoxError(f"git {verb} took more than {_GIT_SECONDS} s in the box")
+            chunk = os.read(child.stdout.fileno(), 1 << 16)
+            if not chunk:
+                return b"".join(chunks)
+            total += len(chunk)
+            if total > MAX_STATUS:
+                raise BoxError(f"git {verb} wrote more than {MAX_STATUS} bytes in the box")
+            chunks.append(chunk)
 
 
 def _stop(child: subprocess.Popen[bytes]) -> None:
