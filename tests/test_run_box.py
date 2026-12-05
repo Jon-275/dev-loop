@@ -276,7 +276,17 @@ def test_plain_gives_the_command_only_the_box_environment_and_no_input(
     plain.prepare(box, data, given, {})
     monkeypatch.setenv("LOOP_SECRET", "x")
     script = "env > ../env-was; cat > ../stdin-was; [ -t 0 ] || echo no > ../tty-was"
-    assert plain.run(box, ["sh", "-c", script], 30.0).how == "exited"
+    read, write = os.pipe()  # the loop's own input holds something the box must not read
+    os.write(write, b"typed by the owner\n")
+    os.close(write)
+    saved = os.dup(0)
+    os.dup2(read, 0)
+    try:
+        assert plain.run(box, ["sh", "-c", script], 30.0).how == "exited"
+    finally:
+        os.dup2(saved, 0)
+        os.close(saved)
+        os.close(read)
     folder = plain.folder(box)
     seen = dict(line.split("=", 1) for line in (folder / "env-was").read_text().splitlines())
     assert set(seen) - {"PWD", "SHLVL", "_", "OLDPWD"} == {"PATH", "LANG", "HOME", "TMPDIR"}
@@ -298,7 +308,7 @@ def test_plain_export_runs_no_command_the_box_set(
         " && git config filter.ev.il.required true"
         f" && git config core.fsmonitor 'touch {marker}'"
         " && printf 'f filter=evil\\ng filter=ev.il\\n' > .git/info/attributes"
-        " && echo changed > f && echo new > g && touch -t 200001010000 f"
+        " && echo 3 > f && echo new > g && touch -t 200001010000 f"  # same size: git must read it
     )
     assert plain.run(box, ["sh", "-c", script], 30.0).how == "exited"
     out = plain.export(box, 2**20)
