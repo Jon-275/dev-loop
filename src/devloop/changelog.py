@@ -13,11 +13,13 @@ nothing.
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+from devloop.atomic import NotFlushed, replace_file
 from devloop.config import Changelog
 from devloop.git import git, is_merge_ref
 
@@ -174,7 +176,8 @@ def insert(text: str, fragments: Sequence[Fragment], log: Changelog) -> str:
 def build(root: Path, log: Changelog, dry_run: bool = False) -> str:
     """Insert the fragments into the changelog and delete them; return the result.
 
-    With ``dry_run`` nothing is written or deleted.
+    With ``dry_run`` nothing is written or deleted. The changelog is replaced whole; a
+    fragment is deleted only once it is in place.
     """
     target = root / log.file
     current = target.read_text(encoding="utf-8")
@@ -184,7 +187,10 @@ def build(root: Path, log: Changelog, dry_run: bool = False) -> str:
     result = insert(current, fragments, log)
     if not dry_run:
         if result != current:
-            target.write_text(result, encoding="utf-8")
+            try:
+                replace_file(target, result)
+            except NotFlushed as error:  # the changelog is in place
+                print(f"warning: {error}", file=sys.stderr)
         for fragment in fragments:  # only a fragment whose entry landed is deleted
             if present(result, fragment, log):
                 fragment.path.unlink()

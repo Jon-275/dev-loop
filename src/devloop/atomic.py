@@ -10,6 +10,7 @@ import errno
 import os
 import secrets
 import stat
+from collections.abc import Sequence
 from pathlib import Path
 
 _NAME_BYTES = 64  # of the target's name kept in the temp name, so it stays under 255 bytes
@@ -36,11 +37,17 @@ class NotFlushed(OSError):
     """The new bytes are in place, but their folder could not be flushed to disk.
 
     The file is whole and holds the new bytes; only its survival of a power loss is not
-    proved. ``filename`` is the file written.
+    proved. ``filename`` is the file written, or a tuple of the files when there are several.
     """
 
     def __str__(self) -> str:
         """Say what was written and what was not proved."""
+        if isinstance(self.filename, tuple) and len(self.filename) > 1:
+            names = " and ".join(str(name) for name in self.filename)
+            return (
+                f"{names} were written, but their folder could not be flushed to disk "
+                f"({self.strerror}); they may not survive a power loss"
+            )
         return (
             f"{self.filename} was written, but its folder could not be flushed to disk "
             f"({self.strerror}); it may not survive a power loss"
@@ -69,6 +76,89 @@ def replace_file(
         NotFlushed: the new bytes are in place, but the folder flush failed.
         OSError: nothing was written.
 
+    """
+    replace_files([(path, data)], mode=mode, follow_links=follow_links)
+
+
+def replace_files(
+    items: Sequence[tuple[Path, str | bytes]],
+    *,
+    mode: int | None = None,
+    follow_links: bool = True,
+) -> None:
+    """Replace each path with its data, as :func:`replace_file`, writing all before any rename.
+
+    Every new file is written whole and flushed under its own temp name first; only then
+    is each renamed over its target, in order, and then each distinct folder is flushed
+    once. So a failure before the first rename leaves every target old and no temp of this
+    call. A rename that fails between two renames leaves the files already renamed new
+    and the rest old; their temps are removed and the error raised. A kill there leaves
+    the same split, and the temps not yet renamed stay behind.
+
+    The cleanup removes a temp name only while it still holds the file this call wrote,
+    so a file someone else puts at a name a rename freed is kept. Limits: a kill leaves
+    its temps (dot-named ``.tmp`` files, never swept); so does an interrupt raised in the
+    one step between :func:`_stage` returning and its temp being recorded; and a file
+    swapped in at a temp name between that check and the unlink is removed.
+
+    Raises:
+        NotFlushed: every new file is in place, but a folder flush failed; ``filename``
+            names the files in the folders that could not be flushed.
+        OSError: as above, nothing was written unless a rename after the first failed.
+
+    """
+    staged: list[tuple[str, str, tuple[int, int]]] = []
+    renamed = 0
+    try:
+        for path, data in items:
+            staged.append(_stage(path, data, mode, follow_links))
+        for temp, real, _ in staged:
+            os.replace(temp, real)
+            renamed += 1
+    except BaseException:
+        for temp, _, written in staged[renamed:]:
+            _remove_own(temp, written)
+        raise
+    folders: dict[str, list[str]] = {}
+    for _, real, _ in staged:
+        folders.setdefault(os.path.dirname(real), []).append(real)
+    failed: OSError | None = None
+    unflushed: list[str] = []
+    for folder, reals in folders.items():
+        try:
+            _sync_folder(folder)
+        except OSError as error:
+            failed = failed or error
+            unflushed.extend(reals)
+    if failed is not None:
+        names: str | tuple[str, ...] = unflushed[0] if len(unflushed) == 1 else tuple(unflushed)
+        raise NotFlushed(failed.errno, failed.strerror, names) from failed
+
+
+def _remove_own(temp: str, written: tuple[int, int]) -> None:
+    """Remove ``temp`` only if it is still the file this call wrote (device and inode).
+
+    A rename that returned before it was counted has freed the name, and someone else may
+    have taken it since: that file is not this call's to remove.
+    """
+    try:
+        info = os.lstat(temp)
+    except FileNotFoundError:
+        return
+    if (info.st_dev, info.st_ino) == written:
+        Path(temp).unlink(missing_ok=True)
+
+
+def _stage(
+    path: Path, data: str | bytes, mode: int | None, follow_links: bool
+) -> tuple[str, str, tuple[int, int]]:
+    """Write ``data`` to a new flushed temp beside ``path``.
+
+    Return the temp, the real target, and the temp's (device, inode), which name the file
+    written for as long as it exists.
+
+    The temp has its final mode before any byte is written. On any error the temp this
+    call created is removed, and a name it did not create is never removed.
     """
     if follow_links:
         real = os.path.realpath(path)
@@ -100,7 +190,7 @@ def replace_file(
             out.write(data.encode("utf-8") if isinstance(data, str) else data)
             out.flush()
             os.fsync(out.fileno())
-        os.replace(temp, real)
+            info = os.fstat(out.fileno())
     except BaseException:
         if handle >= 0:  # never remove a name this call did not create
             if out is None:
@@ -108,7 +198,4 @@ def replace_file(
                     os.close(handle)
             Path(temp).unlink(missing_ok=True)
         raise
-    try:
-        _sync_folder(folder)
-    except OSError as error:
-        raise NotFlushed(error.errno, error.strerror, real) from error
+    return temp, real, (info.st_dev, info.st_ino)

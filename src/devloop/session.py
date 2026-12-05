@@ -49,6 +49,8 @@ from pathlib import Path
 from types import FrameType
 from typing import Literal
 
+from devloop.atomic import NotFlushed, replace_file
+
 State = Literal["exited", "signalled", "timed_out", "stalled", "interrupted"]
 #: The variables a session inherits by default; none of them is a login or a token.
 MINIMAL = (
@@ -992,18 +994,14 @@ def _stop(agent: subprocess.Popen[bytes]) -> tuple[bool | None, bool]:
 
 
 def _write(record: Path, data: Mapping[str, object]) -> None:
-    """Replace the record in one step, through a new private file with a random name.
+    """Replace the record whole, private, through a new file with a random name.
 
     Written in place, a write that was cut short would leave half a record; and a file
-    with a known name could be a link someone left. A failed write leaves no file behind.
+    with a known name could be a link someone left. A failed write leaves the old record
+    and no file behind. A link at the record is itself replaced, never written through. A
+    folder that cannot be flushed is a warning: the record is in place.
     """
-    handle, name = tempfile.mkstemp(dir=record.parent, prefix=f"{record.name}.", suffix=".part")
     try:
-        with os.fdopen(handle, "w", encoding="utf-8") as out:
-            out.write(json.dumps(data, indent=2) + "\n")
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(name, record)
-    except BaseException:
-        Path(name).unlink(missing_ok=True)
-        raise
+        replace_file(record, json.dumps(data, indent=2) + "\n", mode=0o600, follow_links=False)
+    except NotFlushed as error:  # the record is in place
+        print(f"warning: {error}", file=sys.stderr)
