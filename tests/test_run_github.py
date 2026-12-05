@@ -247,6 +247,20 @@ def test_no_replies_file_is_nothing_to_post(tmp_path: Path) -> None:
     assert fake.calls == []
 
 
+@pytest.mark.parametrize("kind", ["not utf-8", "a folder"])
+def test_a_replies_file_that_cannot_be_read_is_a_world_error(tmp_path: Path, kind: str) -> None:
+    """An unreadable replies file stops the loop as not judged, never as a crash."""
+    fake = FakeGh(threads=_threads(_thread("T1", "finding")), mutation="{}")
+    path = tmp_path / "replies.json"
+    if kind == "a folder":
+        path.mkdir()
+    else:
+        path.write_bytes(b'[{"thread": "T1", "reply": "accepted: \xff"}]')
+    with pytest.raises(WorldError, match="cannot be read"):
+        GitHub("main", "o/r", fake).replies(PR, path, {"T1": "T1c1"})
+    assert not [c for c in fake.calls if "mutation" in str(c)]
+
+
 def test_more_threads_than_one_page_are_not_judged(tmp_path: Path) -> None:
     reply = json.loads(_threads())
     reply["data"]["repository"]["pullRequest"]["reviewThreads"]["pageInfo"]["hasNextPage"] = True
