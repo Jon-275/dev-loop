@@ -8,7 +8,7 @@ import stat
 from pathlib import Path
 
 import pytest
-from fsize_helpers import run_limited
+from fsize_helpers import fail_folder_flush, run_limited
 
 from devloop import atomic
 
@@ -137,9 +137,11 @@ def test_a_link_planted_at_the_temp_name_is_never_written_through(
     target.write_text("old", encoding="utf-8")
     victim.write_text("victim", encoding="utf-8")
     monkeypatch.setattr(secrets, "token_hex", lambda n: "0" * (2 * n))
-    (tmp_path / f".store.json.{'0' * 16}.tmp").symlink_to(victim)
+    planted = tmp_path / f".store.json.{'0' * 16}.tmp"
+    planted.symlink_to(victim)
     with pytest.raises(FileExistsError):
         atomic.replace_file(target, "new")
+    assert planted.is_symlink()  # a name this call did not create is never removed
     assert victim.read_text(encoding="utf-8") == "victim"
     assert target.read_text(encoding="utf-8") == "old"
 
@@ -152,3 +154,68 @@ def test_a_longest_name_is_replaced(tmp_path: Path, name: str) -> None:
     assert target.read_text(encoding="utf-8") == "new"
     assert not _temps(tmp_path)
     assert len(os.fsencode(atomic._temp_name(name))) <= 255  # macOS counts characters
+
+
+def test_a_folder_that_cannot_be_flushed_says_the_new_bytes_are_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "f.txt"
+    target.write_text("old", encoding="utf-8")
+    fail_folder_flush(monkeypatch)
+    with pytest.raises(atomic.NotFlushed) as raised:
+        atomic.replace_file(target, "new")
+    assert target.read_text(encoding="utf-8") == "new" and not _temps(tmp_path)
+    assert f"{target} was written, but its folder could not be flushed" in str(raised.value)
+
+
+@pytest.mark.parametrize("kind", ["valid", "dangling", "loop"])
+def test_without_following_links_a_link_is_replaced_and_its_target_untouched(
+    tmp_path: Path, kind: str
+) -> None:
+    link, victim = tmp_path / "records.json", tmp_path / "victim.json"
+    if kind == "valid":
+        victim.write_text("victim", encoding="utf-8")
+        victim.chmod(0o604)
+    if kind == "loop":
+        victim.symlink_to(link)
+    link.symlink_to(victim)
+    (tmp_path / "plain").write_text("x", encoding="utf-8")
+    atomic.replace_file(link, "new", follow_links=False)
+    assert not link.is_symlink() and link.read_text(encoding="utf-8") == "new"
+    assert _mode(link) == _mode(tmp_path / "plain")  # the link's target lends no mode
+    if kind == "dangling":
+        assert not victim.exists()
+    elif kind == "valid":
+        assert victim.read_text(encoding="utf-8") == "victim" and _mode(victim) == 0o604
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write any file")
+def test_a_file_the_user_may_not_write_is_refused_as_write_text_refuses_it(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "AGENTS.md"
+    target.write_text("old", encoding="utf-8")
+    target.chmod(0o444)
+    with pytest.raises(PermissionError):
+        target.write_text("new", encoding="utf-8")
+    with pytest.raises(PermissionError):
+        atomic.replace_file(target, "new")
+    assert target.read_text(encoding="utf-8") == "old" and not _temps(tmp_path)
+
+
+def test_a_failure_opening_the_temp_file_leaks_no_descriptor_and_no_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "f.txt"
+    target.write_text("old", encoding="utf-8")
+    before = len(os.listdir("/dev/fd"))
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise MemoryError
+
+    monkeypatch.setattr(os, "fdopen", fail)
+    with pytest.raises(MemoryError):
+        atomic.replace_file(target, "new")
+    monkeypatch.undo()
+    assert len(os.listdir("/dev/fd")) == before
+    assert target.read_text(encoding="utf-8") == "old" and not _temps(tmp_path)

@@ -25,7 +25,7 @@ from pathlib import Path
 
 from devloop import task_file as tf
 from devloop import task_records as tr
-from devloop.atomic import replace_file
+from devloop.atomic import NotFlushed, replace_file
 from devloop.task_file import Task
 from devloop.task_records import PassedAt, Record, Regressed, TaskFile
 
@@ -194,7 +194,9 @@ def update_record(root: Path, task_id: str, expected: Record, new: Record) -> bo
     rename: a reader, or an interruption, sees the old file or the new one.
 
     Raises:
-        OSError: the file could not be written; the old file is as it was.
+        OSError: the file could not be written; the old file is as it was. When only
+            the flush of its folder fails after the rename, the record is in place: that
+            is a warning on stderr and a return of True, not an error.
         StoreError: the records there now cannot be read, or ``new`` would make them a
             file no read accepts (a record that is not valid, or a pull request another
             task already has); nothing was written.
@@ -215,7 +217,10 @@ def update_record(root: Path, task_id: str, expected: Record, new: Record) -> bo
             raise StoreError(
                 f"recording {task_id} would leave records no read accepts: {error}"
             ) from error
-        replace_file(path, text, mode=0o600)
+        try:
+            replace_file(path, text, mode=0o600, follow_links=False)
+        except NotFlushed as error:  # the record is in place: it was recorded
+            print(f"warning: {error}", file=sys.stderr)
     return True
 
 

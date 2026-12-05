@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fsize_helpers import run_limited
+from fsize_helpers import fail_folder_flush, run_limited
 
 from devloop import lessons as ls
 from devloop.cli import main
@@ -185,6 +185,24 @@ def test_an_agents_md_write_cut_short_keeps_the_hand_written_text(tmp_path: Path
     assert "written: docs/lessons-learned.md, data/lessons.json; not written: AGENTS.md" in (
         done.stderr
     )
+
+
+def test_outputs_written_but_not_flushed_count_as_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, clean = tmp_path / "root", tmp_path / "clean"
+    root.mkdir()
+    _lessons_project(root)
+    shutil.copytree(root, clean)
+    assert main(["lessons", "--root", str(clean)]) == 0
+    capsys.readouterr()
+    fail_folder_flush(monkeypatch)
+    assert main(["lessons", "--root", str(root)]) == 0
+    monkeypatch.undo()
+    assert _contents(root) == _contents(clean)
+    out = capsys.readouterr()
+    assert out.err.count("was written, but its folder could not be flushed to disk") == 3
+    assert "not written" not in out.err and "Wrote the lessons" in out.out
 
 
 @pytest.mark.parametrize(

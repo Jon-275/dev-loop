@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from budgets import reads
-from fsize_helpers import run_limited
+from fsize_helpers import fail_folder_flush, run_limited
 from review_helpers import PROVIDER
 
 from devloop.cli import main
@@ -284,6 +284,20 @@ def test_a_store_that_cannot_be_renamed_into_place_is_as_it_was(
     assert "No space left on device; the store is as it was" in err
     assert store.read_text() == OLD_STORE
     assert not list(store.parent.glob(".*.tmp"))
+
+
+def test_a_store_written_but_not_flushed_is_reported_as_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _store_project(tmp_path)
+    monkeypatch.setattr(fb, "collect", lambda *a, **k: BIG_STORE)
+    fail_folder_flush(monkeypatch)
+    assert fb.main(tmp_path, {"GITHUB_TOKEN": "t", "GITHUB_REPOSITORY": "o/r"}) == 0
+    monkeypatch.undo()
+    assert json.loads(store.read_text()) == BIG_STORE
+    out = capsys.readouterr()
+    assert "was written, but its folder could not be flushed to disk" in out.err
+    assert "as it was" not in out.err and "Collected feedback: 1 records" in out.out
 
 
 @pytest.mark.parametrize("named", ["claude", "nobody"], ids=["a-reviewer", "no-reviewer"])

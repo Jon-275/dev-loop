@@ -1,4 +1,4 @@
-"""Run Python in a child process whose files cannot grow past a size limit.
+"""Faults for file writes: a size limit in a child process, and a folder that cannot be flushed.
 
 A write past the limit fails part-way with EFBIG (``SIGXFSZ`` is ignored), the way a full
 disk does, for old and new code alike. It runs in a child because pytest's own output
@@ -7,11 +7,15 @@ capture writes to temporary files that the limit would also cut.
 
 from __future__ import annotations
 
+import errno
 import os
+import stat
 import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+
+import pytest
 
 PRELUDE = """\
 import resource, signal
@@ -35,3 +39,15 @@ def run_limited(
         timeout=60,
         check=False,
     )
+
+
+def fail_folder_flush(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``os.fsync`` of a folder fail, as on a file system that cannot flush one."""
+    real = os.fsync
+
+    def fsync(handle: int) -> None:
+        if stat.S_ISDIR(os.fstat(handle).st_mode):
+            raise OSError(errno.EINVAL, "Invalid argument")
+        real(handle)
+
+    monkeypatch.setattr(os, "fsync", fsync)

@@ -30,7 +30,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from devloop.atomic import replace_file
+from devloop.atomic import NotFlushed, replace_file
 from devloop.github_client import (
     GITHUB_API,
     GITHUB_GRAPHQL,
@@ -628,6 +628,8 @@ def main(root: Path, env: Mapping[str, str]) -> int:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         replace_file(path, json.dumps(store, indent=2) + "\n")
+    except NotFlushed as error:
+        print(f"devloop feedback: warning: {error}", file=sys.stderr)
     except OSError as error:
         print(
             f"devloop feedback: could not write {path}: {error}; the store is as it was",

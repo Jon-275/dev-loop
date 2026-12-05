@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from devloop.atomic import replace_file
+from devloop.atomic import NotFlushed, replace_file
 from devloop.config import Lessons
 
 TOP_RULES = 10
@@ -410,6 +410,8 @@ def main(root: Path, notes: Path | None) -> int:
         try:
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             replace_file(root / rel, text)
+        except NotFlushed as error:
+            print(f"devloop lessons: warning: {error}", file=sys.stderr)
         except (OSError, UnicodeError) as error:
             rest = [name for name, _ in outputs[len(written) :]]
             print(

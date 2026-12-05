@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from fsize_helpers import run_limited
+from fsize_helpers import fail_folder_flush, run_limited
 
 from devloop import pr_open
 from devloop.pr_open import PRE_COMMIT_MARKER
@@ -195,6 +195,19 @@ def test_a_hook_write_cut_short_leaves_no_hook(clone: Clone) -> None:
     assert not hook.exists()
     assert done.returncode == 2
     assert f"could not write {hook}: " in done.stderr and "the hook is as it was" in done.stderr
+
+
+def test_a_hook_written_but_not_flushed_is_still_checked_and_installed(
+    clone: Clone, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hooks = clone.work / ".git" / "hooks"
+    fail_folder_flush(monkeypatch)
+    assert pr_open.install(functools.partial(subprocess.run, cwd=clone.work, env=clone.env)) == 0
+    monkeypatch.undo()
+    assert pr_open._runs_guard(hooks)
+    out = capsys.readouterr()
+    assert "was written, but its folder could not be flushed to disk" in out.err
+    assert "as it was" not in out.err and "installed the pre-push guard" in out.out
 
 
 def test_under_pre_commit_the_guard_becomes_the_legacy_hook(clone: Clone) -> None:
