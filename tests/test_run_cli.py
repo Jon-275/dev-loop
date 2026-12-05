@@ -87,7 +87,7 @@ class FakeGitHub:
             threads = {"pageInfo": {"hasNextPage": False}, "nodes": []}
             return json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": threads}}}})
         if args[0] == "api":
-            return "Merge gate\tsuccess\tgithub-actions[bot]\n"
+            return "Merge gate\tsuccess\tgithub-actions[bot]\t\n"  # no description
         if args[:2] == ["pr", "merge"] and self.pr is not None:
             assert args[-1] == head[0] == self.pr["headRefOid"]
             git(self.root, "fetch", "-q", "origin", "run/a")
@@ -211,20 +211,20 @@ def test_replies_go_only_to_the_threads_handed_to_the_session_and_once(root: Pat
     world = Real(clone, GitHub("main", "o/r", fake), Run(), "Merge gate")
     pr = PullRequest(1, "open", "h")
     with pytest.raises(WorldError, match="has no folder"):
-        world.replies(TASK, pr, 2, frozenset({"T1"}))
+        world.replies(TASK, pr, 2, {"T1": "T1c1"})
     review = clone.home / "sessions" / "a" / "2"
     review.mkdir(parents=True)
-    assert world.replies(TASK, pr, 2, frozenset({"T1"})) is True  # it left none
+    assert world.replies(TASK, pr, 2, {"T1": "T1c1"}) is True  # it left none
     stray = [{"thread": "T1", "reply": "accepted: ok"}, {"thread": "T2", "reply": "accepted: x"}]
     (review / "replies.json").write_text(json.dumps(stray))
     with pytest.raises(WorldError, match="not handed"):
-        world.replies(TASK, pr, 2, frozenset({"T1"}))
+        world.replies(TASK, pr, 2, {"T1": "T1c1"})
     assert (review / "replies.json").exists() and not [c for c in fake.calls if "thread=T1" in c]
     (review / "replies.json").write_text(json.dumps(stray[:1]))
-    assert world.replies(TASK, pr, 2, frozenset({"T1"})) is True
+    assert world.replies(TASK, pr, 2, {"T1": "T1c1"}) is True
     assert (review / "replies.posted.json").exists() and not (review / "replies.json").exists()
     posted = len(fake.calls)
-    assert world.replies(TASK, pr, 2, frozenset({"T1"})) is True
+    assert world.replies(TASK, pr, 2, {"T1": "T1c1"}) is True
     assert len(fake.calls) == posted  # nothing is sent twice
 
 
@@ -234,7 +234,7 @@ def test_hand_writes_the_threads_and_returns_their_ids(root: Path) -> None:
     clone = Clone(root, "main")
     fake = FakeGh(threads=_threads(_thread("T1", "finding")))
     world = Real(clone, GitHub("main", "o/r", fake), Run(), "Merge gate")
-    assert world.hand(TASK, PullRequest(1, "open", "h"), 3) == frozenset({"T1"})
+    assert world.hand(TASK, PullRequest(1, "open", "h"), 3) == {"T1": "T1c1"}
     assert (clone.home / "sessions" / "a" / "3" / "threads.json").exists()
 
 
