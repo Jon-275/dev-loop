@@ -350,8 +350,8 @@ def _executable(name: str, context: Context, moved: bool) -> None:
     """Refuse a program the agent could have written.
 
     That is a path run from anywhere but the project root, a path that leads (links
-    followed, case ignored) to a file under ``writable`` that is not protected, or a bare name found on ``PATH`` inside the
-    project.
+    followed, case ignored) to a file under ``writable`` that is not protected, or a
+    bare name found on ``PATH`` inside the project.
     """
     if "/" in name:
         if moved or context.cwd != context.root:
