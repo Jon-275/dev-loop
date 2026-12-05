@@ -315,8 +315,10 @@ collaborator counts.
   store its suppressions and labelled examples are not applied, so a finding they would
   hold back is posted; without the patterns file the review runs without its known
   failure patterns. Entries inside a list are not checked one by one: an entry that is
-  not an object is skipped, and an object whose fields have the wrong type is used with
-  each field turned into text (a known gap, out of scope of decision 0026).
+  not an object is skipped, and an object whose fields have the wrong type is still
+  used: a wrong-typed title, rule or url is turned into text, and a wrong-typed severity,
+  dimension or path falls back to `?`, `unknown` or `unknown file` (a known gap, out of
+  scope of decision 0026).
 
 ## Metrics
 
