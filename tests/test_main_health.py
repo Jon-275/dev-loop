@@ -3,6 +3,7 @@
 import json
 import os
 import random
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -32,13 +33,36 @@ class FakeGh:
         self.calls: list[list[str]] = []
 
     def _nodes(self, args: list[str]) -> str:
-        """Answer the graphql listing the way ``--jq`` prints it: one object a line."""
+        """Answer the graphql listing as gh and GitHub do, printed by ``--jq``: one a line.
+
+        GitHub answers one page of ``first`` issues after the ``after`` cursor, with
+        ``pageInfo`` only when the query asks for it; a declared variable the query does
+        not use is an error. ``gh --paginate`` asks again with ``endCursor`` set only while
+        the answer carries ``pageInfo`` with ``hasNextPage``.
+        """
         fields = [args[i + 1] for i, arg in enumerate(args) if arg == "-F"]
         assert fields == ["label=main-red", "owner={owner}", "name={repo}"]
         if self.listing is not None:
             return self.listing
-        shown = self.open_issues if "--paginate" in args else self.open_issues[:100]
-        return "".join(json.dumps(issue) + "\n" for issue in shown)
+        query = " ".join(next(a for a in args if a.startswith("query=")).split())
+        size = re.search(r"first: (\d+)", query)
+        assert size is not None, "GitHub refuses a connection with no page size"
+        first = int(size.group(1))
+        uses_cursor = re.search(r"\bafter: \$endCursor\b", query) is not None
+        if "$endCursor: String" in query and not uses_cursor:
+            raise subprocess.CalledProcessError(1, ["gh", *args], stderr="endCursor not used")
+        has_page_info = re.search(r"pageInfo \{ hasNextPage endCursor \}", query) is not None
+        lines: list[str] = []
+        cursor = 0
+        for _ in range(len(self.open_issues) // first + 2):  # gh stops when GitHub says so
+            start = cursor if uses_cursor else 0
+            page = self.open_issues[start : start + first]
+            lines += [json.dumps(issue) + "\n" for issue in page]
+            more = start + first < len(self.open_issues)
+            if "--paginate" not in args or not has_page_info or not more:
+                return "".join(lines)
+            cursor = start + first
+        raise AssertionError("gh would page forever: the query ignores its cursor")
 
     def __call__(self, args: list[str]) -> str:
         """Answer one gh command, changing the store as gh would."""
