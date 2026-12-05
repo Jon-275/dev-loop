@@ -682,18 +682,20 @@ def test_the_gate_cannot_be_named_full_checks() -> None:
 
 
 @pytest.mark.parametrize(
-    "table",
+    "tables",
     [
-        'statuses = ["Review labels", "Full checks"]\n',
-        'checks = [{ name = "full checks", app = 1 }]\n',
+        '[gate]\nstatuses = ["Review labels", "Full checks"]\n',
+        '[gate]\nchecks = [{ name = "full checks", app = 1 }]\n',
+        # Review labels waits for what wait_for names, and the gate waits for Review labels.
+        '[labels]\nwait_for = ["Full checks"]\n[gate]\nstatuses = ["Review labels"]\n',
     ],
 )
-def test_the_gate_cannot_wait_for_the_full_run_it_starts_itself(table: str) -> None:
+def test_the_gate_cannot_wait_for_the_full_run_it_starts_itself(tables: str) -> None:
     """It starts the run once all else passed: a Full checks prerequisite would never pass."""
     with pytest.raises(ConfigError, match="the gate starts that run itself"):
-        parse_config(BASE + f'[gate]\n{table}full_workflow = "pr-full-checks.yml"\n')
+        parse_config(BASE + tables + 'full_workflow = "pr-full-checks.yml"\n')
     # With no full_workflow some other job posts it, so waiting for it is allowed.
-    assert parse_config(BASE + f"[gate]\n{table}").gate.full_workflow == ""
+    assert parse_config(BASE + tables).gate.full_workflow == ""
 
 
 def test_tier1_merge_lets_merge_tiers_name_tier_1_and_defaults_to_every_tier() -> None:
