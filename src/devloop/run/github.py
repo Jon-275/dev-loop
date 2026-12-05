@@ -263,8 +263,9 @@ class GitHub:
 
         ``handed`` holds the threads the session was given, each with the id of its last
         comment then (:meth:`write_threads`). The file is refused whole (WorldError,
-        nothing posted) when it is not a list of ``{"thread", "reply"}`` texts, names a
-        thread outside ``handed``, or has two replies to one thread: an ``accepted:``
+        nothing posted) when it cannot be read as UTF-8 text, is not a list of
+        ``{"thread", "reply"}`` texts, names a thread outside ``handed``, or has two
+        replies to one thread: an ``accepted:``
         reply resolves its thread, and a ``rejected:`` one after it would then be lost.
         A reply labelled ``accepted:`` or ``rejected:`` to a thread still open is posted
         as :func:`render` writes it, so it links and mentions nothing; an unlabelled one
@@ -285,7 +286,11 @@ class GitHub:
 
     def _replies(self, pr: PullRequest, path: Path, handed: Mapping[str, str]) -> bool:
         """Post the replies in ``path``; see :meth:`replies`."""
-        wanted: Any = _json(path.read_text(encoding="utf-8"), "replies")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            raise WorldError(f"{path} cannot be read: {error!r}") from error
+        wanted: Any = _json(text, "replies")
         if not isinstance(wanted, list):
             raise WorldError(f"{path} is not a list of replies")
         seen: set[str] = set()
