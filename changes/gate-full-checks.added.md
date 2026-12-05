@@ -2,7 +2,8 @@
   `gate-full.yml` called in place of `gate.yml`, the strict lane passes only on a run of
   that workflow, started from the default branch at a commit it contains, that names the
   pull request, its head and its current test-merge tree, and passed. The gate starts
-  the run when the reviews are done (a job that holds only `actions: write`), never trusts
+  the run when the reviews are done (a job that holds only `actions: write` and
+  `pull-requests: read`, and starts nothing once the head or test merge has moved), never trusts
   a `Full checks` status, and never starts a run again after one failed.
   A start that fails posts a failure while the gate's newest status on the head is
   still its own (the refresh retries it), and a second start finds the first run.
