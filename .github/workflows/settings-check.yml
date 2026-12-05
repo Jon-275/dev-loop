@@ -32,6 +32,9 @@
 # the issue open. Judge it with `devloop doctor --repo OWNER/NAME` run locally by an
 # administrator, where "not judged" still exits 3.
 #
+# Every open issue with the label is read, a page at a time, so the issue is found
+# however many other labelled issues are open.
+#
 # Only one run per repository works on the issue at a time. Its calls to GitHub use the
 # shared retry function, so one 502 does not fail the run; any call that still fails
 # fails the step. When the comparison breaks or runs out of time, the issue step still
@@ -174,9 +177,18 @@ jobs:
             return 1
           }
           issues="repos/${GITHUB_REPOSITORY}/issues"
-          open_issues() {  # every open issue with the label and exactly this title, oldest first
-            gh_api -X GET "$issues" -f state=open -f labels="$LABEL" -f per_page=100 \
-              --jq '[.[] | select(.pull_request == null and .title == env.TITLE) | .number] | sort | .[]'
+          open_issues() {  # every open issue with the label and exactly this title, oldest first, every page
+            gh_api graphql --paginate -f owner="${GITHUB_REPOSITORY%%/*}" -f name="${GITHUB_REPOSITORY#*/}" \
+              -f label="$LABEL" -f query='
+                query($owner: String!, $name: String!, $label: String!, $endCursor: String) {
+                  repository(owner: $owner, name: $name) {
+                    issues(states: OPEN, labels: [$label], first: 100, after: $endCursor) {
+                      nodes { number title }
+                      pageInfo { hasNextPage endCursor }
+                    }
+                  }
+                }' \
+              --jq '.data.repository.issues.nodes[] | select(.title == env.TITLE) | .number' | sort -n
           }
           numbers="$(open_issues)"
           # shellcheck disable=SC2086  # the numbers are split into one argument each
