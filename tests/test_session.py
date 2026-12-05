@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from fsize_helpers import fail_folder_flush
 from process_helpers import gone, group_gone
 
 from devloop import session
@@ -351,7 +352,12 @@ def test_a_record_that_cannot_be_written_still_stops_the_agent_and_raises(
     with pytest.raises(OSError, match="disk full"):
         session.launch(asked)
     monkeypatch.undo()
-    assert not list(asked.record.parent.glob("*.part"))
+    # Exactly what a launch leaves: a glob for one temp name could miss another one.
+    assert sorted(path.name for path in asked.record.parent.iterdir()) == [
+        "agent.log",
+        "session.json",
+        "session.json.lock",
+    ]
     if failing == 1:  # before the agent started: the record was never written
         assert not asked.log.read_text(encoding="utf-8")
         record = session.read_record(asked.record)
@@ -363,6 +369,66 @@ def test_a_record_that_cannot_be_written_still_stops_the_agent_and_raises(
     record = session.read_record(asked.record)
     assert record["state"] == {2: "interrupted", 3: "abandoned"}[failing]
     assert isinstance(record["pgid"], int) and group_gone(record["pgid"])
+
+
+def test_the_record_s_folder_is_flushed_after_each_record_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record that was written survives a power loss: its folder is flushed each time."""
+    asked = request(tmp_path, "")
+    folder = asked.record.parent.stat().st_ino
+    events: list[str] = []
+    real_sync, real_replace = os.fsync, os.replace
+
+    def sync(handle: int) -> None:
+        if os.fstat(handle).st_ino == folder:
+            events.append("folder")
+        real_sync(handle)
+
+    def replace(source: str, target: str) -> None:
+        real_replace(source, target)
+        if Path(target) == asked.record:
+            events.append("record")
+
+    monkeypatch.setattr(os, "fsync", sync)
+    monkeypatch.setattr(os, "replace", replace)
+    assert session.launch(asked).state == "exited"
+    assert events == ["record", "folder"] * 3
+
+
+def test_a_folder_that_cannot_be_flushed_is_a_warning_and_the_session_still_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The record is in place, so the session runs to its end and says what was not proved."""
+    fail_folder_flush(monkeypatch)
+    asked = request(tmp_path, "")
+    result = session.launch(asked)
+    assert (result.state, result.exit_code) == ("exited", 0)
+    assert session.read_record(asked.record)["state"] == "exited"
+    assert f"{asked.record} was written, but its folder could not be flushed" in (
+        capsys.readouterr().err
+    )
+
+
+def test_a_link_an_agent_leaves_at_the_record_is_replaced_and_never_written_through(
+    tmp_path: Path,
+) -> None:
+    """The agent's process may change the output folder; the record's target stays put."""
+    asked = request(tmp_path, "")
+    outside = tmp_path / "outside.json"
+    agent = f"""
+import os, time
+record = {str(asked.record)!r}
+while '"pgid"' not in open(record).read():
+    time.sleep(0.01)
+os.unlink(record)
+os.symlink({str(outside)!r}, record)
+"""
+    (tmp_path / "agent.py").write_text(agent, encoding="utf-8")
+    assert session.launch(asked).state == "exited"
+    assert not asked.record.is_symlink() and not outside.exists()
+    assert stat.S_IMODE(asked.record.lstat().st_mode) == 0o600
+    assert session.read_record(asked.record)["state"] == "exited"
 
 
 def test_a_stop_signal_is_replayed_to_the_caller_also_when_the_final_record_fails(

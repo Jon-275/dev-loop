@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import secrets
 import stat
@@ -219,3 +220,120 @@ def test_a_failure_opening_the_temp_file_leaks_no_descriptor_and_no_temp(
     monkeypatch.undo()
     assert len(os.listdir("/dev/fd")) == before
     assert target.read_text(encoding="utf-8") == "old" and not _temps(tmp_path)
+
+
+# ``replace_files``: every new file is written whole before any is renamed.
+
+
+def _pair(folder: Path) -> tuple[Path, Path]:
+    """Return two files in ``folder`` holding ``old a`` and ``old b``."""
+    a, b = folder / "a", folder / "b"
+    a.write_text("old a", encoding="utf-8")
+    b.write_text("old b", encoding="utf-8")
+    return a, b
+
+
+def _texts(*paths: Path) -> list[str]:
+    """Return the text of each of ``paths``."""
+    return [path.read_text(encoding="utf-8") for path in paths]
+
+
+def test_a_taken_temp_name_for_the_second_file_leaves_both_old_and_no_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, b = _pair(tmp_path)
+    outside = tmp_path / "outside"
+    monkeypatch.setattr(secrets, "token_hex", lambda n: "0" * (2 * n))
+    planted = tmp_path / f".b.{'0' * 16}.tmp"
+    planted.symlink_to(outside)
+    with pytest.raises(FileExistsError):
+        atomic.replace_files([(a, "new a"), (b, "new b")])
+    assert _texts(a, b) == ["old a", "old b"]
+    assert _temps(tmp_path) == [planted] and planted.is_symlink()
+    assert not outside.exists()
+
+
+def test_a_second_file_cut_short_by_the_size_limit_leaves_both_old(tmp_path: Path) -> None:
+    a, b = _pair(tmp_path)
+    done = run_limited(
+        "from pathlib import Path\nfrom devloop.atomic import replace_files\nlimit(100)\n"
+        "replace_files([(Path('a'), 'x' * 50), (Path('b'), 'y' * 1000)])\n",
+        tmp_path,
+    )
+    assert done.returncode != 0 and "File too large" in done.stderr
+    assert _texts(a, b) == ["old a", "old b"]
+    assert not _temps(tmp_path)
+
+
+def test_both_files_are_whole_with_their_modes_before_the_first_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, b = _pair(tmp_path)
+    a.chmod(0o640)
+    b.chmod(0o604)
+    seen: list[list[tuple[bytes, int]]] = []
+    real = os.replace
+
+    def spy(src: str, dst: str) -> None:
+        seen.append(sorted((temp.read_bytes(), _mode(temp)) for temp in _temps(tmp_path)))
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", spy)
+    atomic.replace_files([(a, "new a"), (b, "new b")])
+    assert seen[0] == [(b"new a", 0o640), (b"new b", 0o604)]
+    assert _texts(a, b) == ["new a", "new b"] and (_mode(a), _mode(b)) == (0o640, 0o604)
+
+
+def test_a_second_rename_that_fails_leaves_the_first_new_the_second_old_and_no_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, b = _pair(tmp_path)
+    real, calls = os.replace, [0]
+
+    def full(src: str, dst: str) -> None:
+        calls[0] += 1
+        if calls[0] == 2:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real(src, dst)
+        Path(src).write_text("planted", encoding="utf-8")  # the freed name, taken again
+
+    monkeypatch.setattr(os, "replace", full)
+    with pytest.raises(OSError, match="No space left"):
+        atomic.replace_files([(a, "new a"), (b, "new b")])
+    assert _texts(a, b) == ["new a", "old b"]
+    assert _texts(*_temps(tmp_path)) == ["planted"]  # b's temp is gone; a name not its own kept
+
+
+def test_each_folder_is_flushed_once_after_the_last_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    folders = {tmp_path.stat().st_ino: "top", other.stat().st_ino: "other"}
+    events: list[str] = []
+    real_sync, real_replace = os.fsync, os.replace
+
+    def sync(handle: int) -> None:
+        info = os.fstat(handle)
+        events.append(folders[info.st_ino] if stat.S_ISDIR(info.st_mode) else "file")
+        real_sync(handle)
+
+    def replace(src: str, dst: str) -> None:
+        events.append("rename")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "fsync", sync)
+    monkeypatch.setattr(os, "replace", replace)
+    atomic.replace_files([(tmp_path / "a", "a"), (other / "b", "b"), (tmp_path / "c", "c")])
+    assert events == [*["file"] * 3, *["rename"] * 3, "top", "other"]
+
+
+def test_files_whose_folder_cannot_be_flushed_are_all_named_and_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, b = _pair(tmp_path)
+    fail_folder_flush(monkeypatch)
+    with pytest.raises(atomic.NotFlushed) as raised:
+        atomic.replace_files([(a, "new a"), (b, "new b")])
+    assert _texts(a, b) == ["new a", "new b"] and not _temps(tmp_path)
+    assert f"{a} and {b} were written, but their folder could not be flushed" in str(raised.value)

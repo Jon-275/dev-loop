@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from test_bench_runner import FAKE_CLAUDE
 
-from devloop import __version__, session
+from devloop import __version__, atomic, session
 from devloop.bench import checks, hidden, runner, scorecard
 from devloop.bench.tasks import TASKS, Task
 from devloop.cli import main
@@ -234,15 +234,15 @@ def test_a_stop_during_a_save_leaves_a_true_scorecard(
         "run_task",
         lambda task, tool, command, out, timeout, version, trial, **k: _run(task.name, trial, PASS),
     )
-    real, calls = runner._part, [0]
+    real, calls = atomic._stage, [0]
 
-    def flaky(path: Path, text: str) -> Path:
+    def flaky(path: Path, data: str | bytes, mode: int | None, follow: bool) -> tuple[str, str]:
         calls[0] += 1
         if calls[0] == stop_at:
             raise KeyboardInterrupt
-        return real(path, text)
+        return real(path, data, mode, follow)
 
-    monkeypatch.setattr(runner, "_part", flaky)
+    monkeypatch.setattr(atomic, "_stage", flaky)
     out = tmp_path / "out"
     with pytest.raises(KeyboardInterrupt):
         main(
