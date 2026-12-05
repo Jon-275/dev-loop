@@ -94,7 +94,7 @@ devloop doctor --check    # check nothing has drifted; run this in CI
   branch's pull request, its checks and threads, and the last note ([status](docs/status.md)).
 - `devloop run`: work through the task file with a coding agent, one task at a time, to
   pull requests it merges (by default tiers 2 and 3, when you type yes), within a budget,
-  on your own machine only.
+  on your own machine only ([the loop](docs/run.md)).
 
 Full documentation: [concepts](docs/concepts.md), [adoption](docs/adoption.md),
 [configuration](docs/configuration.md) and [skills](docs/skills.md). Build it with
