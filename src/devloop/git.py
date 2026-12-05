@@ -1,11 +1,23 @@
-"""Small git helpers shared by the PR checks."""
+"""Small git helpers shared by the PR checks.
+
+Every git call here is bounded: one that does not answer within its time is stopped and
+raised as :class:`GitTimeout`, never returned as an empty answer.
+"""
 
 from __future__ import annotations
 
 import os
 import re
 import subprocess
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+
+#: How long a local git read may take: far above a slow read of a large repository, far
+#: below any job's limit. It bounds a git that hangs (a held lock, a prompt), not speed.
+LOCAL_TIMEOUT = 60.0
+#: How long a git call that asks a remote may take: devloop's own limit on GitHub's
+#: failures (decision 0012).
+NETWORK_TIMEOUT = 120.0
 
 #: A full commit id, SHA-1 or SHA-256. A shorter or longer run of hex digits can be a
 #: branch's name.
@@ -30,12 +42,55 @@ def ref_ok(ref: object) -> bool:
     return 0 < size <= 255 and not _BAD_REF.search(ref)
 
 
-def git(root: Path, *args: str) -> str:
-    """Run git in ``root`` with no inherited ``GIT_*`` variables and return its output."""
+def _verb(args: Sequence[str]) -> str:
+    """Return the git command in ``args``: the first argument that is not an option."""
+    return next((arg for arg in args if not arg.startswith("-")), "git")
+
+
+class GitTimeout(TimeoutError):
+    """Git did not answer within its time and was stopped.
+
+    It is an ``OSError`` ("git could not be run"), never a ``CalledProcessError``,
+    which callers read as an answer. The message names only the git command and the
+    seconds: never a path, a revision or anything git printed.
+    """
+
+    def __init__(self, args: Sequence[str], seconds: float) -> None:
+        """Say which git command (from ``args``) did not answer within ``seconds``."""
+        super().__init__(f"git {_verb(args)} did not answer within {seconds:g}s")
+
+
+def git(
+    root: Path,
+    *args: str,
+    timeout: float | None = None,
+    extra_env: Mapping[str, str] | None = None,
+) -> str:
+    """Run git in ``root`` with no inherited ``GIT_*`` variables and return its output.
+
+    ``extra_env`` is added after the inherited ``GIT_*`` variables are removed. The call
+    is stopped after ``timeout`` seconds (default :data:`LOCAL_TIMEOUT`, read at call
+    time); a timeout is never an empty answer.
+
+    Raises:
+        GitTimeout: git did not answer in time.
+        subprocess.CalledProcessError: git failed.
+
+    """
+    seconds = LOCAL_TIMEOUT if timeout is None else timeout
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    done = subprocess.run(
-        ["git", "-C", str(root), *args], env=env, check=True, capture_output=True, text=True
-    )
+    env.update(extra_env or {})
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), *args],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=seconds,
+        )
+    except subprocess.TimeoutExpired:
+        raise GitTimeout(args, seconds) from None
     return done.stdout
 
 
@@ -48,7 +103,10 @@ def is_merge_ref(root: Path) -> bool:
 
 
 def file_at(root: Path, revision: str, path: str) -> str:
-    """Return ``path``'s text at ``revision``, or ``""`` when it does not exist there."""
+    """Return ``path``'s text at ``revision``, or ``""`` when it does not exist there.
+
+    A git that does not answer raises :class:`GitTimeout`: it never reads as "absent".
+    """
     try:
         return git(root, "show", f"{revision}:{path}")
     except subprocess.CalledProcessError:

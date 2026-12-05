@@ -1,13 +1,17 @@
 """Reading the pull request through Git only: file lists, contents and diff parsing."""
 
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
-from review_helpers import DIFF, commit, run, section
+from review_helpers import DIFF, PROVIDER, commit, run, section
 
 from devloop.config import REVIEWED_FILES
+from devloop.git import GitTimeout
 from devloop.review import gitread
+from devloop.review import run as review_run
+from devloop.review.model import ReviewError
 
 
 def test_deleted_files_are_reviewed_from_the_diff(repo: Path) -> None:
@@ -143,3 +147,58 @@ def test_changed_between_shows_both_sides_of_a_rename(repo: Path) -> None:
     run(repo, "mv", "keep.py", "kept.py")
     head = commit(repo, "rename")
     assert sorted(gitread.changed_between(base, head, REVIEWED_FILES)) == ["keep.py", "kept.py"]
+
+
+@pytest.fixture()
+def short(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give a git read half a second."""
+    monkeypatch.setattr(gitread, "LOCAL_TIMEOUT", 0.5)
+
+
+@pytest.mark.usefixtures("hanging_git", "short")
+def test_a_git_that_hangs_fails_the_read_not_an_empty_file() -> None:
+    start = time.monotonic()
+    with pytest.raises(gitread.GitUnanswered, match="^git cat-file did not answer within 0.5s$"):
+        gitread.file_contents("a" * 40, "x")
+    assert time.monotonic() - start < 5
+
+
+def test_a_timeout_is_both_a_review_error_and_an_os_error() -> None:
+    error = gitread.GitUnanswered(["diff"], 1)
+    assert isinstance(error, ReviewError) and isinstance(error, OSError)
+    assert isinstance(error, GitTimeout) and not isinstance(error, subprocess.CalledProcessError)
+
+
+@pytest.mark.usefixtures("hanging_git", "short")
+def test_a_hosted_review_whose_git_hangs_fails_with_an_annotation(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    start = time.monotonic()
+    code = review_run.outcome(
+        PROVIDER, lambda: " ".join(gitread.changed_files("a" * 40, "b" * 40, REVIEWED_FILES))
+    )
+    assert time.monotonic() - start < 5
+    out, err = capsys.readouterr()
+    assert code == 1
+    (line,) = out.splitlines()
+    assert line.startswith("::error") and "git diff did not answer within 0.5s" in line
+    assert "Traceback" not in out + err
+
+
+def test_the_hardening_flags_are_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recording_git: Path
+) -> None:
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
+    assert gitread.run_git_diff(["--name-only", "x...y"], cwd=tmp_path) == ""
+    argv = (recording_git / "argv").read_text().splitlines()
+    env = (recording_git / "env").read_text().splitlines()
+    assert argv == [
+        "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--text",
+        "--name-only",
+        "x...y",
+    ]
+    assert [line for line in env if line.startswith("GIT_")] == []

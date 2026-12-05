@@ -13,9 +13,11 @@ import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from devloop.git import LOCAL_TIMEOUT
 from devloop.review.gitread import (
     EMPTY_TREE,
     SAFE_DIFF,
+    GitUnanswered,
     changed_between,
     git_environment,
     hunk_count,
@@ -47,10 +49,25 @@ MAX_OTHER_PART_FILES = 50
 
 
 def _git_code(args: list[str]) -> subprocess.CompletedProcess[str]:
-    """Run a read-only git command whose exit code is the answer; never raise on it."""
-    return subprocess.run(  # nosec B603 - fixed git arguments
-        ["git", *args], text=True, capture_output=True, env=git_environment(), check=False
-    )
+    """Run a read-only git command whose exit code is the answer.
+
+    It never raises on the exit code; it raises when git does not answer.
+
+    Raises:
+        GitUnanswered: git did not answer within :data:`~devloop.git.LOCAL_TIMEOUT`.
+
+    """
+    try:
+        return subprocess.run(  # nosec B603 - fixed git arguments
+            ["git", *args],
+            text=True,
+            capture_output=True,
+            env=git_environment(),
+            check=False,
+            timeout=LOCAL_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        raise GitUnanswered(args, LOCAL_TIMEOUT) from None
 
 
 def is_ancestor(older: str, newer: str) -> bool:

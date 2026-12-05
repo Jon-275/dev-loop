@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ from review_helpers import run
 
 from devloop.config import REVIEWED_FILES
 from devloop.review import increment as inc
-from devloop.review.gitread import changed_files, run_git_diff
+from devloop.review.gitread import GitUnanswered, changed_files, run_git_diff
 from devloop.review.model import Baseline, ReviewError
 
 WHO = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
@@ -195,3 +196,25 @@ def test_anything_else_gets_a_full_review(pr: Path, case: str) -> None:
         reviewed = "1" * 40
     plan = _plan(pr, None if case == "none" else Baseline(reviewed, old_base))
     assert plan.increment is None and not plan.nothing_new and "app.py" in plan.diff
+
+
+@pytest.fixture()
+def short(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give a git call half a second."""
+    monkeypatch.setattr(inc, "LOCAL_TIMEOUT", 0.5)
+
+
+@pytest.mark.usefixtures("hanging_git", "short")
+def test_is_ancestor_raises_when_git_hangs_never_answers() -> None:
+    start = time.monotonic()
+    with pytest.raises(GitUnanswered, match="^git cat-file did not answer within 0.5s$"):
+        inc.is_ancestor("a" * 40, "b" * 40)
+    assert time.monotonic() - start < 5
+
+
+@pytest.mark.usefixtures("hanging_git", "short")
+def test_merge_tree_raises_when_git_hangs() -> None:
+    start = time.monotonic()
+    with pytest.raises(GitUnanswered, match="^git merge-tree did not answer within 0.5s$"):
+        inc.merge_tree("a" * 40, "b" * 40)
+    assert time.monotonic() - start < 5

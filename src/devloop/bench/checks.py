@@ -24,7 +24,7 @@ from pathlib import Path
 
 from devloop import changelog
 from devloop.config import CONFIG_FILE, load_config
-from devloop.git import git
+from devloop.git import LOCAL_TIMEOUT, GitTimeout, git
 from devloop.size import measure, verdict
 
 from . import hidden
@@ -199,10 +199,21 @@ def _restore(copy: Path, path: str, content: bytes | None) -> None:
 
 
 def _base_bytes(root: Path, base: str, path: str) -> bytes:
-    """Return ``path``'s content at ``base``."""
-    return subprocess.run(
-        ["git", "-C", str(root), "show", f"{base}:{path}"], capture_output=True, check=True
-    ).stdout
+    """Return ``path``'s content at ``base``.
+
+    Raises:
+        GitTimeout: git did not answer within :data:`~devloop.git.LOCAL_TIMEOUT`.
+
+    """
+    try:
+        return subprocess.run(
+            ["git", "-C", str(root), "show", f"{base}:{path}"],
+            capture_output=True,
+            check=True,
+            timeout=LOCAL_TIMEOUT,
+        ).stdout
+    except subprocess.TimeoutExpired:
+        raise GitTimeout(["show"], LOCAL_TIMEOUT) from None
 
 
 def changelog_fragment(root: Path, base: str) -> Result:

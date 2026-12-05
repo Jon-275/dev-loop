@@ -7,7 +7,9 @@ The working directory is the pull request's checkout, which is untrusted data:
 - file contents are read from Git objects at the head commit, never the working tree,
   and symlinks are skipped, so a link to ``/proc/self/environ`` cannot send local files
   or the environment to a model;
-- no inherited ``GIT_*`` variable reaches git, so none can point it elsewhere.
+- no inherited ``GIT_*`` variable reaches git, so none can point it elsewhere;
+- every git call stops after :data:`~devloop.git.LOCAL_TIMEOUT` seconds, and a timeout
+  fails the read (:class:`GitUnanswered`), never returns an empty one.
 """
 
 from __future__ import annotations
@@ -20,9 +22,18 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from devloop.review.model import DiffLines
+from devloop.git import LOCAL_TIMEOUT, GitTimeout
+from devloop.review.model import DiffLines, ReviewError
 
 SYMLINK_MODE = "120000"
+
+
+class GitUnanswered(ReviewError, GitTimeout):
+    """Git did not answer in time while reading the pull request.
+
+    A review fails on it (a ``ReviewError``), and a command that handles "git could not
+    run" (an ``OSError``) handles it too.
+    """
 
 
 def git_environment() -> dict[str, str]:
@@ -43,16 +54,21 @@ def run_git(args: list[str], cwd: str | Path | None = None) -> str:
     the inherited descriptor: git names paths there, and in a job log that text is guarded.
 
     Raises:
+        GitUnanswered: git did not answer within :data:`~devloop.git.LOCAL_TIMEOUT`.
         subprocess.CalledProcessError: git failed.
 
     """
-    done = subprocess.run(  # nosec B603 - fixed git arguments
-        ["git", *args],
-        capture_output=True,
-        check=False,
-        cwd=Path.cwd() if cwd is None else cwd,
-        env=git_environment(),
-    )
+    try:
+        done = subprocess.run(  # nosec B603 - fixed git arguments
+            ["git", *args],
+            capture_output=True,
+            check=False,
+            cwd=Path.cwd() if cwd is None else cwd,
+            env=git_environment(),
+            timeout=LOCAL_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        raise GitUnanswered(args, LOCAL_TIMEOUT) from None
     if done.stderr:  # git quotes paths as bytes: a name that is not UTF-8 is still shown
         sys.stderr.write(done.stderr.decode("utf-8", "backslashreplace"))
     # Standard output as text mode read it: the locale's encoding, strictly, and every

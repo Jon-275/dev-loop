@@ -57,7 +57,7 @@ from pathlib import Path
 
 from devloop import job_log
 from devloop.config import CONFIG_FILE, load_config
-from devloop.git import file_at, git
+from devloop.git import NETWORK_TIMEOUT, file_at, git
 
 #: A released version: three numbers, none with a leading zero.
 VERSION = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
@@ -247,7 +247,15 @@ def remote_tags(root: Path, remote: str = "origin") -> set[str]:
 
     """
     try:
-        listing = git(root, "ls-remote", "--tags", remote)
+        # A credential prompt fails at once instead of waiting out the timeout.
+        listing = git(
+            root,
+            "ls-remote",
+            "--tags",
+            remote,
+            timeout=NETWORK_TIMEOUT,
+            extra_env={"GIT_TERMINAL_PROMPT": "0"},
+        )
     except (OSError, subprocess.CalledProcessError) as error:
         reason = getattr(error, "stderr", "") or str(error)
         raise ReadError(f"could not read the tags of {remote}: {reason.strip()}") from None

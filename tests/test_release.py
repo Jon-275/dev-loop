@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -449,3 +450,26 @@ def test_relative_paths_are_under_the_root_and_the_wheel_output_is_absolute(
     outputs = dict(line.split("=", 1) for line in (tmp_path / "out").read_text().splitlines())
     assert Path(outputs["wheel"]).is_absolute()
     assert Path(outputs["wheel"]).samefile(dist / "dev_loop-1.4.0-py3-none-any.whl")
+
+
+@pytest.mark.usefixtures("hanging_git")
+def test_a_tag_listing_that_hangs_is_a_read_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(release, "NETWORK_TIMEOUT", 0.5)
+    start = time.monotonic()
+    with pytest.raises(release.ReadError, match="git ls-remote did not answer within 0.5s"):
+        release.remote_tags(tmp_path)
+    assert time.monotonic() - start < 5
+
+
+def test_a_tag_listing_never_waits_at_a_credential_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recording_git: Path
+) -> None:
+    """Git is told not to prompt, and no other inherited ``GIT_*`` variable reaches it."""
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
+    assert release.remote_tags(tmp_path) == set()
+    argv = (recording_git / "argv").read_text().splitlines()
+    env = (recording_git / "env").read_text().splitlines()
+    assert argv == ["-C", str(tmp_path), "ls-remote", "--tags", "origin"]
+    assert [line for line in env if line.startswith("GIT_")] == ["GIT_TERMINAL_PROMPT=0"]

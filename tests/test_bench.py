@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from conftest import git
 
+from devloop import git as gitmod
 from devloop.bench import checks, hidden
 from devloop.bench.fixture import materialize
 from devloop.bench.tasks import TASKS
@@ -571,3 +572,23 @@ def test_an_untracked_pipe_is_never_read(tmp_path: Path, monkeypatch: pytest.Mon
         worker.join()
     assert not hung
     assert done == [checks.Result("no type: ignore", True, "none added")]
+
+
+@pytest.mark.usefixtures("hanging_git")
+def test_a_base_read_that_hangs_fails_its_check_with_the_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reading the base to revert the fix does not answer: that check fails and says why."""
+    monkeypatch.setenv("HANG_ON", "show")  # every other git call is the real one
+    root = tmp_path / "work"
+    base = materialize(root, "claude")
+    good_fix(root)
+    monkeypatch.setattr(checks, "LOCAL_TIMEOUT", 0.5)
+    monkeypatch.setattr(gitmod, "LOCAL_TIMEOUT", 0.5)
+    results = checks.run(TASKS["fix-bug"], root, base, hidden.load(TASKS["fix-bug"]))
+    assert [r.name for r in results] == [*TASKS["fix-bug"].checks, checks.HIDDEN]
+    (reverted,) = [r for r in results if r.name == "test fails without the fix"]
+    assert not reverted.passed
+    assert reverted.detail == (
+        "the check could not run: GitTimeout: `git show did not answer within 0.5s`"
+    )
