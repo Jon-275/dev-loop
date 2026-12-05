@@ -66,12 +66,16 @@ per trial), `interrupted`, `errors`, `not_run`, `per_task`, `cli_versions` and
 `tokens_total`, which holds for each kind its `total` (`null` when no trial reported
 that kind, never 0), `trials_counted` and `left_out`.
 
-Up to devloop 0.14, Claude Code got your shell's whole environment, and those scorecards
-say `environment: inherited`; from 0.15 they say `minimal`. The tasks, checks and hidden
-tests are the same, so pass counts compare when the CLI version and the model on each row
-match. A variable in the old shell (a model choice, a proxy, a Claude Code setting) could
-have changed an old run, and nothing recorded which: compare an `inherited` scorecard
-with a `minimal` one only with that in mind.
+Before this change, Claude Code got your shell's whole environment. No release wrote that
+into a scorecard: devloop 0.14.0 and earlier have no `environment` line, no hidden tests
+and other checks, so their scorecards do not compare with today's. Unreleased builds from
+`main` that wrote an `environment` line before this change say `environment: inherited`;
+from this change on it says `minimal`. The `environment` line marks the change, not a
+version number. The checks and the hidden tests also changed between those builds: the
+header's hidden-test hashes show a change to the hidden tests, and nothing shows one to
+the checks. A variable in the old shell (a model choice, a proxy, a Claude Code setting)
+could also have changed an `inherited` run, and nothing recorded which: compare an
+`inherited` scorecard with a `minimal` one only with both in mind.
 
 The agent runs in print mode (`claude -p`) with file edits accepted and pre-approved to
 run only `git`, Python and `devloop`; any other command is denied, since print mode

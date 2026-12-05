@@ -94,7 +94,8 @@ _NEW_LOG = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_APPEND
 class Environment:
     """What a session starts with: built by :func:`minimal_env`."""
 
-    #: ``minimal``; scorecards written before devloop 0.15 say ``inherited``.
+    #: ``minimal``. Before this change, Claude Code's benchmark sessions were ``inherited``
+    #: (docs/benchmark.md says which records show it).
     mode: str
     values: Mapping[str, str]
     #: How many of the caller's variables were not passed.
