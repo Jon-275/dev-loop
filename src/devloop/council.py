@@ -602,6 +602,22 @@ def _dependencies(root: Path, files: Sequence[str]) -> dict[str, str]:
 COUNCIL_STATUS = "council review"
 
 
+def checks_warnings(config: Config) -> list[str]:
+    """Return a warning when ``[checks]`` selects tests and no full run guards the merge.
+
+    Test selection never decides a merge only while the merge gate needs one full run on
+    the exact head (``gate.full_workflow``, with ``gate-full.yml`` called). Without it, a
+    required quick job that ran a selection is the merge evidence.
+    """
+    if config.checks is None or config.gate.full_workflow:
+        return []
+    return [
+        "[checks] selects the tests a push runs, but gate.full_workflow is not set: nothing "
+        "runs every test before a merge, so a selection could decide one. Set "
+        "gate.full_workflow and call gate-full.yml (docs/checks.md)"
+    ]
+
+
 def reviewer_warnings(config: Config) -> list[str]:
     """Return a warning when a ``reflection`` reviewer sends a key of its own to Reflection.
 
@@ -754,21 +770,130 @@ def _callers(root: Path, workflow: str) -> list[tuple[str, str, str]]:
     return found
 
 
+#: A test of a pull request's draft flag, in any spelling an expression allows:
+#: ``pull_request.draft``, ``['pull_request']['draft']``, ``['pull_request' ][ 'draft' ]``.
+_DRAFT = re.compile(r"""pull_request\s*['"]?\s*\]?\s*(?:\.|\[\s*['"])\s*draft\b""")
+#: A job's key, at the indent of the jobs under ``jobs:``.
+_JOB_KEY = re.compile(r"""\s*["']?([A-Za-z_][\w-]*)["']?\s*:""")
+
+
+def _jobs(lines: Sequence[str]) -> dict[str, str]:
+    """Return the text of each job under ``jobs:``, by name; empty when there is none."""
+    top = next((i for i, line in enumerate(lines) if re.match(r"jobs\s*:\s*$", line)), None)
+    if top is None:
+        return {}
+    found: dict[str, list[str]] = {}
+    indent, name = -1, ""
+    for line in lines[top + 1 :]:
+        if not line.strip():
+            continue
+        depth = len(line) - len(line.lstrip())
+        if depth == 0:
+            break
+        if indent < 0:
+            indent = depth
+        key = _JOB_KEY.match(line)
+        if depth == indent and key:
+            name = key.group(1)
+            found[name] = []
+        if name:
+            found[name].append(line)
+    return {key: "\n".join(text) for key, text in found.items()}
+
+
+def _needs(job: str) -> list[str] | None:
+    """Return the names a job's text lists under ``needs:``; ``None`` when unreadable.
+
+    One name, a list on one line, or a block of ``-`` items (indented, or at the key's
+    own indent). Any other shape, such as a list over several lines, is ``None``.
+    """
+    lines = job.splitlines()
+    for at, line in enumerate(lines):
+        said = re.match(r"(\s*)needs\s*:\s*(.*?)\s*$", line)
+        if not said:
+            continue
+        value = said.group(2)
+        if value.startswith("[") and not value.endswith("]"):
+            return None  # a list over several lines
+        if value:
+            names = value.removeprefix("[").removesuffix("]").split(",")
+        else:
+            depth, names = len(said.group(1)), []
+            for item in lines[at + 1 :]:
+                indent = len(item) - len(item.lstrip())
+                if item.strip() and (
+                    indent < depth or (indent == depth and item.strip()[0] != "-")
+                ):
+                    break
+                names.append(item.strip().removeprefix("-"))
+        found = [name.strip().strip("'\"") for name in names if name.strip()]
+        return found or None
+    return []
+
+
+def _skips_drafts(path: Path, job: str) -> bool:
+    """Return whether the calling ``job``, or a job it needs, tests the draft flag.
+
+    The jobs it needs, at any depth, count: one of them can skip or fail on a draft, and
+    the call is then skipped too. Another job of the file does not. When the jobs cannot
+    be told apart (no ``jobs:`` block, a need of a name not found, or a ``needs:`` this
+    reader cannot read), the whole file is read: a warning too many, never one too few.
+    """
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return False
+    bare = [line.split("#", 1)[0] for line in lines]
+    jobs = _jobs(bare)
+    whole = bool(_DRAFT.search("\n".join(bare)))
+    todo = _needs(job)
+    if todo is None:
+        return whole
+    texts, seen = [job], set[str]()
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        more = _needs(jobs[name]) if name in jobs else None
+        if more is None:
+            return whole
+        texts.append(jobs[name])
+        todo.extend(more)
+    return bool(_DRAFT.search("\n".join(texts)))
+
+
 def caller_warnings(root: Path) -> list[str]:
-    """Return a warning for each workflow that calls ``council.yml`` without ``edited``.
+    """Return a warning for each caller of ``council.yml`` that misses an event it needs.
+
+    Without ``edited``, a change of base starts no run. A caller that skips drafts and
+    has no ``ready_for_review`` never judges a pull request made ready.
 
     A pull request's files are those between its head and its merge base, so a change of
     base changes what is judged. Only the ``edited`` event says the base changed.
     """
-    late = [
-        n for n, types, _ in _callers(root, "council.yml") if not re.search(r"\bedited\b", types)
-    ]
-    return [
+    callers = _callers(root, "council.yml")
+    late = [n for n, types, _ in callers if not re.search(r"\bedited\b", types)]
+    found = [
         f"{name} calls council.yml without the `edited` event: no run starts when a pull "
         "request's base changes, so a verdict judged against the old base stands until "
         "the next push. Add `edited` to its pull_request_target types (docs/council.md)"
         for name in dict.fromkeys(late)
     ]
+    # A caller that skips drafts must run when a draft is made ready, or that pull
+    # request never gets a Council review status.
+    never = [
+        n
+        for n, types, job in callers
+        if _skips_drafts(root / n, job) and not re.search(r"\bready_for_review\b", types)
+    ]
+    found += [
+        f"{name} skips drafts but has no `ready_for_review` event: a pull request made ready "
+        "never gets a Council review. Add `ready_for_review` to its pull_request_target "
+        "types (docs/council.md)"
+        for name in dict.fromkeys(never)
+    ]
+    return found
 
 
 def base_caller_warnings(root: Path) -> list[str]:
@@ -810,6 +935,7 @@ def warnings(root: Path, config: Config | None = None) -> list[str]:
     except (ConfigError, OSError, UnicodeDecodeError):
         return []  # a broken config is a problem, reported by diagnose()
     found = gate_warnings(config)  # needs no card, so a broken card does not hide it
+    found += checks_warnings(config)
     found += reviewer_warnings(config)
     found += base_caller_warnings(root)
     if config.council.require_status:

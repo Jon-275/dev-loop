@@ -13,6 +13,7 @@ from devloop.config import parse_config
 from devloop.review import command
 from devloop.review.model import Effort, Usage
 from devloop.review.providers import Ask, Reviewer
+from devloop.review.threads import STORE_UNREAD
 
 TOML = '[framework]\nversion = "0.3"\n'
 FINDING = {"severity": "P1", "path": "app.py", "line": 1, "title": "Leak", "body": "Fix."}
@@ -83,6 +84,57 @@ def test_a_review_that_cannot_run_exits_2(
     name = "nobody" if "nobody" in message else "gemini"
     assert command.review(name, branch, local=True, base=base, env={}) == 2
     assert message in capsys.readouterr().err
+
+
+def _with_store(branch: Path, content: bytes | None) -> None:
+    """Name ``data/feedback.json`` as the feedback store; write it unless ``content`` is None."""
+    (branch / "devloop.toml").write_text(TOML + '[review]\nfeedback = "data/feedback.json"\n')
+    if content is not None:
+        (branch / "data").mkdir(exist_ok=True)
+        (branch / "data" / "feedback.json").write_bytes(content)
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        (b"{not json", "not JSON (line 1, column 2)"),
+        (b"\xff", "not UTF-8 text"),
+        (b'{"a": ' + b"1" * 5000 + b"}", "not JSON (a number too long)"),
+        (b'{"records": 5}', 'its "records" is not a list'),
+    ],
+)
+def test_an_unread_feedback_store_is_named_and_the_review_still_runs(
+    branch: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    content: bytes,
+    reason: str,
+) -> None:
+    _fake_model(monkeypatch, [])
+    env = {"GEMINI_API_KEY": "k"}
+    _with_store(branch, b"{}")
+    assert command.review("gemini", branch, local=True, base="main", env=env) == 0
+    assert "warning" not in capsys.readouterr().err
+    _with_store(branch, content)
+    assert command.review("gemini", branch, local=True, base="main", env=env) == 0
+    captured = capsys.readouterr()
+    assert captured.err == (
+        f"devloop review: warning: data/feedback.json {reason}; {STORE_UNREAD}\n"
+    )
+    assert "**Feedback not applied:**" in captured.out
+    assert f"- `data/feedback.json` {reason}: its suppressions" in captured.out
+
+
+def test_a_missing_feedback_store_is_not_named(
+    branch: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _fake_model(monkeypatch, [])
+    _with_store(branch, None)
+    assert (
+        command.review("gemini", branch, local=True, base="main", env={"GEMINI_API_KEY": "k"}) == 0
+    )
+    captured = capsys.readouterr()
+    assert "warning" not in captured.err and "Feedback not applied" not in captured.out
 
 
 def test_a_ci_review_needs_the_pull_request_settings(

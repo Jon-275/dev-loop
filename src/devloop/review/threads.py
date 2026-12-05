@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -193,10 +194,16 @@ class Suppression:
 
 @dataclass(frozen=True)
 class Feedback:
-    """What earlier reviews taught one reviewer: prompt examples and suppressions."""
+    """What earlier reviews taught one reviewer: prompt examples and suppressions.
+
+    ``unread`` names each feedback file that exists but could not be used, as (file,
+    what the review runs without because of it, why); the review's summary lists them
+    (decision 0026).
+    """
 
     notes: str = ""
     suppressed: Mapping[str, Suppression] = field(default_factory=dict)
+    unread: tuple[tuple[str, str, str], ...] = ()
 
 
 #: A severity or a dimension as a prompt may show it: one short word. Configuration
@@ -233,13 +240,67 @@ def _example(record: Mapping[str, Any]) -> str:
     return f"- [{severity}/{dimension}] {title} ({where})"
 
 
-def _read_object(path: Path) -> dict[str, Any]:
-    """Return the JSON object at ``path``, or an empty one when it is missing or unreadable."""
+#: What a review runs without when each feedback file is unread, as the summary says it
+#: (decision 0026): a store holds findings back, a lessons file points the model at them.
+STORE_UNREAD = (
+    "its suppressions and labelled examples are not applied, so a finding they would hold "
+    "back is posted"
+)
+LESSONS_UNREAD = "the review runs without its known failure patterns"
+
+_BOM = b"\xef\xbb\xbf"
+
+
+def _read_object(path: Path, lists: tuple[str, ...]) -> tuple[dict[str, Any], str | None]:
+    """Return the JSON object at ``path`` and ``None``, or ``{}`` and why it was not read.
+
+    A missing file (or a missing folder above it) is ``{}`` with no reason: no feedback
+    yet is the true state. A file that exists but cannot be read, a link to nothing, a
+    file that is not UTF-8 or not JSON, is nested too deeply, is not a JSON object, or
+    whose key in ``lists`` holds anything but a list (or null) is ``{}`` with a reason
+    (decision 0026). The reason is built from the error's kind and position only, never
+    from the file's bytes.
+    """
     try:
-        data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        raw = path.read_bytes()
+        if raw.startswith(_BOM):
+            return {}, "starts with a byte-order mark"
+        data = json.loads(raw.decode("utf-8"))
+    except FileNotFoundError:
+        return {}, "a link to a file that does not exist" if os.path.lexists(path) else None
+    except OSError as error:
+        why = (
+            f"{type(error).__name__}: {error.strerror}" if error.strerror else type(error).__name__
+        )
+        return {}, f"cannot be read ({why})"
+    except UnicodeDecodeError:
+        return {}, "not UTF-8 text"
+    except json.JSONDecodeError as error:
+        return {}, f"not JSON (line {error.lineno}, column {error.colno})"
+    except ValueError:  # an integer over Python's digit limit
+        return {}, "not JSON (a number too long)"
+    except RecursionError:
+        return {}, "nested too deeply"
+    if not isinstance(data, dict):
+        return {}, "not a JSON object"
+    for key in lists:
+        if data.get(key) is not None and not isinstance(data[key], list):
+            return {}, f'its "{key}" is not a list'
+    return data, None
+
+
+def _patterns(path: Path | None) -> tuple[list[str], str | None]:
+    """Return the prompt lines for the lessons file at ``path`` and why it was not read."""
+    data, reason = _read_object(path, ("classes",)) if path is not None else ({}, None)
+    classes = [c for c in data.get("classes") or [] if isinstance(c, dict)]
+    lines = [
+        f"- {_one_line(c.get('title'))}: {_one_line(c.get('rule'))}"
+        for c in classes[:PATTERNS_IN_PROMPT]
+        if c.get("title") and c.get("rule")
+    ]
+    if not lines:
+        return [], reason
+    return ["Known failure patterns in this repo; check for these first:", *lines], reason
 
 
 def failure_patterns(path: Path | None = None) -> list[str]:
@@ -248,30 +309,40 @@ def failure_patterns(path: Path | None = None) -> list[str]:
     Every reviewer gets the same list, so a class one reviewer (or the council)
     caught becomes something the others check first.
     """
-    data = _read_object(path) if path is not None else {}
-    classes = [c for c in data.get("classes") or [] if isinstance(c, dict)]
-    lines = [
-        f"- {_one_line(c.get('title'))}: {_one_line(c.get('rule'))}"
-        for c in classes[:PATTERNS_IN_PROMPT]
-        if c.get("title") and c.get("rule")
-    ]
-    if not lines:
-        return []
-    return ["Known failure patterns in this repo; check for these first:", *lines]
+    return _patterns(path)[0]
+
+
+def _as_named(path: Path, root: Path | None) -> str:
+    """Return ``path`` as the summary names it: relative to ``root`` when under it."""
+    if root is not None and path.is_relative_to(root):
+        return path.relative_to(root).as_posix()
+    return str(path)
 
 
 def load_feedback(
-    provider: Provider, path: Path | None = None, lessons: Path | None = None
+    provider: Provider,
+    path: Path | None = None,
+    lessons: Path | None = None,
+    *,
+    root: Path | None = None,
 ) -> Feedback:
     """Return this reviewer's feedback: the store at ``path`` and the lessons at ``lessons``.
 
     Both are read from the trusted (base) checkout, never the pull request's, which could
-    add its own suppressions; ``None`` reads nothing. A missing or unreadable file adds
-    nothing: feedback only refines a review. Records and suppressions of other reviewers
-    are ignored; the known failure patterns are shared by all reviewers.
+    add its own suppressions; ``None`` reads nothing. A missing file adds nothing. A file
+    that exists but cannot be used adds nothing either, and is named in ``unread``
+    (shown relative to ``root`` when under it): the review runs without it and says so
+    (decision 0026). Records and suppressions of other reviewers are ignored; the known
+    failure patterns are shared by all reviewers.
     """
-    data = _read_object(path) if path is not None else {}
-    patterns = failure_patterns(lessons)
+    store = ("records", "suppressed")
+    data, store_reason = _read_object(path, store) if path is not None else ({}, None)
+    patterns, lessons_reason = _patterns(lessons)
+    unread: list[tuple[str, str, str]] = []
+    if path is not None and store_reason is not None:
+        unread.append((_as_named(path, root), STORE_UNREAD, store_reason))
+    if lessons is not None and lessons_reason is not None:
+        unread.append((_as_named(lessons, root), LESSONS_UNREAD, lessons_reason))
     mine = sorted(
         (
             r
@@ -298,7 +369,7 @@ def load_feedback(
             suppressed[fingerprint] = Suppression(
                 fingerprint, rejections, str(entry.get("url") or "")
             )
-    return Feedback("".join(f"{line}\n" for line in lines), suppressed)
+    return Feedback("".join(f"{line}\n" for line in lines), suppressed, tuple(unread))
 
 
 def suppression_for(finding: Finding, feedback: Feedback) -> Suppression | None:

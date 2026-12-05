@@ -10,11 +10,15 @@ two:
   coverage and the time budget where the project's own command measures them. This is
   the merge evidence ([the full run](#the-full-run)).
 
-Test selection never decides a merge: a wrong selection costs time, never correctness.
+Test selection never decides a merge, as long as the merge gate needs the full run
+(`[gate] full_workflow` set, with `gate-full.yml` called): then a wrong selection costs
+time, never correctness. Without it, a required job that ran a selection is the merge
+evidence; `devloop doctor` warns about `[checks]` set without `gate.full_workflow`.
 
 ## Turning selection on
 
-Add `[checks]` to `devloop.toml` ([configuration](configuration.md#checks)):
+Set up the full run first ([below](#the-merge-gate-and-the-full-run)), then add
+`[checks]` to `devloop.toml` ([configuration](configuration.md#checks)):
 
 ```toml
 [checks]
@@ -145,8 +149,8 @@ the project's own code.
 runs every check once on a pull request's head merged with the default branch (GitHub's
 test merge). Call it from a workflow on the default branch that runs only on
 `workflow_dispatch` (the snippet is at the top of the file; dev-loop's own is
-`pr-full-checks.yml`). Nothing starts it yet but a maintainer; the merge gate is to start
-it once the reviews are done. Starting it on the default branch means the default
+`pr-full-checks.yml`). The merge gate starts it once the reviews are done
+([below](#the-merge-gate-and-the-full-run)); a maintainer can too. Starting it on the default branch means the default
 branch's copy of the workflow decides what runs and with which permissions; the pull
 request decides the code under test.
 
@@ -174,3 +178,97 @@ scope. The `test` job restores and saves none, and its cache credential is blank
 environment, but code with the runner's own rights can still reach the cache service and
 write an entry there. So no job that a cache could mislead should restore one from the
 default branch's scope: dev-loop's own CI restores and saves none.
+
+## The merge gate and the full run
+
+Set `[gate] full_workflow` to the caller's file name and call
+[`gate-full.yml`](https://github.com/Jon-275/dev-loop/blob/main/.github/workflows/gate-full.yml)
+in place of `gate.yml` (its gate job is `gate.yml`'s, word for word, with `actions: read`
+added to read runs). In the strict lane, once every other review has passed, the gate:
+
+1. waits while GitHub has no test merge for the head (`mergeable` not yet known, or a
+   test merge of an older head), and fails a pull request that conflicts with the
+   default branch, or whose head is a fork's (a maintainer re-opens it from a branch
+   here);
+2. reads the newest runs of the full-checks workflow and trusts one only when it ran
+   that file, was started by `workflow_dispatch` from the default branch, at a commit the
+   default branch contains, and its name says this pull request, this head and the tree
+   of the current test merge. It never reads a `Full checks` status;
+3. passes on a trusted run that passed; waits on one still running; fails on one that
+   failed, timed out or was cancelled (a person re-runs its failed jobs, so a flaky test
+   stays visible); and otherwise asks for a run, which a job holding only
+   `actions: write` and `pull-requests: read` starts on the default branch. A start
+   whose head or test merge has moved since the gate asked starts nothing, so it cannot
+   cancel the current run; the gate run for the new head, or the refresh after the
+   default branch moved, starts that one. Starts for one pull request go one at
+   a time, and each first looks for an unfinished run of the same name, so two gate runs
+   that both asked start one run. A start that fails posts a failure on the head (re-run
+   the gate), never leaves it waiting. It posts that failure only while the gate's newest
+   status on the head is its own run's, and the refresh starts the gate again on such a
+   failure. A run whose `bind` job failed (the pull request had
+   moved on) is not counted; after two such runs the gate fails and says so.
+
+A push gives a new head, and a move of the default branch a new test-merge tree, so an
+earlier run stops counting. The full run starts the gate again when it has reported:
+[`gate-wake.yml`](https://github.com/Jon-275/dev-loop/blob/main/.github/workflows/gate-wake.yml),
+the last job of the full-checks caller (the snippet in `full-checks.yml`), is the one job
+there that holds `actions: write`, so a caller without the gate grants none. And
+[`gate-refresh.yml`](https://github.com/Jon-275/dev-loop/blob/main/.github/workflows/gate-refresh.yml),
+on each push to the default branch, starts the gate again for every open pull request
+whose gate is a strict-lane success or waits only on full checks; run it on a schedule
+too, where it starts the gate again only for those that wait, so a gate left waiting for
+GitHub's test merge is judged again. Each refresh reads the open pull requests and each
+one's combined status (the newest status of each name, every page). The cost, as the
+design reads it: one full run per ready pull request each time the default branch's tree
+changes under it, and none for a stacked merge that keeps the tree. A push refresh that
+fails fails its run: re-run it, since the schedule does not look at a success again.
+
+**An accepted limit.** Between a merge and the refresh there is a short window in which
+a pull request can merge on its earlier result: with `strict` off in branch protection
+nothing stops it. The owner accepted it until the merge queue at the org move closes it
+(decision 0020); `strict` on would close it too.
+
+**A limit not yet decided.** GitHub recomputes a pull request's test merge in its own
+time, and it can lag the default branch by hours. The gate checks that the test merge
+merges this head, but not that its other parent is the default branch's tip now, so a
+full run can test the head against an older default branch. The owner has not decided
+this yet; the merge queue at the org move would close it.
+
+**Which copy of the workflow.** The gate compares the caller's file (`full_workflow`) at
+the run's commit with the default branch's copy. A caller that calls a shared
+`full-checks.yml` by a full commit, as adopters do, pins that file too. dev-loop's own
+caller calls `./.github/workflows/full-checks.yml`, which is read at the run's commit, so
+there an older `full-checks.yml` under an unchanged caller would still count; a run from
+an older commit needs a dispatch on another ref than the default branch, which GitHub
+has not been seen to allow by that name.
+
+**Judged by its jobs.** The gate judges a run by its `bind` and `test` jobs, not by the
+run's own ending: the job that wakes the gate runs last, inside the same run, so the gate
+it starts can see the run still in progress, and a failing wake must not fail a run whose
+tests passed.
+
+The gate's caller for these starts runs on `workflow_dispatch` with a `pr` input:
+
+```yaml
+name: "Merge gate (started)"
+on:
+  workflow_dispatch:
+    inputs: { pr: { required: true, type: string } }
+permissions: {}
+jobs:
+  gate:
+    uses: Jon-275/dev-loop/.github/workflows/gate-full.yml@<sha>
+    permissions: { actions: write, checks: read, contents: read, pull-requests: read, statuses: write }
+    with: { devloop: "git+https://github.com/Jon-275/dev-loop@<sha>", pr: "${{ inputs.pr }}" }
+```
+
+**Proven on GitHub.** A `workflow_dispatch` sent with the Actions token starts a run:
+on 3 December 2026 a probe job (run 47232308906) sent one, and it started run
+47232329204, event `workflow_dispatch`, started by `github-actions[bot]`. The probe ran
+on a branch ref, not the default branch; the gate dispatches on the default branch by
+the same call.
+
+**Required statuses.** Requiring `Full checks` directly, beside `Merge gate`, proves
+nothing on its own: any workflow in the repository can post a status of that name. The
+gate's check of the run is what counts, so make it required only once the gate checks
+full runs (decision 0020).

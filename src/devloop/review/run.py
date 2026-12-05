@@ -231,6 +231,7 @@ def run_review(
         increment=increment,
         usage=usage,
         summary_only=summary_only,
+        unread=learned.unread,
     )
     try:
         post(body, placed)
