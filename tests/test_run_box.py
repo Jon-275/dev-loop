@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import stat
+import subprocess
 import time
 from pathlib import Path
 
@@ -257,3 +258,23 @@ def test_plain_refuses_a_name_that_is_not_a_box_id(name: str, tmp_path: Path) ->
     (plain.root / name.replace("/", "_")).mkdir()
     with pytest.raises(BoxError, match="not a box"):
         plain.present()
+
+
+def test_plain_turns_a_lost_box_or_a_slow_git_into_a_box_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, plain, given, data = _plain(tmp_path)
+    box = box_id("clone", "t", 1, "build")
+    plain.prepare(box, data, given, {})
+    (plain.folder(box) / "given").unlink()
+    with pytest.raises(BoxError, match="cannot be read"):
+        plain.export(box, 2**20)
+    (plain.folder(box) / "given").write_text(given)
+
+    def slow(*args: object, **kwargs: object) -> None:
+        """Run out of time."""
+        raise subprocess.TimeoutExpired("git", 600)
+
+    monkeypatch.setattr(subprocess, "run", slow)
+    with pytest.raises(BoxError, match="600 s"):
+        plain.export(box, 2**20)

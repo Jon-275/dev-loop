@@ -254,7 +254,12 @@ def _git(cwd: Path, *args: str) -> bytes:
     command = ["git", "-C", str(cwd), "--no-replace-objects"]
     for setting in off:
         command += ["-c", setting]
-    done = subprocess.run([*command, *args], capture_output=True, check=False, env=env, timeout=600)
+    try:
+        done = subprocess.run(
+            [*command, *args], capture_output=True, check=False, env=env, timeout=600
+        )
+    except subprocess.TimeoutExpired as error:
+        raise BoxError(f"git {args[0]} took more than 600 s in the box") from error
     if done.returncode:
         said = done.stderr.decode(errors="replace").strip()[:500]
         raise BoxError(f"git {args[0]} failed in the box: {said}")
@@ -334,17 +339,19 @@ class Plain:
     def export(self, box: str, cap: int) -> Exported:
         """Return the commits since the given head as a bundle, and the tree status."""
         folder = self.folder(box)
-        work, given = folder / "work", (folder / "given").read_text()
-        status = _git(work, "status", "--porcelain", "--untracked-files=all").decode(
-            errors="replace"
-        )
-        if _git(work, "rev-parse", "HEAD").decode().strip() == given:
-            return Exported(None, status)
-        _git(work, "bundle", "create", "-q", str(folder / "out.bundle"), "HEAD", f"^{given}")
-        out = folder / "out.bundle"
-        if out.stat().st_size > cap:
-            raise BoxError(f"box {box} handed back more than the cap ({cap} bytes)")
-        return Exported(out.read_bytes(), status)
+        work, out = folder / "work", folder / "out.bundle"
+        try:
+            given = (folder / "given").read_text()
+            raw = _git(work, "status", "--porcelain", "--untracked-files=all")
+            status = raw.decode(errors="replace")
+            if _git(work, "rev-parse", "HEAD").decode().strip() == given:
+                return Exported(None, status)
+            _git(work, "bundle", "create", "-q", str(out), "HEAD", f"^{given}")
+            if out.stat().st_size > cap:
+                raise BoxError(f"box {box} handed back more than the cap ({cap} bytes)")
+            return Exported(out.read_bytes(), status)
+        except OSError as error:
+            raise BoxError(f"box {box}'s work cannot be read: {error}") from error
 
     def _kill(self, box: str) -> None:
         """Kill the process group the box's command started, if it is still there."""
