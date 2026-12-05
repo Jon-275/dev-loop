@@ -187,7 +187,10 @@ added to read runs). In the strict lane, once every other review has passed, the
 3. passes on a trusted run that passed; waits on one still running; fails on one that
    failed, timed out or was cancelled (a person re-runs its failed jobs, so a flaky test
    stays visible); and otherwise asks for a run, which a job holding only
-   `actions: write` starts on the default branch. Starts for one pull request go one at
+   `actions: write` and `pull-requests: read` starts on the default branch. A start
+   whose head or test merge has moved since the gate asked starts nothing, so it cannot
+   cancel the current run; the gate run for the new head, or the refresh after the
+   default branch moved, starts that one. Starts for one pull request go one at
    a time, and each first looks for an unfinished run of the same name, so two gate runs
    that both asked start one run. A start that fails posts a failure on the head (re-run
    the gate), never leaves it waiting. It posts that failure only while the gate's newest
