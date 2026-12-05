@@ -29,6 +29,7 @@ KINDS = (
     "bomb",
     "hidden-bomb",
     "known-bomb",
+    "no-pack",
 )
 #: The unpacked cap the tests use: a ``bomb`` unpacks to more, any other bundle to less.
 UNPACKED = 2**20
@@ -94,6 +95,8 @@ def bundle(box: Path, given: str, kind: str, serial: int) -> bytes:
         head = commit(tree, given)
         run(box, "update-ref", "refs/heads/extra", head)
         extra = ["refs/heads/extra"]
+    elif kind == "no-pack":  # its header ends with no blank line, and no pack follows
+        return f"# v2 git bundle\n-{given}\n{commit(tree, given)} HEAD\n".encode()
     elif kind.endswith("-bomb"):  # its pack also carries a bomb it never uses
         head = commit(tree, given) if kind == "hidden-bomb" else given  # known: the clone has it
         bomb = run(box, "hash-object", "-w", "--stdin", data=bytes(UNPACKED + serial))

@@ -33,6 +33,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -44,6 +45,14 @@ WORK = re.compile(r"\.([1-9][0-9]*)-([1-9][0-9]{0,8})-[a-z0-9_]+")  # .<n>-<pid>
 
 class Refused(Exception):
     """The bundle was refused: no ref was written."""
+
+
+def _parsed[T](what: str, parse: Callable[[], T]) -> T:
+    """Return ``parse()`` of bytes a box controls, or refuse the bundle if they do not parse."""
+    try:
+        return parse()
+    except (ValueError, IndexError) as error:
+        raise Refused(f"{what} cannot be parsed: {error}") from error
 
 
 @dataclass(frozen=True)
@@ -171,10 +180,13 @@ def _checked(
         raise Refused(f"the bundle must name one HEAD, and names {' '.join(heads)[:200]!r}")
     head = heads[0]
     data = stored.read_bytes()
-    body = data[data.index(b"\n\n") + 2 :]  # the pack, after the header
+    _, blank, body = data.partition(b"\n\n")  # the pack, after the header
+    if not blank:
+        raise Refused("the bundle has no blank line after its header")
     _ok(common, "unreadable pack", "index-pack", "--stdin", "--fix-thin", str(pack), data=body)
     idx = pack.with_suffix(".idx").read_bytes()
-    carried = _ok(common, "the pack cannot be listed", "show-index", data=idx).split()[1::3]
+    listed = _ok(common, "the pack cannot be listed", "show-index", data=idx)
+    carried = _parsed("the pack's index", lambda: listed.split()[1::3])
     known = _ok(
         common,
         "the clone's objects cannot be listed",
@@ -216,7 +228,7 @@ def _checked(
     )
     if "missing" in sizes:  # the fetch skipped the pack, since the clone has its head
         raise Refused("the bundle carries objects its fetch did not keep")
-    unpacked = sum(int(size) for size in sizes.split())
+    unpacked = _parsed("the object sizes", lambda: sum(int(size) for size in sizes.split()))
     if unpacked > caps.unpacked:
         raise Refused(f"the bundle unpacks to {unpacked} bytes, over the cap of {caps.unpacked}")
     absent = "0" * len(head)
