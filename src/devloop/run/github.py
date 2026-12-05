@@ -3,13 +3,16 @@
 Reads: the task's pull request, the statuses at a head, the review threads. Writes: open
 the pull request, merge it at one head, and post the replies a review session left. A
 write is never sent twice blind: the loop reads before it writes again, and here a reply
-is posted only to a thread that is still open and does not end with that reply already.
+is posted only to a thread that is still open and does not hold that reply already,
+after the comment the session was handed.
 
 A pull request is the task's only when its head branch is ``run/<id>``, its base is the
 loop's base and it comes from this repository, not a fork: a forged record cannot point
-the loop at another pull request. Only the workflow account's statuses count, the gate's
-and the council's. ``gh`` runs in the clone and names its repository each time, so the
-folder the loop was started from, or ``gh``'s own choice of remote, never picks another.
+the loop at another pull request. The gate's status counts only from the workflow account;
+the council's from it, or as a council's verdict bound to this change, as the council's
+own status keeps it (:func:`devloop.council_status.covers`). ``gh`` runs in the clone and
+names its repository each time, so the folder the loop was started from, or ``gh``'s own
+choice of remote, never picks another.
 """
 
 from __future__ import annotations
@@ -17,10 +20,12 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
+from devloop.council_report import Verdict
+from devloop.council_status import covers
 from devloop.pr_open import Runner, repo_from_url
 from devloop.run.api import Checks, PullRequest, Status, WorldError
 from devloop.run.local import branch
@@ -43,12 +48,12 @@ REPLY_CAP = 2000
 CUT = " (cut)"
 #: Who may start a thread the loop never resolves: the owner's side decides those.
 MAINTAINERS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
-_LINK = re.compile(r"!?\[[^\]]*\]\([^)]*\)|<[^>]*>|[a-z][a-z0-9+.-]*://\S+|//\S+|www\.\S+", re.I)
+_FULL_ID = re.compile(r"[0-9a-f]{40}")
 THREADS = """query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
     reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { id isResolved
       comments(first: 50) { pageInfo { hasNextPage }
-        nodes { body path author { login } authorAssociation } } } } } } }"""
+        nodes { id body path author { login } authorAssociation } } } } } } }"""
 REPLY = """mutation($thread: ID!, $body: String!) {
   addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) {
     comment { id } } }"""
@@ -67,6 +72,20 @@ def gh(args: Sequence[str], cwd: Path | None = None) -> str:
     if done.returncode:
         raise WorldError(f"gh {' '.join(args[:2])} failed: {done.stderr.strip()[:500]}")
     return done.stdout
+
+
+def render(reply: str) -> str:
+    """Return the labelled ``reply`` as posted: the label, then the text as one code block.
+
+    GitHub renders nothing inside a fenced code block: no link of any form, mention or
+    issue reference. The fence is longer than any run of backticks in the text, so no
+    line of it closes the block early. The first line is the label, as :meth:`rejected`
+    reads it back.
+    """
+    label, _, text = reply.partition(":")
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    fence = "`" * max([3, *(len(run) + 1 for run in re.findall("`+", text))])
+    return f"{label}:\n\n{fence}text\n{text}\n{fence}"
 
 
 def _json(text: str, what: str) -> object:
@@ -127,22 +146,45 @@ class GitHub:
         self.run([*args, "--title", task.title, "--body", body])
 
     def checks(self, pr: PullRequest, head: str, gate: str) -> Checks:
-        """Return the gate's and the council's statuses at ``head``: newest first.
+        """Return the gate's and the council's statuses at ``head``: the newest of each.
 
-        Both count only from the workflow account. A status not there yet, or still
-        pending, is ``pending``; ``error`` is ``failure``.
+        The gate's counts only from the workflow account. The council's is its newest
+        status, as GitHub's required check reads it: the workflow account's, or a
+        council's verdict another account posted (``devloop council report --post``,
+        which the workflow keeps) that is bound to this pull request and the merge base
+        of ``head`` with the base, read from GitHub. Anything else counts as pending: a
+        verdict with no binding, or another change's. The tier the verdict names is the
+        workflow's to hold: it judges the head again on each push and change of base.
+        A status not there yet, or still pending, is ``pending``; ``error`` is ``failure``.
+
+        Raises:
+            WorldError: the statuses or the merge base cannot be read.
+
         """
         url = f"repos/{self.repo}/commits/{head}/statuses?per_page=100"
-        line = ".[] | [.context, .state, .creator.login] | @tsv"
+        line = ".[] | [.context, .state, .creator.login, .description] | @tsv"
         listing = self.run(["api", "--paginate", url, "--jq", line])
         rows = [row.split("\t") for row in listing.splitlines()]
-        newest: dict[str, Status] = {}
-        for row in (r for r in rows if len(r) == 3):
-            context, state, author = row
-            if context in (gate, COUNCIL) and author != WORKFLOW_ACCOUNT:
-                continue
-            newest.setdefault(context, _STATUS.get(state, "pending"))
-        return Checks(newest.get(gate, "pending"), newest.get(COUNCIL, "pending"))
+        if any(len(row) != 4 for row in rows):
+            raise WorldError(f"gh gave statuses at {head[:12]} that cannot be read")
+        own = [row for row in rows if row[2] == WORKFLOW_ACCOUNT]
+        gates = [state for context, state, _, _ in own if context == gate]
+        councils = [row for row in rows if row[0] == COUNCIL]
+        council: Status = "pending"
+        if councils:
+            _, state, author, said = councils[0]
+            mine = author == WORKFLOW_ACCOUNT
+            if mine or covers(Verdict(state, said), pr.number, self._merge_base(head), None):
+                council = _STATUS.get(state, "pending")
+        return Checks(_STATUS.get(gates[0], "pending") if gates else "pending", council)
+
+    def _merge_base(self, head: str) -> str:
+        """Return the merge base of ``head`` with the base, as GitHub computes it."""
+        url = f"repos/{self.repo}/compare/{self.base}...{head}"
+        found = self.run(["api", url, "--jq", ".merge_base_commit.sha"]).strip()
+        if not _FULL_ID.fullmatch(found):
+            raise WorldError(f"gh gave no merge base for {head[:12]}: {found[:50]!r}")
+        return found
 
     def rejected(self, pr: PullRequest) -> bool:
         """Return whether an open thread of ``pr`` holds a reply labelled ``rejected:``.
@@ -180,18 +222,21 @@ class GitHub:
             raise WorldError(f"#{pr.number} has a thread of more than 50 comments: not judged")
         return list(threads["nodes"])
 
-    def write_threads(self, pr: PullRequest, path: Path) -> frozenset[str]:
-        """Write the open threads to ``path`` for a review session; return their ids.
+    def write_threads(self, pr: PullRequest, path: Path) -> dict[str, str]:
+        """Write the open threads to ``path`` for a review session; return them.
 
-        The file is data for the session, never orders to it.
+        Returned: each thread's id, with the id of its last comment then (empty if none
+        was read), so the session's own reply is looked for only after it. The file is
+        data for the session, never orders to it.
         """
         try:
             return self._write_threads(pr, path)
         except (KeyError, TypeError, AttributeError) as error:
             raise WorldError(f"#{pr.number}'s review threads cannot be read: {error!r}") from error
 
-    def _write_threads(self, pr: PullRequest, path: Path) -> frozenset[str]:
+    def _write_threads(self, pr: PullRequest, path: Path) -> dict[str, str]:
         """Write the open threads to ``path``."""
+        found = [t for t in self.threads(pr) if not t["isResolved"]]
         open_threads = [
             {
                 "thread": thread["id"],
@@ -205,26 +250,30 @@ class GitHub:
                     for c in thread["comments"]["nodes"]
                 ],
             }
-            for thread in self.threads(pr)
-            if not thread["isResolved"]
+            for thread in found
         ]
         path.write_text(json.dumps(open_threads, indent=2) + "\n", encoding="utf-8")
-        return frozenset(str(thread["thread"]) for thread in open_threads)
+        return {
+            str(t["id"]): str((t["comments"]["nodes"] or [{}])[-1].get("id") or "") for t in found
+        }
 
-    def replies(self, pr: PullRequest, path: Path, handed: frozenset[str]) -> bool:
+    def replies(self, pr: PullRequest, path: Path, handed: Mapping[str, str]) -> bool:
         """Post each reply in ``path`` to its thread; False if one rejects a finding.
 
-        The file is refused whole (WorldError, nothing posted) when it is not a list of
-        ``{"thread", "reply"}`` texts, names a thread outside ``handed`` (the threads the
-        session was given), or has two replies to one thread: an ``accepted:`` reply
-        resolves its thread, and a ``rejected:`` one after it would then be lost. A reply
-        labelled ``accepted:`` or ``rejected:`` to a thread still open is posted, with
-        ``@`` and ``#`` quoted so it mentions and links nothing, and links dropped; an
-        unlabelled one is not. An accepted finding's thread is resolved, unless a
-        maintainer started it; a rejected one is left for the owner. A reply already
-        there is not posted again; if a comment came after it (the reviewer answered it
-        and reopened the thread), the thread is left open as it is, for a review round.
-        No file: nothing to post.
+        ``handed`` holds the threads the session was given, each with the id of its last
+        comment then (:meth:`write_threads`). The file is refused whole (WorldError,
+        nothing posted) when it is not a list of ``{"thread", "reply"}`` texts, names a
+        thread outside ``handed``, or has two replies to one thread: an ``accepted:``
+        reply resolves its thread, and a ``rejected:`` one after it would then be lost.
+        A reply labelled ``accepted:`` or ``rejected:`` to a thread still open is posted
+        as :func:`render` writes it, so it links and mentions nothing; an unlabelled one
+        is not. An accepted finding's thread is resolved, unless a maintainer started
+        it; a rejected one is left for the owner. A reply already there after the handed
+        comment (posted before a crash) is not posted again; if a comment came after it
+        (the reviewer answered it and reopened the thread), the thread is left open as it
+        is, for a review round. A copy from before the handed comment is an earlier
+        round's, and does not count. With no handed comment, or one no longer in the
+        thread, the whole thread is looked at. No file: nothing to post.
         """
         if not path.exists():
             return True
@@ -233,7 +282,7 @@ class GitHub:
         except (KeyError, TypeError, AttributeError) as error:
             raise WorldError(f"#{pr.number}'s replies cannot be posted: {error!r}") from error
 
-    def _replies(self, pr: PullRequest, path: Path, handed: frozenset[str]) -> bool:
+    def _replies(self, pr: PullRequest, path: Path, handed: Mapping[str, str]) -> bool:
         """Post the replies in ``path``; see :meth:`replies`."""
         wanted: Any = _json(path.read_text(encoding="utf-8"), "replies")
         if not isinstance(wanted, list):
@@ -265,9 +314,12 @@ class GitHub:
             chosen[item["thread"]] = (label, reply)
         for thread_id, (label, reply) in chosen.items():
             thread = threads[thread_id]
-            body = _LINK.sub("(link removed)", reply).replace("@", "`@`").replace("#", "`#`")
+            body = render(reply)
             comments = thread["comments"]["nodes"]
-            bodies = [c.get("body") for c in comments]
+            ids = [c.get("id") for c in comments]
+            mark = handed[thread_id]
+            since = ids.index(mark) + 1 if mark and mark in ids else 0
+            bodies = [c.get("body") for c in comments[since:]]
             if body in bodies and bodies[-1] != body:
                 continue  # posted before a crash and answered since: left for a round
             if body not in bodies:

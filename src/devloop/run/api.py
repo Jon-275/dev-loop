@@ -7,7 +7,7 @@ this, so they are tested with fakes; ``devloop.run.world`` is the real one.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -119,11 +119,13 @@ class World(Protocol):
         """Return a hash of the clone's git configuration and hooks."""
         ...
 
-    def hand(self, task: Task, pr: PullRequest, number: int) -> frozenset[str]:
+    def hand(self, task: Task, pr: PullRequest, number: int) -> Mapping[str, str]:
         """Write the open threads of ``pr`` for the task's review session ``number``.
 
-        Return the ids of the threads handed over; the loop keeps them in its ledger, so
-        the replies can be posted after a crash.
+        Return the ids of the threads handed over, each with the id of its last comment
+        then (empty if none was read); the loop keeps them in its ledger, so the replies
+        can be posted after a crash, and a reply repeated from an earlier round is still
+        posted.
         """
         ...
 
@@ -167,8 +169,10 @@ class World(Protocol):
         """Wait ``seconds`` before looking again."""
         ...
 
-    def replies(self, task: Task, pr: PullRequest, number: int, threads: frozenset[str]) -> bool:
+    def replies(self, task: Task, pr: PullRequest, number: int, threads: Mapping[str, str]) -> bool:
         """Post the replies review session ``number`` left, to ``threads`` only.
+
+        ``threads`` is what :meth:`hand` returned, as the ledger kept it.
 
         Return False when one rejects a finding. Posting again posts nothing twice. A
         session that left no replies (it timed out, or had nothing to say) posts nothing
