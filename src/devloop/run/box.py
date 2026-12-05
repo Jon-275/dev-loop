@@ -45,8 +45,9 @@ MOVES: frozenset[tuple[str, str]] = frozenset(
 )
 #: A data file's name: one plain name, never a path.
 _FILE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
-#: How many times Plain unlocks a box and strips its ACLs before it gives up removing it.
-_PASSES = 5
+#: The most passes Plain makes to unlock and remove a box; it stops sooner when a pass
+#: reaches no more than the one before. Only a pathological tree comes near it.
+_PASSES = 1000
 #: The most bytes of tree status a box may hand back.
 MAX_STATUS = 1 << 20
 
@@ -297,8 +298,12 @@ def _unfiltered(folder: Path, work: Path) -> list[tuple[str, str]]:
     return off + [(f"{d}.required", "false") for d in drivers]
 
 
-def _unlock(folder: Path) -> None:
-    """Clear the flags and give the owner every right, on ``folder`` and all under it."""
+def _unlock(folder: Path) -> int:
+    """Clear the flags and give the owner every right, on ``folder`` and all under it.
+
+    Return how many paths it reached: a folder it may not list hides what is under it.
+    """
+    reached = 1
     if hasattr(os, "chflags"):
         os.chflags(folder, 0)
     folder.chmod(stat.S_IRWXU)  # before the walk, which cannot list a folder it may not read
@@ -308,6 +313,8 @@ def _unlock(folder: Path) -> None:
                 if hasattr(os, "chflags"):
                     os.chflags(path, 0)
                 path.chmod(stat.S_IRWXU)
+            reached += 1
+    return reached
 
 
 class Plain:
@@ -458,8 +465,9 @@ class Plain:
                 return
             if not folder.exists():
                 return
+            before = -1
             for _ in range(_PASSES):  # each pass reaches what the one before unlocked
-                _unlock(folder)
+                reached = _unlock(folder)
                 if sys.platform == "darwin":  # strip the ACLs (a "deny delete" among them)
                     command = ["/bin/chmod", "-R", "-N", str(folder)]
                     subprocess.run(command, check=False, capture_output=True, timeout=600)
@@ -468,6 +476,9 @@ class Plain:
                     return
                 except OSError as error:
                     left = error
+                if reached == before:  # this pass changed nothing: more will not either
+                    break
+                before = reached
             raise left
         except (OSError, subprocess.TimeoutExpired) as error:
             raise BoxError(f"box {box} cannot be removed: {error}") from error

@@ -415,6 +415,12 @@ def test_plain_destroys_an_immutable_file_with_acls_under_a_folder_that_denies_l
         " && chflags uchg d/e/x && chmod +a 'everyone deny delete' d/e"
         " && chmod +a 'everyone deny list,search,delete_child' d"
     )
+    chain = "/".join(f"c{n}" for n in range(6))  # six folders, locked from the bottom up
+    script += f" && mkdir -p {chain} && touch {chain}/x && chflags uchg {chain}/x"
+    for depth in range(6, 0, -1):
+        part = "/".join(f"c{n}" for n in range(depth))
+        script += f" && chmod +a 'everyone deny list,search,delete_child,delete' {part}"
+        script += f" && chflags uchg {part}"
     assert plain.run(box, ["sh", "-c", script], 30.0) == Ran("exited", 0)
     plain.destroy(box)
     assert not plain.folder(box).exists()
