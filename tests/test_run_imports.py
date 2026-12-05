@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -77,3 +78,18 @@ def test_a_bad_task_number_or_commit_is_refused_before_git_runs(
     with pytest.raises(Refused):
         accept(tmp_path / "nowhere", task, n, b"", given, None, CAPS)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_git_that_runs_too_long_refuses_the_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone, box, given = owner(tmp_path)
+    data = bundle(box, given, "honest", 1)
+
+    def slow(*args: object, **kwargs: object) -> None:
+        """Run out of time."""
+        raise subprocess.TimeoutExpired("git", 600)
+
+    monkeypatch.setattr(subprocess, "run", slow)
+    with pytest.raises(Refused, match="600 s"):
+        accept(clone / ".git", "t", 1, data, given, None, CAPS)

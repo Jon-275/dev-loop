@@ -123,3 +123,15 @@ def test_every_start_says_when_boxes_are_not_isolated(isolated: bool, tmp_path: 
     fake.isolated = isolated
     Boxes(Ledger(tmp_path / "ledger.jsonl"), fake, "clone", warned.append).start()
     assert any("not isolated" in line for line in warned) is not isolated
+
+
+@pytest.mark.parametrize("state", ["recorded", "running", "exported"])
+def test_a_start_destroys_a_named_box_the_backend_no_longer_holds(
+    state: str, tmp_path: Path
+) -> None:
+    ledger, fake, boxes, _ = _setup(tmp_path)
+    box = boxes.open("t", 1, "build")
+    for step in ("prepared", "running", "ended", "exported")[: LINE.index(state)]:
+        ledger.append("box", "t", n=1, box=box, kind="build", state=step)
+    Boxes(Ledger(ledger.path), fake, "clone", print).start()
+    assert _states(Ledger(ledger.path), box)[-2:] == ["failed", "destroyed"]

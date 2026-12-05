@@ -53,9 +53,12 @@ def _git(common: Path, *args: str, data: bytes = b"") -> subprocess.CompletedPro
         "maintenance.auto=false",
     ):
         command += ["-c", setting]
-    return subprocess.run(
-        [*command, *args], input=data, capture_output=True, check=False, env=env, timeout=600
-    )
+    try:
+        return subprocess.run(
+            [*command, *args], input=data, capture_output=True, check=False, env=env, timeout=600
+        )
+    except subprocess.TimeoutExpired as error:
+        raise Refused(f"git {args[0]} took more than 600 s") from error
 
 
 def _ok(common: Path, why: str, *args: str, data: bytes = b"") -> str:
