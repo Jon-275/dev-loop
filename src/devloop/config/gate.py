@@ -9,6 +9,7 @@ from typing import Any
 
 from devloop.config.review import BUILT_IN_REVIEWERS, Reviewer
 from devloop.config.values import ConfigError, _pos_int, _str, _strs
+from devloop.full_run import CONTEXT as FULL_CHECKS
 
 #: What a file under ``docs/`` may end with to be a document for the merge gate.
 GATE_DOCUMENTS = ("md", "svg", "png", "jpg", "jpeg", "gif", "webp")
@@ -88,7 +89,7 @@ def _gate_checks(value: object) -> tuple[GateCheck, ...]:
 
 
 #: Statuses other devloop jobs post, whatever the configuration.
-OTHER_STATUSES = ("Review labels", "Council review", "Base check", "Full checks")
+OTHER_STATUSES = ("Review labels", "Council review", "Base check", FULL_CHECKS)
 
 
 def _gate(
@@ -104,7 +105,8 @@ def _gate(
     strict lane must need something, every signal has its own name, and the gate never
     waits for its own status. Its status has a name no other devloop job posts (the
     labels check, the council, a reviewer or a ``labels.wait_for`` status): that job
-    would write its own result under the gate's name.
+    would write its own result under the gate's name. With ``full_workflow`` set, the
+    gate starts the full run itself, so it may not also wait for a Full checks status.
     """
     d = Gate()
     context = _str(table, "gate.context", "context", d.context)
@@ -131,6 +133,13 @@ def _gate(
         raise ConfigError(
             "gate.full_workflow must be a workflow file name in .github/workflows, such as "
             "pr-full-checks.yml"
+        )
+    # The gate starts the full run only once everything else it needs has passed, so a
+    # Full checks status or check among those would be waited for and never started.
+    if full_workflow and FULL_CHECKS.casefold() in {name.casefold() for name in needed}:
+        raise ConfigError(
+            f"gate.statuses and gate.checks may not name {FULL_CHECKS!r} with "
+            "gate.full_workflow set: the gate starts that run itself and would wait for it"
         )
     return Gate(
         context=context,
