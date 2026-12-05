@@ -152,12 +152,36 @@ def imported(tree: ast.AST, name: str, is_package: bool) -> set[str]:
     """Return every module name ``tree`` may import, with each one's parent packages."""
     found: set[str] = set()
     package = name if is_package else name.rpartition(".")[0]
+    unread = Doubt(f"{name}'s pytest_plugins is not a literal list, so it is unread")
+    read_bindings: set[int] = set()  # the pytest_plugins names assigned in a form read below
     for node in ast.walk(tree):
         targets: list[str] = []
-        if isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign) and any(
-            isinstance(t, ast.Name) and t.id == "pytest_plugins"
-            for t in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        # pytest_plugins bound any other way (imported, unpacked, a loop, changed in place)
+        # cannot be read: a doubt. ast.walk visits an assignment before its target.
+        if isinstance(node, ast.Name) and node.id == "pytest_plugins":
+            if not isinstance(node.ctx, ast.Load) and id(node) not in read_bindings:
+                raise unread
+        elif isinstance(node, ast.Attribute | ast.Subscript) and (
+            isinstance(node.value, ast.Name) and node.value.id == "pytest_plugins"
         ):
+            raise unread  # pytest_plugins.append(...), pytest_plugins[0] = ... and the like
+        elif isinstance(node, ast.Import | ast.ImportFrom) and any(
+            (alias.asname or alias.name.split(".")[0]) == "pytest_plugins" for alias in node.names
+        ):
+            raise unread  # from p.names import PLUGINS as pytest_plugins
+        bound = [
+            t
+            for t in (
+                node.targets
+                if isinstance(node, ast.Assign)
+                else [node.target]
+                if isinstance(node, ast.AnnAssign | ast.AugAssign)
+                else []
+            )
+            if isinstance(t, ast.Name) and t.id == "pytest_plugins"
+        ]
+        if isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign) and bound:
+            read_bindings.update(id(t) for t in bound)
             # pytest_plugins = ["helper"] (or annotated, or +=): each name is imported, by
             # a string. Only a literal string, list or tuple of strings can be read.
             value = node.value
@@ -165,7 +189,7 @@ def imported(tree: ast.AST, name: str, is_package: bool) -> set[str]:
             if value is not None and not all(
                 isinstance(n, ast.Constant) and isinstance(n.value, str) for n in items
             ):
-                raise Doubt(f"{name}'s pytest_plugins is not a literal list, so it is unread")
+                raise unread
             targets = [
                 n.value for n in items if isinstance(n, ast.Constant) and isinstance(n.value, str)
             ]
@@ -256,7 +280,8 @@ def build(
     """Return the import graph of every module under the roots, and of every test file.
 
     ``files`` is read once. A helper found beside a test by its bare name is parsed too,
-    wherever it is, so its own imports and signs are part of the graph.
+    wherever it is, so its own imports and signs are part of the graph. With a test root
+    at ``.``, any file may be a helper, so every file gets a test's checks.
     """
     graph = Graph()
     listed = set(files)
@@ -299,6 +324,14 @@ def build(
             and not in_tests(path)
             and PurePosixPath(path).name != "conftest.py"
         )
+
+    # A test root at "." holds every file, so any of them may be a test helper: each one
+    # gets a test's checks (its strings read, every sign of reach counted).
+    tests_at_root = any(root.rstrip("/") in ("", ".") for root in checks.test_paths)
+
+    def checked_as_source(path: str) -> bool:
+        """Return whether ``path`` gets a source module's checks rather than a test's."""
+        return is_source(path) and not tests_at_root
 
     for path in sorted(listed):
         # A file has a name under every root that holds it (with sources at ".", a test
@@ -348,6 +381,11 @@ def build(
                     todo.append(beside)
         for base in star_imports(tree, name, path.endswith("/__init__.py")):
             target = graph.modules.get(base)
+            # A package beside the file, by its bare name, is what pytest's prepend
+            # import mode loads; its __all__ and submodules are not looked up: a doubt.
+            beside = (folder.joinpath(*base.split(".")) / "__init__.py").as_posix()
+            if base and beside in listed and beside != target:
+                raise Doubt(f"{path} star-imports {base}, a package beside it, which is unread")
             if target is None:
                 continue  # not the project's: nothing of ours is loaded by it
             try:
@@ -357,7 +395,7 @@ def build(
             edges.update(
                 graph.modules[f"{base}.{n}"] for n in names if f"{base}.{n}" in graph.modules
             )
-        if not is_source(path):
+        if not checked_as_source(path):
             # pytest loads a packaged test's __init__.py files, folder by folder, upwards.
             above = folder
             while (init := (above / "__init__.py").as_posix()) in listed:
@@ -369,8 +407,8 @@ def build(
                 if above == above.parent:
                     break
                 above = above.parent
-        sign = hidden_reach(tree, is_source(path))
-        if not is_source(path):
+        sign = hidden_reach(tree, checked_as_source(path))
+        if not checked_as_source(path):
             # A test names code by a string too: mock.patch("p.b.f"), a path to a file.
             for value in (n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)):
                 if not isinstance(value, str) or len(value) > 300:
