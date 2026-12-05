@@ -46,7 +46,7 @@ from devloop.run.api import (
 from devloop.run.ledger import Ledger, LedgerError
 from devloop.run.tiers import effective_tier, protected
 from devloop.task_file import Task
-from devloop.task_records import Choice, Done, Stuck, TaskFile, blocked, next_task
+from devloop.task_records import Choice, Done, Stuck, TaskFile, UnknownTask, blocked, next_task
 
 __all__ = [
     "Answer",
@@ -85,7 +85,8 @@ class Machine:
     judged: dict[str, str] = field(default_factory=dict)
     #: Tasks this run set aside, with why (those in the ledger's waits are set aside too).
     waiting: dict[str, str] = field(default_factory=dict)
-    #: Tasks this run found blocked in the middle of their turn, and said so.
+    #: Tasks a re-check found blocked and said so; a re-check that finds one unblocked
+    #: takes it out, so a later block is said again.
     told: set[str] = field(default_factory=set)
 
     def loop(self) -> Stop:
@@ -228,14 +229,19 @@ class Machine:
         """Return the stop when nothing is left to work on, naming what waits and why.
 
         ``file`` is the task file this turn read, so each task the owner blocked is
-        named, with the pull request left as it is.
+        named, with the pull request left as it is: once, with its wait if it has one.
         """
-        parts = [f"{task} waits for you: {why}" for task, why in sorted(aside.items())]
+        held: dict[str, str] = {}
         for task in file.tasks:
             record = file.record(task.id)
             if blocked(record):
                 pr = "" if record.pr is None else f", and #{record.pr} is left as it is"
-                parts.append(f"{task.id} is blocked in its record{pr}")
+                held[task.id] = f"{task.id} is blocked in its record{pr}"
+        parts = [
+            f"{task} waits for you: {why}" + (f", and {held.pop(task)}" if task in held else "")
+            for task, why in sorted(aside.items())
+        ]
+        parts += held.values()
         parts += [
             f"{task} waits for {', '.join(after)}"
             for task, after in stuck.waiting.items()
@@ -252,18 +258,23 @@ class Machine:
         owner's yes) and before the next step that cannot be taken back, so a block made
         meanwhile ends the task's turn there. The task loses this process's pass: once
         unblocked, it is judged again before any merge. A failed read raises
-        :class:`WorldError`, so the run stops not judged.
+        :class:`WorldError`, so the run stops not judged; so does a base that no longer
+        defines the task (it can move while the owner is asked to confirm).
         """
-        record = self.world.tasks(trusted).record(task.id)
+        try:
+            record = self.world.tasks(trusted).record(task.id)
+        except UnknownTask as error:
+            self.judged.pop(task.id, None)
+            why = f"{task.id} is not in the task file at {trusted[:12]}: it is not merged"
+            raise WorldError(why) from error
         if not blocked(record):
+            self.told.discard(task.id)
             return False
         self.judged.pop(task.id, None)
         if task.id not in self.told:
             self.told.add(task.id)
             pr = "" if record.pr is None else f"; #{record.pr} is left as it is"
-            self.world.warn(
-                f"{task.id} was blocked during its turn: nothing more is done on it{pr}"
-            )
+            self.world.warn(f"{task.id} is blocked in its record: nothing more is done on it{pr}")
         return True
 
     def _budget(self, task: Task) -> Stop | None:
@@ -395,7 +406,11 @@ class Machine:
         return verdict
 
     def _build(self, choice: Choice, trusted: str) -> Stop | None:
-        """Work on the chosen task until it has a judged pass, then go to its review."""
+        """Work on the chosen task until it has a judged pass, then go to its review.
+
+        The record is read again between the judge and the review, which writes a wait
+        for a pull request merged or closed meanwhile: none for a task the owner blocked.
+        """
         task = choice.task
         if choice.reason == "regression" and self.world.tasks(trusted).record(task.id).pr:
             self._hold(task, "it fails its acceptance command after it merged", True)
@@ -407,14 +422,14 @@ class Machine:
                 return None
         head = self.world.prepare(task, trusted)
         if self._judge(task, trusted, head):
-            return self._review(task, trusted)
+            return None if self._halted(task, trusted) else self._review(task, trusted)
         if task.id in self.waiting:
             return None
         stop = self._session(task, "build", None, trusted)
         if stop is not None:
             return stop
         if self._judge(task, trusted, self.world.head(task)):
-            return self._review(task, trusted)
+            return None if self._halted(task, trusted) else self._review(task, trusted)
         return None  # the next turn decides: another session, or a stop
 
     def _review(self, task: Task, trusted: str) -> Stop | None:

@@ -78,7 +78,7 @@ own `version`, apart from the task file's. A record has one of five states:
 | `in_progress` | Being worked on, or passed once and failing now. |
 | `passed` | Its acceptance command exited 0 on a recorded commit. |
 | `merged` | Its pull request merged. |
-| `blocked` | Set aside; it is never chosen and never run. With a pull request open, the pull request is left as it is (not judged, reviewed, pushed, answered or merged), the tasks that depend on it wait, and `devloop run` names it when it stops. |
+| `blocked` | Set aside; it is never chosen and never run. With a pull request open, the pull request is left as it is (not judged, reviewed, pushed, answered or merged), the tasks that depend on it wait, and `devloop run` names it when it stops because nothing more can be done. |
 
 A pass is recorded with the commit it ran on and a hash of the task's text. If the task
 is edited afterwards, the pass is for another text: the task reads as `stale`, which is

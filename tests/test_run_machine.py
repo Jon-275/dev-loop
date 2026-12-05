@@ -13,6 +13,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Literal
 
 import pytest
 from run_fakes import CONFIG, FILES, TIERS, Crash, FakePR, FakeWorld
@@ -23,7 +24,7 @@ from devloop.run.api import Answer, Checks, PullRequest, Status, Stop
 from devloop.run.ledger import Ledger
 from devloop.run.machine import Machine
 from devloop.task_file import Task
-from devloop.task_records import Record, Regressed
+from devloop.task_records import Record, Regressed, TaskFile
 
 
 @dataclass(frozen=True)
@@ -76,7 +77,7 @@ STEPS = (
     "merged",
 )
 #: Where the loop reads a task's record again, after a long wait (``Machine._halted``).
-SITES = ("_judge", "_session", "_post", "_review", "_decide", "_merge")
+SITES = ("_judge", "_session", "_post", "_build", "_review", "_decide", "_merge")
 
 
 class _Turns(Machine):
@@ -179,11 +180,7 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop], run: Run = CONFI
     posted: set[tuple[str, object]] = set()  # (task, session number) posted once
     closed: set[object] = set()  # pull requests the owner merged or closed
     unseen = False  # the session just ended changed the git settings or the ledger
-    # The review sessions whose replies the ledger holds: a crash between a session's
-    # end and its ``end`` event leaves none to post (with a forged ledger, all count).
-    noted = None
-    if not any(e[0] == "forged" for e in log):
-        noted = {(e["task"], e["n"]) for e in ledger.events() if "replies" in e}
+    ending: str | None = None  # a review session just ended, its ``end`` event not yet due
     tampered: set[int] = set()  # runs after a fingerprint change, or a forged ledger
     forged = False
     reads = 0
@@ -193,6 +190,13 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop], run: Run = CONFI
         kind, run_id = entry[0], _int(entry[1])
         # B1: nothing is done to a task while the owner has it blocked.
         assert kind not in STEPS or entry[2] not in blocked_now, ("blocked", at, entry)
+        # A crash in the calls between a session's end and its ``end`` event (the
+        # fingerprint, then the head), read from the fake's own log, leaves its replies
+        # nowhere: none are due. Any other entry means those calls are past.
+        if kind == "crash" and ending is not None and entry[2] in ("fingerprint", "head"):
+            del due[ending]
+        if kind not in ("ended", "base moved", "owner blocked"):
+            ending = None
         reads = reads + 1 if kind == "checks" else reads if kind == "wait" else 0
         assert reads <= polls, "I8: more reads of the statuses than the wait allows"
         if kind == "confirm":
@@ -238,9 +242,9 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop], run: Run = CONFI
         elif kind == "ended":
             task = str(entry[2])
             last_ended[task] = str(entry[3])
-            kept = noted is None or (task, entry[5]) in noted
-            if kinds[task] == "review" and not unseen and kept:
+            if kinds[task] == "review" and not unseen:
                 due[task] = Due(run_id, entry[5], prs[task], str(entry[6]), bool(entry[4]))
+                ending = task
         elif kind == "replies":
             # Posted only for a review session, once each, and (P3-2) only once a pushed
             # head holds the commit the session made.
@@ -626,9 +630,7 @@ def test_a_task_blocked_during_the_confirm_is_not_merged(tmp_path: Path) -> None
     assert [e[0] for e in _steps(world)] == ["checks", "confirm"]
     assert world.prs[1] == FakePR("a", head) and "a" not in machine.judged
     warned = [str(e[2]) for e in world.log if e[0] == "warn"]
-    assert warned == [
-        "a was blocked during its turn: nothing more is done on it; #1 is left as it is"
-    ]
+    assert warned == ["a is blocked in its record: nothing more is done on it; #1 is left as it is"]
 
 
 @pytest.mark.parametrize("gate", ["failure", "success"])
@@ -686,3 +688,107 @@ def test_a_task_blocked_after_its_build_session_is_not_judged(tmp_path: Path) ->
     assert len(ended) == 1 and ended[0][3:5] == ("exited", True), ended  # a head to judge
     assert world.commits[str(ended[0][6])].paths == ("src/app.py",)
     assert [e[0] for e in _steps(world)] == ["session"]
+
+
+class _Moved(_Green):
+    """During the confirm the base moves to one whose task file no longer has task ``a``."""
+
+    dropped: str = ""
+
+    def confirm(
+        self, task: Task, pr: PullRequest, head: str, tier: int, paths: Sequence[str]
+    ) -> Answer:
+        """Answer yes; meanwhile somebody else's merge removes the task from the base."""
+        answer = super().confirm(task, pr, head, tier, paths)
+        self.base = self.dropped = self._commit([self.base], False, ("tasks.toml",))
+        return answer
+
+    def tasks(self, trusted: str) -> TaskFile:
+        """Return the task file at ``trusted``: empty at the base that dropped the task."""
+        file = super().tasks(trusted)
+        return TaskFile((), {}) if trusted == self.dropped else file
+
+
+def test_a_task_gone_from_the_base_during_the_confirm_stops_the_run_not_judged(
+    tmp_path: Path,
+) -> None:
+    """The ``_merge`` re-check reads the new base: a task it lacks is not merged, said plainly."""
+    world = _Moved(random.Random(1), (Task("a", "A", 3, FILES, "true"),), frozenset(), still=True)
+    head = world._commit(["c0"], True, ("docs/a.md",))
+    world.branches["a"] = world.remote["a"] = head
+    world.prs = {1: FakePR("a", head)}
+    world.records = {"a": Record(pr=1)}
+    machine = Machine(CONFIG, TIERS, (1, 2), world, Ledger(tmp_path / "l.jsonl"))
+    machine.judged["a"] = head
+    stop = machine.loop()
+    assert stop.kind == "not_judged", stop
+    assert (
+        stop.reason == f"not judged: a is not in the task file at {world.dropped}: it is not merged"
+    )
+    assert world.prs[1] == FakePR("a", head) and "a" not in machine.judged
+
+
+class _Gone(FakeWorld):
+    """At the end of the judge the owner blocks the task, and its PR is merged or closed."""
+
+    ends: Literal["open", "merged", "closed"] = "merged"
+
+    def judge(self, task: Task, trusted: str, head: str) -> bool | None:
+        """Judge, then block the task and end its pull request elsewhere."""
+        verdict = super().judge(task, trusted, head)
+        self.records[task.id] = replace(self.records.get(task.id, Record()), state="blocked")
+        self.prs[1].state = self.ends
+        return verdict
+
+
+@pytest.mark.parametrize("ends", ["merged", "closed"])
+def test_a_task_blocked_during_its_first_judge_gets_no_wait(
+    ends: Literal["merged", "closed"], tmp_path: Path
+) -> None:
+    """``_build`` reads the record before ``_review`` looks at the PR: no wait for a blocked task.
+
+    The PR was opened but never recorded (a crash), so ``_build`` chooses the task.
+    """
+    world = _Gone(random.Random(1), (Task("a", "A", 3, FILES, "true"),), frozenset(), still=True)
+    world.ends = ends
+    head = world._commit(["c0"], True, ("docs/a.md",))
+    world.branches["a"] = world.remote["a"] = head
+    world.prs = {1: FakePR("a", head)}
+    machine = Machine(CONFIG, TIERS, (1, 2), world, Ledger(tmp_path / "l.jsonl"))
+    assert machine._turn() is None
+    assert [e[0] for e in _steps(world)] == ["judge"]
+    assert machine.ledger.events() == [] and machine.waiting == {}
+
+
+def test_a_task_blocked_again_after_an_unblock_is_said_again(tmp_path: Path) -> None:
+    """``told`` is cleared when a re-check finds the task unblocked, so no yes is lost unsaid."""
+    world, machine, head = _ready(tmp_path, Record(state="blocked", pr=1))
+    world.handed[("a", 1)] = frozenset({"1/a/1"})
+    machine.ledger.append("start", "a", n=1, kind="review")
+    replies = {"pr": 1, "threads": ["1/a/1"], "after": head, "committed": False}
+    end = {"ended": "exited", "tokens": 100, "progress": False, "replies": replies}
+    machine.ledger.append("end", "a", n=1, **end)
+    machine._resume()
+    world.records["a"] = Record(pr=1)  # the owner unblocks it, and blocks it at the confirm
+    world.block_after = "confirm"
+    assert machine._turn() is None
+    said = "a is blocked in its record: nothing more is done on it; #1 is left as it is"
+    assert [e[0] for e in world.log if e[0] in ("warn", "replies", "confirm")] == [
+        "warn",
+        "replies",
+        "confirm",
+        "warn",
+    ]
+    assert [e[2] for e in world.log if e[0] == "warn"] == [said, said]
+    assert world.prs[1].state == "open"
+
+
+def test_a_blocked_task_that_also_waits_is_named_once(tmp_path: Path) -> None:
+    """The stop names it once, with its wait and its block."""
+    world, machine, _ = _ready(tmp_path, Record(state="blocked", pr=1), judged=False)
+    machine.ledger.append("wait", "a", reason="#1 was closed")
+    stop = machine._turn()
+    assert stop is not None and stop.reason == (
+        "nothing more can be done: a waits for you: #1 was closed, "
+        "and a is blocked in its record, and #1 is left as it is"
+    )
