@@ -432,8 +432,14 @@ class Clone:
         A review turn reaches here without :meth:`prepare`: this checks what it checks.
         """
         path = self.worktree(task.id)
-        if not path.exists():  # git may still list it, locked: -f twice adds it even so
-            add = f"git worktree add -f -f {shlex.quote(str(path))} {branch(task.id)}"
+        if not path.exists():  # git may still list it, locked: unlocked, prune clears it
+            # No -f: git still refuses a branch checked out elsewhere (the unlock fails,
+            # harmlessly, on a worktree that is not locked).
+            quoted = shlex.quote(str(path))
+            add = (
+                f"git worktree unlock {quoted}; git worktree prune && "
+                f"git worktree add {quoted} {branch(task.id)}"
+            )
             why = f"the worktree of {branch(task.id)} is missing: `{add}`"
             raise Unfinished(f"{why}, then `devloop run --release {task.id}`")
         self._finished(path)

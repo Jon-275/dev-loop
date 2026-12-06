@@ -442,8 +442,32 @@ def test_no_session_starts_in_a_worktree_the_owner_locked(
     assert "a waits for you: the worktree of run/a is locked (mine)" in stop.reason
 
 
+def _shell(command: str, cwd: Path) -> bool:
+    """Run git commands joined by ``;`` and ``&&`` as a shell does; return if the last ran clean.
+
+    Each runs through the test's ``git`` helper, in ``cwd``.
+    """
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    ok, joined, part = True, ";", list[str]()
+    for token in [*lexer, ";"]:
+        if token not in (";", "&&"):
+            part.append(token)
+            continue
+        if joined == ";" or ok:
+            assert part[0] == "git", command
+            try:
+                git(cwd, *part[1:])
+                ok = True
+            except subprocess.CalledProcessError:
+                ok = False
+        joined, part = token, []
+    return ok
+
+
+@pytest.mark.parametrize("locked", [True, False], ids=["locked", "unlocked"])
 def test_no_session_starts_when_the_worktree_folder_is_gone(
-    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, locked: bool
 ) -> None:
     """A folder deleted while git still lists it makes that task wait; the run goes on."""
     world = _world()
@@ -451,12 +475,29 @@ def test_no_session_starts_when_the_worktree_folder_is_gone(
     _run(world, tmp_path)
     sessions = sum(1 for e in world.log if e[0] == "session")
     clone.prepare(TASK, clone.trusted())
-    git(clone.root, "worktree", "lock", str(clone.worktree("a")))  # prune keeps a locked one
+    if locked:
+        git(clone.root, "worktree", "lock", str(clone.worktree("a")))  # prune keeps a locked one
     shutil.rmtree(clone.worktree("a"))  # git still lists it
     monkeypatch.setattr(world, "ready", clone.ready)
     monkeypatch.setattr(world, "head", clone.head)  # the review turn reads no head first
     stop = _run(world, tmp_path)
     assert sum(1 for e in world.log if e[0] == "session") == sessions
     assert "a waits for you: the worktree of run/a is missing" in stop.reason
-    git(clone.root, *shlex.split(stop.reason.split("`")[1])[1:])  # the command it names
+    assert _shell(stop.reason.split("`")[1], clone.root)  # the command it names
     clone.ready(TASK)  # whole again: listed, unlocked, there
+
+
+def test_the_missing_worktree_command_keeps_git_s_refusal_of_a_branch_in_use(
+    clone: Clone,
+) -> None:
+    """With ``run/<id>`` checked out in the main checkout, the named command is refused."""
+    clone.prepare(TASK, clone.trusted())
+    path = clone.worktree("a")
+    git(clone.root, "worktree", "lock", str(path))
+    shutil.rmtree(path)
+    git(clone.root, "checkout", "-q", "--ignore-other-worktrees", "run/a")
+    with pytest.raises(Unfinished, match="the worktree of run/a is missing") as raised:
+        clone.ready(TASK)
+    assert not _shell(str(raised.value).split("`")[1], clone.root)
+    assert not path.exists()
+    assert clone._listed(path) is None  # the entry pruned, nothing added in its place
