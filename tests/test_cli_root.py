@@ -1,4 +1,8 @@
-"""``--root`` means one thing on every command that takes it, and no command ignores it.
+"""``--root`` means one thing on every command that takes it, and only one command ignores it.
+
+That one is ``council library``, which lists the roles devloop ships and reads no project
+(``UNUSED``). Rows are per command and action, not per route: ``doctor --repo`` passes its
+root on too, and ``tests/test_repo_settings.py`` covers that route.
 
 Each command runs from a folder that is not the project's, with a spy at the place the
 command hands its root to, so a command that read the current folder instead fails.
@@ -303,3 +307,15 @@ def test_main_health_runs_gh_in_its_root(place: Path, monkeypatch: pytest.Monkey
     argv = ["main-health", "--root", "link", "--workflow", "w", "--sha", SHA]
     assert cli.main([*argv, "--run-url", "u", "--needs", needs]) == 0
     assert seen == [(place / "proj").resolve()] * 2
+
+
+def test_main_health_with_a_missing_root_says_so_plainly(
+    place: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = _spy(monkeypatch, Row((), "devloop.main_health:run_gh"))
+    argv = ["main-health", "--root", "nosuch", "--workflow", "w", "--sha", SHA]
+    needs = json.dumps({"a": {"result": "success"}})
+    assert cli.main([*argv, "--run-url", "u", "--needs", needs]) == 2
+    missing = (place / "nosuch").resolve()
+    assert capsys.readouterr().err == f"devloop main-health: --root {missing} is not a folder\n"
+    assert calls == []

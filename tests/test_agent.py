@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -233,17 +232,28 @@ def test_the_hook_adds_the_trailer_to_a_commit_made_from_a_subfolder(
     assert message.endswith("Agent: codex/gpt-5")
 
 
+#: The time limit the hanging-git tests set: met only by the command that hangs, since
+#: the fake git answers every other one at once, without the real git.
+SHORT = 2.0
+
+
 def _slow_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, slow: str) -> None:
-    """Put a git first on PATH that hangs on the ``slow`` command, and a 0.5 s limit."""
-    real = shutil.which("git")
-    assert real is not None
+    """Put a fake git first on PATH that hangs on ``slow``, and a :data:`SHORT` limit.
+
+    Any other ``rev-parse`` names ``tmp_path`` as the clone's top; any other command
+    fails. No call but the slow one does real work, so none can meet the limit under load.
+    """
     bin_dir = tmp_path / "slowbin"
     bin_dir.mkdir()
     fake = bin_dir / "git"
-    fake.write_text(f'#!/bin/sh\n[ "$1" = {slow} ] && exec sleep 30\nexec "{real}" "$@"\n')
+    fake.write_text(
+        "#!/bin/sh\n"
+        f'case "$1" in\n  {slow}) exec sleep 30 ;;\n  rev-parse) echo "{tmp_path}"; exit 0 ;;\n'
+        'esac\necho "fake git: $1 is not answered" >&2\nexit 1\n'
+    )
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setattr(devloop_git, "LOCAL_TIMEOUT", 0.5)
+    monkeypatch.setattr(devloop_git, "LOCAL_TIMEOUT", SHORT)
 
 
 @pytest.mark.parametrize("slow", ["rev-parse", "interpret-trailers"])
@@ -261,10 +271,10 @@ def test_a_git_that_hangs_adds_no_trailer_says_so_and_never_blocks(
     _slow_git(tmp_path, monkeypatch, slow)
     started = time.monotonic()
     assert agent.main(["--commit-msg", str(message)], {"DEVLOOP_AGENT": "codex/gpt-5"}) == 0
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < 15  # well under the 30 s hang
     assert message.read_text() == "feat: x\n"
     err = capsys.readouterr().err
-    assert f"devloop agent: no trailer added (git {slow} did not answer within 0.5s)" in err
+    assert f"devloop agent: no trailer added (git {slow} did not answer within {SHORT:g}s)" in err
 
 
 def test_an_install_whose_git_hangs_writes_nothing_and_exits_2(
@@ -275,8 +285,8 @@ def test_an_install_whose_git_hangs_writes_nothing_and_exits_2(
     _slow_git(tmp_path, monkeypatch, "rev-parse")
     started = time.monotonic()
     assert agent.main(["--install"]) == 2
-    assert time.monotonic() - started < 5
-    assert "git rev-parse did not answer within 0.5s" in capsys.readouterr().err
+    assert time.monotonic() - started < 15  # well under the 30 s hang
+    assert f"git rev-parse did not answer within {SHORT:g}s" in capsys.readouterr().err
     assert not (tmp_path / ".git" / "hooks" / "commit-msg").exists()
 
 
@@ -350,3 +360,20 @@ def test_a_fresh_install_is_the_template_and_executable(
     template = resources.files("devloop").joinpath("templates", "hooks", "commit-msg")
     assert hook.read_text() == template.read_text(encoding="utf-8")
     assert hook.stat().st_mode & 0o777 == 0o755
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file with no read permission")
+def test_an_install_that_cannot_read_the_hook_there_keeps_it_and_exits_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hook = _old_hook(tmp_path)
+    before = hook.read_bytes()
+    hook.chmod(0o000)
+    monkeypatch.chdir(tmp_path)
+    try:
+        assert agent.main(["--install"]) == 2
+    finally:
+        hook.chmod(0o750)
+    assert hook.read_bytes() == before
+    err = capsys.readouterr().err
+    assert f"error: could not read {hook}: Permission denied" in err and "Traceback" not in err

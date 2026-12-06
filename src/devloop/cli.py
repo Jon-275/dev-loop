@@ -488,6 +488,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "changes":
             return _changes(args, root)
         elif args.command == "main-health":
+            if not root.is_dir():  # gh runs there; say so plainly, not as an OSError
+                print(f"devloop main-health: --root {root} is not a folder", file=sys.stderr)
+                return 2
             return _main_health(args, root)
         else:
             problems = diagnose(root)

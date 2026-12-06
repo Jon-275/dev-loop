@@ -82,8 +82,9 @@ def install(run: Runner = subprocess.run) -> int:
 
     A ``commit-msg`` hook written by pre-commit keeps its place and this one becomes
     ``commit-msg.legacy``, which pre-commit runs first; any other hook is never replaced.
-    The hook is written whole and executable, or not at all: a write that fails keeps the
-    old hook and is 2; one whose folder could not be flushed is in place, with a warning.
+    The hook is written whole and executable, or not at all: a hook in place that cannot
+    be read, or a write that fails, keeps the old hook and is 2; one whose folder could
+    not be flushed is in place, with a warning.
     """
     try:
         found = _git(run, "rev-parse", "--path-format=absolute", "--git-path", "hooks")
@@ -96,10 +97,15 @@ def install(run: Runner = subprocess.run) -> int:
     hooks = Path(found.stdout.strip())
     target = hooks / "commit-msg"
     if target.exists():
-        text = target.read_text(encoding="utf-8", errors="replace")
-        if PRE_COMMIT_MARKER in text:
-            target = hooks / "commit-msg.legacy"  # pre-commit runs it first
-            text = target.read_text(encoding="utf-8", errors="replace") if target.exists() else ""
+        try:
+            text = target.read_text(encoding="utf-8", errors="replace")
+            if PRE_COMMIT_MARKER in text:
+                target = hooks / "commit-msg.legacy"  # pre-commit runs it first
+                legacy = target.exists()
+                text = target.read_text(encoding="utf-8", errors="replace") if legacy else ""
+        except OSError as error:
+            print(f"error: could not read {target}: {error.strerror or error}", file=sys.stderr)
+            return 2
         if text and HOOK_MARKER not in text:
             print(
                 f"error: {target} is another commit-msg hook; not replacing it. Call "
