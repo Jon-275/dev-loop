@@ -195,14 +195,14 @@ def _protected(rel: str) -> bool:
 def _agent_may_write(rel: str, writable: Sequence[str]) -> bool:
     """Return whether the project path ``rel`` falls under ``writable`` and is not protected.
 
-    Generous on purpose, the opposite of :func:`_writable`: case is folded on both sides
-    and the write check's other refusals are not applied, so a program counts as one the
-    agent might write whenever it might be, and is refused to run.
+    Generous on purpose, the opposite of :func:`_writable`: case and Unicode
+    normalization are folded on both sides (:func:`_key`) and the write check's other
+    refusals are not applied, so a program counts as one the agent might write whenever
+    it might be, and is refused to run.
     """
-    folded = rel.casefold()
+    folded = _key(rel)
     inside = any(
-        w == "." or folded == w.casefold() or folded.startswith(w.casefold() + "/")
-        for w in writable
+        w == "." or folded == _key(w) or folded.startswith(_key(w) + "/") for w in writable
     )
     return inside and not _protected(rel)
 

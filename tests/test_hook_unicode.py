@@ -87,3 +87,22 @@ def test_a_protected_name_on_the_way_in_the_other_spelling_is_refused(
     (root / "src/rules").symlink_to(other / "CLAUDE.md")
     with pytest.raises(Refused, match="protected"):
         judge(_write_call("src/rules", root), root, Permissions(writable=(".",)))
+
+
+def test_a_program_under_a_writable_path_named_in_the_other_spelling_is_refused(
+    spelled: tuple[Path, Path],
+) -> None:
+    """``writable = ["café"]`` covers ``café`` reached through a link written in NFD."""
+    root, _ = spelled
+    (root / NFC).mkdir()
+    (root / NFC / "check.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    (root / NFC / "check.sh").chmod(0o755)
+    (root / "bin").mkdir()
+    (root / "bin/check").symlink_to(f"{root}/{NFD}/check.sh")
+    with pytest.raises(Refused, match="falls under"):
+        _runs("bin/check", root, "bin/check", (NFC,))
+
+
+@pytest.mark.parametrize(("rel", "writable"), [(f"{NFD}/x", (NFC,)), (f"{NFC}/x", (NFD,))])
+def test_who_may_write_folds_unicode_normalization(rel: str, writable: tuple[str, ...]) -> None:
+    assert hook._agent_may_write(rel, writable)
