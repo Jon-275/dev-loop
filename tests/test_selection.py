@@ -7,12 +7,15 @@ selected and deselected files add up to every test file.
 
 from __future__ import annotations
 
+import itertools
 import random
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 import pytest
 
+from devloop import selection
 from devloop.config import Checks, Docs
+from devloop.gate import rules as gate
 from devloop.selection import Change, Scope, select
 
 CHECKS = Checks(sources=("src",))
@@ -425,3 +428,81 @@ def test_pytest_s_defaults_stay_when_a_settings_file_names_others() -> None:
     )
     scope = _scope(tree, "src/p/b.py")
     assert scope.kind == "full" and "integration/test_api.py" in scope.reason
+
+
+#: Hidden tool settings a wide ``docs.files`` glob can match.
+HIDDEN = (
+    ".coveragerc",
+    ".flake8",
+    ".pre-commit-config.yaml",
+    ".vscode/settings.json",
+    ".mcp.json",
+    ".Coveragerc",
+    ".GitHub/ci.md",
+    ".Claude/settings.json",
+    "docs/.hidden/a.md",
+    "a/b/.c/d.md",
+    "src/p/.cfg",
+)
+#: A ``docs.files`` that names every path, so only the control-file rule can say ``full``.
+EVERYTHING = Docs(files=("*", "**"))
+
+
+def _lone(path: str, status: str = "M", docs: Docs = EVERYTHING) -> Scope:
+    """Select for one changed ``path`` on :data:`TREE` with ``path`` added to it."""
+    tree = dict(TREE, **{path: "x = 1\n"})
+    return select([Change(status, path)], sorted(tree), tree.__getitem__, CHECKS, docs)
+
+
+@pytest.mark.parametrize("path", HIDDEN)
+@pytest.mark.parametrize("status", ["M", "A", "D"])
+def test_a_hidden_file_runs_everything_even_when_docs_name_it(path: str, status: str) -> None:
+    """A hidden file or folder is a control file to the gate, so selection runs everything."""
+    scope = _lone(path, status)
+    assert scope.kind == "full" and scope.reason.startswith(f"{path} is a "), scope
+
+
+@pytest.mark.parametrize("path", HIDDEN)
+def test_a_hidden_file_beside_a_module_change_runs_everything(path: str) -> None:
+    tree = dict(TREE, **{path: "x = 1\n"})
+    changes = [Change("M", "src/p/b.py"), Change("M", path)]
+    scope = select(changes, sorted(tree), tree.__getitem__, CHECKS, EVERYTHING)
+    assert scope.kind == "full" and path in scope.reason, scope
+
+
+@pytest.mark.parametrize("path", ["docs/guide.md", "docs/v1.2.md", "my.docs/a.md", "docs/a..md"])
+def test_a_dot_inside_a_name_is_not_hidden(path: str) -> None:
+    assert _lone(path).kind == "docs", path
+
+
+def _paths() -> list[str]:
+    """Paths of one to three parts, hidden and not, plus every built-in gate control name."""
+    parts = ("x", "X.md", "docs", ".x", ".GitHub", ".coveragerc", ".", "..")
+    found = ["/".join(p) for n in (1, 2, 3) for p in itertools.product(parts, repeat=n)]
+    found += [*gate.CONTROL_FILES, *(f"{folder}/x.md" for folder in gate.CONTROL_FOLDERS)]
+    found += [f"docs/{name.replace('*', 'x')}" for name in gate.CONTROL_NAMES]
+    return found
+
+
+def test_selection_and_the_gate_agree_on_every_hidden_name() -> None:
+    """Every path with a hidden part is a control file to the gate and runs everything."""
+    disagree: list[str] = []
+    for path in _paths():
+        hidden = any(part.startswith(".") for part in path.split("/"))
+        control = gate.is_control(path)
+        if hidden and not control or control and _lone(path).kind != "full":
+            disagree.append(path)
+    assert not disagree, disagree
+
+
+def test_selection_asks_the_gate_which_files_are_control_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One rule, not two copies: what the gate's ``is_control`` says, selection follows."""
+
+    def only(path: str, extra: Sequence[str] = ()) -> bool:
+        return path == "docs/x.md"
+
+    monkeypatch.setattr(selection, "is_control", only)
+    scope = _lone("docs/x.md")
+    assert scope.kind == "full" and "docs/x.md is a hidden file or folder" in scope.reason
