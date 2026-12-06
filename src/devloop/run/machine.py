@@ -459,6 +459,11 @@ class Machine:
         if pr is not None and pr.state == "closed":
             self._hold(task, f"#{pr.number} was closed", True)
             return None
+        try:  # reached without prepare when its pull request is open: no git there before this
+            self.world.ready(task)
+        except Unfinished as error:  # this task only: the others go on
+            self._hold(task, str(error), True)
+            return None
         head = self.world.head(task)
         if self.judged.get(task.id) != head and not self._judge(task, trusted, head):
             if task.id in self.waiting:

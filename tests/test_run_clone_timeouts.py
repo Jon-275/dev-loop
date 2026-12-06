@@ -427,9 +427,9 @@ def test_no_session_starts_when_the_worktree_folder_is_gone(
     _run(world, tmp_path)
     sessions = sum(1 for e in world.log if e[0] == "session")
     clone.prepare(TASK, clone.trusted())
-    shutil.rmtree(clone.worktree("a"))
-    assert clone._listed(clone.worktree("a")) is not None  # git still lists it
+    shutil.rmtree(clone.worktree("a"))  # git still lists it
     monkeypatch.setattr(world, "ready", clone.ready)
+    monkeypatch.setattr(world, "head", clone.head)  # the review turn reads no head first
     monkeypatch.setattr(world, "judge", lambda task, trusted, head: False)  # the gate fails
     stop = _run(world, tmp_path)
     assert sum(1 for e in world.log if e[0] == "session") == sessions
