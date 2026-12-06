@@ -41,7 +41,9 @@ devloop doctor --check    # check nothing has drifted; run this in CI
   in `pr.exclude` are not counted, and lines in `pr.test_paths` (default `tests/*`)
   count half ([decision 0019](docs/decisions/0019-tests-count-half.md)); both parts and
   the raw total are printed. A size git could not read is not judged and fails, exit 3
-  ([decision 0030](docs/decisions/0030-size-fails-closed-on-git.md)).
+  ([decision 0030](docs/decisions/0030-size-fails-closed-on-git.md)). No
+  `.gitattributes` changes the count, and a binary file's lines are counted as text
+  ([decision 0031](docs/decisions/0031-size-counts-every-file.md)); it needs git 2.41.
   `devloop size --base origin/main` measures the committed branch locally, the same way.
 - `devloop verify [--quick] [--base REF]`: run every local gate the way CI runs it:
   the project's commands in `[verify]` (lint, types, tests, the docs build), then

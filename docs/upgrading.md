@@ -99,9 +99,12 @@ copy the pin from the release's notes.
   `.gitattributes`, so a pull request that added `* -diff` counted 0 lines. It now
   ignores every `.gitattributes`. A text file you marked `-diff` or `binary` (a lock
   file, say) to keep it out of the count now counts: list it in `pr.exclude` instead,
-  where it is named. A file binary by its content still counts 0 lines and is now named.
-  `devloop size` needs git 2.40 or later (Ubuntu 24.04 has 2.43); on an
-  older git it is not judged: exit 3 in CI, 2 with `--base`.
+  where it is named. A binary file (an image, or any file with a NUL byte near its
+  start) used to count 0 lines; its lines are now counted as text and it is named under
+  "Binary files, their lines counted as text". List real binaries such as images in
+  `pr.exclude` ([decision 0031](decisions/0031-size-counts-every-file.md)).
+  `devloop size` needs git 2.41 or later (Ubuntu 24.04 has 2.43); on an older git it is
+  not judged: exit 3 in CI, 2 with `--base`.
 
 - **Doctor checks the pins.** `devloop doctor --check` now fails while the project's
   workflows name more than one ref of `Jon-275/dev-loop`, a branch, or a job's `devloop`

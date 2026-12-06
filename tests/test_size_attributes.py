@@ -3,8 +3,9 @@
 git reads attributes from the working tree, which in CI is the pull request's checkout.
 ``* -diff`` there once made every file binary, so ``git diff --numstat`` counted 0 lines
 and a 1,500-line pull request passed a limit of 800. ``devloop size`` now reads
-attributes from the empty tree: no ``.gitattributes`` anywhere changes the count, a file
-binary by its content is named, and a git too old to do this is not judged.
+attributes from the empty tree: no ``.gitattributes`` anywhere changes the count. A file
+binary by its content (one NUL byte is enough) has its lines counted as text and is
+named (decision 0031), and a git too old to do this is not judged.
 """
 
 from __future__ import annotations
@@ -74,13 +75,85 @@ def test_attributes_in_a_subfolder_do_not_change_the_count(merge_repo: MergeRepo
     assert _ci(repo)[1][0].startswith("Counted: 1501 changed lines")
 
 
-def test_a_binary_file_counts_no_lines_and_is_named(merge_repo: MergeRepo) -> None:
-    repo = merge_repo({"a.py": lines(5), "img.dat": "a\0b\n" * 10, "z.bin": "\0\n"})
+def _bytes_pr(tmp_path: Path, files: dict[str, bytes], base: dict[str, bytes]) -> Path:
+    """Build a merge ref whose pull request writes ``files`` as bytes over ``base``."""
+    repo = tmp_path / "bytes-repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    for name, data in {"README.md": b"start\n", **base}.items():
+        (repo / name).write_bytes(data)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "base")
+    git(repo, "checkout", "-q", "-b", "pr")
+    for name, data in files.items():
+        (repo / name).write_bytes(data)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "pr")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge", "pr")
+    return repo
+
+
+def test_one_nul_byte_does_not_hide_a_files_lines(merge_repo: MergeRepo) -> None:
+    repo = merge_repo({"new.js": "\0" + lines(2000)})
+    ci, local = _ci(repo), _local(repo)
+    assert local[0] == 1  # no labels are read locally: over the limit fails
+    for out in (ci[1], local[1]):
+        assert out[0].startswith("Counted: 2000 changed lines (added + deleted) in 1 files:")
+        assert "over the 800-line limit" in out[-1]
+        at = out.index("Binary files, their lines counted as text: 1.")
+        assert out[at + 1] == "    2000  new.js"
+
+
+def test_a_nul_byte_in_a_rewritten_file_does_not_hide_its_lines(merge_repo: MergeRepo) -> None:
+    repo = merge_repo({"doc.md": "a\0" + lines(2000)}, base={"doc.md": lines(2000)})
+    out = _ci(repo)[1]  # only the first line changed: -1 +1, as in a text diff
+    assert out[0].startswith("Counted: 2 changed lines (added + deleted) in 1 files:")
+    assert "       2  (+1 -1)  doc.md" in out
+
+
+def test_a_nul_byte_past_8000_bytes_still_counts(merge_repo: MergeRepo) -> None:
+    repo = merge_repo({"late.js": lines(3000) + "\0\n"})
+    out = _ci(repo)[1]
+    assert out[0].startswith("Counted: 3001 changed lines (added + deleted) in 1 files:")
+
+
+def test_a_real_binary_file_counts_its_lines_as_text_and_is_named(tmp_path: Path) -> None:
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00\xff\xfe\x80\rx\n" * 9  # 11 line ends, not UTF-8
+    repo = _bytes_pr(tmp_path, {"a.py": lines(5).encode(), "img.png": png}, {})
     code, out = _ci(repo)
     assert code == 0
-    assert out[0].startswith("Counted: 5 changed lines (added + deleted) in 3 files:")
-    at = out.index("Binary files git counts no lines in: 2.")
-    assert out[at + 1 : at + 3] == ["  img.dat", "  z.bin"]
+    assert out[0].startswith("Counted: 16 changed lines (added + deleted) in 2 files:")
+    at = out.index("Binary files, their lines counted as text: 1.")
+    assert out[at + 1] == "      11  img.png"
+
+
+def test_a_changed_binary_file_counts_added_and_deleted_lines(tmp_path: Path) -> None:
+    old = b"\0keep\n" + b"\0old\n" * 4
+    new = b"\0keep\n" + b"\0new\n" * 6
+    repo = _bytes_pr(tmp_path, {"blob.bin": new}, {"blob.bin": old})
+    out = _ci(repo)[1]
+    assert "      10  (+6 -4)  blob.bin" in out
+
+
+def test_an_excluded_binary_file_is_not_counted(tmp_path: Path) -> None:
+    cfg = replace(CFG, pr=PR(max_lines=800, exclude=("*.png",)))
+    png = b"\x89PNG\0\n" * 2000
+    repo = _bytes_pr(tmp_path, {"a.py": lines(5).encode(), "img.png": png}, {})
+    code, out = _ci(repo, cfg)
+    assert code == 0
+    assert out[0].startswith("Counted: 5 changed lines (added + deleted) in 1 files:")
+    assert "       0  img.png: matches pr.exclude '*.png'" in out
+    assert not any(line.startswith("Binary files") for line in out)
+
+
+def test_a_marked_block_file_made_binary_counts_in_full(merge_repo: MergeRepo) -> None:
+    start, end = "<!-- gen:start -->", "<!-- gen:end -->"
+    block = ExcludeBlock(path="AGENTS.md", start=start, end=end)
+    cfg = replace(CFG, pr=PR(max_lines=800, exclude_blocks=(block,)))
+    repo = merge_repo({"AGENTS.md": f"\0\n{start}\n{lines(900, 'gen')}{end}\n"})
+    out = _ci(repo, cfg)[1]
+    assert out[0].startswith("Counted: 903 changed lines (added + deleted) in 1 files:")
 
 
 def test_a_marked_block_is_split_in_a_file_the_pull_request_marks_binary(
@@ -135,7 +208,7 @@ def test_a_sha256_repository_is_measured_without_its_attributes(tmp_path: Path) 
 
 @pytest.fixture()
 def old_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Put a ``git`` on ``PATH`` that refuses ``--attr-source`` as git 2.39 does."""
+    """Put a ``git`` on ``PATH`` that refuses ``--attr-source`` as git 2.40 does."""
     real = shutil.which("git")
     assert real is not None
     folder = tmp_path / "old-bin"
@@ -156,11 +229,18 @@ def old_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.usefixtures("old_git")
 @pytest.mark.parametrize("mode", ["ci", "local"])
-def test_a_git_older_than_2_40_is_not_judged(merge_repo: MergeRepo, mode: str) -> None:
+def test_a_git_older_than_2_41_is_not_judged(merge_repo: MergeRepo, mode: str) -> None:
     repo = merge_repo({"a.py": BIG})
     code, out = _ci(repo) if mode == "ci" else _local(repo)
     assert code == (3 if mode == "ci" else 2)
     assert out[-1].startswith(
         "devloop size: not judged: git could not be read (git diff exited 129: "
-        "this git does not know --attr-source; devloop size needs git 2.40 or later)"
+        "this git does not know --attr-source; devloop size needs git 2.41 or later)"
     )
+
+
+def test_a_binary_file_named_like_a_pattern_counts_only_itself(tmp_path: Path) -> None:
+    files = {"x*.dat": b"\0\n" * 3, "xy.dat": b"\0\n" * 50}
+    out = _ci(_bytes_pr(tmp_path, files, {}))[1]
+    at = out.index("Binary files, their lines counted as text: 2.")
+    assert out[at + 1 : at + 3] == ["       3  x*.dat", "      50  xy.dat"]

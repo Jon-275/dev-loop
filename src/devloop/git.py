@@ -120,6 +120,35 @@ def git(
     return done.stdout
 
 
+def git_raw(root: Path, *args: str) -> bytes:
+    """Run git in ``root`` as :func:`git` does and return its output as bytes, undecoded.
+
+    For output that need not be text, such as a binary file's diff. git's standard error
+    is decoded (bad bytes replaced) so :func:`failure` can name it.
+
+    Raises:
+        GitTimeout: git did not answer within :data:`LOCAL_TIMEOUT`, read at call time.
+        subprocess.CalledProcessError: git failed.
+
+    """
+    seconds = LOCAL_TIMEOUT
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), *args],
+            env=env,
+            check=False,
+            capture_output=True,
+            timeout=seconds,
+        )
+    except subprocess.TimeoutExpired:
+        raise GitTimeout(args, seconds) from None
+    if done.returncode:
+        said = done.stderr.decode("utf-8", "replace")
+        raise subprocess.CalledProcessError(done.returncode, done.args, done.stdout, said)
+    return done.stdout
+
+
 #: The most of git's own words a failure's reason keeps.
 _SAID = 200
 

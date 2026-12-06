@@ -33,9 +33,12 @@ pull request's own copy. The checks that judge a pull request do not use that co
   to these settings takes effect from the next pull request.
 - **No `.gitattributes` changes the size.** `devloop size` reads attributes from the
   empty tree, not from the checkout, so `* -diff` or `* binary` in the pull request (or
-  in the base) cannot make its files count 0 lines. A file is binary only by its
-  content; it counts 0 lines and is named under "Binary files git counts no lines in".
-  A submodule counts even if `.gitmodules` says `ignore = all`. This needs git 2.40 or
+  in the base) cannot make its files count 0 lines. Only the machine's own attributes
+  (`$GIT_DIR/info/attributes`, `core.attributesFile`), which no pull request can set,
+  and a file's content decide whether git calls a file binary. A binary file, one NUL
+  byte being enough, has its lines counted as text and is named under "Binary files,
+  their lines counted as text" ([decision 0031](decisions/0031-size-counts-every-file.md)).
+  A submodule counts even if `.gitmodules` says `ignore = all`. This needs git 2.41 or
   later; an older git leaves the size not judged.
 - **Except dev-loop's own size check.** In this repository `repository-pr-size.yml`
   runs on `pull_request` and calls `pr-size.yml` with `devloop: .`, so a pull request's
