@@ -18,13 +18,14 @@ import shlex
 import shutil
 import subprocess
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from conftest import git
 from test_local_git_timeouts import Stall, stall
 from test_run_local import TASK, _commit, _moved_base, clone
-from test_run_stops import _run, _world
+from test_run_stops import _pushed_outside, _run, _world
 
 from devloop import git as gitmod
 from devloop.git import GitTimeout
@@ -257,8 +258,57 @@ def test_a_history_git_cannot_read_is_never_not_in_history(clone: Clone) -> None
     assert not clone.contains(trusted, _commit(clone.root, "local.txt"))
     with pytest.raises(UnknownCommit, match=r"git cannot tell if cccccccccccc is in .*: fatal"):
         clone.contains(trusted, "c" * 40)
-    with pytest.raises(UnknownCommit, match=r"\(ffffffffffff is not in this clone\)$"):
+    with pytest.raises(UnknownCommit, match=r"\(ffffffffffff not in this clone\)$") as raised:
         clone.contains("f" * 40, trusted)
+    assert raised.value.missing == ("f" * 40,)
+
+
+def _object(root: Path, sha: str) -> Path:
+    """Return the loose object file of ``sha`` in ``root``'s clone."""
+    return root / ".git" / "objects" / sha[:2] / sha[2:]
+
+
+def test_the_unknown_commit_named_is_the_one_missing(clone: Clone) -> None:
+    """A session's commit gone from the clone is named, not GitHub's head beside it."""
+    trusted = clone.trusted()
+    tree = git(clone.root, "rev-parse", "HEAD^{tree}").strip()
+    gone = git(clone.root, "commit-tree", tree, "-m", "the session's commit").strip()
+    _object(clone.root, gone).chmod(0o644)
+    _object(clone.root, gone).unlink()
+    with pytest.raises(UnknownCommit, match=rf"\({gone[:12]} not in this clone\)") as raised:
+        clone.contains(trusted, gone)
+    assert raised.value.missing == (gone,)
+
+
+@pytest.fixture
+def unreadable(clone: Clone) -> Iterator[str]:
+    """Return a commit of the clone, on no branch, whose object file cannot be opened."""
+    tree = git(clone.root, "rev-parse", "HEAD^{tree}").strip()
+    head = git(clone.root, "commit-tree", tree, "-p", "HEAD", "-m", "unreadable").strip()
+    found = _object(clone.root, head)
+    found.chmod(0o000)
+    yield head
+    found.chmod(0o644)
+
+
+def test_an_unreadable_commit_is_a_failed_read_never_unknown(clone: Clone, unreadable: str) -> None:
+    """Git says "no" for it as for a missing one, but says why: the run stops."""
+    with pytest.raises(WorldError, match="unable to open loose object") as raised:
+        clone.contains(unreadable, clone.trusted())
+    assert not isinstance(raised.value, UnknownCommit)
+
+
+def test_an_unreadable_head_on_github_stops_the_run(
+    clone: Clone, unreadable: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub's head is a commit the clone has but cannot read: never "pushed outside"."""
+    trusted = clone.trusted()
+    world = _pushed_outside(
+        tmp_path, monkeypatch, lambda commit: clone.contains(unreadable, trusted)
+    )
+    stop = _run(world, tmp_path)
+    assert stop.kind == "not_judged" and "unable to open loose object" in stop.reason
+    assert "a" not in Ledger(tmp_path / "ledger.jsonl").waiting()
 
 
 def test_a_history_git_cannot_walk_is_not_an_unknown_commit(clone: Clone) -> None:

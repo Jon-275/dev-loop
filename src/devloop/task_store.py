@@ -127,7 +127,10 @@ def in_history(root: Path, commit: str, head: str) -> bool:
 
 
 def known(root: Path, commit: str) -> bool:
-    """Return whether this clone has ``commit`` (false only on git's own "no", exit 1).
+    """Return whether this clone has ``commit`` (false only on git's own quiet "no").
+
+    ``-q`` makes a missing commit exit 1 with nothing said; an object git cannot open
+    (its file or folder unreadable) exits 1 too, but says so: that is a failed read.
 
     Raises:
         HistoryError: git cannot read it otherwise.
@@ -137,7 +140,8 @@ def known(root: Path, commit: str) -> bool:
     try:
         plain_git(root, "rev-parse", "-q", "--verify", "--end-of-options", f"{commit}^{{commit}}")
     except subprocess.CalledProcessError as error:
-        if error.returncode == 1:
+        said = [line for line in str(error.stderr).splitlines() if not line.startswith("hint:")]
+        if error.returncode == 1 and not said:
             return False
         raise HistoryError(f"git cannot read {commit[:12]}: {_said(error)}") from error
     return True

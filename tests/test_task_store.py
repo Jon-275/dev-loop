@@ -373,3 +373,16 @@ def test_a_pass_on_a_commit_this_clone_lacks_is_outside_its_history(repo: Path) 
     assert store.pass_in_history(repo, head, head)
     with pytest.raises(store.StoreError, match=r"cannot tell if .* is in dddddddddddd"):
         store.pass_in_history(repo, head, "d" * 40)
+
+
+def test_a_commit_git_cannot_open_is_not_a_commit_it_lacks(repo: Path) -> None:
+    """Both exit 1 under ``-q``; only the unreadable one says why, and it is raised."""
+    head = store.resolve(repo, "HEAD")
+    assert store.known(repo, head) and not store.known(repo, "c" * 40)
+    found = repo / ".git" / "objects" / head[:2] / head[2:]
+    found.chmod(0o000)
+    try:
+        with pytest.raises(store.HistoryError, match="unable to open loose object"):
+            store.known(repo, head)
+    finally:
+        found.chmod(0o644)
