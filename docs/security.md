@@ -76,7 +76,8 @@ pull request's author controls its content. Each control below has a test in
 | A stale or forged merge, or a payload that cannot be read | The merge's second parent must be the event's `pull_request.head.sha`, or the check is not judged and fails |
 | A poisoned cache | No cache is restored or saved |
 | A label event replacing a required result with a skip | Two workflows with concurrency groups of their own, keyed on the pull request number; the required jobs have no `if:` |
-| A workflow the pull request adds, with a job of the same name | **Not closed.** Its check run comes from the same GitHub Actions app, so GitHub cannot tell it apart and can take its pass. See [Statuses any workflow can post](#statuses-any-workflow-can-post) |
+| A workflow the pull request adds, with a job of the same name | Its check run comes from the same GitHub Actions app, so branch protection alone would take its pass. The merge gate checks where each of the three came from: a run of the default branch's file, started by `pull_request_target`, on this head, whose `run-name` names this pull request and whose every called workflow is the default branch's. Any other check run of the name, from any app, fails `Merge gate` in both lanes. Closed for a fork's author once `Merge gate` is a required check (decision 0032, step 4). Tests: `tests/gate/test_gate_origin.py` (one forged run per rule), `tests/gate/test_gate_reader.py` (`test_a_check_run_of_the_name_from_another_app_fails_the_gate` and the could-not-check reads), `tests/test_workflows.py` (`test_each_own_check_workflow_names_its_pull_request_in_its_run_name`, `test_each_own_check_workflow_ends_by_waking_the_default_branch_s_gate`) |
+| A same-repository writer posts `Merge gate` or `Review labels` | **Accepted.** Anyone with push access can post a commit status with the Actions token, from a workflow of their own or from the pull request's copy of `labels-replies.yml`, and nothing here stops that. People with push access are trusted (decision 0032); a dedicated GitHub App that alone posts the gate waits for the move to the organisation at public launch. See [Statuses any workflow can post](#statuses-any-workflow-can-post) |
 
 Residual risk: git itself parses the pull request's objects, as it does for the review
 and council workflows. `devloop doctor --check` in `ci.yml` still runs the pull
@@ -284,6 +285,9 @@ workflows that can run. Protect `.github/workflows/` with a `CODEOWNERS` entry a
 require code-owner review, so a pull request cannot add a workflow that posts a fake pass.
 With one maintainer that review cannot be required; [GitHub settings](github-settings.md)
 says what to do then, and lists the other repository settings this model relies on.
+In dev-loop the merge gate also checks where its own three checks came from, which stops
+a fork's author; a writer here is trusted
+([in dev-loop](#in-dev-loop-the-pull-requests-code-does-not-run-these-checks)).
 
 ## A status belongs to a commit
 

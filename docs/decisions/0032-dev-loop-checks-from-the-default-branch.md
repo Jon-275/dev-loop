@@ -20,6 +20,26 @@ The owner answered:
 
 > Make it required (Recommended)
 
+Later that day the owner was asked:
+
+> How should the remaining gap be closed?
+
+The owner answered:
+
+> Merge gate verifies (Recommended)
+
+Then the owner was asked:
+
+> (1) 'Merge gate' is not a required check on main today, so the new verification would protect nothing unless it's required. (2) The gate itself can be faked the same way by anyone with push access: a PR can post a 'Merge gate' status from its own workflow. Fully closing that needs a dedicated GitHub App that alone posts the gate, plus branch protection tied to that App. Only you and agents acting as you have push access today. What should I do?
+
+The owner answered:
+
+> Require gate, trust pushers (Recommended)
+
+The option said:
+
+> Build the verification, make 'Merge gate' required, and record in decision 0032 that people with push access are trusted; a dedicated App waits for the org move at public launch.
+
 So in dev-loop's own repository the changes, changelog and size checks run on
 `pull_request_target`, from the default branch's workflow and a devloop installed from
 the default branch. They read the pull request only as git objects; they never check
@@ -27,11 +47,17 @@ out, install, import or run it. `Changes from base`, `Changelog from base` and
 `PR size` become required checks of `main`.
 
 What this closes: the pull request's own code no longer runs or judges these three
-checks. What it does not close: a pull request that adds its own `pull_request`
-workflow with a job of the same name gets a check run from the same GitHub Actions
-app, which GitHub cannot tell apart, so it can fake a pass. The checks are only as
-trusted as the workflows a pull request can add
-([statuses any workflow can post](../security.md#statuses-any-workflow-can-post)).
+checks. A pull request that adds its own workflow with a job of the same name gets a
+check run from the same GitHub Actions app, which branch protection cannot tell apart.
+The three checks are only as trusted as the workflows a pull request can add, so the
+merge gate checks where they came from, and `Merge gate` becomes a required check of
+`main` too.
+
+**Trust boundary.** People with push access are trusted. A same-repository writer can
+post `Merge gate` (and `Review labels`) with the Actions token, and nothing here stops
+that ([statuses any workflow can post](../security.md#statuses-any-workflow-can-post)).
+A dedicated GitHub App that alone posts the gate, with branch protection bound to it,
+waits for the move to the organisation at public launch.
 
 ## Why
 
@@ -58,6 +84,15 @@ reading, which can change without a new decision:
   reads the working tree (dev-loop has no `[checks]`).
 - `Changes from base` judges only that its answer could be given: the base's rules and
   the merge were read. No job reads its `code` output.
+- The merge gate's origin rule: `devloop.toml` binds the three checks to their files
+  (`gate.checks` with `workflow` and `title`). A check run of one of these names counts
+  only when it is the Actions app's (15368) on the head, and its check suite is exactly
+  one workflow run of that file, started by `pull_request_target`, on the head, whose
+  `run-name` is `<title> #<number>` for this pull request, and whose every called
+  workflow (at least one) is `refs/heads/<default>`. Any other check run of the name,
+  from any app, fails the gate in both lanes; only the newest trusted run's success
+  passes. Both workflows end with a `gate` job that calls `gate.yml`: it wakes the gate
+  once the checks end, and its call is the ref the rule reads.
 - The threat model, each part with its test, is in the
   [security model](../security.md#in-dev-loop-the-pull-requests-code-does-not-run-these-checks).
 
@@ -73,19 +108,25 @@ run:
    `hygiene / devloop doctor`, so the gate is never missing.
 3. Confirm that `Changes from base`, `Changelog from base` and `PR size` reported
    success on an open pull request's head
-   (`gh api repos/Jon-275/dev-loop/commits/<head>/check-runs`).
-4. With the owner's yes, add the three contexts to `main`'s required status checks,
-   keeping the five there (`check`, `hygiene / devloop doctor`, `Gemini review`,
-   `Council review`, `Review labels`), each bound to GitHub Actions (`app_id` 15368).
+   (`gh api repos/Jon-275/dev-loop/commits/<head>/check-runs`), and that the trailing
+   `gate` job of those workflows wrote a `Merge gate` success on that head
+   (`gh api repos/Jon-275/dev-loop/commits/<head>/statuses`).
+4. With the owner's yes, add the four contexts `Changes from base`,
+   `Changelog from base`, `PR size` and `Merge gate` to `main`'s required status
+   checks by hand, keeping the five there (`check`, `hygiene / devloop doctor`,
+   `Gemini review`, `Council review`, `Review labels`), each bound to GitHub Actions
+   (`app_id` 15368).
 5. Merge the follow-up that leaves only `devloop doctor --check` in `ci.yml`'s
    `hygiene` job. Open pull requests not pushed since step 2 lack the new checks until
    a push, or a close and reopen.
 
-Rollback: remove the three contexts first, then revert the change.
+Rollback: remove the four contexts first, then revert the change.
 
 ## Scope
 
-It covers dev-loop's own repository only. Adopters keep calling `pr-size.yml`,
+It covers dev-loop's own repository only. The origin rule closes fake check runs from a
+fork's author once `Merge gate` is required; it does not cover people with push access,
+who are trusted. Adopters keep calling `pr-size.yml`,
 `pr-validation.yml` and `pr-hygiene.yml` on `pull_request`, unchanged; there the
 workflow is the pull request's copy, as the [security model](../security.md) says.
 
