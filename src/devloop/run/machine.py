@@ -30,6 +30,7 @@ from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 
 from devloop.config import Run
+from devloop.git import GitTimeout
 from devloop.run.api import (
     EXIT,
     Answer,
@@ -40,6 +41,7 @@ from devloop.run.api import (
     SessionOutcome,
     Status,
     Stop,
+    Unfinished,
     World,
     WorldError,
 )
@@ -92,13 +94,14 @@ class Machine:
     def loop(self) -> Stop:
         """Work until a stop rule fires; write the stop to the ledger, then a note.
 
-        A stop that cannot be written is said in the stop itself, never hidden. Any
-        other error still writes a stop and a note, and is raised again.
+        A stop that cannot be written is said in the stop itself, never hidden. A git
+        that did not answer (GitTimeout) is not judged, as a WorldError is. Any other
+        error still writes a stop and a note, and is raised again.
         """
         failure: BaseException | None = None
         try:
             stop = self._turns()
-        except (WorldError, LedgerError) as error:
+        except (WorldError, LedgerError, GitTimeout) as error:  # a stall is never an answer
             stop = Stop("not_judged", f"not judged: {error}")
         except Exception as error:
             failure = error
@@ -305,7 +308,8 @@ class Machine:
         its commit is pushed. Until then the threads it was handed and the head it left
         are in the session's ``end`` event, with each thread's last comment when it was handed;
         a later session of the task supersedes them.
-        None is returned, and nothing started, for a task the owner blocked.
+        None is returned, and nothing started, for a task the owner blocked, and for one
+        whose worktree is not ready (a merge left in progress): that task waits.
         """
         if self._halted(task, trusted):
             return None
@@ -316,6 +320,11 @@ class Machine:
         stop = self._budget(task)
         if stop is not None:
             return stop
+        try:  # every session, build or review: never on a merge left in progress (I4)
+            self.world.ready(task)
+        except Unfinished as error:  # this task only: the others go on
+            self._hold(task, str(error), True)
+            return None
         before_head = self.world.head(task)
         before = self.world.fingerprint()
         number = self.ledger.next_number(task.id)
@@ -422,13 +431,17 @@ class Machine:
             if missing:
                 self._hold(task, f"it needs a design naming its reviewers: {missing}", False)
                 return None
-        head = self.world.prepare(task, trusted)
+        try:
+            head = self.world.prepare(task, trusted)
+        except Unfinished as error:  # this task only: the others go on
+            self._hold(task, str(error), True)
+            return None
         if self._judge(task, trusted, head):
             return None if self._halted(task, trusted) else self._review(task, trusted)
         if task.id in self.waiting:
             return None
         stop = self._session(task, "build", None, trusted)
-        if stop is not None:
+        if stop is not None or task.id in self.waiting:
             return stop
         if self._judge(task, trusted, self.world.head(task)):
             return None if self._halted(task, trusted) else self._review(task, trusted)
@@ -446,6 +459,11 @@ class Machine:
         if pr is not None and pr.state == "closed":
             self._hold(task, f"#{pr.number} was closed", True)
             return None
+        try:  # reached without prepare when its pull request is open: no git there before this
+            self.world.ready(task)
+        except Unfinished as error:  # this task only: the others go on
+            self._hold(task, str(error), True)
+            return None
         head = self.world.head(task)
         if self.judged.get(task.id) != head and not self._judge(task, trusted, head):
             if task.id in self.waiting:
@@ -456,8 +474,11 @@ class Machine:
         if self._halted(task, trusted):  # the judge can take minutes
             return None
         if not self.world.contains(head, trusted):
-            if self.world.catch_up(task, trusted) is None:
-                self._hold(task, "its branch conflicts with the base", True)
+            try:
+                if self.world.catch_up(task, trusted) is None:
+                    self._hold(task, "its branch conflicts with the base", True)
+            except Unfinished as error:  # this task only: the others go on
+                self._hold(task, str(error), True)
             return None  # judged again, without a session, next turn
         if pr is None or pr.head != head:
             changes = self.world.changes(trusted, head)

@@ -132,7 +132,10 @@ and a push that only merges the base branch is not reviewed again.
 
 A review spends the project's key and sends the pull request's text to the reviewer.
 It is sent only to the reviewer's `base_url`: a redirect is not followed, and fails the
-request with its status (`HTTP 307 redirect not followed`). By default both are kept for
+request with its status (`HTTP 307 redirect not followed`). For Gemini and
+OpenAI-compatible reviewers, an answer over 4 MiB fails the request
+(`AnswerTooLarge`, not retried), never a partial or empty review, and only the first
+64 KiB of an error's body is read. By default both are kept for
 people the project trusts (`gate: members`). A pull request from anyone else waits until
 a maintainer has looked at it and added a label.
 

@@ -183,6 +183,9 @@ class FakeWorld:
         self._tick("prepare")
         return self.branches.setdefault(task.id, trusted)
 
+    def ready(self, task: Task) -> None:
+        """Play ``ready``: no merge is ever left in progress here."""
+
     def head(self, task: Task) -> str:
         """Play ``head``: see :class:`devloop.run.machine.World`."""
         self._tick("head")

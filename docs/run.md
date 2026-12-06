@@ -165,7 +165,8 @@ others go on. A wait about its pull request is written to the run ledger and las
 you run `devloop run --release <id>`: a tier-1 change, a `Council review` that is not
 passing, a finding rejected on GitHub, a change outside the task's files, a pull request
 closed or merged outside the loop, a conflict with the base, a merged task that fails its
-acceptance command again, a merge you did not confirm. A missing design is looked at
+acceptance command again, a merge you did not confirm, a worktree or a merge left
+unfinished (the wait names the git commands that clear it). A missing design is looked at
 again by each run.
 
 A task whose record is `blocked` ([task file](tasks.md)) is left as it is: it is never
@@ -179,9 +180,9 @@ every task that waits for you, when:
 |---|---|
 | Every task is merged. | 0 |
 | A task used its sessions (`run.sessions`) or its tokens (`run.tokens`), or its last `run.no_progress` sessions made no progress; this run started `run.run_sessions` sessions. | 1 |
-| Nothing more can be done (each task left is merged, waits for you, is blocked or depends on one that does; the note lists each wait and its pull request, and names each blocked task), a pull request is ready but there is no terminal to ask on, a session's tokens are not known, or the clone's git settings or hooks changed during a session. | 3 |
-| Not judged: a read of git, GitHub, the records or the ledger failed, the ledger was changed outside the loop, the reviewers did not finish in time, an agent session was interrupted, merged work that could not be judged on the base, or an error the loop did not expect (also raised). Also a stop (SIGTERM, a hangup, Ctrl-C) while the loop judges a head or checks merged work: the running command's process group is killed, no session starts, and the stop is written as usual; a hangup ignored under `nohup` does not stop it. | 3 |
-| It could not start: in GitHub Actions, no `devloop.toml`, a checkout with changes, another `devloop run` in the clone. | 2 |
+| Nothing more can be done (each task left is merged, waits for you, is blocked or depends on one that does; the note lists each wait and its pull request, and names each blocked task; a task whose worktree or merge a stopped git or a session left unfinished waits for you, with the commands that clear it), a pull request is ready but there is no terminal to ask on, a session's tokens are not known, or the clone's git settings or hooks changed during a session. | 3 |
+| Not judged: a read of git, GitHub, the records or the ledger failed, a git command did not answer within its bound (120 s for `fetch`, `push`, `worktree add` and `merge`, which can download through a filter such as git-lfs; 60 s for every other), the ledger was changed outside the loop, the reviewers did not finish in time, an agent session was interrupted, merged work that could not be judged on the base, or an error the loop did not expect (also raised). Also a stop (SIGTERM, a hangup, Ctrl-C) while the loop judges a head or checks merged work: the running command's process group is killed, no session starts, and the stop is written as usual; a hangup ignored under `nohup` does not stop it. | 3 |
+| It could not start: in GitHub Actions, no `devloop.toml`, a checkout with changes, another `devloop run` in the clone, or a git command that failed or did not answer before the loop started (the fetch of the base, say). | 2 |
 
 The token cap counts input, output and cache-write tokens and a tenth of cache-read
 tokens, as the tool reported them. It is checked between sessions: no new session starts

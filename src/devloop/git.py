@@ -48,18 +48,27 @@ _TAKES_VALUE = frozenset(
 )
 
 
+#: git commands named with their subcommand (``worktree add``): the command alone says
+#: too little.
+_WITH_SUBCOMMAND = frozenset({"worktree"})
+
+
 def _verb(args: Sequence[str]) -> str:
     """Return the git command in ``args``, or ``"git"`` when there is none.
 
-    It is the first argument that is neither an option nor a global option's value.
+    It is the first argument that is neither an option nor a global option's value, with
+    its subcommand for the commands of :data:`_WITH_SUBCOMMAND`.
     """
     skip = False
-    for arg in args:
+    for index, arg in enumerate(args):
         if skip:
             skip = False
         elif arg in _TAKES_VALUE:
             skip = True
         elif not arg.startswith("-"):
+            rest = args[index + 1 : index + 2]
+            if arg in _WITH_SUBCOMMAND and rest and not rest[0].startswith("-"):
+                return f"{arg} {rest[0]}"
             return arg
     return "git"
 

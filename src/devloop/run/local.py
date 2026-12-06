@@ -15,6 +15,13 @@ session could write. The fetch refuses an ``origin`` that a setting rewrites, an
 the attributes files, grafts and alternates, so a change to them during a session stops
 the run. A change made between runs is not seen: that needs sessions isolated from the
 owner (decision 0017).
+
+Every git process the loop starts here is bounded (:func:`_bounded`): ``fetch`` and
+``push`` by ``devloop.git.NETWORK_TIMEOUT``, the rest by ``LOCAL_TIMEOUT``. A git that
+does not answer raises :class:`~devloop.git.GitTimeout`, never a WorldError, so nothing
+here reads it as an answer (a conflict, "no merge in progress"); the loop stops not
+judged. A worktree or a merge a stopped git left unfinished is never used: that task
+waits for the owner (:class:`~devloop.run.api.Unfinished`), with what to do.
 """
 
 from __future__ import annotations
@@ -22,15 +29,20 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shlex
 import shutil
 import subprocess
+from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 
 from devloop import council, notes
+from devloop import git as gitmod
 from devloop.council import CouncilError, Rules
-from devloop.run.api import Changes, Stop, WorldError
+from devloop.git import GitTimeout
+from devloop.run.api import Changes, Stop, Unfinished, WorldError
 from devloop.run.judge import safe_python, stoppable
 from devloop.task_file import Task, TaskFileError
 from devloop.task_records import Record, TaskFile
@@ -76,6 +88,33 @@ _MULTI = (
 _CLEARED_BY_EMPTY = _MULTI[:4]
 
 
+#: The loop's git commands that talk to origin, or can (a smudge filter such as git-lfs
+#: downloads during a checkout or a merge): they get the network bound.
+_NETWORK = frozenset({"fetch", "push", "worktree", "merge", "checkout"})
+
+
+def _bounded(
+    argv: list[str], env: Mapping[str, str], *, network: bool = False, cwd: Path | None = None
+) -> subprocess.CompletedProcess[bytes]:
+    """Run git's ``argv`` (git's exit not checked) within its bound; return what it gave.
+
+    The bound is ``devloop.git.NETWORK_TIMEOUT`` when ``network`` (a command that talks to
+    origin), else ``LOCAL_TIMEOUT``, read when git is called: it stops a git that hangs
+    (a held lock, a prompt, a stalled network), not a slow one.
+
+    Raises:
+        GitTimeout: git did not answer within its bound; never an empty answer.
+
+    """
+    seconds = gitmod.NETWORK_TIMEOUT if network else gitmod.LOCAL_TIMEOUT
+    try:
+        return subprocess.run(
+            argv, capture_output=True, check=False, env=env, cwd=cwd, timeout=seconds
+        )
+    except subprocess.TimeoutExpired:
+        raise GitTimeout(argv[1:], seconds) from None
+
+
 def _plain_env() -> dict[str, str]:
     """Return this process's environment without ``GIT_*``: git sees this clone only."""
     return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -110,14 +149,16 @@ class Clone:
 
         The loop's own git never reads the hooks, ``core.fsmonitor`` or the attributes
         file from them: those are left out, and set off on every command.
+
+        Raises:
+            GitTimeout: git did not answer; nothing is kept.
+
         """
         lines = []
         for scope in ("--system", "--global"):
-            done = subprocess.run(
+            done = _bounded(
                 ["git", "config", scope, "--includes", "--list", "-z"],
-                capture_output=True,
-                check=False,
-                env={**_plain_env(), "LC_ALL": "C"},  # its messages in English, to match
+                {**_plain_env(), "LC_ALL": "C"},  # its messages in English, to match
                 cwd=self.root,  # where an includeIf "gitdir:" is judged
             )
             missing = b"No such file" in done.stderr  # no settings file of this scope
@@ -144,11 +185,9 @@ class Clone:
         system or global value for one of their keys, unless git combines that key's values.
         """
         env = {**_plain_env(), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
-        done = subprocess.run(
+        done = _bounded(
             ["git", "-C", str(cwd), "--no-replace-objects", "config", "--includes", "--list", "-z"],
-            capture_output=True,
-            check=False,
-            env=env,
+            env,
         )
         if done.returncode not in (0, 1):  # 1: no settings at all
             said = done.stderr.decode(errors="replace").strip()[:500]
@@ -188,11 +227,15 @@ class Clone:
                     passed += saved
         return passed
 
-    def _run(self, cwd: Path, *args: str) -> str:
-        """Run git in ``cwd`` with the run's settings and no hooks; return its output.
+    def _call(self, cwd: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+        """Run git in ``cwd`` with the run's settings and no hooks; return what it gave.
 
         The saved system and global settings are passed in the environment, ranked
         against the clone's own as git ranks them (:meth:`_passed`).
+
+        Raises:
+            GitTimeout: git did not answer within its bound (:func:`_bounded`).
+
         """
         env = {**_plain_env(), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
         passed = self._passed(cwd)
@@ -207,19 +250,31 @@ class Clone:
             "-c",
             "core.attributesFile=/dev/null",
         ]
-        done = subprocess.run(
+        return _bounded(
             ["git", "-C", str(cwd), "--no-replace-objects", *hardened, *args],
-            capture_output=True,
-            check=False,
-            env=env,
+            env,
+            network=args[0] in _NETWORK,
         )
+
+    def _run(self, cwd: Path, *args: str) -> str:
+        """Run git in ``cwd`` as :meth:`_call` does; return its output.
+
+        Raises:
+            WorldError: git exited non-zero, with its words.
+            GitTimeout: git did not answer within its bound.
+
+        """
+        done = self._call(cwd, *args)
         if done.returncode:
             said = done.stderr.decode(errors="replace").strip()[:500]
             raise WorldError(f"git {args[0]} failed: {said}")
         return done.stdout.decode(errors="surrogateescape")
 
     def git(self, cwd: Path, *args: str) -> str:
-        """Run git in ``cwd`` as :meth:`_run` does; a failure is a WorldError."""
+        """Run git in ``cwd`` as :meth:`_run` does; a failure is a WorldError.
+
+        A git that does not answer raises GitTimeout.
+        """
         return self._run(cwd, *args)
 
     def worktree(self, task_id: str) -> Path:
@@ -257,16 +312,70 @@ class Clone:
             raise WorldError(f"the tasks at {trusted[:12]} cannot be read: {error}") from error
 
     def _checkout(self, path: Path, *args: str) -> None:
-        """Make the worktree at ``path`` (``git worktree add`` with ``args``) if it is not there."""
+        """Make the worktree at ``path`` (``git worktree add`` with ``args``) if it is not there.
+
+        A folder already there must be a finished worktree (:meth:`_finished`).
+        """
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             self.git(self.root, "worktree", "add", "-q", *args)
+            return
+        self._finished(path)
+
+    def _finished(self, path: Path) -> None:
+        """Raise Unfinished unless the worktree at ``path`` is one git lists and has not locked.
+
+        ``git worktree add`` locks it ("initializing") until it is done, so a stopped add
+        leaves it locked, half checked out; the owner can lock it too. Either case is
+        :class:`~devloop.run.api.Unfinished`, naming the commands that clear it; never a
+        session there.
+        """
+        name, quoted = path.name, shlex.quote(str(path))
+        release = f"then `devloop run --release {name}`"
+        fields = self._listed(path)
+        if fields is not None:
+            lock = self._lock(fields)
+            if lock is None:
+                return
+            raise Unfinished(
+                f"the worktree of {branch(name)} is locked ({lock[7:] or 'no reason'}): "
+                "if `git worktree add` stopped (reason initializing), remove it with "
+                f"`git worktree remove -f -f {quoted}`; if you locked it, "
+                f"`git worktree unlock {quoted}`; {release}"
+            )
+        raise Unfinished(
+            f"the worktree of {branch(name)} is not finished: git does not list {path} as a "
+            f"worktree; delete {path}, run `git worktree prune`, {release}"
+        )
+
+    def _listed(self, path: Path) -> list[str] | None:
+        """Return git's porcelain fields for the worktree at ``path``, or None if not listed."""
+        listing = self.git(self.root, "worktree", "list", "--porcelain", "-z").split("\0\0")
+        where = path.resolve()
+        for entry in listing:
+            fields = entry.strip("\0").split("\0")
+            if fields[0].startswith("worktree ") and Path(fields[0][9:]).resolve() == where:
+                return fields
+        return None
+
+    @staticmethod
+    def _lock(fields: list[str]) -> str | None:
+        """Return a listed worktree's ``locked`` field (``locked <reason>``), or None."""
+        return next((f for f in fields if f == "locked" or f.startswith("locked ")), None)
 
     def verify_merged(self, trusted: str, ids: list[str]) -> None:
-        """Run the merged tasks' acceptance commands at ``trusted``, in a fresh checkout."""
+        """Run the merged tasks' acceptance commands at ``trusted``, in a fresh checkout.
+
+        The checkout is the loop's own, made again each time: a lock a stopped
+        ``git worktree add`` left on it is lifted, since ``prune`` keeps a locked entry
+        and every later add would refuse it.
+        """
         path = self.home / "base"
         if path.exists():
             shutil.rmtree(path)
+        listed = self._listed(path)
+        if listed is not None and self._lock(listed) is not None:
+            self.git(self.root, "worktree", "unlock", str(path))
         self.git(self.root, "worktree", "prune")
         self._checkout(path, "--detach", str(path), trusted)
         try:
@@ -307,16 +416,39 @@ class Clone:
 
         A new worktree is part of the fingerprint: the one the run started with is moved
         on to include it, unless the settings had already changed (then it stays apart).
+        So is a half-made one an add that failed or stopped left, so the run never reports
+        its own folder as settings changed during the run. A merge left in progress in it
+        is :class:`~devloop.run.api.Unfinished`, as in :meth:`catch_up`.
         """
         path, name = self.worktree(task.id), branch(task.id)
         unchanged = self.at_start is not None and self.fingerprint() == self.at_start
-        if self.git(self.root, "branch", "--list", name).strip():
-            self._checkout(path, str(path), name)
-        else:
-            self._checkout(path, "-b", name, str(path), trusted)
+        try:
+            if self.git(self.root, "branch", "--list", name).strip():
+                self._checkout(path, str(path), name)
+            else:
+                self._checkout(path, "-b", name, str(path), trusted)
+        except BaseException:
+            if unchanged and path.exists():
+                with suppress(GitTimeout):  # the add's own error is the one raised
+                    self.at_start = self.fingerprint()
+            raise
         if unchanged:
             self.at_start = self.fingerprint()
+        self._no_merge_left(task.id, path)  # a session never starts on a half-done merge
         return self.head(task)
+
+    def ready(self, task: Task) -> None:
+        """Raise Unfinished when the task's worktree is locked, not listed, or mid-merge.
+
+        A review turn reaches here without :meth:`prepare`: this checks what it checks.
+        """
+        path = self.worktree(task.id)
+        if not path.exists():  # git may still list it, locked: -f twice adds it even so
+            add = f"git worktree add -f -f {shlex.quote(str(path))} {branch(task.id)}"
+            why = f"the worktree of {branch(task.id)} is missing: `{add}`"
+            raise Unfinished(f"{why}, then `devloop run --release {task.id}`")
+        self._finished(path)
+        self._no_merge_left(task.id, path)
 
     def head(self, task: Task) -> str:
         """Return the head of the task's worktree."""
@@ -338,23 +470,22 @@ class Clone:
         ``info/grafts``, ``objects/info/alternates``, git's default attributes file and
         the replacement refs are hashed too; a ``core.hooksPath`` or
         ``core.attributesFile`` elsewhere is hashed as a setting, not as files.
+
+        Raises:
+            GitTimeout: git did not answer: never hashed, so two stalls never match.
+
         """
         common = self.home.parent.parent
         digest = hashlib.sha256()
         places = [self.root, *sorted((self.home / "worktrees").glob("*"))]
         for place in places:
-            done = subprocess.run(
+            done = _bounded(
                 ["git", "-C", str(place), "config", "--list", "--show-origin", "--includes", "-z"],
-                capture_output=True,
-                check=False,
-                env=_plain_env(),
+                _plain_env(),
             )
             digest.update(str(place).encode() + b"\0" + done.stdout + done.stderr)
-        replaced = subprocess.run(  # replacement objects change what a commit reads as
-            ["git", "-C", str(self.root), "for-each-ref", "refs/replace/"],
-            capture_output=True,
-            check=False,
-            env=_plain_env(),
+        replaced = _bounded(  # replacement objects change what a commit reads as
+            ["git", "-C", str(self.root), "for-each-ref", "refs/replace/"], _plain_env()
         )
         digest.update(b"replace\0" + replaced.stdout + replaced.stderr)
         xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
@@ -399,7 +530,7 @@ class Clone:
         return Changes(tuple(paths), frozenset(added), frozenset(submodules))
 
     def contains(self, head: str, commit: str) -> bool:
-        """Return whether ``commit`` is in ``head``'s history (false when git fails).
+        """Return whether ``commit`` is in ``head``'s history (false when git says it is not).
 
         A git that does not answer raises :class:`~devloop.git.GitTimeout`, so the run
         stops not judged and never catches up (merges) from a read that did not answer.
@@ -412,19 +543,21 @@ class Clone:
         A merge that fails otherwise (at the commit step: signing, say, or no identity)
         is not a conflict: it is a WorldError with git's own message, the merge undone.
         ``--ff`` makes the merge commit it needs whatever the owner's ``merge.ff`` says.
+
+        A merge already in progress (one a stopped git or a session left) is
+        :class:`~devloop.run.api.Unfinished`, never read as this merge's conflict, and is
+        not aborted. A git that does not answer, in the
+        merge or in any read after it, raises GitTimeout: never a conflict.
         """
         path = self.worktree(task.id)
+        self._no_merge_left(task.id, path)
         try:
             self._run(path, "merge", "-q", "--ff", "--no-edit", trusted)
         except WorldError as error:
             conflicted = self.git(
                 path, "diff", "--name-only", "--diff-filter=U", "--ignore-submodules=none"
             ).strip()
-            try:
-                self.git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD")
-            except WorldError:
-                pass  # no merge in progress: nothing to undo
-            else:
+            if self._merging(path):
                 self.git(path, "merge", "--abort")
             if conflicted:
                 return None
@@ -432,6 +565,27 @@ class Clone:
                 f"the base could not be merged into {branch(task.id)}: {error}"
             ) from error
         return self.head(task)
+
+    def _no_merge_left(self, task_id: str, path: Path) -> None:
+        """Raise Unfinished when a merge is in progress in the task's worktree at ``path``."""
+        if self._merging(path):
+            raise Unfinished(
+                f"a merge is in progress in {branch(task_id)}'s worktree, which this run did "
+                f"not start: in {path}, commit it or run `git merge --abort`, then "
+                f"`devloop run --release {task_id}`"
+            )
+
+    def _merging(self, path: Path) -> bool:
+        """Return whether a merge is in progress in the worktree at ``path``.
+
+        Only git's own "no" (``rev-parse --verify`` exit 1) is no; any other failure is a
+        WorldError and a stall a GitTimeout.
+        """
+        done = self._call(path, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+        if done.returncode not in (0, 1):
+            said = done.stderr.decode(errors="replace").strip()[:500]
+            raise WorldError(f"git rev-parse failed: {said}")
+        return done.returncode == 0
 
     def push(self, task: Task, head: str) -> None:
         """Push ``head`` itself to ``run/<id>`` on ``origin``, never forced.
@@ -488,7 +642,11 @@ class Clone:
         Not when the git settings or hooks changed since the run started: noting runs
         the owner's git (``git status``), which would use them. The stop says so instead.
         """
-        if self.at_start is not None and self.fingerprint() != self.at_start:
+        try:
+            changed = self.at_start is not None and self.fingerprint() != self.at_start
+        except GitTimeout as error:  # the stop is still returned, with this as its note error
+            raise WorldError(f"not noted: {error}") from error
+        if changed:
             raise WorldError("not noted: the git settings or hooks changed during the run")
         path = self.worktree(task_id) if task_id is not None else self.root
         waits = "; ".join(stop.waiting)
