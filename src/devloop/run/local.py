@@ -445,10 +445,8 @@ class Clone:
         """
         path = self.worktree(task.id)
         if not path.exists():  # git may still list it: no git command may run there
-            raise Unfinished(
-                f"the worktree of {branch(task.id)} is missing: {path} is gone; run "
-                f"`git worktree prune`, then `devloop run --release {task.id}`"
-            )
+            why = f"the worktree of {branch(task.id)} is missing: {path}; run `git worktree prune`"
+            raise Unfinished(f"{why}, then `devloop run --release {task.id}`")
         self._finished(path)
         self._no_merge_left(task.id, path)
 
