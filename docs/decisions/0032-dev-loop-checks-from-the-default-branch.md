@@ -26,6 +26,13 @@ the default branch. They read the pull request only as git objects; they never c
 out, install, import or run it. `Changes from base`, `Changelog from base` and
 `PR size` become required checks of `main`.
 
+What this closes: the pull request's own code no longer runs or judges these three
+checks. What it does not close: a pull request that adds its own `pull_request`
+workflow with a job of the same name gets a check run from the same GitHub Actions
+app, which GitHub cannot tell apart, so it can fake a pass. The checks are only as
+trusted as the workflows a pull request can add
+([statuses any workflow can post](../security.md#statuses-any-workflow-can-post)).
+
 ## Why
 
 The owner gave no reason with either answer. The reasons put to the owner: on
@@ -47,10 +54,12 @@ reading, which can change without a new decision:
   the check with `--merge refs/devloop/pr --config-from refs/devloop/pr^1`.
 - `--merge REV` reads `REV^1..REV` and every file through `git diff`, `ls-tree` and
   `cat-file`, never the working tree. A merge whose second parent is not the payload's
-  `pull_request.head.sha` is not judged: `size` exits 3, `changes` answers
-  `code=true`, `changelog check` exits 2.
+  `pull_request.head.sha`, or a payload that is missing or cannot be read, is not
+  judged: all three exit 3, and `changes` also answers `code=true`.
+- `Changes from base` judges only that its answer could be given: the base's rules and
+  the merge were read. No job reads its `code` output.
 - The threat model, each part with its test, is in the
-  [security model](../security.md#in-dev-loop-no-pull-request-code-judges-the-pull-request).
+  [security model](../security.md#in-dev-loop-the-pull-requests-code-does-not-run-these-checks).
 
 The required checks change by hand after the merge, in this order, so the changelog
 gate is never required zero times and no pull request waits for a check that cannot

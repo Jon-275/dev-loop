@@ -57,7 +57,7 @@ copy of the calling workflow. So protect `.github/workflows/` as described under
 [Statuses any workflow can post](#statuses-any-workflow-can-post), and pin the shared
 workflow and devloop to a release.
 
-### In dev-loop, no pull request code judges the pull request
+### In dev-loop, the pull request's code does not run these checks
 
 dev-loop's own changes, changelog and size checks (`Changes from base`,
 `Changelog from base`, `PR size`) run on `pull_request_target`
@@ -73,9 +73,10 @@ pull request's author controls its content. Each control below has a test in
 | Script injection | No `${{ }}` in a `run:`; the pull request number reaches the shell through `env`. Its title and branch name are never used |
 | Credentials or git behaviour from the pull request | `persist-credentials: false` and an anonymous fetch. No checkout, so its `.gitattributes`, `.gitmodules` and hooks never reach the disk; `--no-recurse-submodules` |
 | Its own rules | `devloop.toml` is read from `refs/devloop/pr^1`, the base GitHub merged it into |
-| A stale or forged merge | The merge's second parent must be the event's `pull_request.head.sha`, or the check is not judged and fails |
+| A stale or forged merge, or a payload that cannot be read | The merge's second parent must be the event's `pull_request.head.sha`, or the check is not judged and fails |
 | A poisoned cache | No cache is restored or saved |
 | A label event replacing a required result with a skip | Two workflows with concurrency groups of their own, keyed on the pull request number; the required jobs have no `if:` |
+| A workflow the pull request adds, with a job of the same name | **Not closed.** Its check run comes from the same GitHub Actions app, so GitHub cannot tell it apart and can take its pass. See [Statuses any workflow can post](#statuses-any-workflow-can-post) |
 
 Residual risk: git itself parses the pull request's objects, as it does for the review
 and council workflows. `devloop doctor --check` in `ci.yml` still runs the pull
