@@ -526,6 +526,10 @@ class Machine:
         tier = self._tier(task, trusted, head, changes)
         checks = self._wait(pr, head, tier)
         if checks is None:
+            if self._halted(task, trusted):  # blocked during the wait: set aside, not a stop
+                why = f"#{pr.number}'s reviewers had not finished: {task.id} is judged again"
+                self.world.warn(f"{why} once unblocked")
+                return None
             minutes = self.run.review_wait_minutes
             why = f"the reviewers of #{pr.number} did not finish within {minutes} minutes"
             return Stop("not_judged", why, task.id)

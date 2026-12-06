@@ -49,7 +49,9 @@ off that question: see [Merge authority](#merge-authority).
    running Python leaves no `__pycache__` in the tree it judges.
 6. With a pass, it pushes that commit (unless the head may not be pushed: see Merge
    authority), opens the pull request (once), and waits for the gate's status on that
-   head, looking every `run.poll_seconds` for at most `run.review_wait_minutes`. A red
+   head, looking every `run.poll_seconds` for at most `run.review_wait_minutes`. A gate
+   still pending then stops the run not judged, unless you blocked the task meanwhile:
+   then it is left aside, said so, and judged again once unblocked. A red
    gate gets one review session per round: the open review threads are written to a
    file the agent reads as data, the agent writes its replies to another file, and the
    loop posts only replies labelled `accepted:` or `rejected:` to the threads that
