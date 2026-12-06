@@ -53,7 +53,8 @@ def post_json(
     """Send ``body`` as JSON and return the JSON object the API answers with.
 
     Credentials go in ``headers``, sent as unredirected headers. No redirect is
-    followed: a 3xx is a ``ModelError`` that keeps only its status.
+    followed: a 3xx is a ``ModelError`` that keeps only its status. An error response
+    (a refused redirect, a 4xx or a 5xx) is closed once read.
 
     Raises:
         ModelError: the API answered with an error status or a redirect.
@@ -73,14 +74,17 @@ def post_json(
         with _OPENER.open(request, timeout=timeout) as response:
             raw = response.read()
     except urllib.error.HTTPError as error:
-        if 300 <= error.code < 400:  # its body and headers are another host's words
-            raise ModelError(error.code, None, {}) from None
-        text = error.read()
-        try:
-            parsed: object = json.loads(text) if text else None
-        except ValueError:
-            parsed = None
-        raise ModelError(error.code, parsed, dict(error.headers.items())) from None
+        try:  # the error is the response: closed on every path, as ``with`` closes a reply
+            if 300 <= error.code < 400:  # its body and headers are another host's words
+                raise ModelError(error.code, None, {}) from None
+            text = error.read()
+            try:
+                parsed: object = json.loads(text) if text else None
+            except ValueError:
+                parsed = None
+            raise ModelError(error.code, parsed, dict(error.headers.items())) from None
+        finally:
+            error.close()
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise ValueError("the model API's answer is not a JSON object")
