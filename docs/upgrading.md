@@ -85,6 +85,27 @@ copy the pin from the release's notes.
   It never read it, and is now refused with exit 2. If a script of your own runs
   `devloop council library --root ...`, drop `--root`: the list is the same without it.
 
+- **The size check fails when it cannot read git** ([decision 0030](decisions/0030-size-fails-closed-on-git.md)).
+  In CI, `devloop size` used to pass, marked advisory, when git failed, did not answer or
+  gave output it could not read. It now exits 3, not judged, and the `PR size` job
+  fails; re-run it, as the label does not help. A checkout that stops at HEAD
+  (`fetch-depth: 1`) fails the same way: keep `fetch-depth: 2`, as `pr-size.yml` has.
+  A file name that is not UTF-8 makes git's output unreadable, so a pull request that
+  adds one fails until it is renamed. `devloop size --base` still exits 2 when git fails,
+  and now names git and why rather than asking whether the base is fetched; a `--base`
+  that starts with `-` is refused.
+
+- **No `.gitattributes` changes the size.** `devloop size` once read the checkout's
+  `.gitattributes`, so a pull request that added `* -diff` counted 0 lines. It now
+  ignores every `.gitattributes`. A text file you marked `-diff` or `binary` (a lock
+  file, say) to keep it out of the count now counts: list it in `pr.exclude` instead,
+  where it is named. A binary file (an image, or any file with a NUL byte near its
+  start) used to count 0 lines; its lines are now counted as text and it is named under
+  "Binary files, their lines counted as text". List real binaries such as images in
+  `pr.exclude` ([decision 0031](decisions/0031-size-counts-every-file.md)).
+  `devloop size` needs git 2.41 or later (Ubuntu 24.04 has 2.43); on an older git it is
+  not judged: exit 3 in CI, 2 with `--base`.
+
 - **Doctor checks the pins.** `devloop doctor --check` now fails while the project's
   workflows name more than one ref of `Jon-275/dev-loop`, a branch, or a job's `devloop`
   input at another ref than its call, or while a tag or wheel pin is of another minor than

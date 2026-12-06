@@ -2,12 +2,17 @@
 
 It counts added plus deleted lines on GitHub's merge ref (``HEAD^1..HEAD``), leaving
 out the paths in ``pr.exclude``, the marked blocks in ``pr.exclude_blocks`` and the
-skill copies ``devloop sync`` writes. Every excluded file is named. Lines in files that
+skill copies ``devloop sync`` writes. Every excluded file is named. No ``.gitattributes``
+changes the count: attributes are read from the empty tree (git 2.41 or later), so only
+the machine's own attributes (``$GIT_DIR/info/attributes``, ``core.attributesFile``),
+which no pull request can set, and a file's content decide whether git calls it binary.
+A binary file's lines are counted as text, and it is named (decision 0031). Lines in files that
 match ``pr.test_paths`` count half: the figure judged is the other lines plus half the
 test lines, rounded up once on the total (decision 0019). Both parts and the raw total
 are printed. Over the limit it fails unless the PR has the ``pr.large_label`` label.
-The check is advisory: every doubt (another event, a head that is not a merge ref, a
-git error, unreadable labels) passes with a note.
+Some doubts pass with a note: another event, a head that is not a merge ref, labels that
+cannot be read. A git that cannot be read never passes: the size is not judged and the
+check exits 3 (decision 0030), as does a shallow checkout that stops at HEAD.
 
 In CI the limit and the exclusions come from the base's ``devloop.toml``
 (``--config-from``, see :mod:`devloop.rules`), so a pull request cannot raise its own
@@ -26,14 +31,30 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 from devloop.config import Config, ExcludeBlock
-from devloop.git import GitTimeout, file_at, git, is_merge_ref
+from devloop.git import failure, file_at, git, git_raw, is_merge_ref, stops_at_head
 from devloop.github import current_labels
 from devloop.sync import MANIFEST
 
 TOP_FILES = 10
 SYNC_REASON = "written by devloop sync"
 _HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-_OPTIONS = ("--no-ext-diff", "--no-textconv", "--no-renames")
+_OPTIONS = (
+    "--no-color",
+    "--no-relative",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--ignore-submodules=none",
+)
+#: The empty tree of each object format. Diffs read their attributes from it, so no
+#: ``.gitattributes`` (the pull request's, the base's or the working tree's) changes the
+#: count: ``* -diff`` once made every file binary and counted 0 lines.
+EMPTY_TREES = {
+    "sha1": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "sha256": "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+}
+#: What ``devloop size`` says when git refuses ``--attr-source`` (added in git 2.41).
+OLD_GIT = "this git does not know --attr-source; devloop size needs git 2.41 or later"
 #: In CI, the merge ref's first parent (the base) and the merge itself.
 MERGE_REF = ("HEAD^1", "HEAD")
 
@@ -47,6 +68,7 @@ class FileCount:
     deleted: int
     reason: str = ""
     test: bool = False
+    binary: bool = False
 
     @property
     def lines(self) -> int:
@@ -90,13 +112,86 @@ class Size:
         return sum(item.lines for item in self.excluded)
 
 
+def _no_attributes(root: Path) -> str:
+    """Return git's option that reads attributes from the empty tree of ``root``'s format.
+
+    Raises:
+        ValueError: the repository's object format is not one devloop knows.
+
+    """
+    form = git(root, "rev-parse", "--show-object-format").strip()
+    if form not in EMPTY_TREES:
+        raise ValueError(f"unknown object format {form[:40]!r}")
+    return f"--attr-source={EMPTY_TREES[form]}"
+
+
+def _explained(error: subprocess.CalledProcessError) -> subprocess.CalledProcessError:
+    """Return ``error``, or, when git refused ``--attr-source``, one that says why."""
+    said = error.stderr if isinstance(error.stderr, str) else ""
+    if "unknown option" in said and "attr-source" in said:
+        return subprocess.CalledProcessError(error.returncode, error.cmd, error.output, OLD_GIT)
+    return error
+
+
+def _diff(root: Path, *args: str) -> str:
+    """Run ``git diff`` with ``args`` and no attributes from any ``.gitattributes``.
+
+    Attributes come from the empty tree of the repository's object format. A git older
+    than 2.41 refuses ``--attr-source``: that is raised as a failure that says so, never
+    measured without it.
+
+    Raises:
+        ValueError: the repository's object format is not one devloop knows.
+        subprocess.CalledProcessError: git failed, or is older than 2.41.
+
+    """
+    try:
+        return git(root, _no_attributes(root), "diff", *_OPTIONS, *args)
+    except subprocess.CalledProcessError as error:
+        raise _explained(error) from None
+
+
+def _as_text(root: Path, item: FileCount, revs: tuple[str, str]) -> FileCount:
+    """Return ``item``, a file git calls binary, with its lines counted as text.
+
+    The diff is read as bytes with ``--text``: one NUL byte must not hide a file's lines
+    (decision 0031). Lines end at a line feed only, as git splits them.
+    """
+    try:
+        patch = git_raw(
+            root,
+            _no_attributes(root),
+            "diff",
+            *_OPTIONS,
+            "-U0",
+            "--text",
+            *revs,
+            "--",
+            f":(top,literal){item.path}",
+        )
+    except subprocess.CalledProcessError as error:
+        raise _explained(error) from None
+    added = deleted = 0
+    in_hunk = False
+    for line in patch.split(b"\n"):
+        if line.startswith(b"diff --git "):  # a type change is two patches: headers again
+            in_hunk = False
+        elif line.startswith(b"@@ "):
+            in_hunk = True
+        elif in_hunk and line.startswith(b"+"):
+            added += 1
+        elif in_hunk and line.startswith(b"-"):
+            deleted += 1
+    return replace(item, added=added, deleted=deleted)
+
+
 def _numstat(root: Path, revs: tuple[str, str]) -> list[FileCount]:
     """Return each file's added and deleted lines from ``revs[0]`` to ``revs[1]``.
 
-    A binary file counts 0.
+    A file git counts no lines in (binary) counts 0 here and is marked binary.
     """
     counts = []
-    for record in git(root, "diff", "--numstat", "-z", *_OPTIONS, *revs).split("\0"):
+    for record in _diff(root, "--numstat", "-z", *revs).split("\0"):
         if record:
             added, deleted, path = record.split("\t", 2)
             counts.append(
@@ -104,6 +199,7 @@ def _numstat(root: Path, revs: tuple[str, str]) -> list[FileCount]:
                     path,
                     int(added) if added.isdigit() else 0,
                     int(deleted) if deleted.isdigit() else 0,
+                    binary=added == "-" and deleted == "-",
                 )
             )
     return counts
@@ -165,7 +261,7 @@ def _split_block(
     root: Path, item: FileCount, block: ExcludeBlock, revs: tuple[str, str]
 ) -> list[FileCount]:
     """Split ``item`` into the lines outside its marked block and those inside."""
-    diff = git(root, "diff", "-U0", *_OPTIONS, *revs, "--", item.path)
+    diff = _diff(root, "-U0", *revs, "--", f":(top,literal){item.path}")
     deleted, added = _changed_lines(diff)
     old = _block_lines(file_at(root, revs[0], item.path), block.start, block.end)
     new = _block_lines(file_at(root, revs[1], item.path), block.start, block.end)
@@ -208,8 +304,11 @@ def measure(root: Path, config: Config, revs: tuple[str, str] | None = None) -> 
     excluded: list[FileCount] = []
     for item in _numstat(root, revs):
         reason = _reason(item.path, config.pr.exclude, synced)
-        if reason:  # an excluded file is left out, never halved
-            excluded.append(FileCount(item.path, item.added, item.deleted, reason))
+        if reason:  # an excluded file is left out, never halved; a binary's lines named
+            seen = _as_text(root, item, revs) if item.binary else item
+            excluded.append(FileCount(item.path, seen.added, seen.deleted, reason))
+        elif item.binary:  # counted in full, never split: its text may not decode
+            counted.append(_as_text(root, item, revs))
         elif item.path in blocks and item.lines:
             for part in _split_block(root, item, blocks[item.path], revs):
                 (excluded if part.reason else counted).append(part)
@@ -226,7 +325,7 @@ def _parts(size: Size) -> str:
 
 
 def report(size: Size, test_paths: Sequence[str] = ()) -> list[str]:
-    """Return the counted total and its parts, the largest files and every excluded file."""
+    """Return the counted total and its parts, the largest files, binary and excluded files."""
     halved = f"pr.test_paths: {', '.join(test_paths)}; counted at half"
     lines = [
         f"Counted: {size.total} changed lines (added + deleted) in {len(size.counted)} files: "
@@ -239,6 +338,10 @@ def report(size: Size, test_paths: Sequence[str] = ()) -> list[str]:
         for i in largest:
             half = "  (tests, half)" if i.test else ""
             lines.append(f"  {i.lines:6d}  (+{i.added} -{i.deleted})  {i.path}{half}")
+    binary = sorted((i for i in size.counted if i.binary), key=lambda i: i.path)
+    if binary:
+        lines.append(f"Binary files, their lines counted as text: {len(binary)}.")
+        lines += [f"  {i.lines:6d}  {i.path}" for i in binary]
     lines.append(f"Excluded: {size.excluded_total} lines in {len(size.excluded)} files.")
     lines += [
         f"  {i.lines:6d}  {i.path}: {i.reason}"
@@ -267,23 +370,54 @@ def verdict(size: Size, labels: set[str] | None, config: Config) -> tuple[int, s
     )
 
 
+def _not_judged(error: OSError | ValueError | subprocess.CalledProcessError) -> str:
+    """Return the start of the line for a size git could not read, with git's reason."""
+    return f"devloop size: not judged: git could not be read ({failure(error)})"
+
+
+def _start(root: Path, base: str) -> tuple[str | None, str]:
+    """Return (the commit the branch left ``base`` at, "") or (None, why it could not be found).
+
+    "Is it fetched?" is asked only when git answers that ``base`` is not a commit here;
+    a git that fails or does not answer is named as such (decision 0030).
+    """
+    if not base or base.startswith("-"):
+        return None, f"devloop size: {base!r} is not a revision"
+    where = f"devloop size: cannot compare with {base}"
+    commit = f"{base}^{{commit}}"
+    step = "rev-parse"
+    try:
+        tip = git(root, "rev-parse", "--verify", "--quiet", "--end-of-options", commit)
+        step = "merge-base"
+        return git(root, "merge-base", tip.strip(), "HEAD").strip(), ""
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1 and not (error.stderr or "").strip():  # git's own "no"
+            if step == "rev-parse":
+                return None, f"{where}; is it fetched?"
+            return None, (
+                f"{where}: it has no commit in common with HEAD (unrelated histories, "
+                "or a shallow clone that stops before they meet)."
+            )
+        return None, f"{_not_judged(error)}, so the branch from {base} was not measured."
+    except (OSError, ValueError) as error:
+        return None, f"{_not_judged(error)}, so the branch from {base} was not measured."
+
+
 def local(root: Path, config: Config, base: str) -> tuple[int, list[str]]:
     """Measure the committed branch from where it left ``base``: 1 over the limit, 2 on error.
 
     The same exclusions as in CI apply. Labels are not read: over the limit, split the
-    change or, if it cannot be split, label its pull request. A git that does not answer
+    change or, if it cannot be split, label its pull request. Exit 2 is "could not run",
+    which ``devloop verify`` reports as not judged; a git that fails or does not answer
     is named as such, never taken for a base that is not fetched.
     """
-    try:
-        old = git(root, "merge-base", base, "HEAD").strip()
-    except GitTimeout as error:
-        return 2, [f"devloop size: cannot compare with {base}: {error}"]
-    except (OSError, subprocess.CalledProcessError):
-        return 2, [f"devloop size: cannot compare with {base}; is it fetched?"]
+    old, why = _start(root, base)
+    if old is None:
+        return 2, [why]
     try:
         size = measure(root, config, (old, "HEAD"))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        return 2, [f"devloop size: cannot measure the branch from {base}: {error}"]
+        return 2, [f"{_not_judged(error)}, so the branch from {base} was not measured."]
     if size is None:  # never: an explicit range is always measured
         return 2, [f"devloop size: cannot measure the branch from {base}"]
     code, message = verdict(size, set(), config)
@@ -298,19 +432,32 @@ def run(
     env: Mapping[str, str],
     base: str | None = None,
 ) -> tuple[int, list[str]]:
-    """Return (exit code, output lines) for ``event``; in CI every doubt exits 0.
+    """Return (exit code, output lines) for ``event``: 0, 1, or 3 when git could not be read.
 
-    Labels are read only for a PR over the limit, the one case where they matter. With
-    ``base``, the committed branch is measured locally instead (:func:`local`).
+    Labels are read only for a PR over the limit, the one case where they matter. A git
+    that fails, does not answer or stops at HEAD leaves the size not judged: exit 3, never
+    a pass (decision 0030). With ``base``, the committed branch is measured locally
+    instead (:func:`local`).
     """
     if base is not None:
         return local(root, config, base)
     if event != "pull_request":
         return 0, [f"devloop size: not a pull request ({event or 'no event'}); nothing to do."]
+    unknown = (
+        "; the size is unknown, so the check fails. Re-run the job; the "
+        f"`{config.pr.large_label}` label does not help."
+    )
     try:
         size = measure(root, config)
+        cut = size is None and stops_at_head(root)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        return 0, [f"devloop size: cannot read the change ({error}); passing (advisory)."]
+        return 3, [f"{_not_judged(error)}{unknown}"]
+    if cut:
+        return 3, [
+            "devloop size: not judged: git could not be read (the checkout is shallow and "
+            "stops at HEAD, so its parents are not there; fetch at least 2 commits)"
+            f"{unknown}"
+        ]
     if size is None:
         return 0, ["devloop size: HEAD is not a merge ref; the size is unknown, passing."]
     if size.weighted <= config.pr.max_lines:

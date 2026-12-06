@@ -38,7 +38,7 @@ paths given with `--paths`. A moved file counts where it came from and where it 
 in `plan`, `report` and `report --post` alike, so moving code out of a tier-1 folder
 does not lower a tier; so does a submodule's pointer, whatever `.gitmodules` says.
 `--paths` takes files relative to the project root, and knows nothing about moves:
-name each file, and for a file the change will move, its old path too. Listing a branch's change needs git 2.40 or later.
+name each file, and for a file the change will move, its old path too. Listing a branch's change needs git 2.41 or later.
 
 `plan` and `report` judge a change by the base's rules as the base is now:
 `devloop.toml` and the role cards are read from the `--base` commit, not from the

@@ -120,6 +120,76 @@ def git(
     return done.stdout
 
 
+def git_raw(root: Path, *args: str) -> bytes:
+    """Run git in ``root`` as :func:`git` does and return its output as bytes, undecoded.
+
+    For output that need not be text, such as a binary file's diff. git's standard error
+    is decoded (bad bytes replaced) so :func:`failure` can name it.
+
+    Raises:
+        GitTimeout: git did not answer within :data:`LOCAL_TIMEOUT`, read at call time.
+        subprocess.CalledProcessError: git failed.
+
+    """
+    seconds = LOCAL_TIMEOUT
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), *args],
+            env=env,
+            check=False,
+            capture_output=True,
+            timeout=seconds,
+        )
+    except subprocess.TimeoutExpired:
+        raise GitTimeout(args, seconds) from None
+    if done.returncode:
+        said = done.stderr.decode("utf-8", "replace")
+        raise subprocess.CalledProcessError(done.returncode, done.args, done.stdout, said)
+    return done.stdout
+
+
+#: The most of git's own words a failure's reason keeps.
+_SAID = 200
+
+
+def failure(error: OSError | ValueError | subprocess.CalledProcessError) -> str:
+    """Say in one line why a git read failed, for a check that could not judge.
+
+    A timeout says which command and how long; a failed command, which command, its
+    exit code and the first line git wrote to standard error (at most 200 characters);
+    output that is not UTF-8 (git's file names or error text), so. Never the command
+    line, which holds the root and the revisions.
+    """
+    if isinstance(error, subprocess.CalledProcessError):
+        argv = error.cmd if isinstance(error.cmd, list) else []
+        said = error.stderr if isinstance(error.stderr, str) else ""
+        first = next((line.strip() for line in said.splitlines() if line.strip()), "")
+        reason = f"git {_verb([str(a) for a in argv[1:]])} exited {error.returncode}"
+        return f"{reason}: {first[:_SAID]}" if first else reason
+    if isinstance(error, UnicodeDecodeError):
+        return "git's output is not UTF-8 text: a file name, or git's own error text"
+    if isinstance(error, GitTimeout):
+        return str(error)
+    if isinstance(error, OSError):
+        return f"git could not be run: {error.strerror or error}"
+    return f"git's output could not be read: {error}"
+
+
+def stops_at_head(root: Path) -> bool:
+    """Return whether the clone is shallow and stops at HEAD, so HEAD's parents are not there.
+
+    git then shows HEAD with no parents: one that is a merge cannot be told from one
+    that is not.
+    """
+    if git(root, "rev-parse", "--is-shallow-repository").strip() != "true":
+        return False
+    shallow = Path(git(root, "rev-parse", "--git-path", "shallow").strip())
+    head = git(root, "rev-parse", "HEAD").strip()
+    cut = (shallow if shallow.is_absolute() else root / shallow).read_text(encoding="utf-8")
+    return head in cut.split()
+
+
 def is_merge_ref(root: Path) -> bool:
     """Return whether HEAD has two parents, as GitHub's pull request merge ref does.
 

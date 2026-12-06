@@ -259,7 +259,10 @@ def test_size_names_the_timeout_never_asks_if_the_base_is_fetched(
     code, out = size.run("", None, repo, CFG, NO_API, base="main^1")
     assert (code, out) == (
         2,
-        ["devloop size: cannot compare with main^1: git merge-base did not answer within 60s"],
+        [
+            "devloop size: not judged: git could not be read (git merge-base did not answer "
+            "within 60s), so the branch from main^1 was not measured."
+        ],
     )
 
 
@@ -271,7 +274,10 @@ def test_size_that_cannot_measure_is_an_error_not_a_traceback(
     code, out = size.run("", None, repo, CFG, NO_API, base="main^1")
     assert (code, out) == (
         2,
-        ["devloop size: cannot measure the branch from main^1: git diff did not answer within 60s"],
+        [
+            "devloop size: not judged: git could not be read (git diff did not answer "
+            "within 60s), so the branch from main^1 was not measured."
+        ],
     )
 
 

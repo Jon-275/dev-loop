@@ -454,3 +454,24 @@ def test_a_caller_that_grants_what_a_shared_job_asks_for_can_start_it(path: Path
         asked = job.get("permissions", default)
         for scope, level in default.items():
             assert asked.get(scope) in (level, "write"), (path.name, name, scope)
+
+
+@pytest.mark.parametrize("workflow", ["pr-size.yml", "pr-hygiene.yml"])
+def test_the_size_step_fails_when_devloop_size_is_not_judged(tmp_path: Path, workflow: str) -> None:
+    """Exit 3 (git could not be read, decision 0030) fails the job: nothing turns it green."""
+    job = _load(workflow)["jobs"]["size"]
+    step = job["steps"][-1]
+    assert "continue-on-error" not in job and "continue-on-error" not in step
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "devloop"
+    fake.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+    fake.chmod(0o755)
+    done = subprocess.run(
+        runner_argv(workflow, "size", "Measure the pull request"),
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin", "GITHUB_EVENT_NAME": "pull_request"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 3

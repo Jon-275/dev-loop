@@ -107,7 +107,8 @@ jobs:
           uv tool install --build-constraints "$constraints" --require-build-hashes "$DEVLOOP"
       - run: devloop doctor --check
 
-  # Advisory: fails a pull request over pr.max_lines unless it has pr.large_label. It
+  # Fails a pull request over pr.max_lines unless it has pr.large_label, and fails
+  # (exit 3, not judged) when git cannot be read (decision 0030). It
   # reads the labels from the API, because a re-run reuses the original event payload.
   size:
     name: PR size
