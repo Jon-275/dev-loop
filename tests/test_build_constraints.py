@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 import yaml
+from runner_shell import runner_argv
 from workflow_install import (
     BUILD_HERE,
     DRIFT_CHECK,
@@ -213,7 +214,7 @@ def test_the_step_writes_the_file_and_passes_it_to_uv(tmp_path: Path) -> None:
     fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$RUNNER_TEMP/argv"\n')
     fake.chmod(0o755)
     env = {"PATH": f"{fake.parent}:/usr/bin:/bin", "RUNNER_TEMP": str(tmp_path), "DEVLOOP": "x y"}
-    subprocess.run(["bash", "-euo", "pipefail", "-c", INSTALL], env=env, check=True)
+    subprocess.run(runner_argv("base.yml", "base", "Install devloop", INSTALL), env=env, check=True)
     written = tmp_path / "devloop-build-constraints.txt"
     assert written.read_text() == PIN
     assert (tmp_path / "argv").read_text().splitlines() == [

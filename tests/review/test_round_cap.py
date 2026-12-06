@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 import yaml
 from review_helpers import PROVIDER, commit, run
+from runner_shell import runner_argv
 
 from devloop import github_client as hc
 from devloop.config import REVIEWED_FILES, ConfigError, parse_config
@@ -294,7 +295,6 @@ def _decide(
     tmp_path: Path, association: str, action: str, label: str, **env: str
 ) -> dict[str, str]:
     """Run the gate's own script for one event; return what it wrote to its outputs."""
-    script = next(s for s in _jobs()["gate"]["steps"] if s.get("id") == "decide")["run"]
     output = tmp_path / "output"
     output.write_text("", encoding="utf-8")
     settings = {
@@ -308,7 +308,7 @@ def _decide(
         "LABEL": label if action == "labeled" else "",
     }
     done = subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", script],
+        runner_argv("review.yml", "gate", "decide"),
         env={"PATH": "/usr/bin:/bin", "GITHUB_OUTPUT": str(output), **settings, **env},
         cwd=tmp_path,
         capture_output=True,

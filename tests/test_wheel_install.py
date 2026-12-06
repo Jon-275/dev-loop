@@ -30,6 +30,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from runner_shell import runner_argv
 from workflow_install import FLAGS, INSTALL_KEYED, ROOT, WHEEL_ONLY
 
 from devloop import release
@@ -105,7 +106,11 @@ def _run(
     (step,) = [s for s in steps["jobs"]["review"]["steps"] if "trusted side" in s.get("name", "")]
     assert step["run"] == INSTALL_KEYED and step["env"] == {"DEVLOOP": "${{ inputs.devloop }}"}
     return subprocess.run(
-        ["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True, cwd=tmp_path
+        runner_argv("review.yml", "review", step["name"], working_directory="trusted"),
+        env=env,
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,  # stands for the trusted checkout
     )
 
 

@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 import yaml
+from runner_shell import runner_argv
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 HEAD, MERGE, TREE = "a" * 40, "b" * 40, "c" * 40
@@ -36,7 +37,15 @@ def _only_step(workflow: str, job: str) -> str:
     return str(step["run"])
 
 
-def _bash(tmp_path: Path, step: str, env: dict[str, str], gh: str = "") -> tuple[int, list[str]]:
+def _argv(workflow: str, job: str) -> list[str]:
+    """Return the command that runs the one step of ``job``, as the runner does."""
+    (step,) = _flow(workflow)["jobs"][job]["steps"]
+    return runner_argv(workflow, job, step["name"])
+
+
+def _bash(
+    tmp_path: Path, argv: list[str], env: dict[str, str], gh: str = ""
+) -> tuple[int, list[str]]:
     """Run a step with a fake ``gh``; return its exit code and gh's calls, one per line."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -49,7 +58,7 @@ def _bash(tmp_path: Path, step: str, env: dict[str, str], gh: str = "") -> tuple
     nap.write_text("#!/bin/bash\n", encoding="utf-8")
     nap.chmod(0o755)
     done = subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", step],
+        argv,
         env={"PATH": f"{bin_dir}:/usr/bin:/bin", "GITHUB_REPOSITORY": "o/r", **env},
         capture_output=True,
         text=True,
@@ -133,7 +142,7 @@ def test_the_dispatch_starts_the_full_run_on_the_default_branch(tmp_path: Path) 
     """It looks for an unfinished run of the name, starts one, and waits until it is listed."""
     other = f"Full checks: PR 7 at {HEAD} tree {'d' * 40}\\n"
     gh = _listing(tmp_path, other, f"{other}{TITLE}\\n")
-    code, asked = _bash(tmp_path, _only_step("gate-full.yml", "dispatch"), DISPATCH, gh)
+    code, asked = _bash(tmp_path, _argv("gate-full.yml", "dispatch"), DISPATCH, gh)
     assert code == 0
     assert asked == [PULL, RUNS, START, RUNS]
 
@@ -143,7 +152,7 @@ def test_the_dispatch_starts_nothing_while_a_run_of_the_name_is_unfinished(
 ) -> None:
     """Two evaluations asked before either started it: the second start finds the first."""
     gh = _listing(tmp_path, f"{TITLE}\\n", f"{TITLE}\\n")
-    code, asked = _bash(tmp_path, _only_step("gate-full.yml", "dispatch"), DISPATCH, gh)
+    code, asked = _bash(tmp_path, _argv("gate-full.yml", "dispatch"), DISPATCH, gh)
     assert (code, asked) == (0, [PULL, RUNS])
 
 
@@ -152,13 +161,13 @@ def test_the_dispatch_fails_when_the_runs_cannot_be_read(tmp_path: Path) -> None
         f'case "$*" in */pulls/7*) printf "{HEAD}\\t{MERGE}\\n" ;; '
         '*/runs?*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac'
     )
-    code, asked = _bash(tmp_path, _only_step("gate-full.yml", "dispatch"), DISPATCH, gh)
+    code, asked = _bash(tmp_path, _argv("gate-full.yml", "dispatch"), DISPATCH, gh)
     assert (code, asked) == (1, [PULL, RUNS])
 
 
 def test_the_dispatch_warns_when_the_run_it_started_is_not_listed(tmp_path: Path) -> None:
     code, asked = _bash(
-        tmp_path, _only_step("gate-full.yml", "dispatch"), DISPATCH, _listing(tmp_path, "", "")
+        tmp_path, _argv("gate-full.yml", "dispatch"), DISPATCH, _listing(tmp_path, "", "")
     )
     assert (code, asked) == (0, [PULL, RUNS, START, RUNS, RUNS, RUNS])
 
@@ -171,13 +180,13 @@ def test_a_start_for_a_head_or_test_merge_that_moved_starts_nothing(
 ) -> None:
     """A delayed start must not cancel the current tree's run through the caller's group."""
     gh = _listing(tmp_path, "", "", head=head, merge=merge)
-    code, asked = _bash(tmp_path, _only_step("gate-full.yml", "dispatch"), DISPATCH, gh)
+    code, asked = _bash(tmp_path, _argv("gate-full.yml", "dispatch"), DISPATCH, gh)
     assert (code, asked) == (0, [PULL])
 
 
 def test_a_start_that_cannot_read_the_pull_request_fails(tmp_path: Path) -> None:
     gh = 'case "$*" in */pulls/7*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac'
-    code, asked = _bash(tmp_path, _only_step("gate-full.yml", "dispatch"), DISPATCH, gh)
+    code, asked = _bash(tmp_path, _argv("gate-full.yml", "dispatch"), DISPATCH, gh)
     assert (code, asked) == (1, [PULL])
 
 
@@ -202,7 +211,7 @@ def _failed_step(tmp_path: Path, head: str, newest: str) -> tuple[int, list[str]
         f'case "$*" in *pulls/7*) echo {head} ;; '
         f'*/status?*) printf "Other\\thttps://x/runs/9\\nMerge gate\\t{newest}\\n" ;; esac'
     )
-    code, asked = _bash(tmp_path, _only_step("gate-full.yml", "dispatch-failed"), FAILED_ENV, gh)
+    code, asked = _bash(tmp_path, _argv("gate-full.yml", "dispatch-failed"), FAILED_ENV, gh)
     return code, [line for line in asked if "/statuses/" in line]
 
 
@@ -221,7 +230,7 @@ def test_a_start_that_failed_leaves_a_failure_on_the_head(tmp_path: Path) -> Non
     assert code == 0 and len(posted) == 1
     assert posted[0].startswith(f"api repos/o/r/statuses/{HEAD} -f state=failure")
     assert "-f context=Merge gate" in posted[0] and "-f target_url=https://x/runs/1" in posted[0]
-    step = _only_step("gate-full.yml", "dispatch-failed")
+    step = _argv("gate-full.yml", "dispatch-failed")
     for bad in ({"HEAD": "x" * 40}, {"PR": "7;id"}):
         assert _bash(tmp_path, step, FAILED_ENV | bad) == (1, [])
 
@@ -238,7 +247,7 @@ def test_a_late_failure_posts_nothing_once_the_head_moved(tmp_path: Path) -> Non
 
 def test_a_failure_that_cannot_check_the_head_posts_nothing(tmp_path: Path) -> None:
     gh = 'case "$*" in *pulls/7*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac'
-    code, asked = _bash(tmp_path, _only_step("gate-full.yml", "dispatch-failed"), FAILED_ENV, gh)
+    code, asked = _bash(tmp_path, _argv("gate-full.yml", "dispatch-failed"), FAILED_ENV, gh)
     assert code == 1 and not [line for line in asked if "/statuses/" in line]
 
 
@@ -257,7 +266,7 @@ def test_a_failure_that_cannot_check_the_head_posts_nothing(tmp_path: Path) -> N
 def test_the_dispatch_starts_nothing_for_a_value_it_does_not_trust(
     tmp_path: Path, changed: dict[str, str]
 ) -> None:
-    code, asked = _bash(tmp_path, _only_step("gate-full.yml", "dispatch"), DISPATCH | changed)
+    code, asked = _bash(tmp_path, _argv("gate-full.yml", "dispatch"), DISPATCH | changed)
     assert (code, asked) == (1, [])
 
 
@@ -289,12 +298,12 @@ def test_a_full_checks_caller_without_the_gate_grants_no_actions_write() -> None
 def test_the_full_run_wakes_the_gate_after_it_reported(tmp_path: Path) -> None:
     assert _flow("gate-wake.yml")["permissions"] == {}
     env = {"FILE": "gate-run.yml", "PR": "7", "DEFAULT": "main"}
-    code, asked = _bash(tmp_path, _only_step("gate-wake.yml", "wake"), env)
+    code, asked = _bash(tmp_path, _argv("gate-wake.yml", "wake"), env)
     assert code == 0 and asked == [
         "api -X POST repos/o/r/actions/workflows/gate-run.yml/dispatches -f ref=main "
         "-f inputs[pr]=7"
     ]
-    code, asked = _bash(tmp_path, _only_step("gate-wake.yml", "wake"), env | {"PR": "x"})
+    code, asked = _bash(tmp_path, _argv("gate-wake.yml", "wake"), env | {"PR": "x"})
     assert (code, asked) == (1, [])
 
 
@@ -324,7 +333,7 @@ def test_the_refresh_starts_the_gate_where_the_full_run_may_be_stale(tmp_path: P
     for event, expected in (("push", ["1", "2", "7"]), ("schedule", ["2", "7"])):
         code, asked = _bash(
             tmp_path,
-            _only_step("gate-refresh.yml", "refresh"),
+            _argv("gate-refresh.yml", "refresh"),
             env | {"GITHUB_EVENT_NAME": event},
             gh,
         )
@@ -343,7 +352,7 @@ def test_the_refresh_reads_every_page_of_the_newest_status_of_each_name(tmp_path
         f'for i in $(seq 30000); do printf "{noise}"; done ;; esac'
     )
     env = {"FILE": "gate-run.yml", "CONTEXT": "Merge gate", "DEFAULT": "main"}
-    code, asked = _bash(tmp_path, _only_step("gate-refresh.yml", "refresh"), env, gh)
+    code, asked = _bash(tmp_path, _argv("gate-refresh.yml", "refresh"), env, gh)
     assert code == 0
     read = [line for line in asked if "/commits/" in line]
     assert read == [
@@ -402,7 +411,7 @@ def test_a_scheduled_refresh_reads_the_default_branch_its_event_does_not_name(
     )
     env = {"FILE": "gate-run.yml", "CONTEXT": "Merge gate", "DEFAULT": ""}
     env["GITHUB_EVENT_NAME"] = "schedule"
-    code, asked = _bash(tmp_path, _only_step("gate-refresh.yml", "refresh"), env, gh)
+    code, asked = _bash(tmp_path, _argv("gate-refresh.yml", "refresh"), env, gh)
     assert code == 0
     assert "api repos/o/r --jq .default_branch // empty" in asked
     started = [line for line in asked if "dispatches" in line]
@@ -417,5 +426,5 @@ def test_a_scheduled_refresh_with_no_default_branch_read_starts_nothing(tmp_path
         '*) echo "1\\tx" ;; esac'
     )
     env = {"FILE": "gate-run.yml", "CONTEXT": "Merge gate", "DEFAULT": ""}
-    code, asked = _bash(tmp_path, _only_step("gate-refresh.yml", "refresh"), env, gh)
+    code, asked = _bash(tmp_path, _argv("gate-refresh.yml", "refresh"), env, gh)
     assert code == 1 and not [line for line in asked if "dispatches" in line]

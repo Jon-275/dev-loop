@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 import yaml
+from runner_shell import runner_argv
 from workflow_install import INSTALL
 from workflow_retry import GH_API
 
@@ -224,8 +225,13 @@ def test_dev_loops_own_decision_records_are_control_files() -> None:
     assert rules.lane([other], expected=1, known=(), gate=gate).light is True
 
 
-def _find_head(tmp_path: Path, number: str, gh: str, step: str = FIND_HEAD) -> tuple[int, str, str]:
-    """Run the first step with a fake ``gh``; return its exit code, outputs and gh's arguments."""
+def _find_head(
+    tmp_path: Path, number: str, gh: str, argv: list[str] | None = None
+) -> tuple[int, str, str]:
+    """Run the first step (``argv``, else gate.yml's) with a fake ``gh``.
+
+    Return its exit code, outputs and gh's arguments.
+    """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     asked, output = tmp_path / "asked", tmp_path / "output"
@@ -236,7 +242,7 @@ def _find_head(tmp_path: Path, number: str, gh: str, step: str = FIND_HEAD) -> t
     fake.chmod(0o755)
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "GITHUB_OUTPUT": str(output)}
     done = subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", step],
+        argv or runner_argv("gate.yml", "gate", "Find the head commit", FIND_HEAD),
         env={**env, "GITHUB_REPOSITORY": "o/r", "PR_NUMBER": number},
         capture_output=True,
         check=False,

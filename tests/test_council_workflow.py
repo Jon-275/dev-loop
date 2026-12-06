@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 import yaml
+from runner_shell import runner_argv
 from test_gate_workflow import _find_head
 from workflow_install import INSTALL
 from workflow_retry import GH_API
@@ -37,6 +38,8 @@ FIND_HEAD = (
     "esac\n"
     'echo "sha=${sha}" >> "$GITHUB_OUTPUT"\n'
 )
+#: The council job's first step, run as the runner runs it.
+HEAD_ARGV = runner_argv("council.yml", "council", "Find the head commit", FIND_HEAD)
 POST = (
     "set +e\n"
     'devloop council report --post --pr "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \\\n'
@@ -158,7 +161,7 @@ def _post(tmp_path: Path, code: int, written: str) -> tuple[int, str]:
     )
     fake.chmod(0o755)
     done = subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", POST],
+        runner_argv("council.yml", "council", "Post the Council review status for the head", POST),
         env={
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "GITHUB_OUTPUT": str(output),
@@ -219,7 +222,7 @@ def test_a_broken_run_writes_one_failure_on_the_head(tmp_path: Path) -> None:
     fake.write_text(f'#!/bin/sh\necho "$@" >> "{asked}"\n', encoding="utf-8")
     fake.chmod(0o755)
     done = subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", REPORT],
+        runner_argv("council.yml", "council", "Report a run that could not check", REPORT),
         env={
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "GITHUB_REPOSITORY": "o/r",
@@ -252,7 +255,7 @@ def test_the_last_result_devloop_wrote_is_the_one_that_counts(tmp_path: Path) ->
 
 def test_the_head_a_failure_is_reported_on_is_read_fresh(tmp_path: Path) -> None:
     sha = "0123456789abcdef" * 2 + "01234567"
-    assert _find_head(tmp_path, "7", f"echo {sha}", FIND_HEAD) == (
+    assert _find_head(tmp_path, "7", f"echo {sha}", HEAD_ARGV) == (
         0,
         f"sha={sha}\n",
         "api repos/o/r/pulls/7 --jq .head.sha\n",
@@ -262,14 +265,14 @@ def test_the_head_a_failure_is_reported_on_is_read_fresh(tmp_path: Path) -> None
 @pytest.mark.parametrize("number", ["", "7;id", "x", "-1", "7 8"])
 def test_a_number_that_is_not_a_number_asks_github_nothing(tmp_path: Path, number: str) -> None:
     """The number reaches a URL, so it is checked first."""
-    code, output, asked = _find_head(tmp_path, number, "echo " + "a" * 40, FIND_HEAD)
+    code, output, asked = _find_head(tmp_path, number, "echo " + "a" * 40, HEAD_ARGV)
     assert code == 1 and output == "" and asked == ""
 
 
 @pytest.mark.parametrize("gh", ["exit 1", "echo", "echo null", "echo 'a b'", "echo ABC; exit 1"])
 def test_a_head_that_cannot_be_read_is_a_failed_job_with_no_output(tmp_path: Path, gh: str) -> None:
     """No head, no status: the last step has nothing to report on."""
-    code, output, _ = _find_head(tmp_path, "7", gh, FIND_HEAD)
+    code, output, _ = _find_head(tmp_path, "7", gh, HEAD_ARGV)
     assert code != 0 and output == ""
 
 

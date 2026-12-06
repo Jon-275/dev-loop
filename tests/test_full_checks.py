@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 import yaml
+from runner_shell import runner_argv
 
 from devloop import full_run
 
@@ -38,10 +39,9 @@ def _on(data: dict[Any, Any]) -> dict[str, Any]:
     return trigger
 
 
-def _step(job: str, name: str) -> str:
-    """Return the ``run`` text of the step ``name`` of ``job`` in full-checks.yml."""
-    steps = _flow("full-checks.yml")["jobs"][job]["steps"]
-    return str(next(step["run"] for step in steps if step.get("name") == name))
+def _step(job: str, name: str) -> list[str]:
+    """Return the command that runs the step ``name`` of ``job`` in full-checks.yml."""
+    return runner_argv("full-checks.yml", job, name)
 
 
 def test_only_the_test_job_runs_pull_request_code_and_it_can_write_nothing() -> None:
@@ -111,7 +111,9 @@ def test_a_run_title_names_one_pull_request_head_and_tree() -> None:
         assert full_run.parse(odd) is None
 
 
-def _bash(tmp_path: Path, step: str, env: dict[str, str], gh: str) -> tuple[int, str, str, str]:
+def _bash(
+    tmp_path: Path, argv: list[str], env: dict[str, str], gh: str
+) -> tuple[int, str, str, str]:
     """Run a step with a fake ``gh``; return exit code, outputs, gh's calls and stdout."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -123,7 +125,7 @@ def _bash(tmp_path: Path, step: str, env: dict[str, str], gh: str) -> tuple[int,
     fake.chmod(0o755)
     base = {"PATH": f"{bin_dir}:/usr/bin:/bin", "GITHUB_OUTPUT": str(output)}
     done = subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", step],
+        argv,
         env={**base, "GITHUB_REPOSITORY": "o/r", **env},
         capture_output=True,
         text=True,

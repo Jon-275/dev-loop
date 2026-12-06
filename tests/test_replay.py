@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 import yaml
+from runner_shell import runner_argv
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("replay", ROOT / "scripts" / "replay.py")
@@ -116,5 +117,6 @@ def test_the_repository_is_checked_before_any_read(
     asked.write_text("", encoding="utf-8")
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "ASKED": str(asked), "GITHUB_OUTPUT": str(out)}
     env |= {"PR": "7", "REPOSITORY": repository}
-    done = subprocess.run(["bash", "-e", "-c", run], env=env, capture_output=True, check=False)
+    argv = runner_argv("replay.yml", "replay", "pr", run)
+    done = subprocess.run(argv, env=env, capture_output=True, check=False)
     assert (done.returncode == 0) is ok and (asked.read_text(encoding="utf-8") != "") is ok
