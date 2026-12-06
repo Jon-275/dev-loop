@@ -28,6 +28,7 @@ import json
 import re
 import subprocess
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
 LABEL = "main-red"
@@ -70,11 +71,15 @@ def title(workflow: str) -> str:
     return f"main is red: {workflow}"
 
 
-def run_gh(args: list[str]) -> str:
-    """Run ``gh`` and return its output; a call that does not end in time is ``GhFailed``."""
+def run_gh(args: list[str], cwd: Path | None = None) -> str:
+    """Run ``gh`` in ``cwd`` and return its output; one that does not end in time is ``GhFailed``.
+
+    ``cwd`` (default: the current folder) is where gh finds the repository when
+    ``GH_REPO`` is not set.
+    """
     try:
         done = subprocess.run(
-            ["gh", *args], check=True, capture_output=True, text=True, timeout=GH_TIMEOUT
+            ["gh", *args], check=True, capture_output=True, text=True, timeout=GH_TIMEOUT, cwd=cwd
         )
     except subprocess.TimeoutExpired:
         raise GhFailed(args, f"did not answer within {GH_TIMEOUT:g}s") from None

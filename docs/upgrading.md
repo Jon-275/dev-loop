@@ -76,6 +76,11 @@ copy the pin from the release's notes.
 
 ## From 0.14 to the next version
 
+- **`devloop base` takes no `--root`** ([decision 0028](decisions/0028-base-takes-no-root.md)).
+  It never read it, and is now refused with exit 2. If a workflow or script of your own
+  passes `--root` to `devloop base`, remove it: until you do, the Base check posts its
+  failure. `base.yml` does not pass it.
+
 - **Doctor checks the pins.** `devloop doctor --check` now fails while the project's
   workflows name more than one ref of `Jon-275/dev-loop`, a branch, or a job's `devloop`
   input at another ref than its call, or while a tag or wheel pin is of another minor than

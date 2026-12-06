@@ -33,6 +33,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from devloop.cli_args import add_root
 from devloop.config import CONFIG_FILE, ConfigError, VerifyCommand, load_config
 from devloop.task_verify import _environment, _noting, _stop_if_noted, _wait
 
@@ -209,13 +210,13 @@ def main(argv: Sequence[str], runner: Runner = run_gate) -> int:
         prog="devloop verify",
         description="Run every local gate the way CI runs it (not `devloop tasks verify`).",
     )
-    parser.add_argument("--root", type=Path, default=Path.cwd(), help="project root")
+    add_root(parser)
     parser.add_argument("--quick", action="store_true", help="skip the gates marked slow")
     parser.add_argument(
         "--base", default="origin/main", help="what devloop size measures from (origin/main)"
     )
     args = parser.parse_args(list(argv))
-    root: Path = args.root.resolve()
+    root: Path = args.root
     try:
         config = load_config(root / CONFIG_FILE)
     except (ConfigError, OSError, UnicodeDecodeError) as error:

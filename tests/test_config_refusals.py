@@ -331,7 +331,8 @@ REFUSED = [
     ("[run]\nidle_minutes = 60", "run.idle_minutes must be less than run.session_minutes"),
     (
         "[run]\npoll_seconds = 7200",
-        "run.poll_seconds must not be longer than run.review_wait_minutes",
+        "run.poll_seconds must not be longer than run.review_wait_minutes, in seconds "
+        "(7200 > 60 × 60 = 3600)",
     ),
     (
         "[run]\nmerge_tiers = [1, 2]",
@@ -471,3 +472,10 @@ def test_a_file_with_two_faults_reports_the_same_one(text: str, message: str) ->
     with pytest.raises(ConfigError) as refused:
         parse_config(text)
     assert str(refused.value) == message
+
+
+def test_a_poll_as_long_as_the_review_wait_loads_and_one_second_more_is_refused() -> None:
+    wait = "[run]\nreview_wait_minutes = 2\npoll_seconds = "
+    assert parse_config(BASE + wait + "120\n").run.poll_seconds == 120
+    with pytest.raises(ConfigError, match=r"\(121 > 2 × 60 = 120\)$"):
+        parse_config(BASE + wait + "121\n")

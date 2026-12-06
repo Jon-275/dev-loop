@@ -37,6 +37,7 @@ from devloop import notes as nt
 from devloop import task_file as tf
 from devloop import task_records as tr
 from devloop import task_store as ts
+from devloop.cli_args import add_root
 from devloop.github_client import Budget, Http, status_http, status_reads, to_stderr
 
 SCHEMA = 1
@@ -455,14 +456,14 @@ def main(
 ) -> int:
     """Run ``devloop status``: 0 when every part was read, 3 when one was not."""
     parser = argparse.ArgumentParser(prog="devloop status", description=__doc__.split("\n")[0])
-    parser.add_argument("--root", type=Path, default=Path.cwd(), help="project root")
+    add_root(parser)
     parser.add_argument("--json", action="store_true", help="print one JSON record")
     parser.add_argument("--repo", metavar="OWNER/NAME", help="the GitHub repository")
     parser.add_argument("--remote", default="origin", help="the remote naming the repository")
     parser.add_argument("--offline", action="store_true", help="do not ask GitHub")
     args = parser.parse_args(list(argv))
     env = os.environ if environ is None else environ
-    root = args.root.resolve()
+    root: Path = args.root
     src = Sources(root, env, send, offline=args.offline, repo=args.repo, remote=args.remote)
     status = collect(src)
     if args.json:
