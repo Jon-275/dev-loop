@@ -202,7 +202,10 @@ added to read runs). In the strict lane, once every other review has passed, the
 2. reads the newest runs of the full-checks workflow and trusts one only when it ran
    that file, was started by `workflow_dispatch` from the default branch, at a commit the
    default branch contains, and its name says this pull request, this head and the tree
-   of the current test merge. It never reads a `Full checks` status;
+   of the current test merge. It never reads a `Full checks` status. A comparison with
+   the default branch, a test merge's date or a run's creation time that GitHub does not
+   give in its usual form is "could not check", never "not on the default branch" and
+   never a run counted or left out;
 3. passes on a trusted run that passed; waits on one still running; fails on one that
    failed, timed out or was cancelled (a person re-runs its failed jobs, so a flaky test
    stays visible); and otherwise asks for a run, which a job holding only
@@ -254,7 +257,9 @@ has not been seen to allow by that name.
 **Judged by its jobs.** The gate judges a run by its `bind` and `test` jobs, not by the
 run's own ending: the job that wakes the gate runs last, inside the same run, so the gate
 it starts can see the run still in progress, and a failing wake must not fail a run whose
-tests passed.
+tests passed. GitHub names a called workflow's job `<caller job> / <job>`: the caller's
+job name is the project's own, and the last part must be exactly `Bind the run to the
+pull request` or `Every check`, so `full / Not Every check` is neither.
 
 The gate's caller for these starts runs on `workflow_dispatch` with a `pr` input:
 

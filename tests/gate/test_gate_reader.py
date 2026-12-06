@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from budgets import quiet
 
 from devloop import full_run
@@ -832,10 +833,11 @@ class FullHub(Hub):
         ]
         self.short: set[int] = set()  # pages of jobs answered empty
         self.total: object = LISTED  # the jobs' total_count
-        self.on_main: dict[str, str] = {}
+        self.on_main: dict[str, object] = {}  # a commit's comparison status with main
+        self.comparison: object = LISTED  # or the whole answer to every comparison
         self.blobs: dict[str, str] = {}
         self.parents = ["c" * 40, HEAD]
-        self.made = ""
+        self.made: object = "2026-12-02T00:00:00Z"
         self.later: list[dict[str, Any]] = []
         self.slept: list[float] = []
 
@@ -850,14 +852,19 @@ class FullHub(Hub):
         if path == f"repos/o/r/git/commits/{MERGE}":
             self.asked.append(path)
             parents = [{"sha": p} for p in self.parents]
-            return {"tree": {"sha": TREE}, "parents": parents, "committer": {"date": self.made}}
+            committer = {} if self.made is ABSENT else {"date": self.made}
+            return {"tree": {"sha": TREE}, "parents": parents, "committer": committer}
         if path.startswith("repos/o/r/actions/workflows/pr-full-checks.yml/runs?"):
             self.asked.append(path)
             page = int(path.rsplit("page=", 1)[1])
             return {"workflow_runs": self.runs[(page - 1) * 100 : page * 100]}
         if path.startswith("repos/o/r/compare/main..."):
             self.asked.append(path)
-            return {"status": self.on_main.get(path.rsplit("...", 1)[1], "behind")}
+            sha, _, query = path.rsplit("...", 1)[1].partition("?")
+            assert query == "per_page=1&page=1", path
+            if self.comparison is not LISTED:
+                return self.comparison
+            return {"status": self.on_main.get(sha, "behind")}
         if path.startswith("repos/o/r/contents/.github/workflows/pr-full-checks.yml?ref="):
             self.asked.append(path)
             return {"sha": self.blobs.get(path.rsplit("=", 1)[1], BLOB)}
@@ -885,6 +892,7 @@ def _api_run(**changed: object) -> dict[str, object]:
         "event": "workflow_dispatch",
         "head_branch": "main",
         "head_sha": "9" * 40,
+        "created_at": "2026-12-03T00:00:00Z",
         "status": "completed",
         "conclusion": "failure",  # the wake job failed: the run's own ending is not read
     }
@@ -1249,7 +1257,7 @@ def test_two_bind_jobs_on_two_pages_are_could_not_check() -> None:
     hub.runs = [_api_run()]
     _filled(hub, 99)
     hub.jobs.insert(0, dict(hub.jobs[99]))  # a second bind on page 1; the first is on page 2
-    assert hub.jobs[0]["name"].endswith(reader.BIND_JOB)
+    assert hub.jobs[0]["name"] == f"full / {reader.BIND_JOB}"
     assert hub.run_full() == 1 and hub.last[0] == "failure"
 
 
@@ -1384,3 +1392,218 @@ def test_a_jobs_answer_without_a_total_count_is_read_by_its_pages() -> None:
     _filled(hub, 99)
     hub.total = ABSENT
     assert hub.run_full() == 0 and hub.last[0] == "success"
+
+
+# --- the comparison with main, the jobs' names and the test merge's date ----------------
+
+WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+
+
+@pytest.mark.parametrize(("status", "state"), [("behind", "success"), ("identical", "success")])
+def test_a_run_whose_commit_main_contains_counts(status: str, state: str) -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run()]
+    hub.on_main = {"9" * 40: status}
+    assert hub.run_full() == 0 and hub.last[0] == state
+
+
+@pytest.mark.parametrize("status", ["ahead", "diverged"])
+def test_a_run_whose_commit_main_does_not_contain_is_not_verified(
+    status: str, tmp_path: Path
+) -> None:
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.runs = [_api_run()]
+    hub.on_main = {"9" * 40: status}
+    assert hub.run_full(out) == 0
+    assert hub.last[0] == "pending" and "full_start=true" in out.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"status": "weird"},
+        {"status": "Behind"},
+        {"status": None},
+        {"status": 3},
+        {},
+        [],
+        None,
+        "behind",
+    ],
+    ids=["unknown", "case", "null", "number", "no-status", "list", "none", "text"],
+)
+def test_a_comparison_that_is_not_an_answer_is_could_not_check_never_not_contained(
+    answer: object, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Never "not on main", which starts a run and later says it did not finish cleanly."""
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.runs = [_api_run()]
+    hub.comparison = answer
+    assert hub.run_full(out) == 1 and hub.last[0] == "failure"
+    assert "full_start" not in out.read_text(encoding="utf-8")
+    assert "comparison of a full run's commit" in capsys.readouterr().err
+
+
+def test_the_comparison_asks_for_one_commit_and_one_file() -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run()]
+    hub.run_full()
+    asked = [p for p in hub.asked if p.startswith("repos/o/r/compare/main...")]
+    assert asked and set(asked) == {f"repos/o/r/compare/main...{'9' * 40}?per_page=1&page=1"}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Every check",
+        "full / Every check",
+        "PR / full / Every check",
+        "a / b / Every check",
+        "a / b / c / Every check",
+        "a/b / Every check",
+    ],
+)
+def test_the_test_job_is_named_by_the_last_part_of_its_name(name: str) -> None:
+    """The run passes only when the renamed job is found: a job not found is missing."""
+    hub = FullHub([CORE])
+    hub.runs = [_api_run()]
+    hub.jobs[1] = {**hub.jobs[1], "name": name, "conclusion": "success"}
+    assert hub.run_full() == 0 and hub.last[0] == "success"
+
+
+def test_the_bind_job_is_named_by_the_last_part_of_its_name_through_nested_calls() -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run()]
+    for job in hub.jobs:
+        job["name"] = "PR / " + job["name"]  # full / ... called from another caller
+    assert hub.run_full() == 0 and hub.last[0] == "success"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "full / Not Every check",
+        "Not Every check",
+        "x/Every check",
+        "full / every check",
+        "full / Every check (1)",
+        "full / Every checks",
+        "full / Every check ",
+        "full /  Every check",
+    ],
+)
+def test_a_job_whose_name_only_ends_like_the_test_job_is_not_it(
+    name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    beside = FullHub([CORE])
+    beside.runs = [_api_run()]
+    beside.jobs.append({"name": name, "status": "completed", "conclusion": "failure"})
+    assert beside.run_full() == 0 and beside.last[0] == "success"  # not a second test job
+    alone = FullHub([CORE])
+    alone.runs = [_api_run()]
+    alone.jobs[1] = {"name": name, "status": "completed", "conclusion": "success"}
+    capsys.readouterr()
+    assert alone.run_full() == 0 and alone.last[0] == "failure"  # never a pass
+    assert "full checks missing (run 99)" in capsys.readouterr().out
+
+
+def test_a_job_whose_name_only_ends_like_the_bind_job_is_not_it(tmp_path: Path) -> None:
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.runs = [_api_run()]
+    hub.jobs[0] = {**hub.jobs[0], "name": "full / Not Bind the run to the pull request"}
+    assert hub.run_full(out) == 0
+    assert hub.last[0] == "pending" and "full_start=true" in out.read_text(encoding="utf-8")
+
+
+def test_the_reader_s_job_names_are_full_checks_yml_s() -> None:
+    """The two names are a contract with every project that calls full-checks.yml."""
+    text = (WORKFLOWS / "full-checks.yml").read_text(encoding="utf-8")
+    jobs: dict[str, Any] = yaml.safe_load(text)["jobs"]
+    assert (jobs["bind"]["name"], jobs["test"]["name"]) == (reader.BIND_JOB, reader.TEST_JOB)
+    assert " / " not in reader.BIND_JOB and " / " not in reader.TEST_JOB
+
+
+@pytest.mark.parametrize(
+    "made",
+    [
+        "",
+        None,
+        ABSENT,
+        3,
+        "2026-12-03",
+        "2026-12-03T12:00:00+00:00",
+        "2026-12-03 12:00:00Z",
+        "2026-12-03T12:00:00.5Z",
+        "2026-12-03T12:00:00Z ",
+        "2026-12-03T12:00:00",
+        "\u0662\u0660\u0662\u0666-12-03T12:00:00Z",
+    ],
+    ids=[
+        "empty",
+        "null",
+        "absent",
+        "number",
+        "day",
+        "offset",
+        "space",
+        "fraction",
+        "trailing",
+        "no-z",
+        "other-digits",
+    ],
+)
+def test_a_test_merge_without_a_date_in_github_s_form_is_could_not_check(
+    made: object, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With no date every finished run of the head counted, and starts stopped early."""
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.made = made
+    assert hub.run_full(out) == 1 and hub.last[0] == "failure"
+    assert "full_start" not in out.read_text(encoding="utf-8")
+    assert "test merge has no commit date" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("created", [None, "", "x", "2026-12-03T00:00:00+00:00"])
+def test_a_finished_run_for_this_head_without_a_creation_time_is_could_not_check(
+    created: object, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.runs = [_api_run(display_title=full_run.title(7, HEAD, OTHER), created_at=created)]
+    assert hub.run_full(out) == 1 and hub.last[0] == "failure"
+    assert "full_start" not in out.read_text(encoding="utf-8")
+    assert "has no creation time" in capsys.readouterr().err
+
+
+def test_a_creation_time_is_not_asked_of_runs_the_bound_never_counts(tmp_path: Path) -> None:
+    """Another pull request's run, or one still running, cannot stop this gate."""
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.runs = [
+        _api_run(id=1, display_title=full_run.title(8, HEAD, TREE), created_at=None),
+        _api_run(
+            id=2,
+            display_title=full_run.title(7, HEAD, OTHER),
+            status="queued",
+            conclusion=None,
+            created_at=None,
+        ),
+    ]
+    assert hub.run_full(out) == 0
+    assert hub.last[0] == "pending" and "full_start=true" in out.read_text(encoding="utf-8")
+
+
+def test_a_run_created_as_the_test_merge_was_made_counts_and_one_a_second_before_does_not(
+    tmp_path: Path,
+) -> None:
+    shown = full_run.title(7, HEAD, OTHER)
+    at, before = "2026-12-03T12:00:00Z", "2026-12-03T11:59:59Z"
+    counted = FullHub([CORE])
+    counted.made = at
+    counted.runs = [_api_run(id=n, display_title=shown, created_at=at) for n in (1, 2)]
+    assert counted.run_full() == 1 and counted.last[0] == "failure"  # the bound is reached
+    early, out = FullHub([CORE]), tmp_path / "out"
+    early.made = at
+    early.runs = [
+        _api_run(id=1, display_title=shown, created_at=at),
+        _api_run(id=2, display_title=shown, created_at=before),
+    ]
+    assert early.run_full(out) == 0 and "full_start=true" in out.read_text(encoding="utf-8")
