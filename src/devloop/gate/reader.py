@@ -53,7 +53,7 @@ MERGEABLE_WAITS = (3.0, 6.0, 12.0)
 _REPO = re.compile(r"[\w.-]+/[\w.-]+")
 _SHA = re.compile(r"[0-9a-f]{40,64}")
 #: GitHub's form of a time, in UTC: two of them compare as text in the order of time.
-_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", re.ASCII)
 #: How a commit stands to the default branch, by GitHub's comparison: on it, or not.
 _CONTAINED = {"behind": True, "identical": True, "ahead": False, "diverged": False}
 

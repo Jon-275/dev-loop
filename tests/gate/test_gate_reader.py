@@ -1454,14 +1454,29 @@ def test_the_comparison_asks_for_one_commit_and_one_file() -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["Every check", "full / Every check", "PR / full / Every check", "a / b / Every check"],
+    [
+        "Every check",
+        "full / Every check",
+        "PR / full / Every check",
+        "a / b / Every check",
+        "a / b / c / Every check",
+        "a/b / Every check",
+    ],
 )
 def test_the_test_job_is_named_by_the_last_part_of_its_name(name: str) -> None:
+    """The run passes only when the renamed job is found: a job not found is missing."""
     hub = FullHub([CORE])
     hub.runs = [_api_run()]
-    hub.jobs[1] = {**hub.jobs[1], "name": name, "conclusion": "failure"}
-    hub.run_full()
-    assert hub.last[0] == "failure" and "Full checks" in hub.last[1]
+    hub.jobs[1] = {**hub.jobs[1], "name": name, "conclusion": "success"}
+    assert hub.run_full() == 0 and hub.last[0] == "success"
+
+
+def test_the_bind_job_is_named_by_the_last_part_of_its_name_through_nested_calls() -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run()]
+    for job in hub.jobs:
+        job["name"] = "PR / " + job["name"]  # full / ... called from another caller
+    assert hub.run_full() == 0 and hub.last[0] == "success"
 
 
 @pytest.mark.parametrize(
@@ -1473,6 +1488,8 @@ def test_the_test_job_is_named_by_the_last_part_of_its_name(name: str) -> None:
         "full / every check",
         "full / Every check (1)",
         "full / Every checks",
+        "full / Every check ",
+        "full /  Every check",
     ],
 )
 def test_a_job_whose_name_only_ends_like_the_test_job_is_not_it(
@@ -1518,8 +1535,22 @@ def test_the_reader_s_job_names_are_full_checks_yml_s() -> None:
         "2026-12-03 12:00:00Z",
         "2026-12-03T12:00:00.5Z",
         "2026-12-03T12:00:00Z ",
+        "2026-12-03T12:00:00",
+        "\u0662\u0660\u0662\u0666-12-03T12:00:00Z",
     ],
-    ids=["empty", "null", "absent", "number", "day", "offset", "space", "fraction", "trailing"],
+    ids=[
+        "empty",
+        "null",
+        "absent",
+        "number",
+        "day",
+        "offset",
+        "space",
+        "fraction",
+        "trailing",
+        "no-z",
+        "other-digits",
+    ],
 )
 def test_a_test_merge_without_a_date_in_github_s_form_is_could_not_check(
     made: object, tmp_path: Path, capsys: pytest.CaptureFixture[str]
