@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 from devloop.config import Checks, Config, Permissions, Reviewer
+from devloop.run.world import SHOWN
 from devloop.skills import framework_skills
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
@@ -47,3 +48,20 @@ def test_the_skills_page_lists_every_shipped_skill() -> None:
     text = (DOCS / "skills.md").read_text(encoding="utf-8")
     listed = set(re.findall(r"^\| `([a-z0-9-]+)` \|", text, re.MULTILINE))
     assert listed == set(framework_skills())
+
+
+def test_the_loop_page_never_promises_a_typed_yes_its_settings_can_remove() -> None:
+    """``run.confirm_tiers`` can take any tier off the question: every such promise says so."""
+    text = " ".join((DOCS / "run.md").read_text(encoding="utf-8").split())
+    promise = re.compile(r"nothing merges until|merges only with your typed|is the check for")
+    promises = [s for s in re.split(r"(?<=\.)\s+", text) if promise.search(s)]
+    assert len(promises) == 3
+    assert [s for s in promises if "default" not in s and "confirm_tiers" not in s] == []
+
+
+def test_the_loop_page_says_the_merge_question_lists_only_some_paths() -> None:
+    """The question lists the first ``SHOWN`` paths: the page never says it lists every one."""
+    text = " ".join((DOCS / "run.md").read_text(encoding="utf-8").split())
+    assert "lists every path" not in text and "after reading the listed paths" not in text
+    assert text.count(f"first {SHOWN}") == 2
+    assert "read the full diff before you type `yes`" in text

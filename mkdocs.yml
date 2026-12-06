@@ -28,6 +28,7 @@ nav:
   - Writing a status check: status-checks.md
   - Tool matrix: tool-matrix.md
   - Task file: tasks.md
+  - The loop: run.md
   - Session status: status.md
   - Conformance benchmark: benchmark.md
   - Decisions:

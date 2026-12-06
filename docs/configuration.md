@@ -211,8 +211,8 @@ report still names it.
 
 ## [run]
 
-The budget, stop rules, time limits and merge authority of `devloop run`, the loop
-that works through the [task file](tasks.md) on your own machine. The budget's defaults, the
+The budget, stop rules, time limits and merge authority of [`devloop run`](run.md), the
+loop that works through the [task file](tasks.md) on your own machine. The budget's defaults, the
 silence limit and the merge authority are the owner's (decision
 [0017](decisions/0017-the-loop.md)); the other defaults are the builder's.
 
