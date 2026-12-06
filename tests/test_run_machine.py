@@ -20,7 +20,7 @@ from run_fakes import CONFIG, FILES, TIERS, Crash, FakePR, FakeWorld
 
 from devloop.config import Run
 from devloop.config.run import TIER1_RULES, _run
-from devloop.run.api import Answer, Checks, PullRequest, Status, Stop
+from devloop.run.api import Answer, Checks, PullRequest, Status, Stop, WorldError
 from devloop.run.ledger import Ledger
 from devloop.run.machine import Machine
 from devloop.task_file import Task
@@ -287,6 +287,9 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop], run: Run = CONFI
             # A review session that made no commit has its replies posted in its run.
             unposted = [t for t, d in due.items() if not d.committed and d.run == run_id]
             assert set(unposted) <= set(blocked_now), ("unposted", at, unposted)
+            # A task blocked while its checks stayed pending is left aside, not a run stop.
+            unfinished = "did not finish within" in str(entry[3])
+            assert not unfinished or entry[2] not in blocked_now, ("stopped on blocked", at)
         elif kind == "judge":
             task = str(entry[2])
             # I4: never judged after a session that did not exit by itself.
@@ -652,7 +655,10 @@ def test_a_task_blocked_during_the_confirm_then_refused_gets_no_wait(
     assert world.prs[1] == FakePR("a", head)
 
 
-@pytest.mark.parametrize("gate", ["failure", "success"])
+POLLS = -(-CONFIG.review_wait_minutes * 60 // CONFIG.poll_seconds)
+
+
+@pytest.mark.parametrize("gate", ["failure", "success", "pending"])
 def test_a_task_blocked_during_the_wait_for_checks_goes_no_further(
     gate: Status, tmp_path: Path
 ) -> None:
@@ -660,13 +666,71 @@ def test_a_task_blocked_during_the_wait_for_checks_goes_no_further(
 
     The green gate is the ``_decide`` re-check: without it the owner was asked to
     confirm, and a tier or council hold was written to the ledger for a blocked task.
+    A gate still pending when the wait runs out leaves the task aside, saying so; it
+    used to stop the whole run as not judged.
     """
     world, machine, head = _ready(tmp_path, Record(pr=1))
     world.block_after, world.gate = "checks", gate
     assert machine._turn() is None
-    assert [e[0] for e in _steps(world)] == ["checks"]
-    assert world.prs[1] == FakePR("a", head)
+    reads = POLLS if gate == "pending" else 1
+    assert [e[0] for e in _steps(world)] == ["checks"] * reads
+    assert world.prs[1] == FakePR("a", head) and "a" not in machine.judged
     assert [e["event"] for e in machine.ledger.events()] == []
+    warned = [str(e[2]) for e in world.log if e[0] == "warn"]
+    blocked = "a is blocked in its record: nothing more is done on it; #1 is left as it is"
+    unfinished = "#1's reviewers had not finished: a is judged again once unblocked"
+    assert warned == ([blocked, unfinished] if gate == "pending" else [blocked])
+
+
+def test_checks_that_stay_pending_on_a_task_not_blocked_stop_the_run_not_judged(
+    tmp_path: Path,
+) -> None:
+    """Not judged is never fine: unblocked, a wait that runs out still stops the run."""
+    world, machine, head = _ready(tmp_path, Record(pr=1))
+    world.gate = "pending"
+    stop = machine._turn()
+    assert stop == Stop("not_judged", "the reviewers of #1 did not finish within 3 minutes", "a")
+    assert [e[0] for e in _steps(world)] == ["checks"] * POLLS
+    assert world.prs[1] == FakePR("a", head)
+
+
+class _Unreadable(_Green):
+    """Statuses stay pending; the first read of the task records after them fails."""
+
+    gate: Status = "pending"
+    unreadable: bool = False
+
+    def checks(self, pr: PullRequest, head: str, tier: int) -> Checks:
+        """Return pending, and break the next record read."""
+        self.unreadable = True
+        return super().checks(pr, head, tier)
+
+    def tasks(self, trusted: str) -> TaskFile:
+        """Raise WorldError once, at the first read after the statuses; then read again."""
+        if self.unreadable:
+            self.unreadable = False
+            raise WorldError("the task records cannot be read")
+        return super().tasks(trusted)
+
+
+def test_a_record_that_cannot_be_read_after_a_pending_wait_stops_the_run_not_judged(
+    tmp_path: Path,
+) -> None:
+    """A failed read after the wait is never "not blocked" nor "left aside": not judged."""
+    world = _Unreadable(
+        random.Random(1), (Task("a", "A", 3, FILES, "true"),), frozenset(), still=True
+    )
+    head = world._commit(["c0"], True, ("docs/a.md",))
+    world.branches["a"] = world.remote["a"] = head
+    world.prs = {1: FakePR("a", head)}
+    world.records = {"a": Record(pr=1)}
+    machine = Machine(CONFIG, TIERS, (1, 2), world, Ledger(tmp_path / "l.jsonl"))
+    machine.judged["a"] = head
+    stop = machine.loop()
+    assert stop.kind == "not_judged"
+    assert stop.reason == "not judged: the task records cannot be read", stop
+    assert [e[0] for e in _steps(world)] == ["checks"] * POLLS  # the read after this wait
+    assert world.prs[1] == FakePR("a", head)
 
 
 def test_a_task_blocked_during_the_judge_is_not_pushed(tmp_path: Path) -> None:

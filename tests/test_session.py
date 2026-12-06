@@ -304,6 +304,25 @@ def test_a_session_started_off_the_main_thread_says_signals_are_not_handled(
 WAIT = "while not os.path.exists(written):\n    time.sleep(0.01)\n"
 
 
+def _with_pgid(
+    record: Path, harness: subprocess.Popen[bytes], seconds: float = 20.0
+) -> dict[str, object]:
+    """Return the record once it names the agent's group; the agent can print before that.
+
+    If it never does, the harness is stopped with SIGINT, so its ``launch`` stops the
+    agent's group before the test fails: no agent is left running.
+    """
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        raw: dict[str, object] = json.loads(record.read_text(encoding="utf-8"))
+        if "pgid" in raw:
+            return raw
+        time.sleep(0.01)
+    harness.send_signal(signal.SIGINT)
+    harness.wait(timeout=20)
+    raise AssertionError(f"{record} never named the agent's group")
+
+
 def test_a_record_left_running_by_a_dead_harness_reads_abandoned(tmp_path: Path) -> None:
     """SIGKILL of the harness cannot be handled: the record must not read as running."""
     asked = request(tmp_path, with_child(tmp_path, "time.sleep(60)"))
@@ -312,14 +331,16 @@ def test_a_record_left_running_by_a_dead_harness_reads_abandoned(tmp_path: Path)
         env={**os.environ, "PYTHONPATH": str(Path(session.__file__).parents[1])},
     )
     written(asked.log)
-    raw = json.loads(asked.record.read_text(encoding="utf-8"))
+    raw = _with_pgid(asked.record, harness)
     harness.kill()
     harness.wait(timeout=20)
     try:
         assert raw["state"] == "running"
         assert session.read_record(asked.record)["state"] == "abandoned"
     finally:
-        os.killpg(raw["pgid"], signal.SIGKILL)  # the agent the dead harness left running
+        pgid = raw["pgid"]
+        assert isinstance(pgid, int)
+        os.killpg(pgid, signal.SIGKILL)  # the agent the dead harness left running
 
 
 def test_a_binary_that_cannot_be_started_is_recorded_and_raised(tmp_path: Path) -> None:
