@@ -1517,8 +1517,9 @@ def test_the_reader_s_job_names_are_full_checks_yml_s() -> None:
         "2026-12-03T12:00:00+00:00",
         "2026-12-03 12:00:00Z",
         "2026-12-03T12:00:00.5Z",
+        "2026-12-03T12:00:00Z ",
     ],
-    ids=["empty", "null", "absent", "number", "day", "offset", "space", "fraction"],
+    ids=["empty", "null", "absent", "number", "day", "offset", "space", "fraction", "trailing"],
 )
 def test_a_test_merge_without_a_date_in_github_s_form_is_could_not_check(
     made: object, tmp_path: Path, capsys: pytest.CaptureFixture[str]
