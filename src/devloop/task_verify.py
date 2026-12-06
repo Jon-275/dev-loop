@@ -31,6 +31,7 @@ from devloop.git import GitTimeout
 from devloop.task_file import Task
 from devloop.task_records import Failed, Passed, Record, TaskFile
 from devloop.task_store import (
+    HistoryError,
     StoreError,
     common_dir,
     load,
@@ -599,6 +600,9 @@ def verify(
                 except _OthersChanged as error:
                     stopped = f"other records changed while {error.task_id} ran"
                     outcomes.append(Outcome(task.id, "not judged", error.cause, log=log))
+                except HistoryError as error:
+                    stopped = "git cannot read a history"
+                    outcomes.append(Outcome(task.id, "not judged", str(error), log=log))
                 except StoreError as error:
                     stopped = "the records cannot be read"
                     outcomes.append(Outcome(task.id, "not judged", str(error), log=log))
