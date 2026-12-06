@@ -46,12 +46,13 @@ class HistoryError(StoreError):
     """Git cannot tell whether a commit is in a history, or cannot read a commit."""
 
 
-def git_bytes(root: Path, *args: str) -> bytes:
+def git_bytes(root: Path, *args: str, extra: Mapping[str, str] | None = None) -> bytes:
     """Run git in ``root`` with replace refs and grafts ignored; return its output as bytes.
 
-    No ``GIT_*`` variable is inherited. ``--no-replace-objects`` does not turn grafts off,
-    so the graft file is pointed at an empty one. The call is stopped after
-    :data:`devloop.git.LOCAL_TIMEOUT` seconds, read at call time.
+    No ``GIT_*`` variable is inherited, but those in ``extra`` are set after.
+    ``--no-replace-objects`` does not turn grafts off, so the graft file is pointed at an
+    empty one. The call is stopped after :data:`devloop.git.LOCAL_TIMEOUT` seconds, read at
+    call time.
 
     Raises:
         devloop.git.GitTimeout: git did not answer in time (an ``OSError``; never a
@@ -64,7 +65,7 @@ def git_bytes(root: Path, *args: str) -> bytes:
     try:
         done = subprocess.run(
             ["git", "-C", str(root), "--no-replace-objects", *args],
-            env={**env, "GIT_GRAFT_FILE": os.devnull},
+            env={**env, "GIT_GRAFT_FILE": os.devnull, **(extra or {})},
             check=False,
             capture_output=True,
             timeout=seconds,
@@ -126,11 +127,24 @@ def in_history(root: Path, commit: str, head: str) -> bool:
     return True
 
 
-def known(root: Path, commit: str) -> bool:
-    """Return whether this clone has ``commit`` (false only on git's own quiet "no").
+#: What :func:`known` runs git with: no lazy fetch of a missing object, no trace output.
+_QUIET = {
+    "GIT_NO_LAZY_FETCH": "1",
+    "GIT_TRACE2": "0",
+    "GIT_TRACE2_PERF": "0",
+    "GIT_TRACE2_EVENT": "0",
+}
 
-    ``-q`` makes a missing commit exit 1 with nothing said; an object git cannot open
-    (its file or folder unreadable) exits 1 too, but says so: that is a failed read.
+
+def known(root: Path, commit: str) -> bool:
+    """Return whether this clone has ``commit``: false only on git's "no" (exit 1).
+
+    Under ``-q`` an object git cannot open (its file or folder unreadable) exits 1 too,
+    but with an ``error:`` line (``unable to open loose object …: Permission denied``):
+    that is a failed read. Other lines on stderr are not: a partial clone's failed lazy
+    fetch (``fatal: … not our ref``, ``fatal: Could not read from remote repository``) or
+    a trace2 target the owner's settings set. Both are also turned off for this call
+    (:data:`_QUIET`); a git older than 2.44 ignores ``GIT_NO_LAZY_FETCH``.
 
     Raises:
         HistoryError: git cannot read it otherwise.
@@ -138,12 +152,21 @@ def known(root: Path, commit: str) -> bool:
 
     """
     try:
-        plain_git(root, "rev-parse", "-q", "--verify", "--end-of-options", f"{commit}^{{commit}}")
+        git_bytes(
+            root,
+            "rev-parse",
+            "-q",
+            "--verify",
+            "--end-of-options",
+            f"{commit}^{{commit}}",
+            extra=_QUIET,
+        )
     except subprocess.CalledProcessError as error:
-        said = [line for line in str(error.stderr).splitlines() if not line.startswith("hint:")]
-        if error.returncode == 1 and not said:
+        failed = [line for line in str(error.stderr).splitlines() if line.startswith("error:")]
+        if error.returncode == 1 and not failed:
             return False
-        raise HistoryError(f"git cannot read {commit[:12]}: {_said(error)}") from error
+        said = failed[0] if failed else _said(error)
+        raise HistoryError(f"git cannot read {commit[:12]}: {said}") from error
     return True
 
 

@@ -7,6 +7,8 @@ import json
 import os
 import random
 import stat
+import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,7 @@ from conftest import git
 from fsize_helpers import fail_folder_flush
 from test_task_records import random_record, task
 
+from devloop import git as gitmod
 from devloop import task_file
 from devloop import task_records as tr
 from devloop import task_store as store
@@ -386,3 +389,78 @@ def test_a_commit_git_cannot_open_is_not_a_commit_it_lacks(repo: Path) -> None:
             store.known(repo, head)
     finally:
         found.chmod(0o644)
+
+
+def _partial(repo: Path, tmp_path: Path) -> Path:
+    """Return a partial clone (``--filter=blob:none``) of ``repo``: git fetches missing objects."""
+    part = tmp_path / "part"
+    url = f"file://{repo}"
+    subprocess.run(
+        ["git", "clone", "-q", "--filter=blob:none", "--no-local", url, str(part)],
+        check=True,
+        capture_output=True,
+    )
+    return part
+
+
+def test_a_partial_clone_s_missing_commit_is_missing_and_its_pass_stale(
+    repo: Path, tmp_path: Path
+) -> None:
+    """Its origin gone, as main read it: a pass at a commit the clone lacks is stale."""
+    part = _partial(repo, tmp_path)
+    git(part, "remote", "set-url", "origin", f"file://{tmp_path / 'gone'}")
+    assert not store.known(part, "c" * 40)
+    header = store.load(part, "HEAD").task("parse-header")
+    at = PassedAt("c" * 40, tr.definition_hash(header))
+    records_file(part).parent.mkdir(exist_ok=True)
+    records_file(part).write_text(store.dump_records({"parse-header": Record("passed", None, at)}))
+    assert store.load(part, "HEAD").standing("parse-header") == "stale"
+
+
+def test_asking_for_a_commit_never_fetches_it(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A partial clone's origin that does not answer: no lazy fetch, so no stall, just "no"."""
+    part = _partial(repo, tmp_path)
+    git(part, "remote", "set-url", "origin", "ssh://example.invalid/r.git")
+    git(part, "config", "core.sshCommand", "sleep 30")  # a host that never answers
+    monkeypatch.setattr(gitmod, "LOCAL_TIMEOUT", 3.0)
+    started = time.monotonic()
+    assert not store.known(part, "c" * 40)
+    assert time.monotonic() - started < 3
+
+
+def test_the_owner_s_trace2_settings_do_not_make_a_missing_commit_unreadable(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """trace2 targets in ~/.gitconfig write to stderr on every call; the commit is missing."""
+    home = tmp_path / "home"
+    home.mkdir()
+    targets = "".join(f"\t{key}Target = true\n" for key in ("normal", "perf", "event"))
+    (home / ".gitconfig").write_text(f"[trace2]\n{targets}", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    head = store.resolve(repo, "HEAD")
+    assert not store.known(repo, "c" * 40) and store.known(repo, head)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "fatal: remote error: upload-pack: not our ref " + "c" * 40,
+        "fatal: Could not read from remote repository.\n\nPlease make sure you have the "
+        "correct access rights\nand the repository exists.",
+        "12:00:00.000000 git.c:503    cmd_name rev-parse (rev-parse)",
+    ],
+    ids=["lazy-fetch", "origin-gone", "trace2"],
+)
+def test_only_an_error_line_makes_git_s_no_a_failed_read(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, said: str
+) -> None:
+    """As a git older than 2.44 says it, which ignores GIT_NO_LAZY_FETCH: still "no"."""
+
+    def older(root: Path, *args: str, extra: object = None) -> bytes:
+        """Exit 1 with ``said`` on stderr, as rev-parse -q does for a missing commit."""
+        raise subprocess.CalledProcessError(1, ["git", *args], b"", said)
+
+    monkeypatch.setattr(store, "git_bytes", older)
+    assert not store.known(repo, "c" * 40)
