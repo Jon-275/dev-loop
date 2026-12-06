@@ -9,6 +9,7 @@ only when every needed signal passed.
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import itertools
 import random
 import re
@@ -104,6 +105,8 @@ CONTROL = (
     "tests/ruff.toml",
     "pytest.ini",
     "pytest.toml",
+    ".pytest.ini",
+    "pkg/.pytest.toml",
     "setup.cfg",
     "tox.ini",
     "uv.toml",
@@ -162,6 +165,40 @@ def test_a_control_file_is_strict_and_flagged(name: str) -> None:
     # ... also beside documents, and whatever its case.
     assert _lane("docs/index.md", name).control is True
     assert _lane(name.upper()).light is False
+
+
+#: The files pytest reads its settings from, as pytest 9's own table names them, and
+#: ``conftest.py``, which its plugin loading reads.
+PYTEST_SETTINGS = (
+    "pytest.toml",
+    ".pytest.toml",
+    "pytest.ini",
+    ".pytest.ini",
+    "pyproject.toml",
+    "tox.ini",
+    "setup.cfg",
+    "conftest.py",
+)
+
+
+def test_the_list_of_pytest_settings_files_holds_every_name_pytest_reads() -> None:
+    """A name a later pytest adds fails here, not silently in selection."""
+    findpaths = importlib.import_module("_pytest.config.findpaths")
+    table = getattr(findpaths, "CONFIG_LOADERS_BY_NAME", None)
+    if table is None:
+        pytest.skip("this pytest has no CONFIG_LOADERS_BY_NAME table to compare with")
+    assert set(table) <= set(PYTEST_SETTINGS), sorted(set(table) - set(PYTEST_SETTINGS))
+
+
+@pytest.mark.parametrize("name", PYTEST_SETTINGS)
+def test_every_settings_file_pytest_reads_is_a_control_file_by_name(name: str) -> None:
+    """Each name pytest looks for is named itself, not only caught by the hidden-file rule.
+
+    Test selection runs everything on a change to a name in :data:`CONTROL_NAMES`, so a
+    dot-prefixed name left out of it can be counted as a document there.
+    """
+    assert gate.matches(name.casefold(), gate.CONTROL_NAMES), name
+    assert _lane(f"pkg/{name}").control is True, name
 
 
 @pytest.mark.parametrize("name", CORE)
