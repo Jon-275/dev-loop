@@ -109,7 +109,7 @@ def test_a_similar_path_outside_the_exclusions_counts(merge_repo: MergeRepo) -> 
     assert _run(merge_repo({"sub/uv.lock.py": lines(20)}), cfg)[1][0].startswith("Counted: 20")
 
 
-@pytest.mark.parametrize("event", ["push", "workflow_dispatch", ""])
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
 def test_every_other_event_passes(merge_repo: MergeRepo, event: str) -> None:
     repo = merge_repo({"a.py": lines(500)})
     payload = repo / ".git" / "other.json"

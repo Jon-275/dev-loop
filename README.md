@@ -42,7 +42,8 @@ devloop doctor --check    # check nothing has drifted; run this in CI
   count half ([decision 0019](docs/decisions/0019-tests-count-half.md)); both parts and
   the raw total are printed. A size git could not read, or any doubt about the pull
   request (not its merge ref, another event, labels that cannot be read), is not judged
-  and fails, exit 3 ([decision 0030](docs/decisions/0030-size-fails-closed-on-git.md)). No
+  and fails, exit 3; it measures a pull request on `pull_request`, so do not trigger it
+  on `merge_group`, where it is not judged ([decision 0030](docs/decisions/0030-size-fails-closed-on-git.md)). No
   `.gitattributes` changes the count, and a binary file's lines are counted as text
   ([decision 0031](docs/decisions/0031-size-counts-every-file.md)); it needs git 2.41.
   `devloop size --base origin/main` measures the committed branch locally, the same way.
