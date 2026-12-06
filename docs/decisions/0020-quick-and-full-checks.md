@@ -47,6 +47,14 @@ and answered:
 
 > Yes, separate PR
 
+Then the owner was asked:
+
+> Without [checks], should every file the merge gate calls a control file (AGENTS.md, CLAUDE.md, pyproject.toml, mkdocs.yml, lock files) also run all checks, not only hidden settings files? With the default docs glob (*.md), a PR that only edits AGENTS.md or CLAUDE.md would then run every check.
+
+and answered:
+
+> All control files
+
 ## Why
 
 The owner gave no reason with the answers. The reasons the design gives:
@@ -105,8 +113,7 @@ keeps it; it can change without a new decision.
   hidden file or folder in any folder, `.github/` in any case, and also the control files
   that are not hidden (`AGENTS.md`, `CLAUDE.md`, a `SKILL.md`, `CODEOWNERS`,
   `pyproject.toml`, `mkdocs.yml`, a lock file and the rest of the gate's list). The owner
-  was asked about hidden settings files only; the wider set is the author's reading, to
-  keep one rule, and waits on the owner's confirmation before it merges.
+  chose that wider set in the second answer of 5 December 2026 ("All control files").
 
 ## Scope
 
