@@ -307,8 +307,10 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop], run: Run = CONFI
             if tier in run.confirm_tiers:
                 assert said and said[-1][4] == "yes", (at, entry)
             # The last statuses read at this head: a green gate, and the council if needed.
-            checks = [e[4] for e in log[:at] if e[0] == "checks" and e[3] == head]
+            read = [e for e in log[:at] if e[0] == "checks" and e[3] == head]
+            checks = [e[4] for e in read]
             assert checks and isinstance(checks[-1], Checks) and checks[-1].gate == "success"
+            assert read[-1][5] == tier, ("the council read for another tier", at, read[-1])
             # I2, by hand: only a tier run.merge_tiers names, and tier 1 (a tier-1 task,
             # path or protected path, .github/ included) only under tier1 = "merge"; every
             # path inside the task's files.
@@ -535,11 +537,11 @@ class _Green(FakeWorld):
     gate: Status = "success"
     answer: Answer = "yes"
 
-    def checks(self, pr: PullRequest, head: str) -> Checks:
+    def checks(self, pr: PullRequest, head: str, tier: int) -> Checks:
         """Return ``gate`` and a passing council, and block now if told to."""
         self._tick("checks")
         checks = Checks(self.gate, "success")
-        self.log.append(("checks", self.run_id, pr.number, head, checks))
+        self.log.append(("checks", self.run_id, pr.number, head, checks, tier))
         self.owner_blocks(False, self.prs[pr.number].task, "checks")
         return checks
 
@@ -692,7 +694,7 @@ def test_a_task_blocked_during_its_review_judge_is_not_pushed(tmp_path: Path) ->
 def test_the_replies_of_a_blocked_task_wait_until_it_is_unblocked(tmp_path: Path) -> None:
     """B6: ``_resume`` posts nothing for a blocked task and keeps the replies; then once."""
     world, machine, head = _ready(tmp_path, Record(state="blocked", pr=1), judged=False)
-    threads = frozenset({"1/a/1"})
+    threads = {"1/a/1": ""}  # a ledger with no last comment: none is known
     world.handed[("a", 1)] = threads
     machine.ledger.append("start", "a", n=1, kind="review")
     replies = {"pr": 1, "threads": sorted(threads), "after": head, "committed": False}
@@ -800,7 +802,7 @@ def test_a_task_blocked_during_its_first_judge_gets_no_wait(
 def test_a_task_blocked_again_after_an_unblock_is_said_again(tmp_path: Path) -> None:
     """``told`` is cleared when a re-check finds the task unblocked, so no yes is lost unsaid."""
     world, machine, head = _ready(tmp_path, Record(state="blocked", pr=1))
-    world.handed[("a", 1)] = frozenset({"1/a/1"})
+    world.handed[("a", 1)] = {"1/a/1": ""}  # a ledger with no last comment: none is known
     machine.ledger.append("start", "a", n=1, kind="review")
     replies = {"pr": 1, "threads": ["1/a/1"], "after": head, "committed": False}
     end = {"ended": "exited", "tokens": 100, "progress": False, "replies": replies}

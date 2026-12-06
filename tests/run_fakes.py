@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import random
 import signal
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
@@ -98,7 +98,7 @@ class FakeWorld:
     #: Per review session (task, number): whether its replies reject a finding.
     verdicts: dict[tuple[str, int], bool] = field(default_factory=dict)
     #: The threads each review session was handed, and the sessions whose replies are posted.
-    handed: dict[tuple[str, int], frozenset[str]] = field(default_factory=dict)
+    handed: dict[tuple[str, int], dict[str, str]] = field(default_factory=dict)
     posted: set[tuple[str, int]] = field(default_factory=set)
     #: No chance at all: no crash, no fault, the base never moves unless a test moves it.
     still: bool = False
@@ -197,10 +197,10 @@ class FakeWorld:
         self._tick("fingerprint")
         return f"settings {self.settings}"
 
-    def hand(self, task: Task, pr: PullRequest, number: int) -> frozenset[str]:
-        """Play ``hand``: one thread per session, named after it."""
+    def hand(self, task: Task, pr: PullRequest, number: int) -> dict[str, str]:
+        """Play ``hand``: one thread per session, named after it, with its last comment."""
         self._tick("hand")
-        threads = frozenset({f"{pr.number}/{task.id}/{number}"})
+        threads = {f"{pr.number}/{task.id}/{number}": f"comment {number}"}
         self.handed[(task.id, number)] = threads
         return threads
 
@@ -320,7 +320,7 @@ class FakeWorld:
         if self.rng.random() < 0.1:
             raise WorldError("gh said it failed, after opening it")
 
-    def checks(self, pr: PullRequest, head: str) -> Checks:
+    def checks(self, pr: PullRequest, head: str, tier: int) -> Checks:
         """Play ``checks``: see :class:`devloop.run.machine.World`."""
         self._tick("checks")
         if self.rng.random() < 0.03:  # the owner merges or closes it meanwhile
@@ -336,7 +336,7 @@ class FakeWorld:
         checks = Checks(self.rng.choice(gates), self.rng.choice(councils))
         if pr.number in self.stuck:
             checks = Checks("pending", checks.council)
-        self.log.append(("checks", self.run_id, pr.number, head, checks))
+        self.log.append(("checks", self.run_id, pr.number, head, checks, tier))
         self.owner_blocks(False, self.prs[pr.number].task, "checks")
         return checks
 
@@ -345,14 +345,14 @@ class FakeWorld:
         self.log.append(("wait", self.run_id, seconds))
         self.owner_blocks(False, None, "wait")
 
-    def replies(self, task: Task, pr: PullRequest, number: int, threads: frozenset[str]) -> bool:
+    def replies(self, task: Task, pr: PullRequest, number: int, threads: Mapping[str, str]) -> bool:
         """Play ``replies``: post once, to the threads handed over; again, post nothing.
 
         The ledger must hold them as due when they are posted: written before the post,
         and ``posted`` only after it. A crash now and then before or after the post.
         """
         self._tick("replies")
-        assert threads == self.handed[(task.id, number)], "replies to threads never handed"
+        assert threads == self.handed[(task.id, number)], "not the threads handed, as handed"
         due = self._due(task)
         if self.ledger is not None and not any(e[0] == "forged" for e in self.log):
             assert getattr(due, "n", None) == number, ("posted with nothing due", due)

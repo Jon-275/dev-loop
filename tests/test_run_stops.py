@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -90,13 +90,13 @@ class Scripted(FakeWorld):
         """Open it, with no fault."""
         self.prs[len(self.prs) + 1] = FakePR(task.id, head)
 
-    def checks(self, pr: PullRequest, head: str) -> Checks:
+    def checks(self, pr: PullRequest, head: str, tier: int) -> Checks:
         """Return the statuses the test set."""
         self._tick("checks")
         self.log.append(("checks", self.run_id, pr.number, head))
         return Checks(self.gate, self.council)
 
-    def replies(self, task: Task, pr: PullRequest, number: int, threads: frozenset[str]) -> bool:
+    def replies(self, task: Task, pr: PullRequest, number: int, threads: Mapping[str, str]) -> bool:
         """Reject a finding when the test says so, posting it to the fake GitHub.
 
         A session that wrote no replies posts nothing and returns True (the contract).

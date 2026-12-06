@@ -125,6 +125,7 @@ RUNS_GH = {
     "council_status.py": "_gh: finds the token and repository for a maintainer's report",
     "main_health.py": "reads the default branch's checks for devloop main-health",
     "pr_open.py": "lists a branch's pull requests before a push",
+    "run/github.py": "devloop run's pull requests, statuses and replies, with the owner's login",
 }
 #: Single sites, each read by hand, whose finding is allowed: (module, the stripped text
 #: of the finding's line, the finding) and how many times it is found there. Never a

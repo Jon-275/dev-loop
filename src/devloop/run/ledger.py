@@ -7,8 +7,9 @@ not reset a task's sessions or tokens.
 
 A session's ``start`` is written and flushed to disk before the agent starts, so a
 harness that is killed still counts the session; with no ``end`` its tokens are not
-known. A review session's ``end`` holds the threads it was handed and the head it left,
-until a ``posted`` event says its replies are on GitHub, so a crash does not lose them.
+known. A review session's ``end`` holds the threads it was handed, with each one's last
+comment then, and the head it left, until a ``posted`` event says its replies are on
+GitHub, so a crash does not lose them.
 Within a run, the file must be exactly the bytes this process read and wrote: any
 other byte, appended or changed, stops the run. Between runs, ``ledger.seal`` holds the
 length and hash of the last state the loop wrote, and a ledger that matches neither it
@@ -25,7 +26,8 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeGuard
 
@@ -80,18 +82,35 @@ class Pending:
     #: The head the session left, and whether it made a commit (then it waits for a push).
     after: str
     committed: bool
+    #: Each handed thread's last comment then: the session's reply is looked for only
+    #: after it. A thread not here (none was read, or a ledger written before) has none.
+    last: Mapping[str, str] = field(default_factory=dict)
+
+    @property
+    def handed(self) -> dict[str, str]:
+        """Return each handed thread with its last comment then; empty when none is known."""
+        return {thread: self.last.get(thread, "") for thread in sorted(self.threads)}
+
+
+def _text(value: object) -> bool:
+    """Return whether ``value`` is a text the ledger keeps as an id: 1 to 200 characters."""
+    return isinstance(value, str) and 0 < len(value) <= 200
 
 
 def _replies_ok(value: object) -> bool:
     """Return whether ``value`` is an ``end`` event's ``replies`` field as the loop writes it."""
-    if not isinstance(value, dict) or set(value) != {"pr", "threads", "after", "committed"}:
+    keys = {"pr", "threads", "after", "committed"}
+    if not isinstance(value, dict) or set(value) - {"last"} != keys:
         return False
-    threads, after = value["threads"], value["after"]
+    threads, after, last = value["threads"], value["after"], value.get("last", {})
     return (
         _number(value["pr"])
         and isinstance(threads, list)
         and len(threads) <= MAX_THREADS
-        and all(isinstance(t, str) and 0 < len(t) <= 200 for t in threads)
+        and all(_text(t) for t in threads)
+        and isinstance(last, dict)
+        and set(last) <= set(threads)
+        and all(_text(c) for c in last.values())
         and isinstance(after, str)
         and 0 < len(after) <= 100
         and after.isprintable()
@@ -381,7 +400,9 @@ class Ledger:
             elif kind == "end" and isinstance(found, dict):  # checked by events()
                 threads = frozenset(str(t) for t in found["threads"])
                 after, committed = str(found["after"]), found["committed"] is True
-                replies[number] = Pending(number, int(found["pr"]), threads, after, committed)
+                last = {str(t): str(c) for t, c in found.get("last", {}).items()}
+                pr = int(found["pr"])
+                replies[number] = Pending(number, pr, threads, after, committed, last)
             elif kind in ("posted", "dropped"):
                 if number not in replies:
                     raise LedgerError(f"{self.path}: {task}'s session {number} left no replies")
