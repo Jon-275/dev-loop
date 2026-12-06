@@ -122,6 +122,13 @@ class World(Protocol):
         """Return the head of the task's branch."""
         ...
 
+    def ready(self, task: Task) -> None:
+        """Raise :class:`Unfinished` when no session may start in the task's worktree.
+
+        A merge left in progress there (by a stopped git or a session) is not finished.
+        """
+        ...
+
     def progressed(self, before: str, after: str) -> bool:
         """Return whether ``after`` is a new commit whose tree differs from ``before``'s."""
         ...

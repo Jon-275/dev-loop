@@ -365,3 +365,36 @@ def test_a_merge_left_in_progress_is_never_handed_to_a_session(
         git(clone.worktree("a"), "merge", "-q", base)
     with pytest.raises(Unfinished, match=r"a merge is in progress in run/a's worktree"):
         clone.prepare(TASK, base)
+
+
+@pytest.mark.parametrize("real", [False, True], ids=["scripted", "real-git"])
+def test_no_session_starts_on_a_merge_left_in_progress(
+    clone: Clone, tmp_path: Path, real: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A task with an open pull request goes to review without ``prepare``: it waits (I4).
+
+    Run 1 opens the pull request, then stops. Run 2 finds a merge left in the worktree
+    and a judge that fails: no review session starts, and only that task waits.
+    """
+    world = _world()
+    world.raises["checks"] = WorldError("GitHub did not answer")
+    _run(world, tmp_path)
+    assert world.prs, "run 1 opened the pull request"
+    sessions = sum(1 for e in world.log if e[0] == "session")
+    if real:
+        base = _conflict(clone, tmp_path)
+        with pytest.raises(subprocess.CalledProcessError):  # left in progress
+            git(clone.worktree("a"), "merge", "-q", base)
+        monkeypatch.setattr(world, "ready", clone.ready)
+    else:
+
+        def unfinished(task: object) -> None:
+            """Refuse as a merge left in progress is refused."""
+            raise Unfinished("a merge is in progress in run/a's worktree")
+
+        monkeypatch.setattr(world, "ready", unfinished)
+    monkeypatch.setattr(world, "judge", lambda task, trusted, head: False)  # the gate fails
+    stop = _run(world, tmp_path)
+    assert sum(1 for e in world.log if e[0] == "session") == sessions
+    assert stop.kind == "owner"
+    assert "a waits for you: a merge is in progress in run/a's worktree" in stop.reason

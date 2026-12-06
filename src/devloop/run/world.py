@@ -119,6 +119,10 @@ class Real:
         """Return the head of the task's worktree."""
         return self.clone.head(task)
 
+    def ready(self, task: Task) -> None:
+        """Refuse a session in a worktree with a merge left in progress (Unfinished)."""
+        self.clone.ready(task)
+
     def progressed(self, before: str, after: str) -> bool:
         """Return whether ``after`` changed the tree."""
         return self.clone.progressed(before, after)

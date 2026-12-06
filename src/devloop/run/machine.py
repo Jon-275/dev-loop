@@ -308,7 +308,8 @@ class Machine:
         its commit is pushed. Until then the threads it was handed and the head it left
         are in the session's ``end`` event, with each thread's last comment when it was handed;
         a later session of the task supersedes them.
-        None is returned, and nothing started, for a task the owner blocked.
+        None is returned, and nothing started, for a task the owner blocked, and for one
+        whose worktree is not ready (a merge left in progress): that task waits.
         """
         if self._halted(task, trusted):
             return None
@@ -319,6 +320,11 @@ class Machine:
         stop = self._budget(task)
         if stop is not None:
             return stop
+        try:  # every session, build or review: never on a merge left in progress (I4)
+            self.world.ready(task)
+        except Unfinished as error:  # this task only: the others go on
+            self._hold(task, str(error), True)
+            return None
         before_head = self.world.head(task)
         before = self.world.fingerprint()
         number = self.ledger.next_number(task.id)
@@ -435,7 +441,7 @@ class Machine:
         if task.id in self.waiting:
             return None
         stop = self._session(task, "build", None, trusted)
-        if stop is not None:
+        if stop is not None or task.id in self.waiting:
             return stop
         if self._judge(task, trusted, self.world.head(task)):
             return None if self._halted(task, trusted) else self._review(task, trusted)

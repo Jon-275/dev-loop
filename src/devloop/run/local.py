@@ -431,6 +431,10 @@ class Clone:
         self._no_merge_left(task.id, path)  # a session never starts on a half-done merge
         return self.head(task)
 
+    def ready(self, task: Task) -> None:
+        """Raise Unfinished when a merge is in progress in the task's worktree."""
+        self._no_merge_left(task.id, self.worktree(task.id))
+
     def head(self, task: Task) -> str:
         """Return the head of the task's worktree."""
         return self.git(self.worktree(task.id), "rev-parse", "--verify", "HEAD").strip()
