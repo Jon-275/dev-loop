@@ -771,6 +771,34 @@ def test_a_pull_request_head_pushed_outside_the_loop_sets_only_its_task_aside(
     assert Ledger(tmp_path / "ledger.jsonl").unposted("a") is not None
 
 
+def test_replies_held_by_a_wait_are_not_posted_on_restart_until_the_owner_releases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner fetches GitHub's head, then restarts: the wait still holds the replies.
+
+    Only the owner's release ends it, and the release drops them, said, never posted.
+    """
+    fetched: list[bool] = []
+
+    def foreign(commit: str) -> bool:
+        """Lack GitHub's head until the owner fetches it; then it has the commit."""
+        if not fetched:
+            raise UnknownCommit("git cannot tell (ffffffffffff not in this clone)", (FOREIGN,))
+        return True
+
+    world = _pushed_outside(tmp_path, monkeypatch, foreign)
+    _run(world, tmp_path)
+    fetched.append(True)
+    stop = _run(world, tmp_path)
+    assert stop.kind == "owner" and "a waits for you" in stop.reason
+    assert not [e for e in world.log if e[0] == "replies" and e[2] == "a"]
+    Ledger(tmp_path / "ledger.jsonl").append("release", "a")
+    _run(world, tmp_path)
+    assert not [e for e in world.log if e[0] == "replies" and e[2] == "a"]
+    dropped = [e for e in Ledger(tmp_path / "ledger.jsonl").events() if e["event"] == "dropped"]
+    assert [(e["task"], e["n"]) for e in dropped] == [("a", 2)]
+
+
 def test_a_session_commit_gone_from_the_clone_stops_the_run_not_github_s_head(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

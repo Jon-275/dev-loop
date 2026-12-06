@@ -150,9 +150,11 @@ class Machine:
 
         A crash between a push and its replies, or before replies with no commit to push,
         leaves them in the ledger; they are posted here, before anything else can start a
-        session on the task or merge it.
+        session on the task or merge it. Not for a task that waits for the owner: the wait
+        holds them until the owner's ``--release``, which drops them.
         """
         trusted = self.world.trusted()
+        waits = self.ledger.waiting()
         for task in self.world.tasks(trusted).tasks:
             gone = self.ledger.released_replies(task.id)
             if gone is not None:  # the owner released the task: said, never silent
@@ -161,7 +163,7 @@ class Machine:
                     f"{task.id}: you released it, so the replies its session {gone.n} left "
                     f"for #{gone.pr} are dropped, not posted"
                 )
-            if self.ledger.unposted(task.id) is None:
+            if task.id in waits or self.ledger.unposted(task.id) is None:
                 continue
             pr = self.world.find_pr(task)
             if pr is not None and pr.state == "open":
