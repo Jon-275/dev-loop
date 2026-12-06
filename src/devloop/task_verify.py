@@ -27,6 +27,7 @@ from pathlib import Path
 from types import FrameType
 
 from devloop import task_records as tr
+from devloop.git import GitTimeout
 from devloop.task_file import Task
 from devloop.task_records import Failed, Passed, Record, TaskFile
 from devloop.task_store import (
@@ -452,6 +453,7 @@ def _judge(root: Path, task: Task, head: str, run: Runner, log: Path) -> Outcome
         _TreeChanged: the tree or ``HEAD`` is not as it was; nothing was written.
         _OthersChanged: another task's record changed during the run; nothing was written.
         StoreError: the records cannot be read; nothing was written.
+        GitTimeout: git did not answer; nothing was written.
 
     """
     before = read_records(root)
@@ -505,9 +507,9 @@ def _judge(root: Path, task: Task, head: str, run: Runner, log: Path) -> Outcome
     return done
 
 
-def _why(error: subprocess.CalledProcessError | Unreadable) -> str:
-    """Return what git said, or why its view was not trusted."""
-    if isinstance(error, Unreadable):
+def _why(error: subprocess.CalledProcessError | Unreadable | GitTimeout) -> str:
+    """Return what git said, or why its view was not trusted, or that it did not answer."""
+    if isinstance(error, Unreadable | GitTimeout):
         return str(error)
     return str(error.stderr).strip()
 
@@ -543,6 +545,7 @@ def verify(
 
     Raises:
         StoreError: ``rev``, the task file at it or the records cannot be read.
+        GitTimeout: git did not answer before any task ran.
         tr.UnknownTask: an id in ``ids`` is not a task at ``rev``.
 
     """
@@ -554,7 +557,7 @@ def verify(
     logs = common_dir(root) / LOGS
     try:
         head, dirty = tree_state(root)
-    except (subprocess.CalledProcessError, Unreadable) as error:
+    except (subprocess.CalledProcessError, Unreadable, GitTimeout) as error:
         cause = f"the work tree cannot be judged: {_why(error)}"
         return Report(commit, "", tuple(Outcome(t.id, "not judged", cause) for t in order))
     if dirty:
@@ -594,6 +597,9 @@ def verify(
                 except StoreError as error:
                     stopped = "the records cannot be read"
                     outcomes.append(Outcome(task.id, "not judged", str(error), log=log))
+                except GitTimeout as error:  # nothing was recorded from it
+                    stopped = "git did not answer"
+                    outcomes.append(Outcome(task.id, "not judged", str(error), log=log))
     return Report(commit, head, tuple(outcomes))
 
 
@@ -613,7 +619,7 @@ def command(root: Path, rev: str, ids: Sequence[str], environ: Mapping[str, str]
     try:
         orphans = tr.summary(load(root, rev)).orphans
         report = verify(root, rev=rev, ids=ids or None)
-    except (StoreError, tr.UnknownTask, subprocess.CalledProcessError) as error:
+    except (StoreError, tr.UnknownTask, subprocess.CalledProcessError, GitTimeout) as error:
         reason = error.args[0] if isinstance(error, KeyError) else error
         print(f"devloop tasks verify: {reason}", file=sys.stderr)
         return 2

@@ -61,6 +61,8 @@ class World:
     common: str | None = None
     history: list[str] = field(default_factory=lambda: [PUSHED, PR_HEAD])
     calls: list[list[str]] = field(default_factory=list)
+    #: Commands that do not answer: ``ssh`` or a git command's name (``symbolic-ref``).
+    hang: frozenset[str] = frozenset()
 
     def gh_calls(self) -> list[list[str]]:
         """Return the gh commands run."""
@@ -71,6 +73,8 @@ class World:
         argv = list(args)
         self.calls.append(argv)
         assert 0 < kwargs["timeout"] <= 30, "every command is bounded"
+        if argv[0] in self.hang or (argv[0] == "git" and argv[1] in self.hang):
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
 
         def done(code: int = 0, out: str = "", err: str = "") -> subprocess.CompletedProcess[str]:
             """Return a finished command."""
@@ -544,3 +548,112 @@ class TestLocalReviewNote:
     ) -> None:
         """Empty git output is an answer (nothing of its own), never "git failed"."""
         assert self._push(World(common=str(tmp_path), history=[]), capsys) == ""
+
+
+class TestTimeouts:
+    """A local git or ssh that does not answer is an error, never an empty answer."""
+
+    SSH = "git@github-work:acme/app.git"
+
+    def test_an_ssh_alias_that_does_not_resolve_refuses_and_never_asks_gh(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """``ssh -G`` timing out is not "not a GitHub repository": the push is refused."""
+        world = World(url=self.SSH, hang=frozenset({"ssh"}), prs={"feat/x": [_pr("MERGED")]})
+        code = guard.main(
+            ["--git-pre-push", "origin", self.SSH], env={}, run=world, stdin=_stdin("feat/x")
+        )
+        err = capsys.readouterr().err
+        assert code == guard.REFUSED
+        assert world.gh_calls() == []
+        assert (
+            "error: the pre-push guard could not check 'feat/x' (ssh -G did not answer "
+            "within 5s); push refused. To push anyway, set ALLOW_PUSH_TO_FINISHED_PR=1."
+        ) in err
+        assert "not a GitHub repository" not in err
+
+    def test_the_override_gets_past_an_ssh_alias_that_does_not_resolve(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """With the override the push goes ahead, saying what was not checked."""
+        world = World(url=self.SSH, hang=frozenset({"ssh"}))
+        env = {guard.OVERRIDE: "1"}
+        code = guard.main(
+            ["--git-pre-push", "origin", self.SSH], env=env, run=world, stdin=_stdin("feat/x")
+        )
+        err = capsys.readouterr().err
+        assert code == 0
+        assert "warning: ALLOW_PUSH_TO_FINISHED_PR=1; error: the pre-push guard could not" in err
+
+    def test_repo_from_url_raises_and_never_gives_the_alias(self) -> None:
+        """Every caller gets the error, not ``github-work/acme/app``."""
+        with pytest.raises(guard.HostUnresolved, match="ssh -G did not answer within 5s"):
+            guard.repo_from_url(self.SSH, run=World(hang=frozenset({"ssh"})))
+
+    def test_no_ssh_to_run_still_reads_the_literal_host(self) -> None:
+        """With no ssh, no ssh config applies: the alias is the host (unchanged)."""
+
+        def no_ssh(args: Sequence[str], **kwargs: float) -> subprocess.CompletedProcess[str]:
+            """Fail as a missing program does."""
+            raise FileNotFoundError("ssh")
+
+        assert guard.repo_from_url(self.SSH, run=no_ssh) == "github-work/acme/app"
+
+    @pytest.mark.parametrize("verb", ["symbolic-ref", "rev-parse", "remote"])
+    def test_by_hand_a_git_that_does_not_answer_refuses(
+        self, verb: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Never "HEAD is detached" (exit 0), never an empty URL read as not GitHub."""
+        world = World(hang=frozenset({verb}))
+        code = guard.main([], env={}, run=world)
+        err = capsys.readouterr().err
+        assert code == 1
+        assert f"error: the pre-push guard failed (git {verb} did not answer within 5s)" in err
+        assert "detached" not in err and "not a GitHub repository" not in err
+
+    def test_a_review_note_that_cannot_be_read_says_so_and_never_refuses(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The note is advice: it names the timeout, and the push goes ahead."""
+        world = World(hang=frozenset({"rev-list"}), common="/clone/.git")
+        code = guard.main(
+            ["--git-pre-push", "origin", GITHUB], env={}, run=world, stdin=_stdin("feat/x")
+        )
+        assert code == 0
+        assert (
+            "note: could not read the local review records (git rev-list did not answer "
+            "within 5s); not checked."
+        ) in capsys.readouterr().err
+
+    def test_install_says_git_did_not_answer_and_writes_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Not "not inside a git repository": the hooks folder is never touched."""
+        monkeypatch.chdir(tmp_path)
+        code = guard.install(World(hang=frozenset({"rev-parse"})))
+        assert code == 2
+        assert capsys.readouterr().err == (
+            "error: git rev-parse did not answer within 5s; the hook is as it was\n"
+        )
+        assert list(tmp_path.iterdir()) == []
+
+    def test_install_names_a_check_after_writing_that_did_not_answer(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Written, but whether git runs it is not known: exit 2, never "installed"."""
+        hooks = tmp_path / "hooks"
+        answers = iter([False, True])
+
+        def runner(args: Sequence[str], **kwargs: float) -> subprocess.CompletedProcess[str]:
+            """Answer the first hooks-folder read, then hang on the second."""
+            argv = list(args)
+            if "--git-path" in argv and next(answers):
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            out = f"{hooks}\n" if "--git-path" in argv else ""
+            return subprocess.CompletedProcess(argv, 0 if out else 1, out, "")
+
+        code = guard.install(runner)
+        err = capsys.readouterr().err
+        assert code == 2
+        assert "but git rev-parse did not answer within 5s; whether git runs it is not known" in err
+        assert "installed" not in err

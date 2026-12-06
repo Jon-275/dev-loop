@@ -26,7 +26,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 from devloop.config import Config, ExcludeBlock
-from devloop.git import file_at, git, is_merge_ref
+from devloop.git import GitTimeout, file_at, git, is_merge_ref
 from devloop.github import current_labels
 from devloop.sync import MANIFEST
 
@@ -271,13 +271,19 @@ def local(root: Path, config: Config, base: str) -> tuple[int, list[str]]:
     """Measure the committed branch from where it left ``base``: 1 over the limit, 2 on error.
 
     The same exclusions as in CI apply. Labels are not read: over the limit, split the
-    change or, if it cannot be split, label its pull request.
+    change or, if it cannot be split, label its pull request. A git that does not answer
+    is named as such, never taken for a base that is not fetched.
     """
     try:
         old = git(root, "merge-base", base, "HEAD").strip()
+    except GitTimeout as error:
+        return 2, [f"devloop size: cannot compare with {base}: {error}"]
     except (OSError, subprocess.CalledProcessError):
         return 2, [f"devloop size: cannot compare with {base}; is it fetched?"]
-    size = measure(root, config, (old, "HEAD"))
+    try:
+        size = measure(root, config, (old, "HEAD"))
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        return 2, [f"devloop size: cannot measure the branch from {base}: {error}"]
     if size is None:  # never: an explicit range is always measured
         return 2, [f"devloop size: cannot measure the branch from {base}"]
     code, message = verdict(size, set(), config)

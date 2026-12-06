@@ -9,7 +9,9 @@ The task file can be read from a commit (:func:`tasks_at`), so that what is run 
 text of a revision somebody trusts and never text that exists only in a work tree. Every
 git command here ignores replace refs and grafts (:func:`plain_git`): a local ``git
 replace`` could otherwise swap the trusted text, or a commit's history, for another, and a
-``.git/info/grafts`` line could give a commit any parents.
+``.git/info/grafts`` line could give a commit any parents. Every git command here is
+stopped after :data:`devloop.git.LOCAL_TIMEOUT` and raised as
+:class:`~devloop.git.GitTimeout`: never an answer, never a :class:`StoreError`.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
 
+from devloop import git as gitmod
 from devloop import task_file as tf
 from devloop import task_records as tr
 from devloop.atomic import NotFlushed, replace_file
@@ -43,19 +46,27 @@ def git_bytes(root: Path, *args: str) -> bytes:
     """Run git in ``root`` with replace refs and grafts ignored; return its output as bytes.
 
     No ``GIT_*`` variable is inherited. ``--no-replace-objects`` does not turn grafts off,
-    so the graft file is pointed at an empty one.
+    so the graft file is pointed at an empty one. The call is stopped after
+    :data:`devloop.git.LOCAL_TIMEOUT` seconds, read at call time.
 
     Raises:
+        devloop.git.GitTimeout: git did not answer in time (an ``OSError``; never a
+            ``CalledProcessError`` or a :class:`StoreError`, which callers read as answers).
         subprocess.CalledProcessError: git failed; its message is in ``stderr``, as text.
 
     """
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    done = subprocess.run(
-        ["git", "-C", str(root), "--no-replace-objects", *args],
-        env={**env, "GIT_GRAFT_FILE": os.devnull},
-        check=False,
-        capture_output=True,
-    )
+    seconds = gitmod.LOCAL_TIMEOUT
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), "--no-replace-objects", *args],
+            env={**env, "GIT_GRAFT_FILE": os.devnull},
+            check=False,
+            capture_output=True,
+            timeout=seconds,
+        )
+    except subprocess.TimeoutExpired:
+        raise gitmod.GitTimeout(args, seconds) from None
     if done.returncode:
         stderr = done.stderr.decode("utf-8", "surrogateescape")
         raise subprocess.CalledProcessError(done.returncode, done.args, done.stdout, stderr)
@@ -85,7 +96,11 @@ def common_dir(root: Path) -> Path:
 
 
 def in_history(root: Path, commit: str, head: str) -> bool:
-    """Return whether ``commit`` is in ``head``'s history (false too when git cannot tell)."""
+    """Return whether ``commit`` is in ``head``'s history.
+
+    False too when git fails (an unknown commit). A git that does not answer raises
+    :class:`~devloop.git.GitTimeout`: it is never "not in history".
+    """
     try:
         plain_git(root, "merge-base", "--is-ancestor", commit, head)
     except subprocess.CalledProcessError:

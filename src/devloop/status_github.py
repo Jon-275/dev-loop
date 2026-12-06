@@ -15,9 +15,9 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 from urllib.parse import quote
 
-from devloop.git import FULL_ID
+from devloop.git import FULL_ID, GitTimeout
 from devloop.github_client import GITHUB_API
-from devloop.pr_open import repo_from_url
+from devloop.pr_open import HostUnresolved, repo_from_url
 from devloop.review import feedback as fb
 from devloop.status import (
     ABSENT,
@@ -69,9 +69,11 @@ def repository(src: Sources) -> tuple[str | None, str]:
             return None, f"{safe(src.remote)!r} is not a remote name"
         try:
             url = git_text(src.root, "remote", "get-url", src.remote).strip()
+            found = repo_from_url(url, run=subprocess.run)
+        except (GitTimeout, HostUnresolved) as error:  # not read, never "no remote"
+            return None, f"remote {src.remote!r} was not read: {reason_of(error)}"
         except (subprocess.CalledProcessError, OSError) as error:
             return None, f"no remote {src.remote!r}: {reason_of(error)}"
-        found = repo_from_url(url, run=subprocess.run)
         if found is None or not found.startswith("github.com/"):
             return None, f"remote {src.remote!r} is not a repository on github.com"
         text = found.removeprefix("github.com/")
