@@ -199,10 +199,36 @@ def fresh(
 
 
 def _remove(clone: Path, place: Path) -> None:
-    """Remove the checkout at ``place``, and git's note of it, if there is one."""
+    """Remove the checkout at ``place``, and git's note of it, if there is one.
+
+    The checkout is the loop's own: a lock on it (``initializing``, left by a stopped
+    ``git worktree add``) is lifted, since ``prune`` keeps a locked entry and every later
+    add would refuse it. So a half-made checkout is never judged and never strands a judge.
+    """
     if place.exists():
         shutil.rmtree(place)
     try:
+        fields = listed(plain_git(clone, "worktree", "list", "--porcelain", "-z"), place)
+        if fields is not None and locked(fields) is not None:
+            plain_git(clone, "worktree", "unlock", str(place))
         plain_git(clone, "worktree", "prune")
     except subprocess.CalledProcessError as error:
-        raise WorldError(f"git worktree prune failed: {error.stderr}") from error
+        raise WorldError(f"the judging checkout cannot be cleared: {error.stderr}") from error
+
+
+def listed(listing: str, path: Path) -> list[str] | None:
+    """Return the fields of the worktree at ``path`` in ``listing``, or None if not there.
+
+    ``listing`` is what ``git worktree list --porcelain -z`` printed.
+    """
+    where = path.resolve()
+    for entry in listing.split("\0\0"):
+        fields = entry.strip("\0").split("\0")
+        if fields[0].startswith("worktree ") and Path(fields[0][9:]).resolve() == where:
+            return fields
+    return None
+
+
+def locked(fields: list[str]) -> str | None:
+    """Return a listed worktree's ``locked`` field (``locked <reason>``), or None."""
+    return next((f for f in fields if f == "locked" or f.startswith("locked ")), None)

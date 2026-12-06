@@ -42,12 +42,17 @@ class StoreError(Exception):
     """A revision, the task file at it, or the records cannot be read."""
 
 
-def git_bytes(root: Path, *args: str) -> bytes:
+class HistoryError(StoreError):
+    """Git cannot tell whether a commit is in a history, or cannot read a commit."""
+
+
+def git_bytes(root: Path, *args: str, extra: Mapping[str, str] | None = None) -> bytes:
     """Run git in ``root`` with replace refs and grafts ignored; return its output as bytes.
 
-    No ``GIT_*`` variable is inherited. ``--no-replace-objects`` does not turn grafts off,
-    so the graft file is pointed at an empty one. The call is stopped after
-    :data:`devloop.git.LOCAL_TIMEOUT` seconds, read at call time.
+    No ``GIT_*`` variable is inherited; the variables in ``extra`` are set after.
+    ``--no-replace-objects`` does not turn grafts off, so the graft file is pointed at an
+    empty one. The call is stopped after :data:`devloop.git.LOCAL_TIMEOUT` seconds, read at
+    call time.
 
     Raises:
         devloop.git.GitTimeout: git did not answer in time (an ``OSError``; never a
@@ -60,7 +65,7 @@ def git_bytes(root: Path, *args: str) -> bytes:
     try:
         done = subprocess.run(
             ["git", "-C", str(root), "--no-replace-objects", *args],
-            env={**env, "GIT_GRAFT_FILE": os.devnull},
+            env={**env, "GIT_GRAFT_FILE": os.devnull, **(extra or {})},
             check=False,
             capture_output=True,
             timeout=seconds,
@@ -95,17 +100,86 @@ def common_dir(root: Path) -> Path:
     return Path(found.removesuffix("\n"))
 
 
+def _said(error: subprocess.CalledProcessError) -> str:
+    """Return git's last line (its ``fatal:``, after any hints), or its exit code."""
+    lines = str(error.stderr).strip().splitlines()
+    return lines[-1] if lines else f"exit {error.returncode}"
+
+
 def in_history(root: Path, commit: str, head: str) -> bool:
     """Return whether ``commit`` is in ``head``'s history.
 
-    False too when git fails (an unknown commit). A git that does not answer raises
-    :class:`~devloop.git.GitTimeout`: it is never "not in history".
+    False only on git's own "not an ancestor" (exit 1).
+
+    Raises:
+        HistoryError: git cannot tell (an unknown commit or head, a corrupt repository):
+            never "not in history".
+        devloop.git.GitTimeout: git did not answer.
+
     """
     try:
         plain_git(root, "merge-base", "--is-ancestor", commit, head)
-    except subprocess.CalledProcessError:
-        return False
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:
+            return False
+        said = _said(error)
+        raise HistoryError(f"git cannot tell if {commit[:12]} is in {head[:12]}: {said}") from error
     return True
+
+
+#: What :func:`known` runs git with: no lazy fetch of a missing object, no trace output.
+_QUIET = {
+    "LC_ALL": "C",  # the ``error:`` prefix, untranslated
+    "GIT_NO_LAZY_FETCH": "1",
+    "GIT_TRACE2": "0",
+    "GIT_TRACE2_PERF": "0",
+    "GIT_TRACE2_EVENT": "0",
+}
+
+
+def known(root: Path, commit: str) -> bool:
+    """Return whether this clone has ``commit``: false only on git's "no" (exit 1).
+
+    Under ``-q`` an object git cannot open (its file or folder unreadable) exits 1 too,
+    but with an ``error:`` line (``unable to open loose object …: Permission denied``):
+    that is a failed read. Other lines on stderr are not: a partial clone's failed lazy
+    fetch (``fatal: … not our ref``, ``fatal: Could not read from remote repository``) or
+    a trace2 target the owner's settings set. Both are also turned off for this call
+    (:data:`_QUIET`); a git older than 2.44 ignores ``GIT_NO_LAZY_FETCH``. An unreadable
+    pack or index file prints nothing, so it reads as missing: a pass there reads stale.
+
+    Raises:
+        HistoryError: git cannot read it otherwise.
+        devloop.git.GitTimeout: git did not answer.
+
+    """
+    try:
+        git_bytes(
+            root,
+            "rev-parse",
+            "-q",
+            "--verify",
+            "--end-of-options",
+            f"{commit}^{{commit}}",
+            extra=_QUIET,
+        )
+    except subprocess.CalledProcessError as error:
+        failed = [line for line in str(error.stderr).splitlines() if line.startswith("error:")]
+        if error.returncode == 1 and not failed:
+            return False
+        said = failed[0] if failed else _said(error)
+        raise HistoryError(f"git cannot read {commit[:12]}: {said}") from error
+    return True
+
+
+def pass_in_history(root: Path, commit: str, head: str) -> bool:
+    """Return whether a pass recorded at ``commit`` is in ``head``'s history.
+
+    False too for a commit this clone does not have (another clone's, or one gone): that
+    pass says nothing about this history. A commit it has is asked about as
+    :func:`in_history` asks, and raises as it does.
+    """
+    return known(root, commit) and in_history(root, commit, head)
 
 
 def _record(data: object) -> Record:
@@ -279,6 +353,7 @@ def load(root: Path, rev: str | None = None) -> TaskFile:
 
     A pass recorded on a commit outside ``HEAD``'s history (another worktree's branch, or
     one this clone does not have) reads as ``stale``: it says nothing about this history.
+    A history git cannot read is a StoreError, never stale.
 
     Raises:
         FileNotFoundError, tf.TaskFileError: the work tree's file is missing or not valid.
@@ -295,6 +370,6 @@ def load(root: Path, rev: str | None = None) -> TaskFile:
         task_id
         for task_id, record in records.items()
         if record.passed_at is not None
-        and not (head and in_history(root, record.passed_at.commit, head))
+        and not (head and pass_in_history(root, record.passed_at.commit, head))
     )
     return TaskFile(tasks, records, elsewhere)

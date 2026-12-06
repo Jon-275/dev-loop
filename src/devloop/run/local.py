@@ -42,14 +42,15 @@ from devloop import council, notes
 from devloop import git as gitmod
 from devloop.council import CouncilError, Rules
 from devloop.git import GitTimeout
-from devloop.run.api import Changes, Stop, Unfinished, WorldError
-from devloop.run.judge import safe_python, stoppable
+from devloop.run.api import Changes, Stop, Unfinished, UnknownCommit, WorldError
+from devloop.run.judge import listed, locked, safe_python, stoppable
 from devloop.task_file import Task, TaskFileError
 from devloop.task_records import Record, TaskFile
 from devloop.task_store import (
     StoreError,
     common_dir,
     in_history,
+    known,
     load,
     read_records,
     update_record,
@@ -334,7 +335,7 @@ class Clone:
         release = f"then `devloop run --release {name}`"
         fields = self._listed(path)
         if fields is not None:
-            lock = self._lock(fields)
+            lock = locked(fields)
             if lock is None:
                 return
             raise Unfinished(
@@ -350,18 +351,7 @@ class Clone:
 
     def _listed(self, path: Path) -> list[str] | None:
         """Return git's porcelain fields for the worktree at ``path``, or None if not listed."""
-        listing = self.git(self.root, "worktree", "list", "--porcelain", "-z").split("\0\0")
-        where = path.resolve()
-        for entry in listing:
-            fields = entry.strip("\0").split("\0")
-            if fields[0].startswith("worktree ") and Path(fields[0][9:]).resolve() == where:
-                return fields
-        return None
-
-    @staticmethod
-    def _lock(fields: list[str]) -> str | None:
-        """Return a listed worktree's ``locked`` field (``locked <reason>``), or None."""
-        return next((f for f in fields if f == "locked" or f.startswith("locked ")), None)
+        return listed(self.git(self.root, "worktree", "list", "--porcelain", "-z"), path)
 
     def verify_merged(self, trusted: str, ids: list[str]) -> None:
         """Run the merged tasks' acceptance commands at ``trusted``, in a fresh checkout.
@@ -373,8 +363,8 @@ class Clone:
         path = self.home / "base"
         if path.exists():
             shutil.rmtree(path)
-        listed = self._listed(path)
-        if listed is not None and self._lock(listed) is not None:
+        fields = self._listed(path)
+        if fields is not None and locked(fields) is not None:
             self.git(self.root, "worktree", "unlock", str(path))
         self.git(self.root, "worktree", "prune")
         self._checkout(path, "--detach", str(path), trusted)
@@ -443,8 +433,14 @@ class Clone:
         A review turn reaches here without :meth:`prepare`: this checks what it checks.
         """
         path = self.worktree(task.id)
-        if not path.exists():  # git may still list it, locked: -f twice adds it even so
-            add = f"git worktree add -f -f {shlex.quote(str(path))} {branch(task.id)}"
+        if not path.exists():  # git may still list it, locked: unlocked, prune clears it
+            # No -f: git still refuses a branch checked out elsewhere (the unlock fails,
+            # harmlessly, on a worktree that is not locked).
+            quoted = shlex.quote(str(path))
+            add = (
+                f"git worktree unlock {quoted}; git worktree prune && "
+                f"git worktree add {quoted} {branch(task.id)}"
+            )
             why = f"the worktree of {branch(task.id)} is missing: `{add}`"
             raise Unfinished(f"{why}, then `devloop run --release {task.id}`")
         self._finished(path)
@@ -532,10 +528,22 @@ class Clone:
     def contains(self, head: str, commit: str) -> bool:
         """Return whether ``commit`` is in ``head``'s history (false when git says it is not).
 
-        A git that does not answer raises :class:`~devloop.git.GitTimeout`, so the run
-        stops not judged and never catches up (merges) from a read that did not answer.
+        A commit this clone does not have raises :class:`~devloop.run.api.UnknownCommit`;
+        a git that cannot tell otherwise (a corrupt repository) WorldError, and one that
+        does not answer :class:`~devloop.git.GitTimeout`: the run never catches up
+        (merges) from a read that failed.
         """
-        return in_history(self.root, commit, head)
+        try:
+            return in_history(self.root, commit, head)
+        except StoreError as error:
+            try:
+                missing = [c for c in (head, commit) if not known(self.root, c)]
+            except StoreError as unread:
+                raise WorldError(f"{error}; {unread}") from error
+            if missing:
+                lacks = f"{', '.join(c[:12] for c in missing)} not in this clone"
+                raise UnknownCommit(f"{error} ({lacks})", tuple(missing)) from error
+            raise WorldError(str(error)) from error
 
     def catch_up(self, task: Task, trusted: str) -> str | None:
         """Merge ``trusted`` into the task's branch; None (and nothing left) on a conflict.

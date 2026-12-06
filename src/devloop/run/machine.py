@@ -42,6 +42,7 @@ from devloop.run.api import (
     Status,
     Stop,
     Unfinished,
+    UnknownCommit,
     World,
     WorldError,
 )
@@ -149,9 +150,12 @@ class Machine:
 
         A crash between a push and its replies, or before replies with no commit to push,
         leaves them in the ledger; they are posted here, before anything else can start a
-        session on the task or merge it.
+        session on the task or merge it. Not for a task that waits for the owner: the wait
+        holds them until the owner's ``--release``, which drops them when the wait names
+        their session; after any other wait they are posted once it is released.
         """
         trusted = self.world.trusted()
+        waits = self.ledger.waiting()
         for task in self.world.tasks(trusted).tasks:
             gone = self.ledger.released_replies(task.id)
             if gone is not None:  # the owner released the task: said, never silent
@@ -160,7 +164,7 @@ class Machine:
                     f"{task.id}: you released it, so the replies its session {gone.n} left "
                     f"for #{gone.pr} are dropped, not posted"
                 )
-            if self.ledger.unposted(task.id) is None:
+            if task.id in waits or self.ledger.unposted(task.id) is None:
                 continue
             pr = self.world.find_pr(task)
             if pr is not None and pr.state == "open":
@@ -371,7 +375,8 @@ class Machine:
         the task set aside, when one rejects a finding, or when they were left for
         another pull request. The wait is written before ``posted``, so a crash between
         the two cannot lose the rejection. Return False, the replies kept in the ledger,
-        when the owner blocked the task.
+        when the owner blocked the task, or when GitHub's head is a commit this clone
+        does not have (then the task waits, and the others go on).
         """
         pending = self.ledger.unposted(task.id)
         if pending is None:
@@ -382,8 +387,19 @@ class Machine:
             why = f"session {pending.n}'s replies are for #{pending.pr}, not #{pr.number}"
             self._hold(task, why, True, pending.n)
             return False
-        if pending.committed and not self.world.contains(pr.head, pending.after):
-            return True  # its commit is not on GitHub yet: posted after the push
+        try:
+            if pending.committed and not self.world.contains(pr.head, pending.after):
+                return True  # its commit is not on GitHub yet: posted after the push
+        except UnknownCommit as error:
+            if error.missing != (pr.head,):  # the loop's own commit is gone: the run stops
+                raise
+            why = (  # only GitHub's head, pushed outside the loop: only this task waits
+                f"#{pr.number}'s head {pr.head[:12]} on GitHub is not in this clone (pushed "
+                f"outside the loop): `devloop run --release {task.id}` drops session "
+                f"{pending.n}'s replies"
+            )
+            self._hold(task, why, True, pending.n)
+            return False
         answered = self.world.replies(task, pr, pending.n, pending.handed)
         if not answered:
             self._hold(task, f"the agent rejected a finding on #{pr.number}", True)

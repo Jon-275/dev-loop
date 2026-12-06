@@ -18,17 +18,18 @@ import shlex
 import shutil
 import subprocess
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from conftest import git
 from test_local_git_timeouts import Stall, stall
 from test_run_local import TASK, _commit, _moved_base, clone
-from test_run_stops import _run, _world
+from test_run_stops import _pushed_outside, _run, _world
 
 from devloop import git as gitmod
 from devloop.git import GitTimeout
-from devloop.run.api import Stop, Unfinished, WorldError
+from devloop.run.api import Stop, Unfinished, UnknownCommit, WorldError
 from devloop.run.ledger import Ledger
 from devloop.run.local import Clone
 
@@ -251,6 +252,95 @@ def test_a_failed_read_of_the_merge_in_progress_is_never_no(
         clone.catch_up(TASK, clone.trusted())
 
 
+def test_a_history_git_cannot_read_is_never_not_in_history(clone: Clone) -> None:
+    """Only git's "no" (exit 1) is "not in history"; an unknown commit (128) is a WorldError."""
+    trusted = clone.trusted()
+    assert not clone.contains(trusted, _commit(clone.root, "local.txt"))
+    with pytest.raises(UnknownCommit, match=r"git cannot tell if cccccccccccc is in .*: fatal"):
+        clone.contains(trusted, "c" * 40)
+    with pytest.raises(UnknownCommit, match=r"\(ffffffffffff not in this clone\)$") as raised:
+        clone.contains("f" * 40, trusted)
+    assert raised.value.missing == ("f" * 40,)
+
+
+def _object(root: Path, sha: str) -> Path:
+    """Return the loose object file of ``sha`` in ``root``'s clone."""
+    return root / ".git" / "objects" / sha[:2] / sha[2:]
+
+
+def test_the_unknown_commit_named_is_the_one_missing(clone: Clone) -> None:
+    """A session's commit gone from the clone is named, not GitHub's head beside it."""
+    trusted = clone.trusted()
+    tree = git(clone.root, "rev-parse", "HEAD^{tree}").strip()
+    gone = git(clone.root, "commit-tree", tree, "-m", "the session's commit").strip()
+    _object(clone.root, gone).chmod(0o644)
+    _object(clone.root, gone).unlink()
+    with pytest.raises(UnknownCommit, match=rf"\({gone[:12]} not in this clone\)") as raised:
+        clone.contains(trusted, gone)
+    assert raised.value.missing == (gone,)
+
+
+@pytest.fixture
+def unreadable(clone: Clone) -> Iterator[str]:
+    """Return a commit of the clone, on no branch, whose object file cannot be opened."""
+    tree = git(clone.root, "rev-parse", "HEAD^{tree}").strip()
+    head = git(clone.root, "commit-tree", tree, "-p", "HEAD", "-m", "unreadable").strip()
+    found = _object(clone.root, head)
+    found.chmod(0o000)
+    yield head
+    found.chmod(0o644)
+
+
+def test_an_unreadable_commit_is_a_failed_read_never_unknown(clone: Clone, unreadable: str) -> None:
+    """Git says "no" for it as for a missing one, but says why: the run stops."""
+    with pytest.raises(WorldError, match="unable to open loose object") as raised:
+        clone.contains(unreadable, clone.trusted())
+    assert not isinstance(raised.value, UnknownCommit)
+
+
+def test_an_unreadable_head_on_github_stops_the_run(
+    clone: Clone, unreadable: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub's head is a commit the clone has but cannot read: never "pushed outside"."""
+    trusted = clone.trusted()
+    world = _pushed_outside(
+        tmp_path, monkeypatch, lambda commit: clone.contains(unreadable, trusted)
+    )
+    stop = _run(world, tmp_path)
+    assert stop.kind == "not_judged" and "unable to open loose object" in stop.reason
+    assert "a" not in Ledger(tmp_path / "ledger.jsonl").waiting()
+
+
+def test_a_history_git_cannot_walk_is_not_an_unknown_commit(clone: Clone) -> None:
+    """Both commits are here, a parent of one is gone: a plain WorldError, never UnknownCommit."""
+    trusted = clone.trusted()
+    tree = git(clone.root, "rev-parse", "HEAD^{tree}").strip()
+    lost = git(clone.root, "commit-tree", tree, "-m", "lost parent").strip()
+    child = git(clone.root, "commit-tree", tree, "-p", lost, "-m", "parent gone").strip()
+    found = clone.root / ".git" / "objects" / lost[:2] / lost[2:]
+    found.chmod(0o644)
+    found.unlink()
+    with pytest.raises(WorldError, match="git cannot tell if") as raised:
+        clone.contains(child, trusted)
+    assert not isinstance(raised.value, UnknownCommit)
+
+
+def test_a_failed_history_read_stops_the_run_and_merges_nothing(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scripted world's commits are unknown to the real clone: git exits 128.
+
+    Read as "not in history", the loop caught up (merged the base into the branch); now
+    the run stops not judged, with nothing caught up, pushed, opened or merged.
+    """
+    world = _world()
+    monkeypatch.setattr(world, "contains", clone.contains)
+    stop = _run(world, tmp_path)
+    assert stop.kind == "not_judged" and "git cannot tell if c0" in stop.reason
+    assert not [e for e in world.log if e[0] in ("caught up", "pushed", "merged")]
+    assert not world.prs
+
+
 @pytest.mark.parametrize("where", ["prepare", "catch_up"])
 def test_an_unfinished_worktree_or_merge_sets_only_its_task_aside(
     tmp_path: Path, where: str, monkeypatch: pytest.MonkeyPatch
@@ -418,8 +508,32 @@ def test_no_session_starts_in_a_worktree_the_owner_locked(
     assert "a waits for you: the worktree of run/a is locked (mine)" in stop.reason
 
 
+def _shell(command: str, cwd: Path) -> bool:
+    """Run git commands joined by ``;`` and ``&&`` as a shell does; return if the last ran clean.
+
+    Each runs through the test's ``git`` helper, in ``cwd``.
+    """
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    ok, joined, part = True, ";", list[str]()
+    for token in [*lexer, ";"]:
+        if token not in (";", "&&"):
+            part.append(token)
+            continue
+        if joined == ";" or ok:
+            assert part[0] == "git", command
+            try:
+                git(cwd, *part[1:])
+                ok = True
+            except subprocess.CalledProcessError:
+                ok = False
+        joined, part = token, []
+    return ok
+
+
+@pytest.mark.parametrize("locked", [True, False], ids=["locked", "unlocked"])
 def test_no_session_starts_when_the_worktree_folder_is_gone(
-    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, locked: bool
 ) -> None:
     """A folder deleted while git still lists it makes that task wait; the run goes on."""
     world = _world()
@@ -427,12 +541,29 @@ def test_no_session_starts_when_the_worktree_folder_is_gone(
     _run(world, tmp_path)
     sessions = sum(1 for e in world.log if e[0] == "session")
     clone.prepare(TASK, clone.trusted())
-    git(clone.root, "worktree", "lock", str(clone.worktree("a")))  # prune keeps a locked one
+    if locked:
+        git(clone.root, "worktree", "lock", str(clone.worktree("a")))  # prune keeps a locked one
     shutil.rmtree(clone.worktree("a"))  # git still lists it
     monkeypatch.setattr(world, "ready", clone.ready)
     monkeypatch.setattr(world, "head", clone.head)  # the review turn reads no head first
     stop = _run(world, tmp_path)
     assert sum(1 for e in world.log if e[0] == "session") == sessions
     assert "a waits for you: the worktree of run/a is missing" in stop.reason
-    git(clone.root, *shlex.split(stop.reason.split("`")[1])[1:])  # the command it names
+    assert _shell(stop.reason.split("`")[1], clone.root)  # the command it names
     clone.ready(TASK)  # whole again: listed, unlocked, there
+
+
+def test_the_missing_worktree_command_keeps_git_s_refusal_of_a_branch_in_use(
+    clone: Clone,
+) -> None:
+    """With ``run/<id>`` checked out in the main checkout, the named command is refused."""
+    clone.prepare(TASK, clone.trusted())
+    path = clone.worktree("a")
+    git(clone.root, "worktree", "lock", str(path))
+    shutil.rmtree(path)
+    git(clone.root, "checkout", "-q", "--ignore-other-worktrees", "run/a")
+    with pytest.raises(Unfinished, match="the worktree of run/a is missing") as raised:
+        clone.ready(TASK)
+    assert not _shell(str(raised.value).split("`")[1], clone.root)
+    assert not path.exists()
+    assert clone._listed(path) is None  # the entry pruned, nothing added in its place

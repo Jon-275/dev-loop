@@ -115,6 +115,24 @@ def test_what_an_earlier_judge_left_at_the_place_is_cleared_first(
     assert fresh(repo.root, place, repo.task, repo.trusted, head, [], 30, repo.logs) is True
 
 
+def test_a_judging_checkout_a_stopped_add_left_locked_is_made_again(
+    repo: Repo, tmp_path: Path
+) -> None:
+    """A stopped ``git worktree add`` leaves its entry locked, files not checked out.
+
+    ``prune`` keeps a locked entry and every later add refuses it; the checkout is the
+    loop's own, so the next judge lifts the lock and judges a whole new checkout.
+    """
+    head = repo.commit("done")
+    place = tmp_path / "judging" / "a"
+    git(repo.root, "worktree", "add", "-q", "--no-checkout", "--detach", str(place), head)
+    git(repo.root, "worktree", "lock", "--reason", "initializing", str(place))
+    assert not (place / "done").exists()  # half made, as a stopped add leaves it
+    assert fresh(repo.root, place, repo.task, repo.trusted, head, [], 30, repo.logs) is True
+    assert "locked" not in git(repo.root, "worktree", "list", "--porcelain")
+    assert not place.exists()
+
+
 def _python_repo(root: Path, test: str) -> tuple[Task, str]:
     """Commit a plan whose acceptance command runs pytest on ``test``; return it and the commit.
 

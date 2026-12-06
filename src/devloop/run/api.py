@@ -24,6 +24,19 @@ class WorldError(Exception):
     """A read or a write the loop needs failed: what follows is not judged."""
 
 
+class UnknownCommit(WorldError):
+    """A commit asked about is not in this clone (pushed to GitHub outside the loop, say).
+
+    Only git's own "no such commit": any other failed read is a plain WorldError.
+    ``missing`` names every commit asked about that the clone lacks.
+    """
+
+    def __init__(self, message: str, missing: tuple[str, ...]) -> None:
+        """Keep the message and the missing commits."""
+        super().__init__(message)
+        self.missing = missing
+
+
 class Unfinished(WorldError):
     """A task's worktree or merge was left unfinished (a stopped git, say).
 
@@ -160,7 +173,10 @@ class World(Protocol):
         ...
 
     def contains(self, head: str, commit: str) -> bool:
-        """Return whether ``commit`` is in ``head``'s history."""
+        """Return whether ``commit`` is in ``head``'s history.
+
+        :class:`UnknownCommit` when this clone lacks either commit.
+        """
         ...
 
     def catch_up(self, task: Task, trusted: str) -> str | None:

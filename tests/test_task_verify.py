@@ -1005,9 +1005,14 @@ def test_a_command_that_moves_git_elsewhere_is_reported(world: World, tmp_path: 
     assert report["b"] == "not judged: not run: the work tree changed while a ran"
 
 
-def test_a_fail_is_checked_against_this_history_when_it_rests_on_a_pass(world: World) -> None:
+@pytest.mark.parametrize("known", [True, False], ids=["another-branch", "not-in-this-clone"])
+def test_a_fail_is_checked_against_this_history_when_it_rests_on_a_pass(
+    world: World, known: bool
+) -> None:
+    """A pass on a commit this clone does not have is outside this history too, not an error."""
     tree = git(world.root, "rev-parse", "HEAD^{tree}").strip()
-    elsewhere = git(world.root, "commit-tree", tree, "-m", "not in this history").strip()
+    made = git(world.root, "commit-tree", tree, "-m", "not in this history").strip()
+    elsewhere = made if known else "e" * 40
     record = Record("in_progress", None, PassedAt(elsewhere, "v1:x"), Regressed(world.head(), 1))
     store.update_record(world.root, "a", Record(), record)  # a fail already recorded
     report = tv.verify(world.root, rev="HEAD", ids=["a"])
@@ -1058,3 +1063,19 @@ def test_folder_names_that_end_in_a_space_keep_it(
     monkeypatch.setattr(tv, "plain_git", lambda root, *args: "/clone/.git/worktrees/wt \n")
     monkeypatch.setattr(tv, "common_dir", lambda root: Path("/clone/.git"))
     assert tv.log_name(tmp_path, "a") == "a.wt .log"
+
+
+def test_the_tasks_after_a_history_git_cannot_read_name_that_cause(world: World) -> None:
+    """A pass at a commit whose parent is gone: git cannot walk it, and says why."""
+    tree = git(world.root, "rev-parse", "HEAD^{tree}").strip()
+    lost = git(world.root, "commit-tree", tree, "-m", "lost parent").strip()
+    child = git(world.root, "commit-tree", tree, "-p", lost, "-m", "parent gone").strip()
+    found = world.root / ".git" / "objects" / lost[:2] / lost[2:]
+    found.chmod(0o644)
+    found.unlink()
+    record = Record("in_progress", None, PassedAt(child, "v1:x"), Regressed(world.head(), 1))
+    store.update_record(world.root, "a", Record(), record)
+    report = tv.verify(world.root, rev="HEAD")
+    assert causes(report)["a"].startswith(f"not judged: git cannot tell if {child[:12]}")
+    assert causes(report)["b"] == "not judged: not run: git cannot read a history"
+    assert report.exit_code == 3

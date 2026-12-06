@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -12,6 +12,7 @@ from run_fakes import CONFIG, TIERS, Crash, FakePR, FakeWorld
 
 from devloop.config import Run
 from devloop.run import machine
+from devloop.run.api import Unfinished, UnknownCommit
 from devloop.run.ledger import Ledger
 from devloop.run.machine import (
     Answer,
@@ -675,3 +676,142 @@ def test_a_review_session_that_did_not_exit_still_has_its_replies_posted(
     world.crashes, world.gate = False, "failure"
     _run(world, tmp_path, Run(sessions=2))
     assert [e[3] for e in world.log if e[0] == "replies"] == [2]
+
+
+def test_a_build_turn_whose_worktree_is_not_ready_pushes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``ready`` holds the task before its build session: the turn ends there (I4).
+
+    The judge fails before the session and would pass after it, and ``ready`` refuses
+    only once: a turn that judged again would push and open a pull request for a task
+    set aside, with no session run.
+    """
+    world = _world()
+    world.branches["a"] = world._commit([world.base], True, ("src/app.py",))
+    verdicts = [False]
+
+    def judge(task: Task, trusted: str, head: str) -> bool:
+        """Fail the first time, pass after."""
+        return verdicts.pop() if verdicts else True
+
+    refusals = ["a merge is in progress in run/a's worktree"]
+
+    def ready(task: Task) -> None:
+        """Refuse once, as a merge left in progress is refused."""
+        if refusals:
+            raise Unfinished(refusals.pop())
+
+    monkeypatch.setattr(world, "judge", judge)
+    monkeypatch.setattr(world, "ready", ready)
+    stop = _run(world, tmp_path)
+    assert "a waits for you: a merge is in progress in run/a's worktree" in stop.reason
+    assert not refusals and not verdicts
+    assert _count(world, "session") == _count(world, "pushed") == 0 and not world.prs
+
+
+#: GitHub's head of #1 after the owner clicked "Update branch": not a commit the world has.
+FOREIGN = "f" * 40
+
+
+def _pushed_outside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, foreign: Callable[[str], bool]
+) -> Scripted:
+    """Return a world whose run 1 crashed between a's push and the post of its replies.
+
+    Then #1's head became :data:`FOREIGN`: ``foreign(commit)`` answers (or raises) what
+    ``contains(FOREIGN, commit)`` gives. a's worktree is not ready; b is still to build.
+    """
+    world = _world(_task("a"), _task("b"))
+    world.gate = "failure"
+    world.raises["replies"] = Crash("between the push and the post")
+    with pytest.raises(Crash):
+        _run(world, tmp_path)
+    world.prs[1].head = FOREIGN
+    real = world.contains
+
+    def contains(head: str, commit: str) -> bool:
+        """Answer for GitHub's new head as ``foreign`` says."""
+        return foreign(commit) if head == FOREIGN else real(head, commit)
+
+    def ready(task: Task) -> None:
+        """Refuse a's worktree, as a merge left in progress is refused."""
+        if task.id == "a":
+            raise Unfinished("a merge is in progress in run/a's worktree")
+
+    monkeypatch.setattr(world, "contains", contains)
+    monkeypatch.setattr(world, "ready", ready)
+    world.gate = "success"
+    return world
+
+
+def test_a_pull_request_head_pushed_outside_the_loop_sets_only_its_task_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub's head is a commit this clone lacks: that task waits with its replies kept.
+
+    b merges, a waits, named, with nothing posted for it, run after run.
+    """
+
+    def foreign(commit: str) -> bool:
+        """Raise as the clone does when it lacks GitHub's head."""
+        raise UnknownCommit("git cannot tell (ffffffffffff not in this clone)", (FOREIGN,))
+
+    world = _pushed_outside(tmp_path, monkeypatch, foreign)
+    why = (
+        "#1's head ffffffffffff on GitHub is not in this clone (pushed outside the loop): "
+        "`devloop run --release a` drops session 2's replies"
+    )
+    for _ in range(2):
+        stop = _run(world, tmp_path)
+        assert stop.kind == "owner" and f"a waits for you: {why}" in stop.reason
+        assert Ledger(tmp_path / "ledger.jsonl").waiting()["a"] == why
+    assert [e[2] for e in world.log if e[0] == "merged"] == ["b"]
+    assert not [e for e in world.log if e[0] == "replies" and e[2] == "a"]
+    assert Ledger(tmp_path / "ledger.jsonl").unposted("a") is not None
+
+
+def test_replies_held_by_a_wait_are_not_posted_on_restart_until_the_owner_releases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner fetches GitHub's head, then restarts: the wait still holds the replies.
+
+    Only the owner's release ends it, and the release drops them, said, never posted.
+    """
+    fetched: list[bool] = []
+
+    def foreign(commit: str) -> bool:
+        """Lack GitHub's head until the owner fetches it; then it has the commit."""
+        if not fetched:
+            raise UnknownCommit("git cannot tell (ffffffffffff not in this clone)", (FOREIGN,))
+        return True
+
+    world = _pushed_outside(tmp_path, monkeypatch, foreign)
+    _run(world, tmp_path)
+    fetched.append(True)
+    stop = _run(world, tmp_path)
+    assert stop.kind == "owner" and "a waits for you" in stop.reason
+    assert not [e for e in world.log if e[0] == "replies" and e[2] == "a"]
+    Ledger(tmp_path / "ledger.jsonl").append("release", "a")
+    _run(world, tmp_path)
+    assert not [e for e in world.log if e[0] == "replies" and e[2] == "a"]
+    dropped = [e for e in Ledger(tmp_path / "ledger.jsonl").events() if e["event"] == "dropped"]
+    assert [(e["task"], e["n"]) for e in dropped] == [("a", 2)]
+
+
+def test_a_session_commit_gone_from_the_clone_stops_the_run_not_github_s_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The missing commit is the loop's own (the session's): never blamed on GitHub."""
+
+    def foreign(commit: str) -> bool:
+        """Raise as the clone does when it lacks the session's commit."""
+        raise UnknownCommit(f"git cannot tell ({commit} not in this clone)", (commit,))
+
+    world = _pushed_outside(tmp_path, monkeypatch, foreign)
+    stop = _run(world, tmp_path)
+    after = Ledger(tmp_path / "ledger.jsonl").unposted("a")
+    assert after is not None and stop.kind == "not_judged"
+    assert stop.reason == f"not judged: git cannot tell ({after.after} not in this clone)"
+    assert "a" not in Ledger(tmp_path / "ledger.jsonl").waiting()
+    assert not [e for e in world.log if e[0] in ("merged", "replies") and e[2] == "a"]
