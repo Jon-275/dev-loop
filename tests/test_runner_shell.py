@@ -262,6 +262,11 @@ def _is_shell(word: object) -> bool:
 #: from ``os`` or imported bare, the rest from any module or imported bare.
 ALWAYS_A_SHELL = {"getoutput", "getstatusoutput", "create_subprocess_shell"}
 OS_SHELLS = {"system", "popen"}
+#: Calls whose positional arguments are the command line; ``os.spawn*`` take a mode first.
+EXEC_CALLS = {"create_subprocess_exec", "posix_spawn", "posix_spawnp"} | {
+    f"exec{kind}" for kind in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe")
+}
+SPAWN_CALLS = {f"spawn{kind}" for kind in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe")}
 
 
 #: Programs that run the command after their own flags and values.
@@ -284,11 +289,24 @@ def _words_name_a_shell(words: list[str | None]) -> bool:
     if _is_shell(words[0]):
         return True
     if words[0] is not None and Path(words[0]).name in WRAPPERS:
-        return any(_is_shell(word) for word in words[1:])
+        return any(_is_shell(word) for word in _split_env_strings(words[1:]))
     return any(
         _is_shell(word) and (after is None or after.startswith("-"))
         for word, after in zip(words, words[1:], strict=False)
     )
+
+
+def _split_env_strings(words: list[str | None]) -> list[str | None]:
+    """Return ``words`` with the string ``env -S`` (``--split-string``) splits, split."""
+    out: list[str | None] = []
+    for before, word in zip([None, *words], words, strict=False):
+        if word is not None and before in {"-S", "--split-string"}:
+            out += word.split()
+        elif word is not None and word.startswith(("-S", "--split-string=")):
+            out += word.removeprefix("--split-string=").removeprefix("-S").split()
+        else:
+            out.append(word)
+    return out
 
 
 #: Stands for an f-string's hole: a word holding one is not a literal.
@@ -296,12 +314,24 @@ HOLE = "\0"
 
 
 def _static_text(node: ast.expr) -> str | None:
-    """Return a string literal's text, an f-string's with each hole as HOLE, or None."""
+    """Return a string literal's text, an f-string's or a ``+`` sum's, or None.
+
+    Each f-string hole and each operand of a sum that is not a literal is HOLE.
+    """
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        parts = [_static_text(node.left), _static_text(node.right)]
+        return None if parts == [None, None] else "".join(t or HOLE for t in parts)
     if isinstance(node, ast.JoinedStr):
         return "".join(str(v.value) if isinstance(v, ast.Constant) else HOLE for v in node.values)
     return None
+
+
+def _word(node: ast.expr) -> str | None:
+    """Return ``node`` as one literal word of a command line, or None if it is not one."""
+    text = _static_text(node)
+    return None if text is None or HOLE in text else text
 
 
 def _split_text(call: ast.Call) -> str | None:
@@ -324,17 +354,18 @@ def _spells_a_shell(node: ast.AST) -> bool:
     """Return whether ``node`` runs a shell command line the helper did not give.
 
     Caught: a list or tuple that runs bash or sh by any path (``_words_name_a_shell``:
-    first, after a wrapper such as ``env -i``, ``timeout 5`` or ``sandbox-exec -p ...``,
-    or before a flag); the same words in a literal split into a command
-    (``shlex.split("bash -c ...")``, ``split(...)`` imported bare,
-    ``"bash -c ...".split()``); a call with
-    ``shell=True``; and ``os.system``, ``os.popen``, ``getoutput``,
+    first, after a wrapper such as ``env -i``, ``env -S "bash -e"``, ``timeout 5`` or
+    ``sandbox-exec -p ...``, or before a flag), its words literals, f-strings or ``+``
+    sums; the same words as the positional arguments of ``create_subprocess_exec``,
+    ``os.exec*``, ``os.posix_spawn*`` or ``os.spawn*`` (after the mode); the same words
+    in a literal split into a command (``shlex.split("bash -c ...")``, ``split(...)``
+    imported bare, ``("bash -c " + step).split()``); any call with ``shell=True``; and
+    ``os.system``, ``os.popen``, ``getoutput``,
     ``getstatusoutput`` and ``create_subprocess_shell``, by module or imported bare,
     which always run a shell.
     """
     if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
-        words = [_static_text(e) if isinstance(e, ast.Constant) else None for e in node.elts]
-        return _words_name_a_shell(words)
+        return _words_name_a_shell([_word(e) for e in node.elts])
     if isinstance(node, ast.Call):
         func = node.func
         name = func.attr if isinstance(func, ast.Attribute) else ""
@@ -342,7 +373,12 @@ def _spells_a_shell(node: ast.AST) -> bool:
         if name in ALWAYS_A_SHELL or bare in ALWAYS_A_SHELL | OS_SHELLS:
             return True
         if name in OS_SHELLS and isinstance(func, ast.Attribute):
-            return isinstance(func.value, ast.Name) and func.value.id == "os"
+            if isinstance(func.value, ast.Name) and func.value.id == "os":
+                return True
+        if name in EXEC_CALLS | SPAWN_CALLS or bare in EXEC_CALLS | SPAWN_CALLS:
+            args = node.args[1:] if (name or bare) in SPAWN_CALLS else node.args
+            if _words_name_a_shell([_word(a) for a in args]):
+                return True
         text = _split_text(node)
         words = [None if HOLE in w else w for w in (text or "").split()]
         if _words_name_a_shell(words):
@@ -358,12 +394,12 @@ def _own_shells(path: Path) -> dict[str, int]:
     """Count, by the function that holds them, the shell command lines ``path`` spells.
 
     Code outside any function counts under ``<module>``. Not seen: a shell named
-    through a variable or built at run time (``[shell, "-c", x]``, ``"ba" + "sh"``,
-    ``shlex.split(text)`` of a text held elsewhere); a shell after a program not in
-    WRAPPERS and before a literal word that is not a flag (``["uv", "run", "bash",
-    "x.sh"]``); a module or helper imported under another name (``import os as o``,
-    ``from subprocess import getoutput as g``); ``shell=`` set from a variable; and a
-    helper of another module that runs one.
+    through a variable or built at run time (``[shell, "-c", x]``, ``"".join(...)``,
+    ``shlex.split(text)`` of a text held elsewhere, ``*argv`` passed to an exec call);
+    a shell after a program not in WRAPPERS and before a literal word that is not a flag
+    (``["uv", "run", "bash", "x.sh"]``); a module or helper imported under another
+    name (``import os as o``, ``from subprocess import getoutput as g``); ``shell=``
+    set from a variable; and a helper of another module that runs one.
     """
     found: dict[str, int] = {}
 
@@ -412,7 +448,7 @@ def test_no_test_spells_its_own_shell_for_a_workflow_step() -> None:
 
 
 GUARDED = """
-import os, platform, shlex, shutil, subprocess
+import asyncio, os, platform, shlex, shutil, subprocess
 from os import system
 from shlex import split
 from subprocess import getoutput
@@ -437,6 +473,17 @@ def harness(step, shell):
     subprocess.run(shlex.split(f"uv run bash {step}"))
     subprocess.run(split("sh -c true"))
     subprocess.run("/bin/bash -c true".split())
+    subprocess.run(("bash -c " + step).split())
+    subprocess.run(["/usr/bin/env", "-S", "bash -e", "x.sh"])
+    subprocess.run(["env", "--split-string=sh -e", "x.sh"])
+    subprocess.run([f"/bin/{'bash'}x", "x.sh"], cwd="a")  # a hole, then a literal: not seen
+    subprocess.run([f"bash", "x.sh"])
+    subprocess.run(["uv", "run", "bash", f"{step}.sh"])  # a word with a hole is no literal
+    subprocess.run(["ba" + "sh", "x.sh"])
+    asyncio.create_subprocess_exec("bash", "-c", step)
+    os.execvp("bash", ["x", "-c", step])
+    os.spawnl(os.P_WAIT, "/bin/sh", "sh", "x.sh")
+    pool.system(step, shell=True)
     subprocess.run([shell, "-c", step])  # a shell held in a variable: not seen
     subprocess.run(["python", "-c", step])  # not a shell
     subprocess.run(["uv", "tool", "run", "bash", "x.sh"])  # uv is no wrapper here: not seen
@@ -449,7 +496,7 @@ PLAIN = ["bash", "-e"]
 
 def test_the_guard_sees_each_form_of_a_shell_and_names_where(tmp_path: Path) -> None:
     (tmp_path / "harness.py").write_text(GUARDED, encoding="utf-8")
-    assert _own_shells(tmp_path / "harness.py") == {"harness": 19, "<module>": 1}
+    assert _own_shells(tmp_path / "harness.py") == {"harness": 29, "<module>": 1}
 
 
 def test_a_whole_file_exemption_of_a_file_naming_the_workflows_is_found(tmp_path: Path) -> None:
