@@ -43,7 +43,7 @@ from devloop import git as gitmod
 from devloop.council import CouncilError, Rules
 from devloop.git import GitTimeout
 from devloop.run.api import Changes, Stop, Unfinished, WorldError
-from devloop.run.judge import safe_python, stoppable
+from devloop.run.judge import listed, locked, safe_python, stoppable
 from devloop.task_file import Task, TaskFileError
 from devloop.task_records import Record, TaskFile
 from devloop.task_store import (
@@ -334,7 +334,7 @@ class Clone:
         release = f"then `devloop run --release {name}`"
         fields = self._listed(path)
         if fields is not None:
-            lock = self._lock(fields)
+            lock = locked(fields)
             if lock is None:
                 return
             raise Unfinished(
@@ -350,18 +350,7 @@ class Clone:
 
     def _listed(self, path: Path) -> list[str] | None:
         """Return git's porcelain fields for the worktree at ``path``, or None if not listed."""
-        listing = self.git(self.root, "worktree", "list", "--porcelain", "-z").split("\0\0")
-        where = path.resolve()
-        for entry in listing:
-            fields = entry.strip("\0").split("\0")
-            if fields[0].startswith("worktree ") and Path(fields[0][9:]).resolve() == where:
-                return fields
-        return None
-
-    @staticmethod
-    def _lock(fields: list[str]) -> str | None:
-        """Return a listed worktree's ``locked`` field (``locked <reason>``), or None."""
-        return next((f for f in fields if f == "locked" or f.startswith("locked ")), None)
+        return listed(self.git(self.root, "worktree", "list", "--porcelain", "-z"), path)
 
     def verify_merged(self, trusted: str, ids: list[str]) -> None:
         """Run the merged tasks' acceptance commands at ``trusted``, in a fresh checkout.
@@ -373,8 +362,8 @@ class Clone:
         path = self.home / "base"
         if path.exists():
             shutil.rmtree(path)
-        listed = self._listed(path)
-        if listed is not None and self._lock(listed) is not None:
+        fields = self._listed(path)
+        if fields is not None and locked(fields) is not None:
             self.git(self.root, "worktree", "unlock", str(path))
         self.git(self.root, "worktree", "prune")
         self._checkout(path, "--detach", str(path), trusted)
