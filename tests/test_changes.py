@@ -1,6 +1,7 @@
 """Tests for ``devloop changes``, which spots a pull request that changes only documentation."""
 
 import itertools
+import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -210,6 +211,8 @@ def test_doc_tests_come_from_the_merge_s_blobs(merge_repo: MergeRepo) -> None:
     git(repo, "add", "-A")
     assert doc_tests(repo, DOCS, "refs/x/pr") == ["tests/test_readme.py"]
     assert decide("pull_request_target", repo, DOCS, rev="refs/x/pr") == (False, ["README.md"])
+    with pytest.raises(subprocess.CalledProcessError):  # never "code changed" in silence
+        decide("pull_request_target", repo, DOCS, rev="refs/x/gone")
 
 
 def _changes(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
