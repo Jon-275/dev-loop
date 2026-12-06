@@ -44,8 +44,9 @@ decisions the code must follow, so read the relevant one before you change that 
    `ai-review-approved`. A later push removes the label, so new commits are looked at
    before they are sent. The [security model](docs/security.md) says what the vendor
    receives. Greptile, a hosted reviewer
-   installed on this repository as a GitHub app, also reads pull requests; the label
-   does not control it. If you do not want your change sent to them, say so in the pull request
+   installed on this repository as a GitHub app, also reads pull requests: it reviews
+   one when it opens, and again when the maintainer asks before merge. The label does
+   not control it. If you do not want your change sent to them, say so in the pull request
    before it is reviewed.
 3. Each review comment gets an answer that starts with `accepted:` or `rejected:`, and
    the pull request is merged when the required checks pass and every comment is

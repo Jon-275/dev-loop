@@ -66,6 +66,13 @@ source and are enforced in the CI/CD process.
 Never break this: sync never changes a file it did not write, and it writes nothing if
 any source is invalid.
 
+## Hosted Greptile review
+
+Greptile reviews a pull request here when it opens, not on later pushes
+([decision 0027](docs/decisions/0027-greptile-reviews-on-open.md)). When a pull request's review
+rounds changed code, comment `@greptileai` once before merge, after the last fix is pushed,
+and answer its threads like any other.
+
 ## Commands
 
 `devloop verify` runs every gate below the way CI does and prints one result line per
