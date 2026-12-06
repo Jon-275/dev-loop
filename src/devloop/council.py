@@ -1066,7 +1066,8 @@ def main(argv: Sequence[str]) -> int:
         ("report", "judge a council report for this change: the Council review verdict"),
     ):
         sub = actions.add_parser(action, help=text)
-        add_root(sub)
+        if action != "library":  # the shipped library reads no project (decision 0029)
+            add_root(sub)
         if action in ("plan", "report"):
             sub.add_argument("--base", default="origin/main", help="the branch's base")
             sub.add_argument("--paths", nargs="*", help="the changed files (default: git)")

@@ -81,6 +81,10 @@ copy the pin from the release's notes.
   passes `--root` to `devloop base`, remove it: until you do, the Base check posts its
   failure. `base.yml` does not pass it.
 
+- **`devloop council library` takes no `--root`** ([decision 0029](decisions/0029-council-library-takes-no-root.md)).
+  It never read it, and is now refused with exit 2. If a script of your own runs
+  `devloop council library --root ...`, drop `--root`: the list is the same without it.
+
 - **Doctor checks the pins.** `devloop doctor --check` now fails while the project's
   workflows name more than one ref of `Jon-275/dev-loop`, a branch, or a job's `devloop`
   input at another ref than its call, or while a tag or wheel pin is of another minor than

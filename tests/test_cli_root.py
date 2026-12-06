@@ -1,8 +1,9 @@
-"""``--root`` means one thing on every command that takes it, and only one command ignores it.
+"""``--root`` means one thing on every command that takes it, and no command ignores it.
 
-That one is ``council library``, which lists the roles devloop ships and reads no project
-(``UNUSED``). Rows are per command and action, not per route: ``doctor --repo`` passes its
-root on too, and ``tests/test_repo_settings.py`` covers that route.
+A command that reads nothing from a project refuses ``--root`` (``root=False``), as
+``council library`` does since decision 0029: no row takes it and leaves it unread. Rows
+are per command and action, not per route: ``doctor --repo`` passes its root on too, and
+``tests/test_repo_settings.py`` covers that route.
 
 Each command runs from a folder that is not the project's, with a spy at the place the
 command hands its root to, so a command that read the current folder instead fails.
@@ -51,7 +52,7 @@ class Row:
     """
 
     argv: tuple[str, ...]
-    seam: str | None
+    seam: str
     at: Callable[[Call], Path] = arg(0)
     root: bool = True
     stubs: dict[str, object] = field(default_factory=dict)
@@ -93,8 +94,8 @@ ROWS: dict[tuple[str, str], Row] = {
         ("council", "report", "--report", "r.md"), "devloop.council:rules_at"
     ),
     ("council", "add"): Row(("council", "add", "x"), "devloop.council:add"),
-    # Takes --root and reads nothing from it (the shipped library): see UNUSED.
-    ("council", "library"): Row(("council", "library"), None),
+    # Lists the shipped library and reads no project, so it refuses --root (decision 0029).
+    ("council", "library"): Row(("council", "library"), "devloop.council:library", root=False),
     ("tasks", "check"): Row(("tasks", "check"), "devloop.task_file:check"),
     ("tasks", "verify"): Row(("tasks", "verify"), "devloop.task_verify:command"),
     ("notes", "add"): Row(("notes", "add"), "devloop.notes:append"),
@@ -119,10 +120,7 @@ ROWS: dict[tuple[str, str], Row] = {
     ("hook", ""): Row(("hook", "pre-tool"), "devloop.hook:pre_tool", root=False),
 }
 
-#: Rows that accept ``--root`` and read nothing from it, each named with why it stays.
-UNUSED = {("council", "library"): "lists the roles devloop ships; no project is read"}
-
-TAKES = [key for key, row in ROWS.items() if row.root and key not in UNUSED]
+TAKES = [key for key, row in ROWS.items() if row.root]
 REFUSES = [key for key, row in ROWS.items() if not row.root]
 
 
@@ -159,9 +157,8 @@ def _spy(monkeypatch: pytest.MonkeyPatch, row: Row) -> list[Call]:
     for target, stub in row.stubs.items():
         module, name = target.split(":")
         monkeypatch.setattr(f"{module}.{name}", stub)
-    if row.seam is not None:
-        module, name = row.seam.split(":")
-        monkeypatch.setattr(f"{module}.{name}", spy)
+    module, name = row.seam.split(":")
+    monkeypatch.setattr(f"{module}.{name}", spy)
     return calls
 
 
