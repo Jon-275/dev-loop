@@ -8,7 +8,6 @@ could not be judged (``doctor --repo``).
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
 import os
 import subprocess
@@ -32,22 +31,24 @@ CONFIG_FROM_HELP = (
     "so a pull request is not judged by rules it changed"
 )
 
-#: The commands that parse their own arguments, each with the function that runs it.
-#: The top-level parser lists them for ``devloop --help`` and gives them no options.
-OWN_PARSERS = {
-    "pr-open": "devloop.pr_open:main",
-    "hook": "devloop.hook:main",
-    "agent": "devloop.agent:main",
-    "council": "devloop.council:main",
-    "bench": "devloop.bench.runner:main",
-    "notes": "devloop.notes:main",
-    "run": "devloop.run.cli:main",
-    "tasks": "devloop.task_file:main",
-    "upgrade": "devloop.upgrade:main",
-    "status": "devloop.status:main",
-    "verify": "devloop.verify:main",
-    "review": "devloop.review.command:main",
-}
+#: The commands that parse their own arguments, each run by :func:`_own_main`. The
+#: top-level parser lists them for ``devloop --help`` and gives them no options.
+OWN_PARSERS = frozenset(
+    {
+        "pr-open",
+        "hook",
+        "agent",
+        "council",
+        "bench",
+        "notes",
+        "run",
+        "tasks",
+        "upgrade",
+        "status",
+        "verify",
+        "review",
+    }
+)
 #: Commands the top-level parser parses that read nothing from a project, so take no root.
 NO_ROOT = frozenset({"base"})
 
@@ -351,13 +352,68 @@ def _report(changes: list[Change]) -> None:
         print("up to date")
 
 
+def _own_main(name: str) -> Callable[[list[str]], int]:
+    """Return the function that parses and runs the command ``name`` of OWN_PARSERS.
+
+    Each is imported only when its command runs, by name in the source, so the scan
+    for modules that open a connection reads every import.
+    """
+    if name == "pr-open":
+        from devloop.pr_open import main as pr_open_main
+
+        return pr_open_main
+    if name == "hook":
+        from devloop.hook import main as hook_main
+
+        return hook_main
+    if name == "agent":
+        from devloop.agent import main as agent_main
+
+        return agent_main
+    if name == "council":
+        from devloop.council import main as council_main
+
+        return council_main
+    if name == "bench":
+        from devloop.bench.runner import main as bench_main
+
+        return bench_main
+    if name == "notes":
+        from devloop.notes import main as notes_main
+
+        return notes_main
+    if name == "run":
+        from devloop.run.cli import main as run_main
+
+        return run_main
+    if name == "tasks":
+        from devloop.task_file import main as tasks_main
+
+        return tasks_main
+    if name == "upgrade":
+        from devloop.upgrade import main as upgrade_main
+
+        return upgrade_main
+    if name == "status":
+        from devloop.status import main as status_main
+
+        return status_main
+    if name == "verify":
+        from devloop.verify import main as verify_main
+
+        return verify_main
+    if name == "review":
+        from devloop.review.command import main as review_main
+
+        return review_main
+    raise ValueError(f"{name} is not a command that parses its own arguments")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command line and return its exit code."""
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] and argv[0] in OWN_PARSERS:
-        module, name = OWN_PARSERS[argv[0]].split(":")
-        command: Callable[[list[str]], int] = getattr(importlib.import_module(module), name)
-        return command(argv[1:])
+        return _own_main(argv[0])(argv[1:])
     args = _parser().parse_args(argv)
     if args.command == "base":
         from devloop.base_check import cli as base_cli

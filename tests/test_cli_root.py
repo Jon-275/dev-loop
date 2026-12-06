@@ -254,6 +254,7 @@ def _roots(parser: argparse.ArgumentParser) -> list[argparse.Action]:
 
 def test_the_top_level_parser_registers_root_only_where_it_parses() -> None:
     subs = _choices(cli._parser())
+    assert all(callable(cli._own_main(name)) for name in cli.OWN_PARSERS)
     for name, sub in subs.items():
         roots = _roots(sub)
         if name in cli.OWN_PARSERS:
