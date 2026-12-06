@@ -161,7 +161,7 @@ callers show each one:
 | `--callers` name | Calls | This repository's caller |
 |---|---|---|
 | `validation` | `pr-validation.yml` | [`ci.yml`](.github/workflows/ci.yml) runs the same checks in its own `hygiene` job |
-| `size` | `pr-size.yml` | [`repository-pr-size.yml`](.github/workflows/repository-pr-size.yml) |
+| `size` | `pr-size.yml` | [`repository-pr-size.yml`](.github/workflows/repository-pr-size.yml) runs the same check on `pull_request_target`, from the default branch ([decision 0032](docs/decisions/0032-dev-loop-checks-from-the-default-branch.md)) |
 | `drift` | `drift-check.yml` | [`repository-drift.yml`](.github/workflows/repository-drift.yml) |
 | `council` | `council.yml` | [`council-trusted.yml`](.github/workflows/council-trusted.yml) |
 | `base` | `base.yml` | [`base-trusted.yml`](.github/workflows/base-trusted.yml) |

@@ -79,9 +79,6 @@ were:
 - the `pr.large_label` label, read for this run, approving a pull request over the limit;
 - a base `devloop.toml` that cannot be read (`--config-from`), already exit 2.
 
-In dev-loop's own repository a pull request runs its own `size.py`, so there this is
-not a guarantee ([security model](../security.md)).
-
 ## Date and source
 
 6 December 2026, the owner's answer in the remediation session.
