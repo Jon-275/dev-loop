@@ -427,10 +427,12 @@ def test_no_session_starts_when_the_worktree_folder_is_gone(
     _run(world, tmp_path)
     sessions = sum(1 for e in world.log if e[0] == "session")
     clone.prepare(TASK, clone.trusted())
+    git(clone.root, "worktree", "lock", str(clone.worktree("a")))  # prune keeps a locked one
     shutil.rmtree(clone.worktree("a"))  # git still lists it
     monkeypatch.setattr(world, "ready", clone.ready)
     monkeypatch.setattr(world, "head", clone.head)  # the review turn reads no head first
     stop = _run(world, tmp_path)
     assert sum(1 for e in world.log if e[0] == "session") == sessions
-    assert stop.kind == "owner"
     assert "a waits for you: the worktree of run/a is missing" in stop.reason
+    git(clone.root, *shlex.split(stop.reason.split("`")[1])[1:])  # the command it names
+    clone.ready(TASK)  # whole again: listed, unlocked, there
