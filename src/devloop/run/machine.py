@@ -30,6 +30,7 @@ from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 
 from devloop.config import Run
+from devloop.git import GitTimeout
 from devloop.run.api import (
     EXIT,
     Answer,
@@ -92,13 +93,14 @@ class Machine:
     def loop(self) -> Stop:
         """Work until a stop rule fires; write the stop to the ledger, then a note.
 
-        A stop that cannot be written is said in the stop itself, never hidden. Any
-        other error still writes a stop and a note, and is raised again.
+        A stop that cannot be written is said in the stop itself, never hidden. A git
+        that did not answer (GitTimeout) is not judged, as a WorldError is. Any other
+        error still writes a stop and a note, and is raised again.
         """
         failure: BaseException | None = None
         try:
             stop = self._turns()
-        except (WorldError, LedgerError) as error:
+        except (WorldError, LedgerError, GitTimeout) as error:  # a stall is never an answer
             stop = Stop("not_judged", f"not judged: {error}")
         except Exception as error:
             failure = error

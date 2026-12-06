@@ -15,6 +15,12 @@ session could write. The fetch refuses an ``origin`` that a setting rewrites, an
 the attributes files, grafts and alternates, so a change to them during a session stops
 the run. A change made between runs is not seen: that needs sessions isolated from the
 owner (decision 0017).
+
+Every git process the loop starts here is bounded (:func:`_bounded`): ``fetch`` and
+``push`` by ``devloop.git.NETWORK_TIMEOUT``, the rest by ``LOCAL_TIMEOUT``. A git that
+does not answer raises :class:`~devloop.git.GitTimeout`, never a WorldError, so nothing
+here reads it as an answer (a conflict, "no merge in progress"); the loop stops not
+judged. A worktree or a merge a stopped git left unfinished is refused, never used.
 """
 
 from __future__ import annotations
@@ -24,12 +30,15 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 
 from devloop import council, notes
+from devloop import git as gitmod
 from devloop.council import CouncilError, Rules
+from devloop.git import GitTimeout
 from devloop.run.api import Changes, Stop, WorldError
 from devloop.run.judge import safe_python, stoppable
 from devloop.task_file import Task, TaskFileError
@@ -76,6 +85,32 @@ _MULTI = (
 _CLEARED_BY_EMPTY = _MULTI[:4]
 
 
+#: The loop's git commands that talk to origin: they get the network bound.
+_NETWORK = frozenset({"fetch", "push"})
+
+
+def _bounded(
+    argv: list[str], env: Mapping[str, str], *, network: bool = False, cwd: Path | None = None
+) -> subprocess.CompletedProcess[bytes]:
+    """Run git's ``argv`` (git's exit not checked) within its bound; return what it gave.
+
+    The bound is ``devloop.git.NETWORK_TIMEOUT`` when ``network`` (a command that talks to
+    origin), else ``LOCAL_TIMEOUT``, read when git is called: it stops a git that hangs
+    (a held lock, a prompt, a stalled network), not a slow one.
+
+    Raises:
+        GitTimeout: git did not answer within its bound; never an empty answer.
+
+    """
+    seconds = gitmod.NETWORK_TIMEOUT if network else gitmod.LOCAL_TIMEOUT
+    try:
+        return subprocess.run(
+            argv, capture_output=True, check=False, env=env, cwd=cwd, timeout=seconds
+        )
+    except subprocess.TimeoutExpired:
+        raise GitTimeout(argv[1:], seconds) from None
+
+
 def _plain_env() -> dict[str, str]:
     """Return this process's environment without ``GIT_*``: git sees this clone only."""
     return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -110,14 +145,16 @@ class Clone:
 
         The loop's own git never reads the hooks, ``core.fsmonitor`` or the attributes
         file from them: those are left out, and set off on every command.
+
+        Raises:
+            GitTimeout: git did not answer; nothing is kept.
+
         """
         lines = []
         for scope in ("--system", "--global"):
-            done = subprocess.run(
+            done = _bounded(
                 ["git", "config", scope, "--includes", "--list", "-z"],
-                capture_output=True,
-                check=False,
-                env={**_plain_env(), "LC_ALL": "C"},  # its messages in English, to match
+                {**_plain_env(), "LC_ALL": "C"},  # its messages in English, to match
                 cwd=self.root,  # where an includeIf "gitdir:" is judged
             )
             missing = b"No such file" in done.stderr  # no settings file of this scope
@@ -144,11 +181,9 @@ class Clone:
         system or global value for one of their keys, unless git combines that key's values.
         """
         env = {**_plain_env(), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
-        done = subprocess.run(
+        done = _bounded(
             ["git", "-C", str(cwd), "--no-replace-objects", "config", "--includes", "--list", "-z"],
-            capture_output=True,
-            check=False,
-            env=env,
+            env,
         )
         if done.returncode not in (0, 1):  # 1: no settings at all
             said = done.stderr.decode(errors="replace").strip()[:500]
@@ -188,11 +223,15 @@ class Clone:
                     passed += saved
         return passed
 
-    def _run(self, cwd: Path, *args: str) -> str:
-        """Run git in ``cwd`` with the run's settings and no hooks; return its output.
+    def _call(self, cwd: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+        """Run git in ``cwd`` with the run's settings and no hooks; return what it gave.
 
         The saved system and global settings are passed in the environment, ranked
         against the clone's own as git ranks them (:meth:`_passed`).
+
+        Raises:
+            GitTimeout: git did not answer within its bound (:func:`_bounded`).
+
         """
         env = {**_plain_env(), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
         passed = self._passed(cwd)
@@ -207,19 +246,31 @@ class Clone:
             "-c",
             "core.attributesFile=/dev/null",
         ]
-        done = subprocess.run(
+        return _bounded(
             ["git", "-C", str(cwd), "--no-replace-objects", *hardened, *args],
-            capture_output=True,
-            check=False,
-            env=env,
+            env,
+            network=args[0] in _NETWORK,
         )
+
+    def _run(self, cwd: Path, *args: str) -> str:
+        """Run git in ``cwd`` as :meth:`_call` does; return its output.
+
+        Raises:
+            WorldError: git exited non-zero, with its words.
+            GitTimeout: git did not answer within its bound.
+
+        """
+        done = self._call(cwd, *args)
         if done.returncode:
             said = done.stderr.decode(errors="replace").strip()[:500]
             raise WorldError(f"git {args[0]} failed: {said}")
         return done.stdout.decode(errors="surrogateescape")
 
     def git(self, cwd: Path, *args: str) -> str:
-        """Run git in ``cwd`` as :meth:`_run` does; a failure is a WorldError."""
+        """Run git in ``cwd`` as :meth:`_run` does; a failure is a WorldError.
+
+        A git that does not answer raises GitTimeout.
+        """
         return self._run(cwd, *args)
 
     def worktree(self, task_id: str) -> Path:
@@ -257,10 +308,29 @@ class Clone:
             raise WorldError(f"the tasks at {trusted[:12]} cannot be read: {error}") from error
 
     def _checkout(self, path: Path, *args: str) -> None:
-        """Make the worktree at ``path`` (``git worktree add`` with ``args``) if it is not there."""
+        """Make the worktree at ``path`` (``git worktree add`` with ``args``) if it is not there.
+
+        A folder already there must be a finished worktree: one git lists and has not
+        locked. ``git worktree add`` locks it until it is done, so a stopped add (a
+        timeout) leaves it locked, half checked out: a WorldError, never a session there.
+        """
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             self.git(self.root, "worktree", "add", "-q", *args)
+            return
+        listing = self.git(self.root, "worktree", "list", "--porcelain", "-z").split("\0\0")
+        where = path.resolve()
+        for entry in listing:
+            fields = entry.strip("\0").split("\0")
+            if fields[0].startswith("worktree ") and Path(fields[0][9:]).resolve() == where:
+                if not any(f == "locked" or f.startswith("locked ") for f in fields):
+                    return
+                break
+        raise WorldError(
+            f"the worktree of {path.name if path.name == 'base' else branch(path.name)} is not "
+            f"finished (git worktree add stopped, or it is locked): remove {path} with "
+            "`git worktree remove --force`, then run devloop run again"
+        )
 
     def verify_merged(self, trusted: str, ids: list[str]) -> None:
         """Run the merged tasks' acceptance commands at ``trusted``, in a fresh checkout."""
@@ -338,23 +408,22 @@ class Clone:
         ``info/grafts``, ``objects/info/alternates``, git's default attributes file and
         the replacement refs are hashed too; a ``core.hooksPath`` or
         ``core.attributesFile`` elsewhere is hashed as a setting, not as files.
+
+        Raises:
+            GitTimeout: git did not answer: never hashed, so two stalls never match.
+
         """
         common = self.home.parent.parent
         digest = hashlib.sha256()
         places = [self.root, *sorted((self.home / "worktrees").glob("*"))]
         for place in places:
-            done = subprocess.run(
+            done = _bounded(
                 ["git", "-C", str(place), "config", "--list", "--show-origin", "--includes", "-z"],
-                capture_output=True,
-                check=False,
-                env=_plain_env(),
+                _plain_env(),
             )
             digest.update(str(place).encode() + b"\0" + done.stdout + done.stderr)
-        replaced = subprocess.run(  # replacement objects change what a commit reads as
-            ["git", "-C", str(self.root), "for-each-ref", "refs/replace/"],
-            capture_output=True,
-            check=False,
-            env=_plain_env(),
+        replaced = _bounded(  # replacement objects change what a commit reads as
+            ["git", "-C", str(self.root), "for-each-ref", "refs/replace/"], _plain_env()
         )
         digest.update(b"replace\0" + replaced.stdout + replaced.stderr)
         xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
@@ -399,7 +468,7 @@ class Clone:
         return Changes(tuple(paths), frozenset(added), frozenset(submodules))
 
     def contains(self, head: str, commit: str) -> bool:
-        """Return whether ``commit`` is in ``head``'s history (false when git fails).
+        """Return whether ``commit`` is in ``head``'s history (false when git says it is not).
 
         A git that does not answer raises :class:`~devloop.git.GitTimeout`, so the run
         stops not judged and never catches up (merges) from a read that did not answer.
@@ -412,19 +481,24 @@ class Clone:
         A merge that fails otherwise (at the commit step: signing, say, or no identity)
         is not a conflict: it is a WorldError with git's own message, the merge undone.
         ``--ff`` makes the merge commit it needs whatever the owner's ``merge.ff`` says.
+
+        A merge already in progress (one a stopped git left) is a WorldError, never read
+        as this merge's conflict, and is not aborted. A git that does not answer, in the
+        merge or in any read after it, raises GitTimeout: never a conflict.
         """
         path = self.worktree(task.id)
+        if self._merging(path):
+            raise WorldError(
+                f"a merge is in progress in {branch(task.id)}'s worktree, which this run did "
+                f"not start: finish it or abort it in {path}, then run devloop run again"
+            )
         try:
             self._run(path, "merge", "-q", "--ff", "--no-edit", trusted)
         except WorldError as error:
             conflicted = self.git(
                 path, "diff", "--name-only", "--diff-filter=U", "--ignore-submodules=none"
             ).strip()
-            try:
-                self.git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD")
-            except WorldError:
-                pass  # no merge in progress: nothing to undo
-            else:
+            if self._merging(path):
                 self.git(path, "merge", "--abort")
             if conflicted:
                 return None
@@ -432,6 +506,18 @@ class Clone:
                 f"the base could not be merged into {branch(task.id)}: {error}"
             ) from error
         return self.head(task)
+
+    def _merging(self, path: Path) -> bool:
+        """Return whether a merge is in progress in the worktree at ``path``.
+
+        Only git's own "no" (``rev-parse --verify`` exit 1) is no; any other failure is a
+        WorldError and a stall a GitTimeout.
+        """
+        done = self._call(path, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+        if done.returncode not in (0, 1):
+            said = done.stderr.decode(errors="replace").strip()[:500]
+            raise WorldError(f"git rev-parse failed: {said}")
+        return done.returncode == 0
 
     def push(self, task: Task, head: str) -> None:
         """Push ``head`` itself to ``run/<id>`` on ``origin``, never forced.
@@ -488,7 +574,11 @@ class Clone:
         Not when the git settings or hooks changed since the run started: noting runs
         the owner's git (``git status``), which would use them. The stop says so instead.
         """
-        if self.at_start is not None and self.fingerprint() != self.at_start:
+        try:
+            changed = self.at_start is not None and self.fingerprint() != self.at_start
+        except GitTimeout as error:  # the stop is still returned, with this as its note error
+            raise WorldError(f"not noted: {error}") from error
+        if changed:
             raise WorldError("not noted: the git settings or hooks changed during the run")
         path = self.worktree(task_id) if task_id is not None else self.root
         waits = "; ".join(stop.waiting)

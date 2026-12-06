@@ -505,11 +505,14 @@ def test_the_settings_are_read_with_git_s_messages_in_english(
         check: bool,
         env: dict[str, str],
         cwd: Path | None = None,
+        timeout: float,
     ) -> subprocess.CompletedProcess[bytes]:
-        """Keep the environment of each ``git config`` call, then run it."""
+        """Keep the environment of each ``git config`` call, then run it within its bound."""
         if "config" in command:
             seen.append(env)
-        return real(command, capture_output=capture_output, check=check, env=env, cwd=cwd)
+        return real(
+            command, capture_output=capture_output, check=check, env=env, cwd=cwd, timeout=timeout
+        )
 
     monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
     monkeypatch.setattr("devloop.run.local.subprocess.run", spy)
