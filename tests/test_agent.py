@@ -3,14 +3,27 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
+import time
+from importlib import resources
 from pathlib import Path
 
 import pytest
 from review_helpers import run
 
-from devloop import agent
+from devloop import agent, atomic
+from devloop import git as devloop_git
+
+OPT_IN = '[framework]\nversion = "0.10"\n[agents]\ncommit_attribution = true\n'
+
+
+@pytest.fixture(autouse=True)
+def _no_git_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run every test outside any hook git may be running: no inherited ``GIT_*``."""
+    for name in [k for k in os.environ if k.startswith("GIT_")]:
+        monkeypatch.delenv(name)
 
 
 @pytest.mark.parametrize(
@@ -58,8 +71,8 @@ def clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def _commit(repo: Path, env: dict[str, str]) -> str:
-    """Commit one more change with ``env`` and return the message git recorded."""
+def _commit(repo: Path, env: dict[str, str], where: Path | None = None) -> str:
+    """Commit one more change with ``env`` from ``where`` (the top); return its message."""
     count = repo / "count.txt"
     count.write_text(str(int(count.read_text()) + 1 if count.exists() else 0))
     run(repo, "add", "-A")
@@ -74,7 +87,11 @@ def _commit(repo: Path, env: dict[str, str]) -> str:
         "GIT_CONFIG_NOSYSTEM": "1",
     }
     done = subprocess.run(
-        ["git", "commit", "-q", "-m", "feat: x"], cwd=repo, env=full, capture_output=True, text=True
+        ["git", "commit", "-q", "-m", "feat: x"],
+        cwd=where or repo,
+        env=full,
+        capture_output=True,
+        text=True,
     )
     assert done.returncode == 0, done.stdout + done.stderr
     return run(repo, "log", "-1", "--format=%B")
@@ -152,6 +169,7 @@ def test_pre_commits_legacy_hook_from_another_tool_is_never_replaced(
 def test_an_unreadable_message_never_blocks_the_commit(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    run(tmp_path, "init", "-q")
     monkeypatch.chdir(tmp_path)
     (tmp_path / "devloop.toml").write_text(
         '[framework]\nversion = "0.10"\n[agents]\ncommit_attribution = true\n'
@@ -164,6 +182,7 @@ def test_an_unreadable_message_never_blocks_the_commit(
 def test_a_config_that_does_not_load_says_why_and_never_blocks(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    run(tmp_path, "init", "-q")
     monkeypatch.chdir(tmp_path)
     (tmp_path / "devloop.toml").write_text('[framework]\nversion = "0.10.0"\n')
     message = tmp_path / "message"
@@ -178,6 +197,7 @@ def test_a_config_error_cannot_write_control_characters_to_the_terminal(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A quoted section name may hold any escape; the hook prints it escaped, on one line."""
+    run(tmp_path, "init", "-q")
     monkeypatch.chdir(tmp_path)
     (tmp_path / "devloop.toml").write_text(
         '[framework]\nversion = "0.10"\n["a\\u001b[2J\\u202e\\n::error::x"]\nx = 1\n'
@@ -189,3 +209,144 @@ def test_a_config_error_cannot_write_control_characters_to_the_terminal(
     line = err.rstrip("\n")
     assert "\n" not in line and line.isprintable()
     assert "\\x1b[2J" in line and "\\u202e" in line and "\\n::error::" in line
+
+
+def test_the_config_is_read_from_the_top_of_the_clone_not_the_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run(tmp_path, "init", "-q")
+    (tmp_path / "devloop.toml").write_text(OPT_IN)
+    (tmp_path / "sub").mkdir()
+    monkeypatch.chdir(tmp_path / "sub")
+    message = tmp_path / "message"
+    message.write_text("feat: x\n")
+    assert agent.main(["--commit-msg", str(message)], {"DEVLOOP_AGENT": "claude/x"}) == 0
+    assert message.read_text().endswith("Agent: claude/x\n")
+
+
+def test_the_hook_adds_the_trailer_to_a_commit_made_from_a_subfolder(
+    clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (clone / "devloop.toml").write_text(OPT_IN)
+    (clone / "sub").mkdir()
+    message = _commit(clone, {"DEVLOOP_AGENT": "codex/gpt-5"}, where=clone / "sub")
+    assert message.endswith("Agent: codex/gpt-5")
+
+
+def _slow_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, slow: str) -> None:
+    """Put a git first on PATH that hangs on the ``slow`` command, and a 0.5 s limit."""
+    real = shutil.which("git")
+    assert real is not None
+    bin_dir = tmp_path / "slowbin"
+    bin_dir.mkdir()
+    fake = bin_dir / "git"
+    fake.write_text(f'#!/bin/sh\n[ "$1" = {slow} ] && exec sleep 30\nexec "{real}" "$@"\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(devloop_git, "LOCAL_TIMEOUT", 0.5)
+
+
+@pytest.mark.parametrize("slow", ["rev-parse", "interpret-trailers"])
+def test_a_git_that_hangs_adds_no_trailer_says_so_and_never_blocks(
+    slow: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run(tmp_path, "init", "-q")
+    (tmp_path / "devloop.toml").write_text(OPT_IN)
+    message = tmp_path / "message"
+    message.write_text("feat: x\n")
+    monkeypatch.chdir(tmp_path)
+    _slow_git(tmp_path, monkeypatch, slow)
+    started = time.monotonic()
+    assert agent.main(["--commit-msg", str(message)], {"DEVLOOP_AGENT": "codex/gpt-5"}) == 0
+    assert time.monotonic() - started < 5
+    assert message.read_text() == "feat: x\n"
+    err = capsys.readouterr().err
+    assert f"devloop agent: no trailer added (git {slow} did not answer within 0.5s)" in err
+
+
+def test_an_install_whose_git_hangs_writes_nothing_and_exits_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(tmp_path, "init", "-q")
+    monkeypatch.chdir(tmp_path)
+    _slow_git(tmp_path, monkeypatch, "rev-parse")
+    started = time.monotonic()
+    assert agent.main(["--install"]) == 2
+    assert time.monotonic() - started < 5
+    assert "git rev-parse did not answer within 0.5s" in capsys.readouterr().err
+    assert not (tmp_path / ".git" / "hooks" / "commit-msg").exists()
+
+
+def test_outside_a_clone_no_config_is_read_and_nothing_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "devloop.toml").write_text(OPT_IN)
+    message = project / "message"
+    message.write_text("feat: x\n")
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    monkeypatch.chdir(project)
+    assert agent.main(["--commit-msg", str(message)], {"DEVLOOP_AGENT": "codex/gpt-5"}) == 0
+    assert message.read_text() == "feat: x\n"
+    assert "no trailer added (not in a git repository)" in capsys.readouterr().err
+
+
+def _old_hook(tmp_path: Path) -> Path:
+    """Return the path of a previous devloop hook, in place with its own body and mode."""
+    run(tmp_path, "init", "-q")
+    hook = tmp_path / ".git" / "hooks" / "commit-msg"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f"#!/bin/sh\n{agent.HOOK_MARKER}\nold body\n")
+    hook.chmod(0o750)
+    return hook
+
+
+def test_an_install_that_cannot_write_keeps_the_old_hook_and_exits_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hook = _old_hook(tmp_path)
+    before = hook.read_bytes()
+    monkeypatch.chdir(tmp_path)
+
+    def refuse(*args: object) -> None:
+        """Fail the rename, as a full or read-only disk would."""
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr("devloop.atomic.os.replace", refuse)
+    assert agent.main(["--install"]) == 2
+    assert hook.read_bytes() == before and hook.stat().st_mode & 0o777 == 0o750
+    assert [p.name for p in hook.parent.iterdir() if p.name.endswith(".tmp")] == []
+    err = capsys.readouterr().err
+    assert f"error: could not write {hook}: " in err and "Traceback" not in err
+
+
+def test_an_install_whose_folder_is_not_flushed_warns_and_keeps_the_new_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hook = _old_hook(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    def unflushed(folder: str) -> None:
+        """Fail the folder's flush only."""
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(atomic, "_sync_folder", unflushed)
+    assert agent.main(["--install"]) == 0
+    assert "old body" not in hook.read_text()
+    assert "warning:" in capsys.readouterr().err
+
+
+def test_a_fresh_install_is_the_template_and_executable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run(tmp_path, "init", "-q")
+    monkeypatch.chdir(tmp_path)
+    assert agent.main(["--install"]) == 0
+    hook = tmp_path / ".git" / "hooks" / "commit-msg"
+    template = resources.files("devloop").joinpath("templates", "hooks", "commit-msg")
+    assert hook.read_text() == template.read_text(encoding="utf-8")
+    assert hook.stat().st_mode & 0o777 == 0o755

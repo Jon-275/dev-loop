@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from devloop import job_log
+from devloop.cli_args import add_root
 
 TASKS_FILE = ".devloop/tasks.json"
 #: The schema this devloop reads and writes. Any change to the schema raises it.
@@ -255,9 +256,9 @@ def main(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(prog="devloop tasks", description=__doc__.split("\n")[0])
     actions = parser.add_subparsers(dest="action", required=True)
     sub = actions.add_parser("check", help=f"validate {TASKS_FILE} and name every problem")
-    sub.add_argument("--root", type=Path, default=Path.cwd(), help="project root")
+    add_root(sub)
     sub = actions.add_parser("verify", help="run acceptance commands and record the results")
-    sub.add_argument("--root", type=Path, default=Path.cwd(), help="project root")
+    add_root(sub)
     sub.add_argument(
         "--tasks-from",
         metavar="REV",
@@ -269,5 +270,5 @@ def main(argv: Sequence[str]) -> int:
     if args.action == "verify":
         from devloop.task_verify import command
 
-        return command(args.root.resolve(), args.tasks_from, args.task, os.environ)
-    return check(args.root.resolve())
+        return command(args.root, args.tasks_from, args.task, os.environ)
+    return check(args.root)
