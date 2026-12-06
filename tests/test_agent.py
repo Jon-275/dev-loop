@@ -232,16 +232,20 @@ def test_the_hook_adds_the_trailer_to_a_commit_made_from_a_subfolder(
     assert message.endswith("Agent: codex/gpt-5")
 
 
-#: The time limit the hanging-git tests set: met only by the command that hangs, since
-#: the fake git answers every other one at once, without the real git.
+#: The time limit the hanging-git tests set as ``git.LOCAL_TIMEOUT``. Only the command
+#: that hangs runs under it; every other git call gets :data:`LONG`, so none can meet the
+#: short limit on a loaded machine.
 SHORT = 2.0
+LONG = 60.0
 
 
 def _slow_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, slow: str) -> None:
-    """Put a fake git first on PATH that hangs on ``slow``, and a :data:`SHORT` limit.
+    """Put a fake git first on PATH that hangs on ``slow``, under a :data:`SHORT` limit.
 
-    Any other ``rev-parse`` names ``tmp_path`` as the clone's top; any other command
-    fails. No call but the slow one does real work, so none can meet the limit under load.
+    Any other ``rev-parse`` names ``tmp_path`` as the clone's top, at once and without
+    the real git; any other command fails. ``agent`` reads the limit from
+    ``git.LOCAL_TIMEOUT`` when it calls; the call is then run with that limit only when
+    it is the slow command, and with :data:`LONG` otherwise.
     """
     bin_dir = tmp_path / "slowbin"
     bin_dir.mkdir()
@@ -254,6 +258,17 @@ def _slow_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, slow: str) -> Non
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(devloop_git, "LOCAL_TIMEOUT", SHORT)
+    real = subprocess.run
+
+    def run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        """Run git as agent asks, with the short limit kept for the slow command only."""
+        given = kwargs.get("timeout")
+        limit = float(str(given)) if given is not None else None
+        if cmd[1:2] != [slow] and limit is not None:
+            limit = LONG
+        return real(cmd, capture_output=True, text=True, check=False, timeout=limit)
+
+    monkeypatch.setattr("devloop.agent.subprocess.run", run)
 
 
 @pytest.mark.parametrize("slow", ["rev-parse", "interpret-trailers"])
