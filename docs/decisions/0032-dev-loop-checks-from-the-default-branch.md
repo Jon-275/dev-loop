@@ -47,11 +47,9 @@ passes a pull request nobody measured.
 The decision is the section above. What follows is how the code keeps it, the author's
 reading, which can change without a new decision:
 
-- `.github/workflows/repository-pr-checks.yml` holds the jobs `Changes from base` and
-  `Changelog from base`; `.github/workflows/repository-pr-size.yml` holds `PR size`.
-  Each checks out the default branch, fetches `refs/pull/N/merge` into
-  `refs/devloop/pr` without a checkout, installs devloop from the checkout, and runs
-  the check with `--merge refs/devloop/pr --config-from refs/devloop/pr^1`.
+- `repository-pr-checks.yml` (`Changes from base`, `Changelog from base`) and
+  `repository-pr-size.yml` (`PR size`) fetch `refs/pull/N/merge` into
+  `refs/devloop/pr` and run devloop from the default branch with `--merge`.
 - `--merge REV` reads `REV^1..REV` and every file through `git diff`, `ls-tree` and
   `cat-file`, never the working tree. A merge whose second parent is not the payload's
   `pull_request.head.sha`, or a payload that is missing or cannot be read, is not

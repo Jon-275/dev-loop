@@ -202,21 +202,9 @@ def test_changes_asks_the_gate_which_files_are_control_files(
 # --merge REV: the pull request read as git objects (decision 0032) -----------------------
 
 
-def _merge_with_doc_tests(merge_repo: MergeRepo) -> Path:
-    """Return a docs-only merge kept as ``refs/x/pr``, with an unrelated commit checked out."""
-    repo = merge_repo(
-        {"README.md": "better\n"},
-        base={
-            "devloop.toml": '[framework]\nversion = "0.1"\n',
-            "tests/test_readme.py": "p = 'README.md'\n",
-        },
-    )
-    _unrelated_head(repo)
-    return repo
-
-
 def test_doc_tests_come_from_the_merge_s_blobs(merge_repo: MergeRepo) -> None:
-    repo = _merge_with_doc_tests(merge_repo)
+    repo = merge_repo({"README.md": "better\n"}, base={"tests/test_readme.py": "p = 'README.md'\n"})
+    _unrelated_head(repo)
     (repo / "tests").mkdir()
     (repo / "tests" / "test_tree.py").write_text("p = 'a.md'\n", encoding="utf-8")
     git(repo, "add", "-A")

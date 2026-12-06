@@ -57,49 +57,42 @@ def fragment_files(root: Path, log: Changelog) -> list[Path]:
     return sorted(p for p in folder.iterdir() if p.is_file() and p.name not in NOT_FRAGMENTS)
 
 
-@dataclass(frozen=True)
-class Listed:
-    """A file in the fragment folder: its name, whether it is a symlink, how to read it."""
+def listed(
+    root: Path, log: Changelog, rev: str | None = None
+) -> list[tuple[str, bool, Callable[[], str]]]:
+    """Return (name, is a symlink, reader) for each fragment folder file but its README.
 
-    name: str
-    link: bool
-    read: Callable[[], str]
-
-
-def listed(root: Path, log: Changelog, rev: str | None = None) -> list[Listed]:
-    """Return the fragment folder's files other than its README, sorted by name.
-
-    With ``rev`` they are that commit's blobs (a mode ``120000`` entry is a symlink).
+    Sorted by name. With ``rev`` they are that commit's blobs (mode ``120000``: a symlink).
     """
     if rev is None:
         return [
-            Listed(path.name, path.is_symlink(), partial(path.read_text, encoding="utf-8"))
+            (path.name, path.is_symlink(), partial(path.read_text, encoding="utf-8"))
             for path in fragment_files(root, log)
         ]
     found = []
     for mode, kind, path in tree_entries(root, rev, log.dir):
         folder, _, name = path.rpartition("/")
         if kind == "blob" and folder == log.dir and name not in NOT_FRAGMENTS:
-            found.append(Listed(name, mode == "120000", partial(blob_text, root, rev, path)))
-    return sorted(found, key=lambda item: item.name)
+            found.append((name, mode == "120000", partial(blob_text, root, rev, path)))
+    return sorted(found, key=lambda item: item[0])
 
 
 def check(root: Path, log: Changelog, rev: str | None = None) -> list[str]:
     """Return one error per bad fragment name, unknown section or empty fragment."""
     errors: list[str] = []
-    for item in listed(root, log, rev):
-        match = NAME.fullmatch(item.name)
-        if item.link:  # a symlink could pull any file's text into the changelog
-            errors.append(f"{item.name}: is a symlink; a fragment must be a file")
+    for name, link, read in listed(root, log, rev):
+        match = NAME.fullmatch(name)
+        if link:  # a symlink could pull any file's text into the changelog
+            errors.append(f"{name}: is a symlink; a fragment must be a file")
         elif match is None:
-            errors.append(f"{item.name}: name must be <slug>.<section>.md (lower-case slug)")
+            errors.append(f"{name}: name must be <slug>.<section>.md (lower-case slug)")
         elif match["section"] not in log.sections:
             errors.append(
-                f"{item.name}: unknown section {match['section']!r}; "
+                f"{name}: unknown section {match['section']!r}; "
                 f"use one of {', '.join(log.sections)}"
             )
-        elif not item.read().strip():
-            errors.append(f"{item.name}: empty fragment")
+        elif not read().strip():
+            errors.append(f"{name}: empty fragment")
     return errors
 
 

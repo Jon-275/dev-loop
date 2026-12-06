@@ -52,7 +52,7 @@ def test_a_symlink_fragment_in_the_merge_is_an_error(merge_repo: MergeRepo) -> N
     git(repo, "merge", "-q", "--no-ff", "-m", "merge link", "link")
     git(repo, "update-ref", "refs/x/pr", "HEAD")
     listed = changelog.listed(repo, Changelog(), "refs/x/pr")
-    assert [(item.name, item.link) for item in listed] == [("a.added.md", True)]
+    assert [(name, link) for name, link, _ in listed] == [("a.added.md", True)]
     assert changelog.check(repo, Changelog(), "refs/x/pr") == [
         "a.added.md: is a symlink; a fragment must be a file"
     ]

@@ -23,7 +23,7 @@ from devloop.config import CONFIG_FILE, Config, ConfigError, load_config
 from devloop.doctor import diagnose
 from devloop.git import GitTimeout, failure
 from devloop.init import CALLERS, from_flags
-from devloop.merge_rev import PR_EVENTS, is_revision, merge_doubt
+from devloop.merge_rev import PR_EVENTS, merge_doubt
 from devloop.rules import base_config
 from devloop.size import run as run_size
 from devloop.sync import Change, SyncError, apply
@@ -59,7 +59,7 @@ NO_ROOT = frozenset({"base"})
 
 def _revision(text: str) -> str:
     """Return ``text`` for ``--merge``; refuse one git would read as an option, or empty."""
-    if not is_revision(text):
+    if not text or text.startswith("-"):
         raise argparse.ArgumentTypeError(f"{text!r} is not a revision")
     return text
 

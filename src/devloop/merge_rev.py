@@ -28,11 +28,6 @@ def merge_ref(rev: str) -> tuple[str, str]:
     return f"{rev}^1", rev
 
 
-def is_revision(rev: str) -> bool:
-    """Return whether ``rev`` may be given to git as a revision: not empty, not an option."""
-    return bool(rev) and not rev.startswith("-")
-
-
 def commits(root: Path, rev: str) -> list[str]:
     """Return ``rev``'s commit, then its parents' (git's ``rev-list --parents``)."""
     return git(root, "rev-list", "--parents", "-n", "1", "--end-of-options", rev).split()
@@ -75,10 +70,7 @@ def merge_doubt(root: Path, rev: str, event_path: str | None) -> str:
 
 
 def tree_entries(root: Path, rev: str, folder: str = "") -> list[tuple[str, str, str]]:
-    """Return (mode, type, path) for every entry of ``rev``'s tree, under ``folder`` if given.
-
-    The whole tree is walked; folders themselves are not listed.
-    """
+    """Return (mode, type, path) for each entry of ``rev``'s tree (under ``folder``)."""
     spec = ["--", f"{folder}/"] if folder else []
     out = git(root, "ls-tree", "-r", "-z", "--full-tree", "--end-of-options", rev, *spec)
     found = []

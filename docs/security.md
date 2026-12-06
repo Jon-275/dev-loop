@@ -81,8 +81,6 @@ pull request's author controls its content. Each control below has a test in
 Residual risk: git itself parses the pull request's objects, as it does for the review
 and council workflows. `devloop doctor --check` in `ci.yml` still runs the pull
 request's own code, on purpose: the layout must match the pull request's own files.
-Until the required checks switch to the jobs above, that job also runs the old changes
-and changelog steps from the pull request's own code; a follow-up removes them.
 
 `devloop council report --post` reads those rules as git objects at the commit GitHub
 names as the default branch's tip. Two limits: it trusts that GitHub resolves `HEAD` to

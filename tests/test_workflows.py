@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 import yaml
+from conftest import git
 from runner_shell import runner_argv
 from workflow_install import FLAGS, WRITE
 from workflow_retry import GH_API
@@ -580,29 +581,17 @@ def test_dev_loop_checks_concurrency_is_per_pull_request() -> None:
 
 
 def test_dev_loop_check_names_are_the_required_contexts() -> None:
-    """The names branch protection requires (decision 0032), each from one job only."""
-    names = {
-        job.get("name")
-        for path in FILES
-        for job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].values()
-    }
+    """The names branch protection requires (decision 0032)."""
     jobs = _load("repository-pr-checks.yml")["jobs"]
     assert jobs["changes"]["name"] == "Changes from base"
     assert jobs["changelog"]["name"] == "Changelog from base"
     assert _load("repository-pr-size.yml")["jobs"]["size"]["name"] == "PR size"
-    assert {"Changes from base", "Changelog from base", "PR size"} <= names
 
 
 def _merge_origin(tmp_path: Path) -> Path:
     """Return a clone at main of an origin whose ``refs/pull/7/merge`` adds a hostile file."""
     origin = tmp_path / "origin"
     origin.mkdir()
-    run = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C"]
-
-    def git(where: Path, *args: str) -> str:
-        done = subprocess.run([*run, str(where), *args], check=True, capture_output=True)
-        return done.stdout.decode()
-
     git(origin, "init", "-q", "-b", "main")
     (origin / "README.md").write_text("x\n", encoding="utf-8")
     git(origin, "add", "-A")

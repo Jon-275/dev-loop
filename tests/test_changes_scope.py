@@ -15,14 +15,7 @@ from test_size_doubts import _unrelated_head
 
 from devloop.cli import main
 from devloop.config import Checks, Config, Docs, Framework, parse_config
-from devloop.scope import (
-    NO_SELECTION,
-    changes_from,
-    for_pull_request,
-    local,
-    outputs,
-    summary,
-)
+from devloop.scope import changes_from, for_pull_request, local, outputs, summary
 from devloop.selection import Change, Doubt, Scope
 
 RULES = '[framework]\nversion = "0.1"\n\n[checks]\nsources = ["src"]\n'
@@ -234,4 +227,4 @@ def test_with_merge_a_checks_table_is_not_judged(
     assert main([*argv, "--merge", "refs/x/pr", "--config-from", "refs/x/pr^1"]) == 3
     found = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
     assert (found["code"], found["scope"]) == ("true", "full")
-    assert found["reason"] == f"{NO_SELECTION}."
+    assert found["reason"].startswith("--merge with a [checks] table")
