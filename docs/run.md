@@ -206,8 +206,11 @@ fresh checkout a head is judged in, removed after).
 
 ## What it does not do
 
-Sessions are not isolated from you; building that is the next step (decision 0017).
-Until then:
+Sessions are not isolated from you.
+[Decision 0023](decisions/0023-session-isolation.md) settles how they will be, and the
+box contract it builds on is in place, but nothing uses boxes yet, and the one backend
+built, `Plain`, runs the work as you ([session isolation](isolation.md#built-so-far)).
+Until isolation is built:
 
 - A session runs as you, with your files, your git settings and your `gh` login. It can
   act as you on GitHub, and a process it starts in its own session (`setsid`) outlives
@@ -231,10 +234,12 @@ Until then:
   git reads them live, so a change to them made between runs is not seen. This is one
   class: a session that runs as you can change what your git reads. Each round of
   review has found another file in it; the loop does not chase them. Session isolation
-  (decision 0017) closes the class.
+  ([decision 0023](decisions/0023-session-isolation.md)) closes the class.
 - The ledger stops the run when it holds a byte the loop did not write, during a run or
-  between runs (its seal). A session can still rewrite both the ledger and its seal, or
-  delete them, which starts every budget again.
+  between runs (its seal). A session runs as you, so it can still rewrite both the
+  ledger and its seal, or delete both: the next run reads that as a new ledger, and
+  every budget starts again. Isolation's invariant I2 (a box cannot write the loop's
+  files) is what closes this.
 - The acceptance command and the gates run with your environment, as `devloop tasks
   verify` does.
 - The tokens are what the tool printed; the agent can write its own log. The session

@@ -6,6 +6,12 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
+# Linux and macOS only: devloop uses fcntl locks, process groups (killpg), O_NOFOLLOW
+# and /bin/sh, which Windows does not have.
+classifiers = [
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+]
 dependencies = []
 
 [project.scripts]

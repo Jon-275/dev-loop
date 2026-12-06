@@ -5,6 +5,9 @@ source and are enforced in the CI/CD process.
 
 It works with Claude Code, Codex, Gemini CLI, Antigravity CLI, Cursor and Copilot.
 
+devloop runs on Linux and macOS only. It uses `fcntl` locks, process groups (`killpg`),
+`O_NOFOLLOW` and `/bin/sh`, which Windows does not have.
+
 ## How it works
 
 - **One source.** Rules live in `AGENTS.md` and skills in one folder. devloop copies
@@ -97,6 +100,9 @@ devloop doctor --check    # check nothing has drifted; run this in CI
   pull requests it merges (by default tiers 2 and 3, when you type yes), within a budget,
   on your own machine only ([the loop](docs/run.md)).
 
+This list is a summary: `devloop <command> --help` prints every flag of a command, and
+the page linked from it explains them.
+
 Full documentation: [concepts](docs/concepts.md), [adoption](docs/adoption.md),
 [configuration](docs/configuration.md) and [skills](docs/skills.md). Build it with
 `mkdocs build --strict`.
@@ -143,10 +149,27 @@ Shared workflows run the checks, so every project's CI calls the same code:
 - [`metrics.yml`](.github/workflows/metrics.yml): `devloop metrics`, from a weekly
   schedule.
 
-See the callers for [CI](.github/workflows/ci.yml), [drift](.github/workflows/repository-drift.yml),
-[reviews](.github/workflows/review-trusted.yml), [review replies](.github/workflows/labels-replies.yml),
-[the council status](.github/workflows/council-trusted.yml)
-and [metrics](.github/workflows/metrics-weekly.yml).
+`devloop init --callers` writes a caller for each name you give it
+([adoption](docs/adoption.md#let-devloop-init-write-the-callers)). This repository's own
+callers show each one:
+
+| `--callers` name | Calls | This repository's caller |
+|---|---|---|
+| `validation` | `pr-validation.yml` | [`ci.yml`](.github/workflows/ci.yml) runs the same checks in its own `hygiene` job |
+| `size` | `pr-size.yml` | [`repository-pr-size.yml`](.github/workflows/repository-pr-size.yml) |
+| `drift` | `drift-check.yml` | [`repository-drift.yml`](.github/workflows/repository-drift.yml) |
+| `council` | `council.yml` | [`council-trusted.yml`](.github/workflows/council-trusted.yml) |
+| `base` | `base.yml` | [`base-trusted.yml`](.github/workflows/base-trusted.yml) |
+| `metrics` | `metrics.yml` | [`metrics-weekly.yml`](.github/workflows/metrics-weekly.yml) |
+| `settings` | `settings-check.yml` | [`settings-weekly.yml`](.github/workflows/settings-weekly.yml) |
+| `reviews` | `unapprove.yml`, `review.yml`, `labels.yml`, `gate.yml` | [`review-trusted.yml`](.github/workflows/review-trusted.yml) |
+| `review-replies` | `labels.yml`, `gate.yml` | [`labels-replies.yml`](.github/workflows/labels-replies.yml) |
+
+init does not write a caller for the rest. Here,
+[`pr-full-checks.yml`](.github/workflows/pr-full-checks.yml) calls `full-checks.yml`, and `ci.yml`
+calls `main-health.yml` as its last job on a push to main.
+[`release.yml`](.github/workflows/release.yml) and [`replay.yml`](.github/workflows/replay.yml) are this repository's
+own workflows and call no shared one.
 
 ## What `init` writes
 
