@@ -67,8 +67,9 @@ history yet. Its `Rules:` line says it is a preview, `report` marks its verdict 
 
 ## The role library
 
-`devloop council library` lists the roles devloop ships; `devloop council add <role>`
-copies one into the project to specialise.
+`devloop council library` lists the roles devloop ships; it reads no project, so it takes
+no `--root` ([decision 0029](decisions/0029-council-library-takes-no-root.md)).
+`devloop council add <role>` copies one into the project to specialise.
 
 - **Always present:** architect, test-quality, security, operability, claims-docs (every
   claim in docs and reports is true and reproducible) and editor (the council's own report
