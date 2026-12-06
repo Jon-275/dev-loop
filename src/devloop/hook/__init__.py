@@ -37,6 +37,7 @@ import re
 import shutil
 import subprocess
 import sys
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -206,14 +207,26 @@ def _agent_may_write(rel: str, writable: Sequence[str]) -> bool:
     return inside and not _protected(rel)
 
 
-def _inside(real: Path, root: Path) -> str | None:
-    """Return ``real`` relative to ``root``, case-folded per part, or ``None`` if outside.
+def _key(part: str) -> str:
+    """Return a path part as a disk that ignores case and Unicode normalization sees it.
 
-    ``realpath`` keeps the case as typed, so on a disk that ignores case ``/PROJ/x`` is
-    inside ``/proj``. Comparing part by part keeps the parts after the root as typed.
+    The canonical caseless form, ``NFD(casefold(NFD(part)))``: ``é`` typed as one code
+    point (NFC) or as ``e`` and an accent (NFD) is one name, as on macOS. It folds more
+    than any disk does (``ß`` and ``ss``), which only makes a match, so a refusal, likelier.
+    """
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", part).casefold())
+
+
+def _inside(real: Path, root: Path) -> str | None:
+    """Return ``real`` relative to ``root``, or ``None`` if outside, the root seen by :func:`_key`.
+
+    ``realpath`` keeps the case and the Unicode normalization as typed (or as a link's
+    target was written), so on a disk that ignores both ``/PROJ/x``, and ``/proj/x`` with
+    its name in the other normalization, are inside ``/proj``. Comparing part by part
+    keeps the parts after the root as typed. Used only where being inside refuses more.
     """
     top = len(root.parts)
-    if [p.casefold() for p in real.parts[:top]] != [p.casefold() for p in root.parts]:
+    if [_key(p) for p in real.parts[:top]] != [_key(p) for p in root.parts]:
         return None
     return Path(*real.parts[top:]).as_posix()
 
@@ -289,9 +302,8 @@ def _writable(path: Path, context: Context) -> None:
     if _protected(rel):
         raise Refused(f"{rel} is protected: no tool call may write it")
     for step in _link_steps(path if path.is_absolute() else Path.cwd() / path):
-        if step.is_relative_to(context.root) and _protected(
-            step.relative_to(context.root).as_posix()
-        ):
+        at = _inside(step, context.root)  # matched loosely: a match only refuses more
+        if at is not None and _protected(at):
             raise Refused(f"{step} is protected: no tool call may write it, or what it links to")
     if real.is_file() and real.stat().st_nlink > 1:
         raise Refused(f"{rel} has another hard link, so where it really is cannot be judged")
@@ -367,7 +379,7 @@ def _executable(name: str, context: Context, moved: bool) -> None:
             )
         return
     found = context.which(name)
-    if found is not None and Path(os.path.realpath(found)).is_relative_to(context.root):
+    if found is not None and _inside(Path(os.path.realpath(found)), context.root) is not None:
         raise Refused(f"{name} is {found}, inside the project, where it can be rewritten")
 
 

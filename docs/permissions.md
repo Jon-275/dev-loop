@@ -67,8 +67,12 @@ A program run by its path (`.venv/bin/ruff`, `./scripts/check.sh`, an absolute p
 refused from any folder but the project root. It is also refused when the file it leads
 to is inside the project, inside a `writable` path and not protected, so the agent might
 have written it. Links are followed and case is ignored, the project root's included, so
-a link or a case variant does not change the answer. A program outside the project, such
-as `/usr/bin/git`, is not judged this way.
+a link or a case variant does not change the answer. The root's name is also matched in
+either Unicode normalization (on macOS `café` is one folder whether `é` is one character
+or `e` and an accent), here, for a bare command found on `PATH`, and for a protected name
+a write passes through on its way. Matching more there only refuses more; the check that
+a write is inside the project still takes the root as spelled. A program outside the
+project, such as `/usr/bin/git`, is not judged this way.
 The refusal names the file and says to narrow `writable` so it does not cover it.
 
 A bare command (`git`, not `.venv/bin/ruff`) found on `PATH` inside the project is
