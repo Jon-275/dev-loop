@@ -234,7 +234,7 @@ Until isolation is built:
   git reads them live, so a change to them made between runs is not seen. This is one
   class: a session that runs as you can change what your git reads. Each round of
   review has found another file in it; the loop does not chase them. Session isolation
-  (decision 0017) closes the class.
+  ([decision 0023](decisions/0023-session-isolation.md)) closes the class.
 - The ledger stops the run when it holds a byte the loop did not write, during a run or
   between runs (its seal). A session runs as you, so it can still rewrite both the
   ledger and its seal, or delete both: the next run reads that as a new ledger, and
