@@ -23,6 +23,14 @@ NETWORK_TIMEOUT = 120.0
 #: branch's name.
 FULL_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
+#: The empty tree of each object format. Diffs and merges read their attributes from it,
+#: so no ``.gitattributes`` (the pull request's, the base's or the working tree's) changes
+#: what they show: ``* -diff`` once made every file binary and counted 0 lines.
+EMPTY_TREES = {
+    "sha1": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "sha256": "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+}
+
 #: A branch name devloop will ask GitHub about: what git itself allows in a branch's
 #: name, and no more than 255 bytes. Checked before the name is put, percent-encoded,
 #: in a URL.
@@ -118,6 +126,31 @@ def git(
     except subprocess.TimeoutExpired:
         raise GitTimeout(args, seconds) from None
     return done.stdout
+
+
+class UnknownObjectFormat(ValueError):
+    """The repository's object format is not one devloop knows the empty tree of."""
+
+    def __init__(self, form: str) -> None:
+        """Name the format git gave (at most 40 characters of it)."""
+        super().__init__(f"unknown object format {form[:40]!r}")
+
+
+def empty_tree(root: Path) -> str:
+    """Return the empty tree's id in the object format of the repository at ``root``.
+
+    The format is read every time, never assumed: there is no SHA-1 default.
+
+    Raises:
+        UnknownObjectFormat: the format is not in :data:`EMPTY_TREES`.
+        GitTimeout: git did not answer in time.
+        subprocess.CalledProcessError: git failed (for example, ``root`` is no repository).
+
+    """
+    form = git(root, "rev-parse", "--show-object-format").strip()
+    if form not in EMPTY_TREES:
+        raise UnknownObjectFormat(form)
+    return EMPTY_TREES[form]
 
 
 def git_raw(root: Path, *args: str) -> bytes:

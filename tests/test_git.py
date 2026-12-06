@@ -124,3 +124,39 @@ def test_the_project_files_are_a_walk_without_git(
     (tmp_path / "kept.py").write_text("", encoding="utf-8")
     monkeypatch.setenv("PATH", str(tmp_path / "nothing-here"))
     assert council.project_files(tmp_path) == ["kept.py"]
+
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+
+
+@pytest.mark.parametrize("form", ["sha1", "sha256"])
+def test_the_empty_tree_is_what_git_hashes(tmp_path: Path, form: str) -> None:
+    git(tmp_path, "init", "-q", f"--object-format={form}")
+    hashed = git(tmp_path, "hash-object", "-t", "tree", "/dev/null").strip()
+    assert gitmod.empty_tree(tmp_path) == hashed
+
+
+@pytest.mark.usefixtures("unknown_format_git")
+def test_an_unknown_object_format_is_refused(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q")
+    with pytest.raises(gitmod.UnknownObjectFormat, match="^unknown object format 'sha512'$"):
+        gitmod.empty_tree(tmp_path)
+
+
+def test_outside_a_repository_the_format_read_fails(tmp_path: Path) -> None:
+    """Never the SHA-1 tree "because it usually is": git's own failure is raised."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / ".git").write_text("gitdir: nowhere\n", encoding="utf-8")
+    with pytest.raises(subprocess.CalledProcessError):
+        gitmod.empty_tree(outside)
+
+
+def test_no_module_spells_an_empty_tree() -> None:
+    """One table, in ``devloop/git.py``: no other module spells either hash."""
+    spelled = sorted(
+        str(path.relative_to(SRC))
+        for path in SRC.rglob("*.py")
+        if any(tree in path.read_text(encoding="utf-8") for tree in ("4b825dc6", "6ef19b41"))
+    )
+    assert spelled == ["devloop/git.py"]

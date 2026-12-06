@@ -45,6 +45,7 @@ from devloop.cli_args import add_root
 from devloop.config import CONFIG_FILE, Config, ConfigError, load_config, parse_config
 from devloop.git import GitTimeout, git
 from devloop.review.gitread import every_changed
+from devloop.review.model import ReviewError
 
 if TYPE_CHECKING:
     from devloop.council_report import Report
@@ -632,7 +633,6 @@ def reviewer_warnings(config: Config) -> list[str]:
     """
     from urllib.parse import urlparse
 
-    from devloop.review.model import ReviewError
     from devloop.review.providers import BUILT_IN, resolve
 
     own = config.review.reviewers.get("reflection")
@@ -1160,6 +1160,7 @@ def main(argv: Sequence[str]) -> int:
         ConfigError,
         CouncilError,
         OSError,
+        ReviewError,
         UnicodeDecodeError,
         subprocess.CalledProcessError,
     ) as error:
