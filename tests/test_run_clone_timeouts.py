@@ -28,7 +28,7 @@ from test_run_stops import _run, _world
 
 from devloop import git as gitmod
 from devloop.git import GitTimeout
-from devloop.run.api import Stop, Unfinished, WorldError
+from devloop.run.api import Stop, Unfinished, UnknownCommit, WorldError
 from devloop.run.ledger import Ledger
 from devloop.run.local import Clone
 
@@ -255,8 +255,24 @@ def test_a_history_git_cannot_read_is_never_not_in_history(clone: Clone) -> None
     """Only git's "no" (exit 1) is "not in history"; an unknown commit (128) is a WorldError."""
     trusted = clone.trusted()
     assert not clone.contains(trusted, _commit(clone.root, "local.txt"))
-    with pytest.raises(WorldError, match=r"git cannot tell if cccccccccccc is in .*: fatal"):
+    with pytest.raises(UnknownCommit, match=r"git cannot tell if cccccccccccc is in .*: fatal"):
         clone.contains(trusted, "c" * 40)
+    with pytest.raises(UnknownCommit, match=r"\(ffffffffffff is not in this clone\)$"):
+        clone.contains("f" * 40, trusted)
+
+
+def test_a_history_git_cannot_walk_is_not_an_unknown_commit(clone: Clone) -> None:
+    """Both commits are here, a parent of one is gone: a plain WorldError, never UnknownCommit."""
+    trusted = clone.trusted()
+    tree = git(clone.root, "rev-parse", "HEAD^{tree}").strip()
+    lost = git(clone.root, "commit-tree", tree, "-m", "lost parent").strip()
+    child = git(clone.root, "commit-tree", tree, "-p", lost, "-m", "parent gone").strip()
+    found = clone.root / ".git" / "objects" / lost[:2] / lost[2:]
+    found.chmod(0o644)
+    found.unlink()
+    with pytest.raises(WorldError, match="git cannot tell if") as raised:
+        clone.contains(child, trusted)
+    assert not isinstance(raised.value, UnknownCommit)
 
 
 def test_a_failed_history_read_stops_the_run_and_merges_nothing(

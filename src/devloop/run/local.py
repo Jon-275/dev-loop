@@ -42,7 +42,7 @@ from devloop import council, notes
 from devloop import git as gitmod
 from devloop.council import CouncilError, Rules
 from devloop.git import GitTimeout
-from devloop.run.api import Changes, Stop, Unfinished, WorldError
+from devloop.run.api import Changes, Stop, Unfinished, UnknownCommit, WorldError
 from devloop.run.judge import listed, locked, safe_python, stoppable
 from devloop.task_file import Task, TaskFileError
 from devloop.task_records import Record, TaskFile
@@ -50,6 +50,7 @@ from devloop.task_store import (
     StoreError,
     common_dir,
     in_history,
+    known,
     load,
     read_records,
     update_record,
@@ -527,13 +528,20 @@ class Clone:
     def contains(self, head: str, commit: str) -> bool:
         """Return whether ``commit`` is in ``head``'s history (false when git says it is not).
 
-        A git that cannot tell (an unknown commit, a corrupt repository) raises
-        WorldError, and one that does not answer :class:`~devloop.git.GitTimeout`: the
-        run stops not judged and never catches up (merges) from a read that failed.
+        A commit this clone does not have raises :class:`~devloop.run.api.UnknownCommit`;
+        a git that cannot tell otherwise (a corrupt repository) WorldError, and one that
+        does not answer :class:`~devloop.git.GitTimeout`: the run never catches up
+        (merges) from a read that failed.
         """
         try:
             return in_history(self.root, commit, head)
         except StoreError as error:
+            try:
+                missing = [c for c in (head, commit) if not known(self.root, c)]
+            except StoreError as unread:
+                raise WorldError(f"{error}; {unread}") from error
+            if missing:
+                raise UnknownCommit(f"{error} ({missing[0][:12]} is not in this clone)") from error
             raise WorldError(str(error)) from error
 
     def catch_up(self, task: Task, trusted: str) -> str | None:

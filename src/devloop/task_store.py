@@ -42,6 +42,10 @@ class StoreError(Exception):
     """A revision, the task file at it, or the records cannot be read."""
 
 
+class HistoryError(StoreError):
+    """Git cannot tell whether a commit is in a history, or cannot read a commit."""
+
+
 def git_bytes(root: Path, *args: str) -> bytes:
     """Run git in ``root`` with replace refs and grafts ignored; return its output as bytes.
 
@@ -107,7 +111,7 @@ def in_history(root: Path, commit: str, head: str) -> bool:
     False only on git's own "not an ancestor" (exit 1).
 
     Raises:
-        StoreError: git cannot tell (an unknown commit or head, a corrupt repository):
+        HistoryError: git cannot tell (an unknown commit or head, a corrupt repository):
             never "not in history".
         devloop.git.GitTimeout: git did not answer.
 
@@ -118,7 +122,24 @@ def in_history(root: Path, commit: str, head: str) -> bool:
         if error.returncode == 1:
             return False
         said = _said(error)
-        raise StoreError(f"git cannot tell if {commit[:12]} is in {head[:12]}: {said}") from error
+        raise HistoryError(f"git cannot tell if {commit[:12]} is in {head[:12]}: {said}") from error
+    return True
+
+
+def known(root: Path, commit: str) -> bool:
+    """Return whether this clone has ``commit`` (false only on git's own "no", exit 1).
+
+    Raises:
+        HistoryError: git cannot read it otherwise.
+        devloop.git.GitTimeout: git did not answer.
+
+    """
+    try:
+        plain_git(root, "rev-parse", "-q", "--verify", "--end-of-options", f"{commit}^{{commit}}")
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:
+            return False
+        raise HistoryError(f"git cannot read {commit[:12]}: {_said(error)}") from error
     return True
 
 
@@ -129,14 +150,7 @@ def pass_in_history(root: Path, commit: str, head: str) -> bool:
     pass says nothing about this history. A commit it has is asked about as
     :func:`in_history` asks, and raises as it does.
     """
-    try:
-        plain_git(root, "rev-parse", "-q", "--verify", "--end-of-options", f"{commit}^{{commit}}")
-    except subprocess.CalledProcessError as error:
-        if error.returncode == 1:
-            return False
-        said = _said(error)
-        raise StoreError(f"git cannot read {commit[:12]}: {said}") from error
-    return in_history(root, commit, head)
+    return known(root, commit) and in_history(root, commit, head)
 
 
 def _record(data: object) -> Record:

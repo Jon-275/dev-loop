@@ -12,7 +12,7 @@ from run_fakes import CONFIG, TIERS, Crash, FakePR, FakeWorld
 
 from devloop.config import Run
 from devloop.run import machine
-from devloop.run.api import Unfinished
+from devloop.run.api import Unfinished, UnknownCommit
 from devloop.run.ledger import Ledger
 from devloop.run.machine import (
     Answer,
@@ -708,3 +708,47 @@ def test_a_build_turn_whose_worktree_is_not_ready_pushes_nothing(
     assert "a waits for you: a merge is in progress in run/a's worktree" in stop.reason
     assert not refusals and not verdicts
     assert _count(world, "session") == _count(world, "pushed") == 0 and not world.prs
+
+
+def test_a_pull_request_head_pushed_outside_the_loop_sets_only_its_task_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub's head is a commit this clone lacks: that task waits with its replies kept.
+
+    Run 1 crashes between the push and the post of a's replies; then the owner clicks
+    "Update branch" on #1, and a's worktree is not ready. b merges, a waits, named, with
+    nothing posted for it, run after run.
+    """
+    world = _world(_task("a"), _task("b"))
+    world.gate = "failure"
+    world.raises["replies"] = Crash("between the push and the post")
+    with pytest.raises(Crash):
+        _run(world, tmp_path)
+    world.prs[1].head = "f" * 40  # not a commit this clone has
+    real = world.contains
+
+    def contains(head: str, commit: str) -> bool:
+        """Raise as the clone does for a commit it does not have."""
+        if head not in world.commits:
+            raise UnknownCommit(f"git cannot tell: {head[:12]} is not in this clone")
+        return real(head, commit)
+
+    def ready(task: Task) -> None:
+        """Refuse a's worktree, as a merge left in progress is refused."""
+        if task.id == "a":
+            raise Unfinished("a merge is in progress in run/a's worktree")
+
+    monkeypatch.setattr(world, "contains", contains)
+    monkeypatch.setattr(world, "ready", ready)
+    world.gate = "success"
+    why = (
+        "#1's head ffffffffffff on GitHub is not in this clone (pushed outside the loop): "
+        "`devloop run --release a` drops session 2's replies"
+    )
+    for _ in range(2):
+        stop = _run(world, tmp_path)
+        assert stop.kind == "owner" and f"a waits for you: {why}" in stop.reason
+        assert Ledger(tmp_path / "ledger.jsonl").waiting()["a"] == why
+    assert [e[2] for e in world.log if e[0] == "merged"] == ["b"]
+    assert not [e for e in world.log if e[0] == "replies" and e[2] == "a"]
+    assert Ledger(tmp_path / "ledger.jsonl").unposted("a") is not None

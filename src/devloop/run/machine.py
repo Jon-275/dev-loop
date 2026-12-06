@@ -42,6 +42,7 @@ from devloop.run.api import (
     Status,
     Stop,
     Unfinished,
+    UnknownCommit,
     World,
     WorldError,
 )
@@ -371,7 +372,8 @@ class Machine:
         the task set aside, when one rejects a finding, or when they were left for
         another pull request. The wait is written before ``posted``, so a crash between
         the two cannot lose the rejection. Return False, the replies kept in the ledger,
-        when the owner blocked the task.
+        when the owner blocked the task, or when GitHub's head is a commit this clone
+        does not have (then the task waits, and the others go on).
         """
         pending = self.ledger.unposted(task.id)
         if pending is None:
@@ -382,8 +384,17 @@ class Machine:
             why = f"session {pending.n}'s replies are for #{pending.pr}, not #{pr.number}"
             self._hold(task, why, True, pending.n)
             return False
-        if pending.committed and not self.world.contains(pr.head, pending.after):
-            return True  # its commit is not on GitHub yet: posted after the push
+        try:
+            if pending.committed and not self.world.contains(pr.head, pending.after):
+                return True  # its commit is not on GitHub yet: posted after the push
+        except UnknownCommit:  # only this task waits: the others go on
+            why = (
+                f"#{pr.number}'s head {pr.head[:12]} on GitHub is not in this clone (pushed "
+                f"outside the loop): `devloop run --release {task.id}` drops session "
+                f"{pending.n}'s replies"
+            )
+            self._hold(task, why, True, pending.n)
+            return False
         answered = self.world.replies(task, pr, pending.n, pending.handed)
         if not answered:
             self._hold(task, f"the agent rejected a finding on #{pr.number}", True)
