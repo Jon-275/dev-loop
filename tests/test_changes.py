@@ -1,11 +1,13 @@
 """Tests for ``devloop changes``, which spots a pull request that changes only documentation."""
 
 import itertools
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 from conftest import MergeRepo, git
 
+from devloop import changes
 from devloop.changes import decide, doc_tests, docs_only, is_document
 from devloop.cli import main
 from devloop.config import Docs
@@ -181,3 +183,16 @@ def test_a_pr_that_changes_only_a_hidden_settings_file_runs_the_code_checks(
         out.unlink(missing_ok=True)
         assert main(["changes", "--root", str(repo), "--event", "pull_request", *extra]) == 0
         assert out.read_text(encoding="utf-8").startswith("code=true\n"), extra
+
+
+def test_changes_asks_the_gate_which_files_are_control_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One rule, not two copies: what the gate's ``is_control`` says, ``changes`` follows."""
+
+    def only(path: str, extra: Sequence[str] = ()) -> bool:
+        return path == "docs/x.md"
+
+    monkeypatch.setattr(changes, "is_control", only)
+    assert not is_document("docs/x.md", EVERYTHING)
+    assert is_document(".coveragerc", EVERYTHING)

@@ -118,11 +118,12 @@ keeps it; it can change without a new decision.
 ## Scope
 
 How dev-loop and the projects that use it run tests on pull requests: `devloop changes`,
-`[checks]`, `full-checks.yml` and the merge gate's full-run requirement, and the six
+`[checks]`, `full-checks.yml` and the merge gate's full-run requirement, and the eight
 later answers above. It does not set any project's required statuses, and it does not
 cover a GitHub merge queue.
 
 ## Date and source
 
 3 December 2026: the owner's answers, relayed in the brief for the `ci-tiers` work and
-in later messages during it.
+in later messages during it. 5 December 2026: the two answers on control files without
+`[checks]`, relayed in the brief for the `changes-hidden-control-files` work.

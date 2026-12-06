@@ -26,8 +26,12 @@ sources = ["src"]        # the folders that hold your packages
 test_paths = ["tests"]   # where the tests import helpers from (pytest's pythonpath)
 ```
 
-Without the table, `devloop changes` answers documents only, or everything. A control
-file to the merge gate is never a document, with or without the table.
+Without the table, `devloop changes` answers documents only, or everything. A file the
+merge gate's built-in rules call a control file is never a document, with or without the
+table. The globs a project adds with `gate.control`, and the files devloop adds from its
+settings (other than the skills folders), are still documents without the table when
+`docs.files` matches them: keep them out of `docs.files`, or turn on `[checks]` and name
+them in `checks.full`.
 
 Before you rely on it, run `devloop ci-time` ([cost model](cost.md#waiting-or-running)).
 If most of your CI job time is spent waiting for a runner, selection saves little:

@@ -5,5 +5,5 @@
   checks were skipped. It now follows the merge gate's built-in control-file rules, as
   test selection does, and writes `code=true`. This changes the output for every project
   without `[checks]`: with the default `docs.files` (`*.md`), a pull request that changes
-  only `AGENTS.md`, `CLAUDE.md`, a `SKILL.md` or a Markdown file in a hidden folder now
-  runs every check.
+  only `AGENTS.md`, `CLAUDE.md`, a `SKILL.md`, a Markdown file under `devloop/` (council
+  role cards, lenses) or a Markdown file in a hidden folder now runs every check.

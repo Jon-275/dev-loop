@@ -140,8 +140,8 @@ nothing is limited.
 
 Which tests a pull request's push runs (`devloop changes`), read from the module import
 graph. Not to be confused with `[tiers]`, the council's risk tiers. With no `[checks]`
-table, `devloop changes` answers documents only, or everything, and a control file to
-the merge gate is never a document. The rules
+table, `devloop changes` answers documents only, or everything, and a file the merge
+gate's built-in rules call a control file is never a document. The rules
 come from the base commit (`--config-from`), so a pull request cannot narrow its own
 selection. See [quick and full checks](checks.md).
 
