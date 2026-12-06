@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -296,14 +297,26 @@ def _words_name_a_shell(words: list[str | None]) -> bool:
     )
 
 
+#: Stands for the words of a text shlex cannot split: the guard fails closed on it.
+UNSPLITTABLE = "sh"
+
+
+def _shell_words(text: str) -> list[str]:
+    """Return ``text`` split as a shell splits it (quotes removed), else [UNSPLITTABLE]."""
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return [UNSPLITTABLE]
+
+
 def _split_env_strings(words: list[str | None]) -> list[str | None]:
     """Return ``words`` with the string ``env -S`` (``--split-string``) splits, split."""
     out: list[str | None] = []
     for before, word in zip([None, *words], words, strict=False):
         if word is not None and before in {"-S", "--split-string"}:
-            out += word.split()
+            out += _shell_words(word)
         elif word is not None and word.startswith(("-S", "--split-string=")):
-            out += word.removeprefix("--split-string=").removeprefix("-S").split()
+            out += _shell_words(word.removeprefix("--split-string=").removeprefix("-S"))
         else:
             out.append(word)
     return out
@@ -322,7 +335,7 @@ def _static_text(node: ast.expr) -> str | None:
         return node.value
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         parts = [_static_text(node.left), _static_text(node.right)]
-        return None if parts == [None, None] else "".join(t or HOLE for t in parts)
+        return None if parts == [None, None] else "".join(HOLE if t is None else t for t in parts)
     if isinstance(node, ast.JoinedStr):
         return "".join(str(v.value) if isinstance(v, ast.Constant) else HOLE for v in node.values)
     return None
@@ -334,20 +347,27 @@ def _word(node: ast.expr) -> str | None:
     return None if text is None or HOLE in text else text
 
 
-def _split_text(call: ast.Call) -> str | None:
-    """Return the literal text ``call`` splits into words, else None.
+def _split_words(call: ast.Call) -> list[str | None]:
+    """Return the words ``call`` splits a literal text into, else [].
 
-    The call is ``shlex.split(...)``, ``split(...)`` imported bare or ``"...".split()``;
-    None when it is no such split or its text is not written in the call.
+    The call is ``shlex.split(...)`` or ``split(...)`` imported bare, split as a shell
+    splits (``_shell_words``), or ``"...".split()``, split at white space. A word with
+    an f-string hole is None. [] when it is no such split or its text is not written in
+    the call.
     """
     func = call.func
     if isinstance(func, ast.Name) and func.id == "split" and call.args:
-        return _static_text(call.args[0])
-    if not (isinstance(func, ast.Attribute) and func.attr == "split"):
-        return None
-    if isinstance(func.value, ast.Name) and func.value.id == "shlex" and call.args:
-        return _static_text(call.args[0])
-    return _static_text(func.value)
+        text, as_shell = _static_text(call.args[0]), True
+    elif not (isinstance(func, ast.Attribute) and func.attr == "split"):
+        return []
+    elif isinstance(func.value, ast.Name) and func.value.id == "shlex" and call.args:
+        text, as_shell = _static_text(call.args[0]), True
+    else:
+        text, as_shell = _static_text(func.value), False
+    if text is None:
+        return []
+    words = _shell_words(text) if as_shell else text.split()
+    return [None if HOLE in word else word for word in words]
 
 
 def _spells_a_shell(node: ast.AST) -> bool:
@@ -358,8 +378,10 @@ def _spells_a_shell(node: ast.AST) -> bool:
     ``sandbox-exec -p ...``, or before a flag), its words literals, f-strings or ``+``
     sums; the same words as the positional arguments of ``create_subprocess_exec``,
     ``os.exec*``, ``os.posix_spawn*`` or ``os.spawn*`` (after the mode); the same words
-    in a literal split into a command (``shlex.split("bash -c ...")``, ``split(...)``
-    imported bare, ``("bash -c " + step).split()``); any call with ``shell=True``; and
+    in a literal split into a command (``shlex.split("'bash' -c ...")``, ``split(...)``
+    imported bare, ``("bash -c " + step).split()``), where ``shlex.split`` and
+    ``env -S`` texts are split as a shell splits them and one shlex cannot split counts
+    as a shell; any call with ``shell=True``; and
     ``os.system``, ``os.popen``, ``getoutput``,
     ``getstatusoutput`` and ``create_subprocess_shell``, by module or imported bare,
     which always run a shell.
@@ -379,9 +401,7 @@ def _spells_a_shell(node: ast.AST) -> bool:
             args = node.args[1:] if (name or bare) in SPAWN_CALLS else node.args
             if _words_name_a_shell([_word(a) for a in args]):
                 return True
-        text = _split_text(node)
-        words = [None if HOLE in w else w for w in (text or "").split()]
-        if _words_name_a_shell(words):
+        if _words_name_a_shell(_split_words(node)):
             return True
         return any(
             k.arg == "shell" and isinstance(k.value, ast.Constant) and k.value.value is True
@@ -480,6 +500,11 @@ def harness(step, shell):
     subprocess.run([f"bash", "x.sh"])
     subprocess.run(["uv", "run", "bash", f"{step}.sh"])  # a word with a hole is no literal
     subprocess.run(["ba" + "sh", "x.sh"])
+    subprocess.run(["bash" + "", "-c", step])
+    subprocess.run(shlex.split("'bash' -c true"))
+    subprocess.run(split('"/bin/sh" x.sh'))
+    subprocess.run(["env", "-S", "'bash' -e", "x.sh"])
+    subprocess.run(shlex.split("echo 'unclosed"))  # shlex cannot split it: counted
     asyncio.create_subprocess_exec("bash", "-c", step)
     os.execvp("bash", ["x", "-c", step])
     os.spawnl(os.P_WAIT, "/bin/sh", "sh", "x.sh")
@@ -496,7 +521,7 @@ PLAIN = ["bash", "-e"]
 
 def test_the_guard_sees_each_form_of_a_shell_and_names_where(tmp_path: Path) -> None:
     (tmp_path / "harness.py").write_text(GUARDED, encoding="utf-8")
-    assert _own_shells(tmp_path / "harness.py") == {"harness": 29, "<module>": 1}
+    assert _own_shells(tmp_path / "harness.py") == {"harness": 34, "<module>": 1}
 
 
 def test_a_whole_file_exemption_of_a_file_naming_the_workflows_is_found(tmp_path: Path) -> None:
