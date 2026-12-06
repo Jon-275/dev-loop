@@ -61,3 +61,4 @@ nav:
       - Greptile reviews on open: decisions/0027-greptile-reviews-on-open.md
       - Base takes no root: decisions/0028-base-takes-no-root.md
       - Council library takes no root: decisions/0029-council-library-takes-no-root.md
+      - Size fails closed on git: decisions/0030-size-fails-closed-on-git.md

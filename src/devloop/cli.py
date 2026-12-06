@@ -333,7 +333,7 @@ def _summary(title: str, lines: list[str]) -> None:
 
 
 def _size(args: argparse.Namespace, root: Path) -> int:
-    """Print the PR's size; return 1 only for an unapproved oversize PR."""
+    """Print the PR's size; 1 for an unapproved oversize PR, 3 when git could not be read."""
     config = _rules(root, args.config_from)
     code, lines = run_size(
         args.event, os.environ.get("GITHUB_EVENT_PATH"), root, config, os.environ, args.base

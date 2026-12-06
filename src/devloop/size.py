@@ -6,8 +6,9 @@ skill copies ``devloop sync`` writes. Every excluded file is named. Lines in fil
 match ``pr.test_paths`` count half: the figure judged is the other lines plus half the
 test lines, rounded up once on the total (decision 0019). Both parts and the raw total
 are printed. Over the limit it fails unless the PR has the ``pr.large_label`` label.
-The check is advisory: every doubt (another event, a head that is not a merge ref, a
-git error, unreadable labels) passes with a note.
+Some doubts pass with a note: another event, a head that is not a merge ref, labels that
+cannot be read. A git that cannot be read never passes: the size is not judged and the
+check exits 3 (decision 0030), as does a shallow checkout that stops at HEAD.
 
 In CI the limit and the exclusions come from the base's ``devloop.toml``
 (``--config-from``, see :mod:`devloop.rules`), so a pull request cannot raise its own
@@ -26,7 +27,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 from devloop.config import Config, ExcludeBlock
-from devloop.git import GitTimeout, file_at, git, is_merge_ref
+from devloop.git import failure, file_at, git, is_merge_ref, stops_at_head
 from devloop.github import current_labels
 from devloop.sync import MANIFEST
 
@@ -267,23 +268,54 @@ def verdict(size: Size, labels: set[str] | None, config: Config) -> tuple[int, s
     )
 
 
+def _not_judged(error: OSError | ValueError | subprocess.CalledProcessError) -> str:
+    """Return the start of the line for a size git could not read, with git's reason."""
+    return f"devloop size: not judged: git could not be read ({failure(error)})"
+
+
+def _start(root: Path, base: str) -> tuple[str | None, str]:
+    """Return (the commit the branch left ``base`` at, "") or (None, why it could not be found).
+
+    "Is it fetched?" is asked only when git answers that ``base`` is not a commit here;
+    a git that fails or does not answer is named as such (decision 0030).
+    """
+    if not base or base.startswith("-"):
+        return None, f"devloop size: {base!r} is not a revision"
+    where = f"devloop size: cannot compare with {base}"
+    commit = f"{base}^{{commit}}"
+    step = "rev-parse"
+    try:
+        tip = git(root, "rev-parse", "--verify", "--quiet", "--end-of-options", commit)
+        step = "merge-base"
+        return git(root, "merge-base", tip.strip(), "HEAD").strip(), ""
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1 and not (error.stderr or "").strip():  # git's own "no"
+            if step == "rev-parse":
+                return None, f"{where}; is it fetched?"
+            return None, (
+                f"{where}: it has no commit in common with HEAD (unrelated histories, "
+                "or a shallow clone that stops before they meet)."
+            )
+        return None, f"{_not_judged(error)}, so the branch from {base} was not measured."
+    except (OSError, ValueError) as error:
+        return None, f"{_not_judged(error)}, so the branch from {base} was not measured."
+
+
 def local(root: Path, config: Config, base: str) -> tuple[int, list[str]]:
     """Measure the committed branch from where it left ``base``: 1 over the limit, 2 on error.
 
     The same exclusions as in CI apply. Labels are not read: over the limit, split the
-    change or, if it cannot be split, label its pull request. A git that does not answer
+    change or, if it cannot be split, label its pull request. Exit 2 is "could not run",
+    which ``devloop verify`` reports as not judged; a git that fails or does not answer
     is named as such, never taken for a base that is not fetched.
     """
-    try:
-        old = git(root, "merge-base", base, "HEAD").strip()
-    except GitTimeout as error:
-        return 2, [f"devloop size: cannot compare with {base}: {error}"]
-    except (OSError, subprocess.CalledProcessError):
-        return 2, [f"devloop size: cannot compare with {base}; is it fetched?"]
+    old, why = _start(root, base)
+    if old is None:
+        return 2, [why]
     try:
         size = measure(root, config, (old, "HEAD"))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        return 2, [f"devloop size: cannot measure the branch from {base}: {error}"]
+        return 2, [f"{_not_judged(error)}, so the branch from {base} was not measured."]
     if size is None:  # never: an explicit range is always measured
         return 2, [f"devloop size: cannot measure the branch from {base}"]
     code, message = verdict(size, set(), config)
@@ -298,19 +330,32 @@ def run(
     env: Mapping[str, str],
     base: str | None = None,
 ) -> tuple[int, list[str]]:
-    """Return (exit code, output lines) for ``event``; in CI every doubt exits 0.
+    """Return (exit code, output lines) for ``event``: 0, 1, or 3 when git could not be read.
 
-    Labels are read only for a PR over the limit, the one case where they matter. With
-    ``base``, the committed branch is measured locally instead (:func:`local`).
+    Labels are read only for a PR over the limit, the one case where they matter. A git
+    that fails, does not answer or stops at HEAD leaves the size not judged: exit 3, never
+    a pass (decision 0030). With ``base``, the committed branch is measured locally
+    instead (:func:`local`).
     """
     if base is not None:
         return local(root, config, base)
     if event != "pull_request":
         return 0, [f"devloop size: not a pull request ({event or 'no event'}); nothing to do."]
+    unknown = (
+        "; the size is unknown, so the check fails. Re-run the job; the "
+        f"`{config.pr.large_label}` label does not help."
+    )
     try:
         size = measure(root, config)
+        cut = size is None and stops_at_head(root)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        return 0, [f"devloop size: cannot read the change ({error}); passing (advisory)."]
+        return 3, [f"{_not_judged(error)}{unknown}"]
+    if cut:
+        return 3, [
+            "devloop size: not judged: git could not be read (the checkout is shallow and "
+            "stops at HEAD, so its parents are not there; fetch at least 2 commits)"
+            f"{unknown}"
+        ]
     if size is None:
         return 0, ["devloop size: HEAD is not a merge ref; the size is unknown, passing."]
     if size.weighted <= config.pr.max_lines:

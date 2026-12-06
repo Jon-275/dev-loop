@@ -33,8 +33,9 @@ pull request's own copy. The checks that judge a pull request do not use that co
   to these settings takes effect from the next pull request.
 - **Except dev-loop's own size check.** In this repository `repository-pr-size.yml`
   runs on `pull_request` and calls `pr-size.yml` with `devloop: .`, so a pull request's
-  own workflow files and its own `size.py` judge it: it could change how it is counted.
-  An adopter on a released devloop is not affected. Here `PR size` is advisory and not a
+  own workflow files and its own `size.py` judge it: it could change how it is counted,
+  or undo its failure when git cannot be read
+  ([decision 0030](decisions/0030-size-fails-closed-on-git.md)). An adopter on a released devloop is not affected. Here `PR size` is advisory and not a
   required check; what would close it is a `pull_request_target` caller that installs
   devloop from the default branch and reads the pull request only through git.
 - **A change to `devloop.toml` is code.** Like a change under `.github/` or a skills

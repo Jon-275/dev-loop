@@ -85,6 +85,16 @@ copy the pin from the release's notes.
   It never read it, and is now refused with exit 2. If a script of your own runs
   `devloop council library --root ...`, drop `--root`: the list is the same without it.
 
+- **The size check fails when it cannot read git** ([decision 0030](decisions/0030-size-fails-closed-on-git.md)).
+  In CI, `devloop size` used to pass, marked advisory, when git failed, did not answer or
+  gave output it could not read. It now exits 3, not judged, and the `PR size` job
+  fails; re-run it, as the label does not help. A checkout that stops at HEAD
+  (`fetch-depth: 1`) fails the same way: keep `fetch-depth: 2`, as `pr-size.yml` has.
+  A file name that is not UTF-8 makes git's output unreadable, so a pull request that
+  adds one fails until it is renamed. `devloop size --base` still exits 2 when git fails,
+  and now names git and why rather than asking whether the base is fetched; a `--base`
+  that starts with `-` is refused.
+
 - **Doctor checks the pins.** `devloop doctor --check` now fails while the project's
   workflows name more than one ref of `Jon-275/dev-loop`, a branch, or a job's `devloop`
   input at another ref than its call, or while a tag or wheel pin is of another minor than
