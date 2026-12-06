@@ -45,6 +45,9 @@ not take in yet; the next run compares it with the record. `[#<number> at <diges
 a mark for an event whose run could not say which tip its tests merged into (the
 branch could not be read, or the run failed, timed out or was cancelled): a later run
 that knows that event's base commit and branch reads the tip and takes it in.
+If the workflow cannot compute that digest (a tool on the runner failed), it posts
+"cannot stand for one another" instead, which only a new head clears: a failure without
+the mark would let a later run settle an older record to a pass.
 
 ## The rule
 
