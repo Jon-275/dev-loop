@@ -95,6 +95,26 @@ copy the pin from the release's notes.
   and now names git and why rather than asking whether the base is fetched; a `--base`
   that starts with `-` is refused.
 
+- **The size check fails on any doubt about the pull request** ([decision 0030](decisions/0030-size-fails-closed-on-git.md)).
+  In CI, `devloop size` used to pass with a note in four cases; each now exits 3, not
+  judged, and the `PR size` job fails, naming the cause:
+  - over the limit, labels that could not be read, and on a re-run (`GITHUB_RUN_ATTEMPT`
+    above 1) the event payload's labels, which a re-run does not refresh: re-run once the
+    API can be read (`GITHUB_TOKEN` with `pull-requests: read`), or push or relabel;
+  - any event other than `pull_request` or `pull_request_target`, unless it is one of
+    `push`, `schedule`, `workflow_dispatch`, `release` and `create` with a readable
+    payload naming no pull request: call the size job on `pull_request`, as
+    `pr-size.yml`'s callers do. It measures a pull request on `pull_request`; do not
+    trigger it on `merge_group`, where it is not judged;
+  - a checkout that is not GitHub's merge ref: check out the default ref on
+    `pull_request` (`actions/checkout` does), with `fetch-depth: 2`;
+  - a merge ref whose second parent is not the event's pull request head.
+
+  `push`, `schedule`, `workflow_dispatch`, `release` and `create` still pass. If your own size job checks out something
+  else, or runs on another pull request event, it turns red until you fix it.
+  `pull_request_target` is now measured, and `devloop size --merge REV` measures the
+  merge `REV` instead of HEAD.
+
 - **No `.gitattributes` changes the size.** `devloop size` once read the checkout's
   `.gitattributes`, so a pull request that added `* -diff` counted 0 lines. It now
   ignores every `.gitattributes`. A text file you marked `-diff` or `binary` (a lock

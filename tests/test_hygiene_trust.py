@@ -4,7 +4,6 @@ With ``--config-from``, ``devloop changes``, ``devloop size`` and ``devloop chan
 check`` read ``devloop.toml`` from the base commit, not from the pull request.
 """
 
-import json
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -12,7 +11,7 @@ from typing import Any
 
 import pytest
 import yaml
-from conftest import MergeRepo, git, lines
+from conftest import MergeRepo, git, lines, pr_event
 
 from devloop.changes import docs_only
 from devloop.cli import main
@@ -35,9 +34,8 @@ def _changes(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *extra
 
 def _size(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *extra: str) -> int:
     """Run ``devloop size`` on an unlabelled pull request, with no API to read labels from."""
-    payload = tmp_path / "event.json"
-    payload.write_text(json.dumps({"pull_request": {"number": 7, "labels": []}}), encoding="utf-8")
-    monkeypatch.setenv("GITHUB_EVENT_PATH", str(payload))
+    monkeypatch.setenv("GITHUB_EVENT_PATH", pr_event(repo))
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
     for name in ("GITHUB_TOKEN", "GITHUB_REPOSITORY", "GITHUB_STEP_SUMMARY"):
         monkeypatch.delenv(name, raising=False)
     return main(["size", "--root", str(repo), "--event", "pull_request", *extra])

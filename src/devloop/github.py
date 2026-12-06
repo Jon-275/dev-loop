@@ -1,7 +1,8 @@
 """Read a pull request's number and labels from the Actions event and the GitHub API.
 
 The API is read first, because a re-run of a failed job reuses the original event
-payload, which lacks a label added after the push. The payload is the fallback. The
+payload, which lacks a label added after the push. The payload is the fallback, on a
+run's first attempt only: a re-run's payload may still carry a label since removed. The
 read goes through the one GitHub client (:mod:`devloop.github_client`): the token goes
 only to ``https://api.github.com/``, in the ``Authorization`` header, no redirect is
 followed, and a read that fails in passing is tried again within one short job's budget.
@@ -41,6 +42,25 @@ def pull_request(event_path: str | None) -> dict[str, object] | None:
     return pr if isinstance(pr, dict) else None
 
 
+def carries_pull_request(event_path: str | None) -> bool | None:
+    """Return whether the event payload carries a pull request; None if it cannot be read.
+
+    A pull request event has ``pull_request``; ``issue_comment`` on a pull request has
+    ``issue.pull_request``.
+    """
+    if not event_path:
+        return None
+    try:
+        with open(event_path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    issue = payload.get("issue")
+    return "pull_request" in payload or (isinstance(issue, dict) and "pull_request" in issue)
+
+
 def payload_labels(event_path: str | None) -> set[str] | None:
     """Return the label names in the event payload, or None if unreadable."""
     pr = pull_request(event_path)
@@ -48,6 +68,14 @@ def payload_labels(event_path: str | None) -> set[str] | None:
     if not isinstance(found, list):
         return None
     return {x["name"] for x in found if isinstance(x, dict) and isinstance(x.get("name"), str)}
+
+
+def head_sha(event_path: str | None) -> str | None:
+    """Return the commit the event payload names as the pull request's head, or None."""
+    pr = pull_request(event_path)
+    head = None if pr is None else pr.get("head")
+    sha = head.get("sha") if isinstance(head, dict) else None
+    return sha if isinstance(sha, str) and sha else None
 
 
 def pr_number(event_path: str | None) -> int | None:
@@ -105,8 +133,10 @@ def current_labels(
 ) -> tuple[set[str] | None, str]:
     """Return (label names, a line naming their source): the API first, the payload on failure.
 
-    The names are None only when neither source could be read. A ``GITHUB_API_URL`` that
-    names another host than ``https://api.github.com`` sends nothing: the payload is read.
+    The names are None when neither source could be read, and when the API read failed
+    on a re-run: the payload is used only on the first attempt (``GITHUB_RUN_ATTEMPT`` is
+    1), as a re-run reuses the original payload. A ``GITHUB_API_URL`` that names another
+    host than ``https://api.github.com`` sends nothing: the payload is read.
     """
     number = pr_number(event_path)
     try:
@@ -122,10 +152,15 @@ def current_labels(
             env.get("GITHUB_REPOSITORY", ""), number, env.get("GITHUB_TOKEN", ""), send
         )
     except LabelReadError as error:
+        attempt = env.get("GITHUB_RUN_ATTEMPT", "")
+        if attempt != "1":
+            return None, (
+                f"Labels: the GitHub API read failed ({error}); the event payload's labels "
+                f"are not used on run attempt {attempt[:20] or 'unknown'}, as a re-run does not "
+                "refresh them."
+            )
         fallback = payload_labels(event_path)
-        state = (
-            "which are unreadable too" if fallback is None else "which a re-run does not refresh"
-        )
+        state = "which are unreadable too" if fallback is None else "on the run's first attempt"
         return fallback, (
             f"Labels: the GitHub API read failed ({error}); "
             f"using the event payload's labels, {state}."

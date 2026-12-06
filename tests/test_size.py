@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from budgets import work
-from conftest import MergeRepo, lines
+from conftest import MergeRepo, lines, pr_event
 
 from devloop import github
 from devloop import github_client as hc
@@ -18,11 +18,11 @@ from devloop.github_client import Reply
 from devloop.size import measure, run
 
 CFG = replace(Config.default(version="0.1"), pr=PR(max_lines=100))
-NO_API: dict[str, str] = {}
+NO_API = {"GITHUB_RUN_ATTEMPT": "1"}  # the first attempt, with no API to read
 
 
-def _run(repo: Path, cfg: Config = CFG, event_path: str | None = None) -> tuple[int, list[str]]:
-    return run("pull_request", event_path, repo, cfg, NO_API)
+def _run(repo: Path, cfg: Config = CFG, labels: tuple[str, ...] = ()) -> tuple[int, list[str]]:
+    return run("pull_request", pr_event(repo, labels), repo, cfg, NO_API)
 
 
 def _payload(tmp_path: Path, labels: list[str], number: int | None = 7) -> str:
@@ -50,10 +50,8 @@ def test_exactly_the_limit_passes(merge_repo: MergeRepo) -> None:
     assert _run(merge_repo({"a.py": lines(100)}))[0] == 0
 
 
-def test_a_pr_over_the_limit_fails_and_says_how_to_split(
-    merge_repo: MergeRepo, tmp_path: Path
-) -> None:
-    code, out = _run(merge_repo({"a.py": lines(101)}), event_path=_payload(tmp_path, []))
+def test_a_pr_over_the_limit_fails_and_says_how_to_split(merge_repo: MergeRepo) -> None:
+    code, out = _run(merge_repo({"a.py": lines(101)}))
     assert code == 1
     assert "counts 101 lines (source and docs 101 + tests 0 at half, rounded up; " in out[-1]
     assert "101 changed in all), over the 100-line limit" in out[-1]
@@ -111,44 +109,38 @@ def test_a_similar_path_outside_the_exclusions_counts(merge_repo: MergeRepo) -> 
     assert _run(merge_repo({"sub/uv.lock.py": lines(20)}), cfg)[1][0].startswith("Counted: 20")
 
 
-@pytest.mark.parametrize("event", ["push", "workflow_dispatch", ""])
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
 def test_every_other_event_passes(merge_repo: MergeRepo, event: str) -> None:
-    code, out = run(event, None, merge_repo({"a.py": lines(500)}), CFG, NO_API)
+    repo = merge_repo({"a.py": lines(500)})
+    payload = repo / ".git" / "other.json"
+    payload.write_text(json.dumps({"ref": "refs/heads/main"}), encoding="utf-8")
+    code, out = run(event, str(payload), repo, CFG, NO_API)
     assert code == 0
     assert "not a pull request" in out[0]
 
 
-def test_a_head_that_is_not_a_merge_passes_with_a_note(tmp_path: Path) -> None:
+def test_a_head_that_is_not_a_merge_is_not_judged(tmp_path: Path) -> None:
     from conftest import git
 
     git(tmp_path, "init", "-q")
     (tmp_path / "a.py").write_text(lines(500), encoding="utf-8")
     git(tmp_path, "add", "-A")
     git(tmp_path, "commit", "-q", "-m", "one")
-    code, out = _run(tmp_path)
-    assert code == 0
+    code, out = run("pull_request", pr_event(tmp_path, head="HEAD"), tmp_path, CFG, NO_API)
+    assert code == 3
     assert "not a merge ref" in out[0]
     assert measure(tmp_path, CFG) is None
 
 
-def test_the_label_approves_an_oversize_pr(merge_repo: MergeRepo, tmp_path: Path) -> None:
-    payload = _payload(tmp_path, ["large-pr-approved"])
-    code, out = _run(merge_repo({"a.py": lines(500)}), event_path=payload)
+def test_the_label_approves_an_oversize_pr(merge_repo: MergeRepo) -> None:
+    code, out = _run(merge_repo({"a.py": lines(500)}), labels=("large-pr-approved",))
     assert code == 0
     assert "has the `large-pr-approved` label" in out[-1]
     assert "GitHub API read failed (no GITHUB_TOKEN)" in out[-2]
 
 
-def test_another_label_does_not_approve(merge_repo: MergeRepo, tmp_path: Path) -> None:
-    payload = _payload(tmp_path, ["bug"])
-    assert _run(merge_repo({"a.py": lines(500)}), event_path=payload)[0] == 1
-
-
-def test_unreadable_labels_pass_an_oversize_pr(merge_repo: MergeRepo, tmp_path: Path) -> None:
-    (tmp_path / "bad.json").write_text("{not json", encoding="utf-8")
-    code, out = _run(merge_repo({"a.py": lines(500)}), event_path=str(tmp_path / "bad.json"))
-    assert code == 0
-    assert "could not be read" in out[-1]
+def test_another_label_does_not_approve(merge_repo: MergeRepo) -> None:
+    assert _run(merge_repo({"a.py": lines(500)}), labels=("bug",))[0] == 1
 
 
 class FakeApi:
@@ -171,7 +163,7 @@ class FakeApi:
         return Reply(200, self.pages[page - 1] if page <= len(self.pages) else [])
 
 
-ENV = {"GITHUB_TOKEN": "tok", "GITHUB_REPOSITORY": "o/r"}
+ENV = {"GITHUB_TOKEN": "tok", "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ATTEMPT": "1"}
 
 
 def _labels(
@@ -292,6 +284,7 @@ def test_the_command_writes_the_step_summary(
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", pr_event(repo))
     assert main(["size", "--root", str(repo)]) == 0
     assert summary.read_text(encoding="utf-8").startswith("## PR size\n")
 

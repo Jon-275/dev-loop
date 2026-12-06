@@ -71,6 +71,9 @@ reading, which can change without a new decision:
 It covers how `devloop size` counts lines. It does not change which files are excluded,
 how test lines are halved ([decision 0019](0019-tests-count-half.md)) or the limit.
 
+A file git cannot diff within its time limit leaves the size not judged
+([decision 0030](0030-size-fails-closed-on-git.md)); its lines are never estimated.
+
 ## Date and source
 
 6 December 2026, the owner's answers in the remediation session, on

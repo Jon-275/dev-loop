@@ -124,6 +124,12 @@ def _parser() -> argparse.ArgumentParser:
             sub.add_argument("--config-from", metavar="REV", help=CONFIG_FROM_HELP)
         if name == "size":
             sub.add_argument("--base", help="measure this branch locally from where it left BASE")
+            sub.add_argument(
+                "--merge",
+                metavar="REV",
+                default="HEAD",
+                help="in CI, measure the pull request's merge REV instead of HEAD",
+            )
         if name == "changes":
             sub.add_argument("--local", action="store_true", help="preview the working tree")
             sub.add_argument("--base", help="with --local: compare with where it left BASE")
@@ -333,11 +339,10 @@ def _summary(title: str, lines: list[str]) -> None:
 
 
 def _size(args: argparse.Namespace, root: Path) -> int:
-    """Print the PR's size; 1 for an unapproved oversize PR, 3 when git could not be read."""
+    """Print the PR's size; 1 for an unapproved oversize PR, 3 when it is not judged."""
     config = _rules(root, args.config_from)
-    code, lines = run_size(
-        args.event, os.environ.get("GITHUB_EVENT_PATH"), root, config, os.environ, args.base
-    )
+    event_path = os.environ.get("GITHUB_EVENT_PATH")
+    code, lines = run_size(args.event, event_path, root, config, os.environ, args.base, args.merge)
     print("\n".join(lines))
     if code:
         print(job_log.error("PR size", lines[-1]), file=sys.stderr)
