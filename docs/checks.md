@@ -100,8 +100,11 @@ The scope is `full`, with the reason, when:
   the tools read, any settings file pytest reads (`pytest.ini`, `.pytest.ini`,
   `pytest.toml`, `.pytest.toml`, `tox.ini`), a lock file, requirements or constraints, or
   a path in `checks.full`. Every file the merge gate's built-in rules call a control file
-  is in this list, whatever `docs.files` says: selection asks the gate's rule. The
-  globs a project adds with `gate.control` are not; use `checks.full` for those;
+  is in this list, whatever `docs.files` says: selection asks the gate's rule. Two kinds
+  of control file to the gate are not: the globs a project adds with `gate.control`, and
+  the files devloop adds from the project's settings (the skills, lenses and council
+  folders, the lessons seed and page, and the review's feedback and patterns files). Name
+  those in `checks.full` to run everything when they change;
 - a path is not a document, a test file or a module the graph knows (data files,
   templates, scripts);
 - a file cannot be read or parsed, or a module is in two places;
