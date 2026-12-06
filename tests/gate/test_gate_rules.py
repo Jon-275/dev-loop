@@ -9,6 +9,7 @@ only when every needed signal passed.
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import itertools
 import random
 import re
@@ -18,7 +19,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from _pytest.config import findpaths
 
 from devloop.config import Config, GateCheck, parse_config
 from devloop.gate import rules as gate
@@ -167,7 +167,30 @@ def test_a_control_file_is_strict_and_flagged(name: str) -> None:
     assert _lane(name.upper()).light is False
 
 
-@pytest.mark.parametrize("name", [*findpaths.CONFIG_LOADERS_BY_NAME, "conftest.py"])
+#: The files pytest reads its settings from, as pytest 9's own table names them, and
+#: ``conftest.py``, which its plugin loading reads.
+PYTEST_SETTINGS = (
+    "pytest.toml",
+    ".pytest.toml",
+    "pytest.ini",
+    ".pytest.ini",
+    "pyproject.toml",
+    "tox.ini",
+    "setup.cfg",
+    "conftest.py",
+)
+
+
+def test_the_list_of_pytest_settings_files_holds_every_name_pytest_reads() -> None:
+    """A name a later pytest adds fails here, not silently in selection."""
+    findpaths = importlib.import_module("_pytest.config.findpaths")
+    table = getattr(findpaths, "CONFIG_LOADERS_BY_NAME", None)
+    if table is None:
+        pytest.skip("this pytest has no CONFIG_LOADERS_BY_NAME table to compare with")
+    assert set(table) <= set(PYTEST_SETTINGS), sorted(set(table) - set(PYTEST_SETTINGS))
+
+
+@pytest.mark.parametrize("name", PYTEST_SETTINGS)
 def test_every_settings_file_pytest_reads_is_a_control_file_by_name(name: str) -> None:
     """Each name pytest looks for is named itself, not only caught by the hidden-file rule.
 
