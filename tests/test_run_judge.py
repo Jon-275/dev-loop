@@ -16,6 +16,8 @@ from typing import Any
 import pytest
 from conftest import git
 
+from devloop.git import GitTimeout
+from devloop.run.api import WorldError
 from devloop.run.judge import Interrupted, fresh, judge, stoppable
 from devloop.task_file import Task
 from devloop.task_store import read_records
@@ -150,6 +152,64 @@ def _python_repo(root: Path, test: str) -> tuple[Task, str]:
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "plan")
     return Task("a", "A", 2, ("*",), command), git(root, "rev-parse", "HEAD").strip()
+
+
+def test_a_checkout_that_git_refuses_says_why_without_the_command_line(
+    repo: Repo, tmp_path: Path
+) -> None:
+    """Git's own reason is said; the clone's and the judging folder's paths are not."""
+    head = "0" * 40  # not in the repository
+    place = tmp_path / "judging" / "a"
+    with pytest.raises(WorldError) as caught:
+        fresh(repo.root, place, repo.task, repo.trusted, head, [], 30, repo.logs)
+    said = str(caught.value)
+    assert said.startswith(f"{'0' * 12} cannot be checked out to judge: ")
+    assert "git worktree add exited 128: fatal: " in said, said
+    assert str(repo.root) not in said and str(place) not in said and "Command '[" not in said
+
+
+def test_a_checkout_that_times_out_is_not_judged_and_says_git_timed_out(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A guard, not a fix: this was already right, a timeout is named and never a pass."""
+    real = subprocess.run
+
+    def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        """Stall on ``git worktree add``; run every other command as git_bytes asks."""
+        if "worktree" in argv and "add" in argv:
+            raise subprocess.TimeoutExpired(argv, 60)
+        env = kwargs.get("env")
+        assert isinstance(env, dict)
+        return real(argv, env=env, capture_output=True, check=False)
+
+    monkeypatch.setattr("devloop.task_store.subprocess.run", run)
+    head = repo.commit("done")
+    with pytest.raises(WorldError) as caught:
+        fresh(repo.root, tmp_path / "j" / "a", repo.task, repo.trusted, head, [], 30, repo.logs)
+    assert str(caught.value).endswith("git worktree add did not answer within 60s")
+    assert isinstance(caught.value.__cause__, GitTimeout)
+
+
+def test_a_judging_folder_that_cannot_be_made_is_not_called_a_git_failure(
+    repo: Repo, tmp_path: Path
+) -> None:
+    """A folder that cannot be made is said as such, never worded as if git failed."""
+    (tmp_path / "file").write_text("x", encoding="utf-8")
+    head = repo.commit("done")
+    with pytest.raises(WorldError) as caught:
+        fresh(
+            repo.root,
+            tmp_path / "file" / "j" / "a",
+            repo.task,
+            repo.trusted,
+            head,
+            [],
+            30,
+            repo.logs,
+        )
+    said = str(caught.value)
+    assert said.startswith("the judging folder cannot be made: "), said
+    assert "git" not in said
 
 
 @pytest.mark.parametrize(("test", "verdict"), [("True", True), ("False", False)])

@@ -335,7 +335,26 @@ def test_releasing_a_task_names_the_replies_it_drops(
     ledger.append("end", "a", n=1, ended="exited", tokens=10, progress=False, replies=replies)
     ledger.append("wait", "a", reason="its replies cannot be posted", n=1)
     assert main(["run", "--root", str(root), "--release", "a"]) == 0
-    assert "the replies its session 1 left for #5 will be dropped" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "the replies its session 1 left for #5 will be dropped" in out
+    assert "kept" not in out
+
+
+def test_releasing_a_wait_that_holds_replies_says_the_next_run_posts_them(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A wait that does not name the replies only holds them: the release lets them go out."""
+    clone = Clone(root, "main")
+    clone.home.mkdir(parents=True, exist_ok=True)
+    ledger = Ledger(clone.home / "ledger.jsonl")
+    ledger.append("start", "a", n=1, kind="review")
+    replies = {"pr": 5, "threads": ["T1"], "after": "c" * 40, "committed": True}
+    ledger.append("end", "a", n=1, ended="exited", tokens=10, progress=False, replies=replies)
+    ledger.append("wait", "a", reason="its branch conflicts with the base")
+    assert main(["run", "--root", str(root), "--release", "a"]) == 0
+    out = capsys.readouterr().out
+    said = "a: the replies its session 1 left for #5 are kept, and posted by the next run"
+    assert f"{said} while #5 is open" in out and "dropped" not in out
 
 
 def test_a_git_that_does_not_answer_while_checking_the_clone_is_a_plain_error(

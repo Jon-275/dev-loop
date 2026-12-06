@@ -77,7 +77,7 @@ STEPS = (
     "merged",
 )
 #: Where the loop reads a task's record again, after a long wait (``Machine._halted``).
-SITES = ("_judge", "_session", "_post", "_build", "_review", "_decide", "_merge")
+SITES = ("_judge", "_session", "_post", "_build", "_review", "_decide", "_wait", "_merge")
 
 
 class _Turns(Machine):
@@ -130,8 +130,10 @@ def _play(seed: int, tmp: Path, run: Run = CONFIG) -> tuple[FakeWorld, Ledger, l
             continue
         if not any(e[0] == "forged" for e in world.log):
             # Every stop names every task that waits for the owner, from the ledger too.
+            # A wait that holds replies says so after its reason (Machine._said).
             waits = {f"{t}: {why}" for t, why in Ledger(ledger.path).waiting().items()}
-            assert waits <= set(stops[-1].waiting), (waits, stops[-1])
+            listed = {w.split("; its session ")[0] for w in stops[-1].waiting}
+            assert waits <= listed, (waits, stops[-1])
         if stops[-1].reason.startswith("nothing more can be done"):
             # B5: the stop names every task the owner blocked.
             held = [t for t, r in world.records.items() if r.state == "blocked"]
@@ -186,6 +188,9 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop], run: Run = CONFI
     reads = 0
     confirmed: set[tuple[object, ...]] = set()
     blocked_now: dict[str, object] = {}  # each task blocked now, with its pushes and PRs then
+    # Each blocked task, with the status reads of its pull request still allowed: none
+    # after a block, but the one look that finds a block made during a poll's wait.
+    looks: dict[str, int] = {}
     for at, entry in enumerate(log):
         kind, run_id = entry[0], _int(entry[1])
         # B1: nothing is done to a task while the owner has it blocked.
@@ -267,11 +272,20 @@ def _check(world: FakeWorld, ledger: Ledger, stops: list[Stop], run: Run = CONFI
             regressed.add(str(entry[2]))
         elif kind == "owner blocked":
             blocked_now[str(entry[2])] = entry[5]
+            looks[str(entry[2])] = 1 if entry[3] == "wait" else 0
             # B2: a pass judged before the block does not carry over.
             passes = {key: head for key, head in passes.items() if key[1] != entry[2]}
         elif kind == "owner unblocked":
             del blocked_now[str(entry[2])]
+            looks.pop(str(entry[2]), None)
+        elif kind == "checks":
+            # A block ends the status wait at the next look: no more reads in this run.
+            pr_task = world.prs[_int(entry[2])].task
+            assert looks.get(pr_task, 1) > 0, ("statuses read for a blocked task", at, entry)
+            if pr_task in looks:
+                looks[pr_task] -= 1
         elif kind == "turn":  # a turn sees the base as it is when the turn begins
+            looks = dict.fromkeys(looks, 0)
             seen = set(regressed)
             # Replies an earlier run left, ready to post, are posted before any turn, but
             # those of a blocked task wait in the ledger until it is unblocked (B6).
@@ -666,14 +680,14 @@ def test_a_task_blocked_during_the_wait_for_checks_goes_no_further(
 
     The green gate is the ``_decide`` re-check: without it the owner was asked to
     confirm, and a tier or council hold was written to the ledger for a blocked task.
-    A gate still pending when the wait runs out leaves the task aside, saying so; it
-    used to stop the whole run as not judged.
+    A pending gate is followed by a read of the record, so the task is left aside at
+    once, saying so: it used to be polled for all of ``run.review_wait_minutes``.
     """
     world, machine, head = _ready(tmp_path, Record(pr=1))
     world.block_after, world.gate = "checks", gate
     assert machine._turn() is None
-    reads = POLLS if gate == "pending" else 1
-    assert [e[0] for e in _steps(world)] == ["checks"] * reads
+    assert [e[0] for e in _steps(world)] == ["checks"]
+    assert not [e for e in world.log if e[0] == "wait"]
     assert world.prs[1] == FakePR("a", head) and "a" not in machine.judged
     assert [e["event"] for e in machine.ledger.events()] == []
     warned = [str(e[2]) for e in world.log if e[0] == "warn"]
@@ -692,6 +706,75 @@ def test_checks_that_stay_pending_on_a_task_not_blocked_stop_the_run_not_judged(
     assert stop == Stop("not_judged", "the reviewers of #1 did not finish within 3 minutes", "a")
     assert [e[0] for e in _steps(world)] == ["checks"] * POLLS
     assert world.prs[1] == FakePR("a", head)
+
+
+def test_a_task_blocked_during_a_poll_wait_is_set_aside_at_the_next_look(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner blocks it while the loop waits between two looks: one more look, no more."""
+    world, machine, head = _ready(tmp_path, Record(pr=1))
+    world.gate = "pending"
+    real = world.wait
+
+    def wait(seconds: float) -> None:
+        """Wait as the fake does; the owner blocks ``a`` during the first wait."""
+        real(seconds)
+        if world.records["a"].state != "blocked":
+            world._block("a", "wait")
+
+    monkeypatch.setattr(world, "wait", wait)
+    assert machine._turn() is None
+    assert [e[0] for e in _steps(world)] == ["checks", "checks"]
+    assert len([e for e in world.log if e[0] == "wait"]) == 1
+    warned = [str(e[2]) for e in world.log if e[0] == "warn"]
+    assert warned == [
+        "a is blocked in its record: nothing more is done on it; #1 is left as it is",
+        "#1's reviewers had not finished: a is judged again once unblocked",
+    ]
+    assert machine.ledger.events() == [] and world.prs[1] == FakePR("a", head)
+
+
+class _BlockedOnce(_Green):
+    """Statuses stay pending; the first record read after them says blocked, later ones not."""
+
+    gate: Status = "pending"
+    armed: bool = False
+    fired: bool = False
+
+    def checks(self, pr: PullRequest, head: str, tier: int) -> Checks:
+        """Return pending, and arm the next record read."""
+        self.armed = True
+        return super().checks(pr, head, tier)
+
+    def tasks(self, trusted: str) -> TaskFile:
+        """Return ``a`` blocked at the first read after the statuses; unblocked after."""
+        file = super().tasks(trusted)
+        if self.armed and not self.fired:
+            self.fired = True
+            records = {**file.records, "a": replace(file.record("a"), state="blocked")}
+            return TaskFile(file.tasks, records, file.elsewhere)
+        return file
+
+
+def test_one_record_read_decides_a_blocked_wait(tmp_path: Path) -> None:
+    """The read that found the block is the one acted on (invariant 2).
+
+    A second read, seeing the task unblocked, would report a wait that ran out, which
+    did not happen.
+    """
+    world = _BlockedOnce(
+        random.Random(1), (Task("a", "A", 3, FILES, "true"),), frozenset(), still=True
+    )
+    head = world._commit(["c0"], True, ("docs/a.md",))
+    world.branches["a"] = world.remote["a"] = head
+    world.prs = {1: FakePR("a", head)}
+    world.records = {"a": Record(pr=1)}
+    machine = Machine(CONFIG, TIERS, (1, 2), world, Ledger(tmp_path / "l.jsonl"))
+    machine.judged["a"] = head
+    assert machine._turn() is None
+    assert [e[0] for e in _steps(world)] == ["checks"]
+    unfinished = "#1's reviewers had not finished: a is judged again once unblocked"
+    assert [str(e[2]) for e in world.log if e[0] == "warn"][-1] == unfinished
 
 
 class _Unreadable(_Green):
@@ -716,7 +799,7 @@ class _Unreadable(_Green):
 def test_a_record_that_cannot_be_read_after_a_pending_wait_stops_the_run_not_judged(
     tmp_path: Path,
 ) -> None:
-    """A failed read after the wait is never "not blocked" nor "left aside": not judged."""
+    """A failed read after a pending poll is never "not blocked" nor "left aside"."""
     world = _Unreadable(
         random.Random(1), (Task("a", "A", 3, FILES, "true"),), frozenset(), still=True
     )
@@ -729,7 +812,7 @@ def test_a_record_that_cannot_be_read_after_a_pending_wait_stops_the_run_not_jud
     stop = machine.loop()
     assert stop.kind == "not_judged"
     assert stop.reason == "not judged: the task records cannot be read", stop
-    assert [e[0] for e in _steps(world)] == ["checks"] * POLLS  # the read after this wait
+    assert [e[0] for e in _steps(world)] == ["checks"]  # the read after the first poll
     assert world.prs[1] == FakePR("a", head)
 
 
