@@ -48,7 +48,8 @@ reading, which can change without a new decision:
      payload's labels are used only on the run's first attempt
      (`GITHUB_RUN_ATTEMPT` is 1), since a re-run reuses the original payload.
   2. An event other than `pull_request` or `pull_request_target` whose payload carries a
-     pull request. `pull_request_target` is measured.
+     pull request (`pull_request`, or `issue.pull_request` as on `issue_comment`), or
+     whose payload cannot be read. `pull_request_target` is measured.
   3. A head that is not a merge ref (`HEAD`, or the `--merge REV` named).
   4. A merge whose second parent is not the payload's `pull_request.head.sha`, or a
      payload that names no head.
@@ -74,8 +75,8 @@ that is a merge but not this pull request's. The owner answered:
 So each of them is not judged, exit 3, and the `PR size` job fails. These stay as they
 were:
 
-- an event with no pull request (`push`, `schedule`), which has nothing to measure:
-  it passes, saying "nothing to do";
+- an event with no pull request (`push`, `schedule`), whose payload can be read and names
+  none, which has nothing to measure: it passes, saying "nothing to do";
 - the `pr.large_label` label, read for this run, approving a pull request over the limit;
 - a base `devloop.toml` that cannot be read (`--config-from`), already exit 2.
 
