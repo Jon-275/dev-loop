@@ -13,6 +13,9 @@ test fails.
 
 from __future__ import annotations
 
+import re
+import shlex
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -25,7 +28,8 @@ from test_run_stops import _run, _world
 
 from devloop import git as gitmod
 from devloop.git import GitTimeout
-from devloop.run.api import Stop, WorldError
+from devloop.run.api import Stop, Unfinished, WorldError
+from devloop.run.ledger import Ledger
 from devloop.run.local import Clone
 
 __all__ = ["clone", "stall"]  # the fixtures, used by name
@@ -78,8 +82,16 @@ def test_a_merge_that_does_not_answer_is_never_a_conflict(
     """Not None (a conflict, which makes the task wait) and not a WorldError."""
     moved = _moved_base(clone, tmp_path)
     stall.on("merge")
-    with pytest.raises(GitTimeout, match=r"^git merge did not answer within 60s$"):
+    with pytest.raises(GitTimeout, match=r"^git merge did not answer within 120s$"):
         clone.catch_up(TASK, moved)
+
+
+def test_a_worktree_add_gets_the_network_bound_and_is_named(clone: Clone, stall: Stall) -> None:
+    """A smudge filter (git-lfs) can download during ``worktree add``: 120 s, and "add" named."""
+    trusted = clone.trusted()
+    stall.on("add")
+    with pytest.raises(GitTimeout, match=r"^git worktree add did not answer within 120s$"):
+        clone.prepare(TASK, trusted)
 
 
 def test_reading_a_conflict_that_does_not_answer_is_never_a_conflict(
@@ -101,6 +113,29 @@ def test_asking_whether_a_merge_is_in_progress_never_reads_a_stall_as_no(
         clone.catch_up(TASK, base)
 
 
+def test_asking_after_a_failed_merge_never_reads_a_stall_as_no(
+    clone: Clone, stall: Stall, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the read after the merge stalls: never "no merge in progress", never a conflict."""
+    base = _conflict(clone, tmp_path)
+    stall.on("MERGE_HEAD", armed=False)
+    real = Clone._run
+
+    def arming(self: Clone, cwd: Path, *args: str) -> str:
+        """Run git; once the merge itself has run, stall the reads of MERGE_HEAD."""
+        try:
+            return real(self, cwd, *args)
+        finally:
+            if args[0] == "merge":
+                stall.marker.touch()
+
+    monkeypatch.setattr(Clone, "_run", arming)
+    with pytest.raises(GitTimeout, match="git rev-parse did not answer"):
+        clone.catch_up(TASK, base)
+    stall.marker.unlink()  # the merge is still there: neither aborted nor read as none
+    assert git(clone.worktree("a"), "rev-parse", "-q", "--verify", "MERGE_HEAD").strip() == base
+
+
 def test_a_merge_left_in_progress_is_never_read_as_this_merge_s_conflict(
     clone: Clone, tmp_path: Path
 ) -> None:
@@ -109,9 +144,18 @@ def test_a_merge_left_in_progress_is_never_read_as_this_merge_s_conflict(
     path = clone.worktree("a")
     with pytest.raises(subprocess.CalledProcessError):  # the conflict, left in progress
         git(path, "merge", "-q", base)
-    with pytest.raises(WorldError, match=r"a merge is in progress in run/a's worktree"):
+    with pytest.raises(Unfinished, match=r"a merge is in progress in run/a's worktree") as raised:
         clone.catch_up(TASK, base)
     assert git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD").strip() == base
+    _remedy(str(raised.value), "git merge --abort", path)
+    assert clone.catch_up(TASK, base) is None  # the conflict, now this merge's own
+
+
+def _remedy(message: str, starts: str, cwd: Path) -> None:
+    """Run the command the message names that starts with ``starts``, with real git."""
+    named = [c for c in re.findall(r"`([^`]+)`", message) if c.startswith(starts)]
+    assert named, message
+    subprocess.run(shlex.split(named[0]), cwd=cwd, check=True, capture_output=True)
 
 
 def test_a_worktree_a_stopped_git_left_locked_is_never_used(clone: Clone) -> None:
@@ -120,15 +164,32 @@ def test_a_worktree_a_stopped_git_left_locked_is_never_used(clone: Clone) -> Non
     clone.prepare(TASK, trusted)
     path = clone.worktree("a")
     git(clone.root, "worktree", "lock", "--reason", "initializing", str(path))
-    with pytest.raises(WorldError, match=r"the worktree of run/a is not finished"):
+    with pytest.raises(Unfinished, match=r"the worktree of run/a is locked") as raised:
         clone.prepare(TASK, trusted)
+    _remedy(str(raised.value), "git worktree remove -f -f", clone.root)
+    assert clone.prepare(TASK, trusted) == trusted
+
+
+def test_a_worktree_the_owner_locked_can_be_unlocked(clone: Clone) -> None:
+    trusted = clone.trusted()
+    head = clone.prepare(TASK, trusted)
+    git(clone.root, "worktree", "lock", "--reason", "mine", str(clone.worktree("a")))
+    with pytest.raises(Unfinished, match=r"locked \(mine\)") as raised:
+        clone.prepare(TASK, trusted)
+    _remedy(str(raised.value), "git worktree unlock", clone.root)
+    assert clone.prepare(TASK, trusted) == head
 
 
 def test_a_folder_git_does_not_list_as_a_worktree_is_never_used(clone: Clone) -> None:
     trusted = clone.trusted()
-    clone.worktree("a").mkdir(parents=True)
-    with pytest.raises(WorldError, match=r"the worktree of run/a is not finished"):
+    path = clone.worktree("a")
+    path.mkdir(parents=True)
+    with pytest.raises(Unfinished, match=r"git does not list .* as a worktree") as raised:
         clone.prepare(TASK, trusted)
+    assert f"delete {path}" in str(raised.value)
+    shutil.rmtree(path)
+    _remedy(str(raised.value), "git worktree prune", clone.root)
+    assert clone.prepare(TASK, trusted) == trusted
 
 
 def test_the_saved_settings_that_do_not_answer_stop_the_start(clone: Clone, stall: Stall) -> None:
@@ -152,6 +213,10 @@ def test_a_fingerprint_that_does_not_answer_is_never_hashed(clone: Clone, stall:
     stall.on("--show-origin")
     with pytest.raises(GitTimeout, match="git config did not answer"):
         clone.fingerprint()
+    stall.on("refs/replace/")
+    with pytest.raises(GitTimeout, match="git for-each-ref did not answer"):
+        clone.fingerprint()
+    stall.on("--show-origin")
     with pytest.raises(WorldError, match=r"^not noted: git config did not answer within 60s$"):
         clone.note(None, Stop("not_judged", "x"))
 
@@ -184,3 +249,25 @@ def test_a_failed_read_of_the_merge_in_progress_is_never_no(
     monkeypatch.setattr(Clone, "_call", broken)
     with pytest.raises(WorldError, match="git rev-parse failed: fatal: bad"):
         clone.catch_up(TASK, clone.trusted())
+
+
+@pytest.mark.parametrize("where", ["prepare", "catch_up"])
+def test_an_unfinished_worktree_or_merge_sets_only_its_task_aside(
+    tmp_path: Path, where: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A durable wait for that task, not a stop of the whole run; the owner releases it."""
+    world = _world()
+    if where == "catch_up":
+        world.move_base_after = "checks"
+
+    def unfinished(*args: object) -> str:
+        """Refuse as a stopped git's leftovers are refused."""
+        raise Unfinished("a merge is in progress in run/a's worktree")
+
+    monkeypatch.setattr(world, where, unfinished)
+    stop = _run(world, tmp_path)
+    assert stop.kind == "owner"
+    assert "a waits for you: a merge is in progress in run/a's worktree" in stop.reason
+    assert Ledger(tmp_path / "ledger.jsonl").waiting() == {
+        "a": "a merge is in progress in run/a's worktree"
+    }

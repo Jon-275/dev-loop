@@ -41,6 +41,7 @@ from devloop.run.api import (
     SessionOutcome,
     Status,
     Stop,
+    Unfinished,
     World,
     WorldError,
 )
@@ -424,7 +425,11 @@ class Machine:
             if missing:
                 self._hold(task, f"it needs a design naming its reviewers: {missing}", False)
                 return None
-        head = self.world.prepare(task, trusted)
+        try:
+            head = self.world.prepare(task, trusted)
+        except Unfinished as error:  # this task only: the others go on
+            self._hold(task, str(error), True)
+            return None
         if self._judge(task, trusted, head):
             return None if self._halted(task, trusted) else self._review(task, trusted)
         if task.id in self.waiting:
@@ -458,8 +463,11 @@ class Machine:
         if self._halted(task, trusted):  # the judge can take minutes
             return None
         if not self.world.contains(head, trusted):
-            if self.world.catch_up(task, trusted) is None:
-                self._hold(task, "its branch conflicts with the base", True)
+            try:
+                if self.world.catch_up(task, trusted) is None:
+                    self._hold(task, "its branch conflicts with the base", True)
+            except Unfinished as error:  # this task only: the others go on
+                self._hold(task, str(error), True)
             return None  # judged again, without a session, next turn
         if pr is None or pr.head != head:
             changes = self.world.changes(trusted, head)

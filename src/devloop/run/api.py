@@ -24,6 +24,14 @@ class WorldError(Exception):
     """A read or a write the loop needs failed: what follows is not judged."""
 
 
+class Unfinished(WorldError):
+    """A task's worktree or merge was left unfinished (a stopped git, say).
+
+    The loop sets that task aside for the owner, with the message (what to do), and
+    goes on with the others.
+    """
+
+
 @dataclass(frozen=True)
 class SessionOutcome:
     """How one session ended and the tokens it reported (None: not known)."""
@@ -104,7 +112,10 @@ class World(Protocol):
         ...
 
     def prepare(self, task: Task, trusted: str) -> str:
-        """Make the task's branch and worktree (from ``trusted`` when new); return its head."""
+        """Make the task's branch and worktree (from ``trusted`` when new); return its head.
+
+        An unfinished worktree raises :class:`Unfinished`.
+        """
         ...
 
     def head(self, task: Task) -> str:
@@ -146,7 +157,10 @@ class World(Protocol):
         ...
 
     def catch_up(self, task: Task, trusted: str) -> str | None:
-        """Merge ``trusted`` into the task's branch; return the new head, None on a conflict."""
+        """Merge ``trusted`` into the task's branch; return the new head, None on a conflict.
+
+        A merge already in progress raises :class:`Unfinished`.
+        """
         ...
 
     def find_pr(self, task: Task) -> PullRequest | None:

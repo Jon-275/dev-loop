@@ -20,7 +20,8 @@ Every git process the loop starts here is bounded (:func:`_bounded`): ``fetch`` 
 ``push`` by ``devloop.git.NETWORK_TIMEOUT``, the rest by ``LOCAL_TIMEOUT``. A git that
 does not answer raises :class:`~devloop.git.GitTimeout`, never a WorldError, so nothing
 here reads it as an answer (a conflict, "no merge in progress"); the loop stops not
-judged. A worktree or a merge a stopped git left unfinished is refused, never used.
+judged. A worktree or a merge a stopped git left unfinished is never used: that task
+waits for the owner (:class:`~devloop.run.api.Unfinished`), with what to do.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from collections.abc import Mapping
@@ -39,7 +41,7 @@ from devloop import council, notes
 from devloop import git as gitmod
 from devloop.council import CouncilError, Rules
 from devloop.git import GitTimeout
-from devloop.run.api import Changes, Stop, WorldError
+from devloop.run.api import Changes, Stop, Unfinished, WorldError
 from devloop.run.judge import safe_python, stoppable
 from devloop.task_file import Task, TaskFileError
 from devloop.task_records import Record, TaskFile
@@ -85,8 +87,9 @@ _MULTI = (
 _CLEARED_BY_EMPTY = _MULTI[:4]
 
 
-#: The loop's git commands that talk to origin: they get the network bound.
-_NETWORK = frozenset({"fetch", "push"})
+#: The loop's git commands that talk to origin, or can (a smudge filter such as git-lfs
+#: downloads during a checkout or a merge): they get the network bound.
+_NETWORK = frozenset({"fetch", "push", "worktree", "merge", "checkout"})
 
 
 def _bounded(
@@ -311,25 +314,33 @@ class Clone:
         """Make the worktree at ``path`` (``git worktree add`` with ``args``) if it is not there.
 
         A folder already there must be a finished worktree: one git lists and has not
-        locked. ``git worktree add`` locks it until it is done, so a stopped add (a
-        timeout) leaves it locked, half checked out: a WorldError, never a session there.
+        locked. ``git worktree add`` locks it ("initializing") until it is done, so a
+        stopped add leaves it locked, half checked out. Either case is
+        :class:`~devloop.run.api.Unfinished`, naming the commands that clear it; never a
+        session there.
         """
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             self.git(self.root, "worktree", "add", "-q", *args)
             return
         listing = self.git(self.root, "worktree", "list", "--porcelain", "-z").split("\0\0")
-        where = path.resolve()
+        where, name, quoted = path.resolve(), path.name, shlex.quote(str(path))
+        release = f"then `devloop run --release {name}`"
         for entry in listing:
             fields = entry.strip("\0").split("\0")
             if fields[0].startswith("worktree ") and Path(fields[0][9:]).resolve() == where:
-                if not any(f == "locked" or f.startswith("locked ") for f in fields):
+                lock = next((f for f in fields if f == "locked" or f.startswith("locked ")), None)
+                if lock is None:
                     return
-                break
-        raise WorldError(
-            f"the worktree of {path.name if path.name == 'base' else branch(path.name)} is not "
-            f"finished (git worktree add stopped, or it is locked): remove {path} with "
-            "`git worktree remove --force`, then run devloop run again"
+                raise Unfinished(
+                    f"the worktree of {branch(name)} is locked ({lock[7:] or 'no reason'}): "
+                    "if `git worktree add` stopped (reason initializing), remove it with "
+                    f"`git worktree remove -f -f {quoted}`; if you locked it, "
+                    f"`git worktree unlock {quoted}`; {release}"
+                )
+        raise Unfinished(
+            f"the worktree of {branch(name)} is not finished: git does not list {path} as a "
+            f"worktree; delete {path}, run `git worktree prune`, {release}"
         )
 
     def verify_merged(self, trusted: str, ids: list[str]) -> None:
@@ -482,15 +493,17 @@ class Clone:
         is not a conflict: it is a WorldError with git's own message, the merge undone.
         ``--ff`` makes the merge commit it needs whatever the owner's ``merge.ff`` says.
 
-        A merge already in progress (one a stopped git left) is a WorldError, never read
-        as this merge's conflict, and is not aborted. A git that does not answer, in the
+        A merge already in progress (one a stopped git or a session left) is
+        :class:`~devloop.run.api.Unfinished`, never read as this merge's conflict, and is
+        not aborted. A git that does not answer, in the
         merge or in any read after it, raises GitTimeout: never a conflict.
         """
         path = self.worktree(task.id)
         if self._merging(path):
-            raise WorldError(
+            raise Unfinished(
                 f"a merge is in progress in {branch(task.id)}'s worktree, which this run did "
-                f"not start: finish it or abort it in {path}, then run devloop run again"
+                f"not start: in {path}, commit it or run `git merge --abort`, then "
+                f"`devloop run --release {task.id}`"
             )
         try:
             self._run(path, "merge", "-q", "--ff", "--no-edit", trusted)
