@@ -1,24 +1,23 @@
 """Tests for test lines counting half in ``devloop size`` (decision 0019)."""
 
-import json
 import math
 import random
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from conftest import MergeRepo, lines
+from conftest import MergeRepo, lines, pr_event
 
 from devloop.cli import main
 from devloop.config import PR, Config
 from devloop.size import FileCount, Size, run, verdict
 
 CFG = replace(Config.default(version="0.1"), pr=PR(max_lines=100))
-NO_API: dict[str, str] = {}
+NO_API = {"GITHUB_RUN_ATTEMPT": "1"}  # the first attempt, with no API to read
 
 
 def _run(repo: Path, cfg: Config = CFG) -> tuple[int, list[str]]:
-    return run("pull_request", None, repo, cfg, NO_API)
+    return run("pull_request", pr_event(repo), repo, cfg, NO_API)
 
 
 def test_test_lines_count_half_so_a_branch_raw_over_the_limit_passes(
@@ -36,11 +35,9 @@ def test_test_lines_count_half_so_a_branch_raw_over_the_limit_passes(
     assert not any("label" in line for line in out)  # labels are read only when over
 
 
-def test_the_test_half_is_rounded_up(merge_repo: MergeRepo, tmp_path: Path) -> None:
-    payload = tmp_path / "event.json"
-    payload.write_text(json.dumps({"pull_request": {"labels": [], "number": 7}}), "utf-8")
+def test_the_test_half_is_rounded_up(merge_repo: MergeRepo) -> None:
     repo = merge_repo({"a.py": lines(100), "tests/test_a.py": lines(1)})
-    code, out = run("pull_request", str(payload), repo, CFG, NO_API)
+    code, out = _run(repo)
     assert code == 1
     assert out[-1].startswith(
         "This pull request counts 101 lines (source and docs 100 + tests 1 at half, "
@@ -134,9 +131,8 @@ def test_ci_reads_test_paths_from_the_base_not_the_pull_request(
     repo = merge_repo(
         {"devloop.toml": own_rules, "src/app.py": lines(150)}, base={"devloop.toml": base_rules}
     )
-    payload = tmp_path / "event.json"
-    payload.write_text(json.dumps({"pull_request": {"labels": [], "number": 7}}), "utf-8")
-    monkeypatch.setenv("GITHUB_EVENT_PATH", str(payload))
+    monkeypatch.setenv("GITHUB_EVENT_PATH", pr_event(repo))
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
     argv = ["size", "--root", str(repo), "--event", "pull_request", "--config-from", "HEAD^1"]
     assert main(argv) == 1
 

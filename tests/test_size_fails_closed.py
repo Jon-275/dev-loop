@@ -14,7 +14,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from conftest import MergeRepo, git, lines
+from conftest import MergeRepo, git, lines, pr_event
 from test_local_git_timeouts import Stall, stall
 from test_size import CFG, NO_API, _on_pr_branch
 
@@ -26,6 +26,11 @@ __all__ = ["stall"]  # the fixture, used by name
 
 NOT_JUDGED = "devloop size: not judged: git could not be read ("
 NO_HELP = "the size is unknown, so the check fails. Re-run the job; the `large-pr-approved` "
+SLOW = (
+    "the size is unknown, so the check fails. A re-run helps only if the runner was slow; "
+    "a file git cannot diff in time cannot be measured. The `large-pr-approved` label does "
+    "not help."
+)
 
 
 class Break:
@@ -67,9 +72,9 @@ def broken(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Break:
     return found
 
 
-def _ci(repo: Path) -> tuple[int, list[str]]:
+def _ci(repo: Path, head: str = "HEAD^2") -> tuple[int, list[str]]:
     """Run the CI check on ``repo``'s merge ref, with no labels to read."""
-    return run("pull_request", None, repo, CFG, NO_API)
+    return run("pull_request", pr_event(repo, head=head), repo, CFG, NO_API)
 
 
 def _local(repo: Path, base: str = "main^1") -> tuple[int, list[str]]:
@@ -88,9 +93,7 @@ def test_ci_fails_not_judged_when_git_does_not_answer(
     stall.on(word)
     code, out = _ci(repo)
     assert code == 3
-    assert out == [
-        f"{NOT_JUDGED}git {word} did not answer within 60s); {NO_HELP}label does not help."
-    ]
+    assert out == [f"{NOT_JUDGED}git {word} did not answer within 60s); {SLOW}"]
 
 
 def test_ci_fails_not_judged_when_git_fails(merge_repo: MergeRepo, broken: Break) -> None:
@@ -116,10 +119,11 @@ def test_ci_fails_not_judged_with_no_git(
     merge_repo: MergeRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = merge_repo({"a.py": lines(10)})
+    payload = pr_event(repo)
     empty = tmp_path / "empty-bin"
     empty.mkdir()
     monkeypatch.setenv("PATH", str(empty))
-    code, out = _ci(repo)
+    code, out = run("pull_request", payload, repo, CFG, NO_API)
     assert code == 3
     assert out[-1].startswith(f"{NOT_JUDGED}git could not be run: ")
 
@@ -135,7 +139,7 @@ def test_ci_fails_not_judged_on_a_checkout_that_stops_at_head(
         check=True,
         capture_output=True,
     )
-    code, out = _ci(shallow)
+    code, out = _ci(shallow, head="HEAD")
     assert code == 3
     assert out == [
         f"{NOT_JUDGED}the checkout is shallow and stops at HEAD, so its parents are not "
@@ -143,12 +147,12 @@ def test_ci_fails_not_judged_on_a_checkout_that_stops_at_head(
     ]
 
 
-def test_ci_a_head_that_is_not_a_merge_still_passes_with_a_note(tmp_path: Path) -> None:
-    """Not about git failing: left as it was, and named (decision 0030, scope)."""
+def test_ci_a_head_that_is_not_a_merge_is_not_judged(tmp_path: Path) -> None:
+    """Not git failing, but a doubt all the same: not judged (decision 0030, scope)."""
     git(tmp_path, "init", "-q")
     git(tmp_path, "commit", "-q", "--allow-empty", "-m", "one")
-    code, out = _ci(tmp_path)
-    assert code == 0
+    code, out = _ci(tmp_path, head="HEAD")
+    assert code == 3
     assert "not a merge ref" in out[0]
 
 
@@ -160,6 +164,7 @@ def test_the_command_exits_3_and_writes_the_error_line(
 ) -> None:
     repo = merge_repo({"a.py": lines(5), "devloop.toml": '[framework]\nversion = "0.1"\n'})
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", pr_event(repo))
     stall.on("--numstat")
     assert main(["size", "--root", str(repo)]) == 3
     err = capsys.readouterr().err

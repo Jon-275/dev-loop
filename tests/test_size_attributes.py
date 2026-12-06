@@ -16,7 +16,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from conftest import MergeRepo, git, lines
+from conftest import MergeRepo, git, lines, pr_event
 from test_size import _on_pr_branch
 
 from devloop.config import PR, Config, ExcludeBlock
@@ -35,7 +35,7 @@ ATTRIBUTES = {
 
 def _ci(repo: Path, cfg: Config = CFG) -> tuple[int, list[str]]:
     """Run the CI check on ``repo``'s merge ref, with no labels to read."""
-    return run("pull_request", None, repo, cfg, {})
+    return run("pull_request", pr_event(repo), repo, cfg, {"GITHUB_RUN_ATTEMPT": "1"})
 
 
 def _local(repo: Path, cfg: Config = CFG) -> tuple[int, list[str]]:
@@ -58,7 +58,7 @@ def test_the_pull_requests_own_attributes_do_not_change_its_count(
     _driver(repo)
     code, out = _ci(repo) if mode == "ci" else _local(repo)
     assert out[0].startswith("Counted: 1501 changed lines (added + deleted) in 2 files:")
-    assert code == (0 if mode == "ci" else 1)  # CI: no label payload, so advisory
+    assert code == 1  # CI: the first attempt's payload has no label
     assert "over the 800-line limit" in out[-1]
     assert not any(line.startswith("Binary files") for line in out)
 

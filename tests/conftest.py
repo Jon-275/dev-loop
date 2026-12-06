@@ -1,5 +1,6 @@
 """Shared fixtures: real git repositories shaped like GitHub's pull request merge ref."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -154,3 +155,23 @@ def recording_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
     return folder
+
+
+def pr_event(
+    repo: Path,
+    labels: tuple[str, ...] = (),
+    head: str | None = "HEAD^2",
+    number: int = 7,
+) -> str:
+    """Write a ``pull_request`` event payload for ``repo`` and return its path.
+
+    ``head`` is the revision whose commit the payload names as the pull request's head:
+    by default the merge ref's second parent, so the merge is this pull request's. With
+    None the payload names no head. The file goes in the git directory, so no commit sees it.
+    """
+    pr: dict[str, object] = {"number": number, "labels": [{"name": n} for n in labels]}
+    if head is not None:
+        pr["head"] = {"sha": git(repo, "rev-parse", head).strip()}
+    path = Path(git(repo, "rev-parse", "--absolute-git-dir").strip()) / "devloop-event.json"
+    path.write_text(json.dumps({"pull_request": pr}), encoding="utf-8")
+    return str(path)

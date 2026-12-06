@@ -1,6 +1,7 @@
 """``devloop size``: report a pull request's size and flag one over ``pr.max_lines``.
 
-It counts added plus deleted lines on GitHub's merge ref (``HEAD^1..HEAD``), leaving
+It counts added plus deleted lines on GitHub's merge ref (``HEAD^1..HEAD``, or
+``REV^1..REV`` with ``--merge REV``), leaving
 out the paths in ``pr.exclude``, the marked blocks in ``pr.exclude_blocks`` and the
 skill copies ``devloop sync`` writes. Every excluded file is named. No ``.gitattributes``
 changes the count: attributes are read from the empty tree (git 2.41 or later), so only
@@ -10,13 +11,12 @@ A binary file's lines are counted as text, and it is named (decision 0031). Line
 match ``pr.test_paths`` count half: the figure judged is the other lines plus half the
 test lines, rounded up once on the total (decision 0019). Both parts and the raw total
 are printed. Over the limit it fails unless the PR has the ``pr.large_label`` label.
-Some doubts pass with a note: another event, a head that is not a merge ref, labels that
-cannot be read. A git that cannot be read never passes: the size is not judged and the
-check exits 3 (decision 0030), as does a shallow checkout that stops at HEAD.
-
-In CI the limit and the exclusions come from the base's ``devloop.toml``
-(``--config-from``, see :mod:`devloop.rules`), so a pull request cannot raise its own
-limit; a base configuration that cannot be read is an error, not a pass.
+An event with no pull request passes: there is nothing to measure. A pull request is
+measured or not judged, exit 3 (decision 0030): on a git that cannot be read, a shallow
+checkout that stops at the merge, an event other than ``pull_request`` or
+``pull_request_target``, a merge ref missing or not the pull request's (its second
+parent is not the event's head), and labels that cannot be read, or only from a
+re-run's payload, for a pull request over the limit.
 """
 
 from __future__ import annotations
@@ -31,8 +31,8 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 from devloop.config import Config, ExcludeBlock
-from devloop.git import failure, file_at, git, git_raw, is_merge_ref, stops_at_head
-from devloop.github import current_labels
+from devloop.git import GitTimeout, failure, file_at, git, git_raw, is_merge_ref
+from devloop.github import current_labels, head_sha, pull_request
 from devloop.sync import MANIFEST
 
 TOP_FILES = 10
@@ -55,8 +55,13 @@ EMPTY_TREES = {
 }
 #: What ``devloop size`` says when git refuses ``--attr-source`` (added in git 2.41).
 OLD_GIT = "this git does not know --attr-source; devloop size needs git 2.41 or later"
-#: In CI, the merge ref's first parent (the base) and the merge itself.
-MERGE_REF = ("HEAD^1", "HEAD")
+#: The events whose pull request is measured; another that carries one is not judged.
+PR_EVENTS = ("pull_request", "pull_request_target")
+
+
+def merge_ref(rev: str) -> tuple[str, str]:
+    """Return the merge ``rev``'s first parent (the base) and the merge itself."""
+    return f"{rev}^1", rev
 
 
 @dataclass(frozen=True)
@@ -297,7 +302,7 @@ def measure(root: Path, config: Config, revs: tuple[str, str] | None = None) -> 
     if revs is None:
         if not is_merge_ref(root):
             return None
-        revs = MERGE_REF
+        revs = merge_ref("HEAD")
     synced = _synced(root, config.agents.skills_targets, revs)
     blocks = {b.path: b for b in config.pr.exclude_blocks}
     counted: list[FileCount] = []
@@ -350,8 +355,14 @@ def report(size: Size, test_paths: Sequence[str] = ()) -> list[str]:
     return lines
 
 
-def verdict(size: Size, labels: set[str] | None, config: Config) -> tuple[int, str]:
-    """Return (exit code, closing message) for ``size`` and the PR's labels."""
+def verdict(
+    size: Size, labels: set[str] | None, config: Config, source: str = ""
+) -> tuple[int, str]:
+    """Return (exit code, closing message) for ``size`` and the PR's labels.
+
+    Over the limit, labels that could not be read (None) leave it not judged: exit 3,
+    with ``source``, the line that says why.
+    """
     limit, label = config.pr.max_lines, config.pr.large_label
     if size.weighted <= limit:
         return 0, f"Within the limit: {size.weighted} of {limit} ({_parts(size)})."
@@ -360,7 +371,11 @@ def verdict(size: Size, labels: set[str] | None, config: Config) -> tuple[int, s
         f"{size.total} changed in all), over the {limit}-line limit."
     )
     if labels is None:
-        return 0, f"{over} The labels could not be read, so the check passes (advisory)."
+        why = source.removeprefix("Labels: ").rstrip(".")
+        return 3, (
+            f"devloop size: not judged: the labels could not be read ({why}); the size is "
+            f"over the limit ({size.weighted} of {limit}), so the check fails. Re-run the job."
+        )
     if label in labels:
         return 0, f"{over} It has the `{label}` label, so the check passes."
     return 1, (
@@ -424,6 +439,31 @@ def local(root: Path, config: Config, base: str) -> tuple[int, list[str]]:
     return code, [*report(size, config.pr.test_paths), message]
 
 
+def _shallow_at(root: Path, commit: str) -> bool:
+    """Return whether the clone is shallow and stops at ``commit``, so its parents are not there."""
+    if git(root, "rev-parse", "--is-shallow-repository").strip() != "true":
+        return False
+    shallow = Path(git(root, "rev-parse", "--git-path", "shallow").strip())
+    cut = (shallow if shallow.is_absolute() else root / shallow).read_text(encoding="utf-8")
+    return commit in cut.split()
+
+
+def _not_this_merge(rev: str, commits: Sequence[str], head: str) -> str:
+    """Return why ``rev`` (``commits``: it, then its parents) is not ``head``'s merge, or ""."""
+    if len(commits) != 3:
+        return (
+            f"{rev} is not a merge ref, so the pull request was not measured. Check out "
+            "GitHub's merge ref for the pull request (actions/checkout does so on pull_request)."
+        )
+    if commits[2] != head:
+        return (
+            f"{rev} is a merge, but not this pull request's: its second parent is "
+            f"{commits[2]}, the event's pull request head is {head[:64]}, so the pull "
+            "request was not measured. Check out GitHub's merge ref for this pull request."
+        )
+    return ""
+
+
 def run(
     event: str,
     event_path: str | None,
@@ -431,37 +471,63 @@ def run(
     config: Config,
     env: Mapping[str, str],
     base: str | None = None,
+    merge: str = "HEAD",
 ) -> tuple[int, list[str]]:
-    """Return (exit code, output lines) for ``event``: 0, 1, or 3 when git could not be read.
+    """Return (exit code, output lines) for ``event``: 0, 1, or 3 when not judged.
 
-    Labels are read only for a PR over the limit, the one case where they matter. A git
-    that fails, does not answer or stops at HEAD leaves the size not judged: exit 3, never
-    a pass (decision 0030). With ``base``, the committed branch is measured locally
-    instead (:func:`local`).
+    A ``pull_request`` or ``pull_request_target`` event is measured on the merge
+    ``merge`` (HEAD by default), whose second parent must be the event's pull request
+    head. Labels are read only for a PR over the limit, the one case where they matter.
+    Any doubt about the pull request, its size or its labels leaves it not judged:
+    exit 3, never a pass (decision 0030). An event with no pull request passes. With
+    ``base``, the committed branch is measured locally instead (:func:`local`).
     """
     if base is not None:
         return local(root, config, base)
-    if event != "pull_request":
-        return 0, [f"devloop size: not a pull request ({event or 'no event'}); nothing to do."]
+    if not merge or merge.startswith("-"):
+        return 2, [f"devloop size: {merge!r} is not a revision"]
+    if event not in PR_EVENTS:
+        if pull_request(event_path) is None:
+            return 0, [f"devloop size: not a pull request ({event or 'no event'}); nothing to do."]
+        return 3, [
+            f"devloop size: not judged: devloop size measures {' and '.join(PR_EVENTS)}, not "
+            f"{event[:40]}, and this event carries a pull request."
+        ]
+    head = head_sha(event_path)
+    if head is None:
+        return 3, [
+            "devloop size: not judged: the event names no pull request head commit, so the "
+            "merge cannot be checked as this pull request's."
+        ]
+    label = config.pr.large_label
     unknown = (
-        "; the size is unknown, so the check fails. Re-run the job; the "
-        f"`{config.pr.large_label}` label does not help."
+        f"; the size is unknown, so the check fails. Re-run the job; the `{label}` label "
+        "does not help."
     )
     try:
-        size = measure(root, config)
-        cut = size is None and stops_at_head(root)
+        commits = git(root, "rev-list", "--parents", "-n", "1", "--end-of-options", merge).split()
+        cut = len(commits) == 1 and _shallow_at(root, commits[0])
+        why = "" if cut else _not_this_merge(merge, commits, head)
+        size = None if cut or why else measure(root, config, merge_ref(commits[0]))
+    except GitTimeout as error:
+        return 3, [
+            f"{_not_judged(error)}; the size is unknown, so the check fails. A re-run helps "
+            "only if the runner was slow; a file git cannot diff in time cannot be measured. "
+            f"The `{label}` label does not help."
+        ]
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         return 3, [f"{_not_judged(error)}{unknown}"]
     if cut:
         return 3, [
             "devloop size: not judged: git could not be read (the checkout is shallow and "
-            "stops at HEAD, so its parents are not there; fetch at least 2 commits)"
+            f"stops at {merge}, so its parents are not there; fetch at least 2 commits)"
             f"{unknown}"
         ]
     if size is None:
-        return 0, ["devloop size: HEAD is not a merge ref; the size is unknown, passing."]
+        return 3, [f"devloop size: not judged: {why}"]
     if size.weighted <= config.pr.max_lines:
         return 0, [*report(size, config.pr.test_paths), verdict(size, set(), config)[1]]
     labels, source = current_labels(event_path, env)
-    code, message = verdict(size, labels, config)
-    return code, [*report(size, config.pr.test_paths), source, message]
+    code, message = verdict(size, labels, config, source)
+    shown = [] if labels is None else [source]
+    return code, [*report(size, config.pr.test_paths), *shown, message]
