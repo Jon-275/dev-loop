@@ -8,42 +8,27 @@ merge runs with no attributes from the pull request, so it cannot pick a merge d
 
 from __future__ import annotations
 
-import re
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 import devloop.git as git_module
 from devloop.review.gitread import (
-    EMPTY_TREE,
-    SAFE_DIFF,
     GitUnanswered,
     changed_between,
+    empty_tree,
     git_environment,
     hunk_count,
     run_git,
     run_git_diff,
+    safe_diff,
     split_diff,
 )
 from devloop.review.model import Baseline, Increment, ReviewError
 from devloop.review.prompt import prompt_path
 
-#: The empty tree. Merges read their attributes from it, so the pull request's
-#: ``.gitattributes`` cannot pick a merge driver (``merge=union`` would make a
-#: conflicted merge look clean, and so look like a plain merge of the base).
-#: ``git merge-tree`` as the reviewers run it: no attributes from the pull request,
-#: and it writes only objects, never a ref, the index, the working tree or config.
-SAFE_MERGE_TREE = (
-    f"--attr-source={EMPTY_TREE}",
-    "merge-tree",
-    "--write-tree",
-    "--no-messages",
-    "--name-only",
-    "-z",
-)
 #: The most first-parent commits a push may add and still be called merge-only.
 MAX_MERGE_WALK = 20
-_SHA = re.compile(r"[0-9a-f]{40}")
 #: The most carried-over file names the prompt lists; the rest are counted.
 MAX_OTHER_PART_FILES = 50
 
@@ -69,6 +54,31 @@ def _git_code(args: list[str]) -> subprocess.CompletedProcess[str]:
         )
     except subprocess.TimeoutExpired:
         raise GitUnanswered(args, seconds) from None
+
+
+def safe_merge_tree() -> tuple[str, ...]:
+    """Return ``git merge-tree`` as the reviewers run it, in the working directory.
+
+    Merges read their attributes from the empty tree of the repository's object format,
+    so the pull request's ``.gitattributes`` cannot pick a merge driver (``merge=union``
+    would make a conflicted merge look clean, and so look like a plain merge of the base).
+    It writes only objects, never a ref, the index, the working tree or config.
+
+    Raises:
+        ReviewError: the object format is not one devloop knows.
+        GitUnanswered: git did not answer within :data:`~devloop.git.LOCAL_TIMEOUT`.
+        subprocess.CalledProcessError: git failed.
+
+    """
+    tree = empty_tree()
+    return (
+        f"--attr-source={tree}",
+        "merge-tree",
+        "--write-tree",
+        "--no-messages",
+        "--name-only",
+        "-z",
+    )
 
 
 def is_ancestor(older: str, newer: str) -> bool:
@@ -98,9 +108,9 @@ def merge_tree(ours: str, theirs: str) -> tuple[str, tuple[str, ...] | None]:
         ReviewError: git could not merge at all (a missing object, an old git).
 
     """
-    result = _git_code([*SAFE_MERGE_TREE, ours, theirs])
+    result = _git_code([*safe_merge_tree(), ours, theirs])
     tree, *names = result.stdout.split("\0")
-    if result.returncode not in (0, 1) or not _SHA.fullmatch(tree):
+    if result.returncode not in (0, 1) or not git_module.FULL_ID.fullmatch(tree):
         raise ReviewError(f"git merge-tree failed ({result.returncode}): {result.stderr[:300]}")
     conflicts = tuple(name for name in names if name)
     return tree, (None if result.returncode == 1 and not conflicts else conflicts)
@@ -152,10 +162,9 @@ def increment_start(
     if conflicts is None:
         return None
     if conflicts:  # git's own pathspecs decide which conflicted files are reviewed
+        empty = empty_tree()
         reviewed = {
-            p
-            for ref in (tree, previous.head, fork)
-            for p in changed_between(EMPTY_TREE, ref, files)
+            p for ref in (tree, previous.head, fork) for p in changed_between(empty, ref, files)
         }
         if reviewed.intersection(conflicts):
             return None
@@ -226,7 +235,7 @@ def plan(
             nothing_new=(f"No reviewed changes since {baseline.head[:12]}; nothing new to review"),
         )
     interdiff = run_git(
-        ["--literal-pathspecs", *SAFE_DIFF, "--no-renames", start, head, "--", *paths]
+        ["--literal-pathspecs", *safe_diff(None), "--no-renames", start, head, "--", *paths]
     )
     whole = run_git_diff(["--no-renames", f"{base}...{head}", "--", *files])
     parts = split_diff(whole)

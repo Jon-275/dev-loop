@@ -177,19 +177,32 @@ def test_a_timeout_is_both_a_review_error_and_an_os_error() -> None:
     assert isinstance(error, GitTimeout) and not isinstance(error, subprocess.CalledProcessError)
 
 
-@pytest.mark.usefixtures("hanging_git", "short")
+@pytest.fixture()
+def in_a_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Work in an empty repository, so the object format read does not depend on pytest's cwd."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run(repo, "init", "-q")
+    monkeypatch.chdir(repo)
+
+
+@pytest.mark.usefixtures("in_a_repository", "hanging_git")
 def test_a_hosted_review_whose_git_hangs_fails_with_an_annotation(
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("HANG_ON", "diff")
+    # 2 s, not 0.5 s: the object format read before the diff is a real git call, and a
+    # loaded test run can take longer than half a second to start it.
+    monkeypatch.setattr(gitmod, "LOCAL_TIMEOUT", 2.0)
     start = time.monotonic()
     code = review_run.outcome(
         PROVIDER, lambda: " ".join(gitread.changed_files("a" * 40, "b" * 40, REVIEWED_FILES))
     )
-    assert time.monotonic() - start < 5
+    assert time.monotonic() - start < 8
     out, err = capsys.readouterr()
     assert code == 1
     (line,) = out.splitlines()
-    assert line.startswith("::error") and "git diff did not answer within 0.5s" in line
+    assert line.startswith("::error") and "git diff did not answer within 2s" in line
     assert "Traceback" not in out + err
 
 
@@ -210,3 +223,39 @@ def test_the_hardening_flags_are_unchanged(
         "x...y",
     ]
     assert [line for line in env if line.startswith("GIT_")] == []
+
+
+@pytest.mark.usefixtures("in_a_repository", "hanging_git", "short")
+def test_a_hung_object_format_read_fails_with_an_annotation(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HANG_ON", "rev-parse")
+    start = time.monotonic()
+    code = review_run.outcome(PROVIDER, lambda: gitread.run_git_diff(["--name-only"]))
+    assert time.monotonic() - start < 5
+    out, err = capsys.readouterr()
+    assert code == 1
+    (line,) = out.splitlines()
+    assert line.startswith("::error") and "git rev-parse did not answer within 0.5s" in line
+    assert "Traceback" not in out + err
+
+
+def test_a_sha256_repository_diffs_without_its_attributes(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run(repo, "init", "-q", "--object-format=sha256")
+    (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+    commit(repo, "base")
+    (repo / "a.py").write_text("x = 2\n", encoding="utf-8")
+    (repo / ".gitattributes").write_text("* -diff\n", encoding="utf-8")
+    commit(repo, "hide")
+    diff = gitread.run_git_diff(["HEAD~1", "HEAD"], cwd=repo)
+    assert "+x = 2" in diff and "Binary files" not in diff
+
+
+@pytest.mark.usefixtures("unknown_format_git")
+def test_an_unknown_object_format_stops_the_review(tmp_path: Path) -> None:
+    run(tmp_path, "init", "-q")
+    with pytest.raises(ReviewError, match="unknown object format 'sha512'") as raised:
+        gitread.run_git_diff(["--name-only"], cwd=tmp_path)
+    assert not isinstance(raised.value, subprocess.CalledProcessError)

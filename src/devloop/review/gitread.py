@@ -91,17 +91,48 @@ def run_git(args: list[str], cwd: str | Path | None = None) -> str:
     return out
 
 
-#: The working directory is the pull request's checkout, so its ``.gitattributes``
-#: is untrusted: no external diff program or textconv filter is ever run.
-#: The empty tree: diffs read their attributes from it, so the pull request's
-#: ``.gitattributes`` cannot mark its own code binary (``-diff``) and hide it.
-EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-SAFE_DIFF = (f"--attr-source={EMPTY_TREE}", "diff", "--no-ext-diff", "--no-textconv", "--text")
+def empty_tree(cwd: str | Path | None = None) -> str:
+    """Return the empty tree's id in the object format of the repository at ``cwd``.
+
+    ``cwd`` defaults to the working directory, where :func:`run_git` runs.
+
+    Raises:
+        ReviewError: the object format is not one devloop knows.
+        GitUnanswered: git did not answer within :data:`~devloop.git.LOCAL_TIMEOUT`.
+        subprocess.CalledProcessError: git failed.
+
+    """
+    try:
+        return git_module.empty_tree(Path.cwd() if cwd is None else Path(cwd))
+    except git_module.UnknownObjectFormat as error:
+        raise ReviewError(str(error)) from None
+    except GitTimeout:
+        raise GitUnanswered(
+            ["rev-parse", "--show-object-format"], git_module.LOCAL_TIMEOUT
+        ) from None
+
+
+def safe_diff(cwd: str | Path | None = None) -> tuple[str, ...]:
+    """Return ``git diff`` with its hardening options, for the repository at ``cwd``.
+
+    The working directory is the pull request's checkout, so its ``.gitattributes`` is
+    untrusted: no external diff program or textconv filter is ever run, and attributes
+    come from the empty tree of the repository's object format, so the pull request
+    cannot mark its own code binary (``-diff``) and hide it.
+
+    Raises:
+        ReviewError: the object format is not one devloop knows.
+        GitUnanswered: git did not answer within :data:`~devloop.git.LOCAL_TIMEOUT`.
+        subprocess.CalledProcessError: git failed.
+
+    """
+    tree = empty_tree(cwd)
+    return (f"--attr-source={tree}", "diff", "--no-ext-diff", "--no-textconv", "--text")
 
 
 def run_git_diff(args: list[str], cwd: str | Path | None = None) -> str:
     """Run ``git diff`` with ``args``, never through a diff driver the repository names."""
-    return run_git([*SAFE_DIFF, *args], cwd)
+    return run_git([*safe_diff(cwd), *args], cwd)
 
 
 def changed_files(base_sha: str, head_sha: str, files: Sequence[str]) -> list[str]:

@@ -32,7 +32,15 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 from devloop.config import Config, ExcludeBlock
-from devloop.git import GitTimeout, failure, file_at, git, git_raw, is_merge_ref
+from devloop.git import (
+    GitTimeout,
+    empty_tree,
+    failure,
+    file_at,
+    git,
+    git_raw,
+    is_merge_ref,
+)
 from devloop.github import carries_pull_request, current_labels, head_sha
 from devloop.sync import MANIFEST
 
@@ -47,13 +55,6 @@ _OPTIONS = (
     "--no-renames",
     "--ignore-submodules=none",
 )
-#: The empty tree of each object format. Diffs read their attributes from it, so no
-#: ``.gitattributes`` (the pull request's, the base's or the working tree's) changes the
-#: count: ``* -diff`` once made every file binary and counted 0 lines.
-EMPTY_TREES = {
-    "sha1": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
-    "sha256": "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
-}
 #: What ``devloop size`` says when git refuses ``--attr-source`` (added in git 2.41).
 OLD_GIT = "this git does not know --attr-source; devloop size needs git 2.41 or later"
 #: The events whose pull request is measured; another that carries one is not judged.
@@ -129,10 +130,7 @@ def _no_attributes(root: Path) -> str:
         ValueError: the repository's object format is not one devloop knows.
 
     """
-    form = git(root, "rev-parse", "--show-object-format").strip()
-    if form not in EMPTY_TREES:
-        raise ValueError(f"unknown object format {form[:40]!r}")
-    return f"--attr-source={EMPTY_TREES[form]}"
+    return f"--attr-source={empty_tree(root)}"
 
 
 def _explained(error: subprocess.CalledProcessError) -> subprocess.CalledProcessError:

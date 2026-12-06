@@ -265,6 +265,17 @@ def test_a_git_older_than_2_41_is_not_judged(merge_repo: MergeRepo, mode: str) -
     )
 
 
+@pytest.mark.usefixtures("unknown_format_git")
+@pytest.mark.parametrize("mode", ["ci", "local"])
+def test_an_unknown_object_format_is_not_judged(merge_repo: MergeRepo, mode: str) -> None:
+    repo = merge_repo({"a.py": BIG})
+    code, out = _ci(repo) if mode == "ci" else _local(repo)
+    assert code == (3 if mode == "ci" else 2)
+    assert "not judged" in out[-1] and "unknown object format 'sha512'" in out[-1]
+    if mode == "ci":
+        assert "the check fails" in out[-1]
+
+
 def test_a_binary_file_named_like_a_pattern_counts_only_itself(tmp_path: Path) -> None:
     files = {"x*.dat": b"\0\n" * 3, "xy.dat": b"\0\n" * 50}
     out = _ci(_bytes_pr(tmp_path, files, {}))[1]

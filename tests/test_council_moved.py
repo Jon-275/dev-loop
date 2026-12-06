@@ -224,3 +224,16 @@ def test_a_file_named_like_the_range_does_not_confuse_git(
     _commit(root)
     assert main(["plan", "--root", str(root), "--base", "main"]) == 0
     assert capsys.readouterr().out.startswith("Tier 1:")
+
+
+@pytest.mark.usefixtures("unknown_format_git")
+def test_an_unknown_object_format_exits_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _branch(tmp_path)
+    _moved(root)
+    _commit(root)
+    assert main(["plan", "--root", str(root), "--base", "main"]) == 2
+    out, err = capsys.readouterr()
+    assert "Tier" not in out
+    assert "devloop council: unknown object format 'sha512'" in err
