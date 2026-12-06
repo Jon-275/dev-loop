@@ -38,7 +38,13 @@ from devloop.sync import MANIFEST
 TOP_FILES = 10
 SYNC_REASON = "written by devloop sync"
 _HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-_OPTIONS = ("--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none")
+_OPTIONS = (
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--ignore-submodules=none",
+)
 #: The empty tree of each object format. Diffs read their attributes from it, so no
 #: ``.gitattributes`` (the pull request's, the base's or the working tree's) changes the
 #: count: ``* -diff`` once made every file binary and counted 0 lines.
@@ -160,7 +166,7 @@ def _as_text(root: Path, item: FileCount, revs: tuple[str, str]) -> FileCount:
             "--text",
             *revs,
             "--",
-            f":(literal){item.path}",
+            f":(top,literal){item.path}",
         )
     except subprocess.CalledProcessError as error:
         raise _explained(error) from None
@@ -254,7 +260,7 @@ def _split_block(
     root: Path, item: FileCount, block: ExcludeBlock, revs: tuple[str, str]
 ) -> list[FileCount]:
     """Split ``item`` into the lines outside its marked block and those inside."""
-    diff = _diff(root, "-U0", *revs, "--", f":(literal){item.path}")
+    diff = _diff(root, "-U0", *revs, "--", f":(top,literal){item.path}")
     deleted, added = _changed_lines(diff)
     old = _block_lines(file_at(root, revs[0], item.path), block.start, block.end)
     new = _block_lines(file_at(root, revs[1], item.path), block.start, block.end)

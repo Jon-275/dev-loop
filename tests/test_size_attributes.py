@@ -270,3 +270,29 @@ def test_a_binary_file_named_like_a_pattern_counts_only_itself(tmp_path: Path) -
     out = _ci(_bytes_pr(tmp_path, files, {}))[1]
     at = out.index("Binary files, their lines counted as text: 2.")
     assert out[at + 1 : at + 3] == ["       3  x*.dat", "      50  xy.dat"]
+
+
+def test_a_binary_file_counts_when_the_project_is_a_subfolder(tmp_path: Path) -> None:
+    """Diffs name files from the repository's top; the recount reads them from there."""
+    repo = _bytes_pr(tmp_path, {"blob.bin": b"\0\n" * 1000}, {})
+    (repo / "app").mkdir()
+    out = _ci(repo / "app")[1]
+    assert out[0].startswith("Counted: 1000 changed lines (added + deleted) in 1 files:")
+
+
+def test_a_marked_block_is_split_when_the_project_is_a_subfolder(merge_repo: MergeRepo) -> None:
+    start, end = "<!-- gen:start -->", "<!-- gen:end -->"
+    block = ExcludeBlock(path="AGENTS.md", start=start, end=end)
+    cfg = replace(CFG, pr=PR(max_lines=800, exclude_blocks=(block,)))
+    repo = merge_repo({"AGENTS.md": f"{lines(3, 'own')}{start}\n{lines(900, 'gen')}{end}\n"})
+    (repo / "app").mkdir()
+    out = _ci(repo / "app", cfg)[1]
+    assert out[0].startswith("Counted: 3 changed lines (added + deleted) in 1 files:")
+
+
+@pytest.mark.parametrize("key", ["color.ui", "color.diff"])
+def test_colored_diffs_in_git_config_do_not_hide_lines(tmp_path: Path, key: str) -> None:
+    repo = _bytes_pr(tmp_path, {"blob.bin": b"\0\n" * 1000, "a.md": b"x\n"}, {})
+    git(repo, "config", key, "always")
+    out = _ci(repo)[1]
+    assert out[0].startswith("Counted: 1001 changed lines (added + deleted) in 2 files:")
