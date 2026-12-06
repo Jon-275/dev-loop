@@ -157,14 +157,19 @@ def failure(error: OSError | ValueError | subprocess.CalledProcessError) -> str:
     """Say in one line why a git read failed, for a check that could not judge.
 
     A timeout says which command and how long; a failed command, which command, its
-    exit code and the first line git wrote to standard error (at most 200 characters);
-    output that is not UTF-8 (git's file names or error text), so. Never the command
-    line, which holds the root and the revisions.
+    exit code and git's reason from standard error (at most 200 characters): its last
+    ``fatal:`` or ``error:`` line, else its first line that is not a ``hint:`` (git
+    writes advice, such as the grafts deprecation, before its reason); output that is
+    not UTF-8 (git's file names or error text), so. Never the command line, which holds
+    the root and the revisions.
     """
     if isinstance(error, subprocess.CalledProcessError):
         argv = error.cmd if isinstance(error.cmd, list) else []
         said = error.stderr if isinstance(error.stderr, str) else ""
-        first = next((line.strip() for line in said.splitlines() if line.strip()), "")
+        lines = [line.strip() for line in said.splitlines() if line.strip()]
+        lines = [line for line in lines if not line.startswith("hint:")]
+        reasons = [line for line in lines if line.startswith(("fatal:", "error:"))]
+        first = reasons[-1] if reasons else next(iter(lines), "")
         reason = f"git {_verb([str(a) for a in argv[1:]])} exited {error.returncode}"
         return f"{reason}: {first[:_SAID]}" if first else reason
     if isinstance(error, UnicodeDecodeError):

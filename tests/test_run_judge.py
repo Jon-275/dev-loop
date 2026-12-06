@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from conftest import git
 
-from devloop.git import GitTimeout
+from devloop.git import GitTimeout, failure
 from devloop.run.api import WorldError
 from devloop.run.judge import Interrupted, fresh, judge, stoppable
 from devloop.task_file import Task
@@ -166,6 +166,46 @@ def test_a_checkout_that_git_refuses_says_why_without_the_command_line(
     assert said.startswith(f"{'0' * 12} cannot be checked out to judge: ")
     assert "git worktree add exited 128: fatal: " in said, said
     assert str(repo.root) not in said and str(place) not in said and "Command '[" not in said
+
+
+def test_a_checkout_git_cannot_write_says_git_s_fatal_line_not_a_hint(
+    repo: Repo, tmp_path: Path
+) -> None:
+    """Git writes its grafts hints before ``fatal:`` (``GIT_GRAFT_FILE`` is always set).
+
+    The reason is the ``fatal:`` line, which names the judging folder: that output stays
+    on the owner's machine. The command line is still never said.
+    """
+    head = repo.commit("done")
+    judging = tmp_path / "judging"
+    judging.mkdir()
+    judging.chmod(0o555)
+    try:
+        with pytest.raises(WorldError) as caught:
+            fresh(repo.root, judging / "a", repo.task, repo.trusted, head, [], 30, repo.logs)
+    finally:
+        judging.chmod(0o755)
+    said = str(caught.value)
+    assert f"{head[:12]} cannot be checked out to judge: git worktree add exited " in said
+    assert ": fatal: " in said and "hint:" not in said, said
+    assert "Command '[" not in said
+
+
+def test_a_reason_skips_git_s_hints_and_prefers_its_last_fatal_or_error_line() -> None:
+    """``failure`` says git's reason, not the advice git writes before it."""
+    hints = "hint: Support for <GIT_DIR>/info/grafts is deprecated\nhint: turn it off\n"
+    argv = ["git", "-C", "/r", "worktree", "add", "x"]
+    said = failure(subprocess.CalledProcessError(128, argv, "", f"{hints}fatal: no room\n"))
+    assert said == "git worktree add exited 128: fatal: no room"
+    two = f"error: first\n{hints}error: the last one\nwarning: after\n"
+    assert failure(subprocess.CalledProcessError(1, argv, "", two)).endswith(
+        ": error: the last one"
+    )
+    plain = f"{hints}could not do it\nmore\n"
+    assert failure(subprocess.CalledProcessError(1, argv, "", plain)).endswith(": could not do it")
+    assert failure(subprocess.CalledProcessError(1, argv, "", hints)) == (
+        "git worktree add exited 1"
+    )
 
 
 def test_a_checkout_that_times_out_is_not_judged_and_says_git_timed_out(
