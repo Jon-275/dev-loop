@@ -39,15 +39,16 @@ def _merge_main(repo: Path, extra: dict[str, str] | None = None) -> str:
     return _commit(repo, extra or {}, "merge main")
 
 
-@pytest.fixture()
-def pr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+@pytest.fixture(params=["sha1", "sha256"])
+def pr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Path:
     """Return ``main`` with three files and branch ``pr`` (checked out) changing ``app.py``.
 
-    ``main`` then moves on with a change to ``other.py``.
+    ``main`` then moves on with a change to ``other.py``. The repository is made once in
+    each object format, SHA-1 and SHA-256.
     """
     root = tmp_path / "repo"
     root.mkdir()
-    run(root, "init", "-q", "-b", "main")
+    run(root, "init", "-q", "-b", "main", f"--object-format={request.param}")
     _commit(root, {"app.py": "a = 1\n", "lib.py": "b = 1\n", "other.py": "c = 1\n"}, "base")
     run(root, "checkout", "-q", "-b", "pr")
     _commit(root, {"app.py": "a = 2\n"}, "reviewed")
@@ -213,9 +214,15 @@ def test_is_ancestor_raises_when_git_hangs_never_answers() -> None:
     assert time.monotonic() - start < 5
 
 
-@pytest.mark.usefixtures("hanging_git", "short")
-def test_merge_tree_raises_when_git_hangs() -> None:
+@pytest.mark.usefixtures("hanging_git")
+def test_merge_tree_raises_when_git_hangs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HANG_ON", "merge-tree")  # first: the real git makes the repository
+    run(tmp_path, "init", "-q")
+    monkeypatch.chdir(tmp_path)
+    # 2 s, not 0.5 s: the object format read before the merge is a real git call, and a
+    # loaded test run can take longer than half a second to start it.
+    monkeypatch.setattr(gitmod, "LOCAL_TIMEOUT", 2.0)
     start = time.monotonic()
-    with pytest.raises(GitUnanswered, match="^git merge-tree did not answer within 0.5s$"):
+    with pytest.raises(GitUnanswered, match="^git merge-tree did not answer within 2s$"):
         inc.merge_tree("a" * 40, "b" * 40)
-    assert time.monotonic() - start < 5
+    assert time.monotonic() - start < 8
