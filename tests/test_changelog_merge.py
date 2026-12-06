@@ -58,14 +58,36 @@ def test_a_symlink_fragment_in_the_merge_is_an_error(merge_repo: MergeRepo) -> N
     ]
 
 
-def test_a_merge_that_is_not_the_event_s_pull_request_s_is_not_judged(
-    merge_repo: MergeRepo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+#: Each doubt about the merge: what the payload says (or None: no file), and the ref.
+DOUBTS = {
+    "another head": ('{"pull_request": {"head": {"sha": "%s"}}}', "refs/x/pr"),
+    "no payload": (None, "refs/x/pr"),
+    "unreadable payload": ("{not json", "refs/x/pr"),
+    "no head": ('{"pull_request": {"number": 7}}', "refs/x/pr"),
+    "no merge ref": ('{"pull_request": {"head": {"sha": "%s"}}}', "refs/x/gone"),
+}
+
+
+@pytest.mark.parametrize("doubt", DOUBTS)
+def test_every_doubt_about_the_merge_is_not_judged_by_changes_and_changelog(
+    merge_repo: MergeRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, doubt: str
 ) -> None:
-    repo = merge_repo({"changes/good.added.md": "- x\n"}, base=BASE)
-    monkeypatch.setenv("GITHUB_EVENT_PATH", pr_event(repo, head="HEAD^1"))
+    """One check for all three commands: each doubt exits 3, as ``devloop size`` does."""
+    repo = merge_repo({"README.md": "better\n"}, base=BASE)
+    payload, rev = DOUBTS[doubt]
+    event = tmp_path / "event.json"
+    if payload is not None:
+        main_sha = git(repo, "rev-parse", "HEAD^1").strip()
+        event.write_text(payload.replace("%s", main_sha), encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     _unrelated_head(repo)
-    assert _check(repo, "--pr") == 2
-    assert "refs/x/pr is a merge, but not this pull request's" in capsys.readouterr().err
+    out = tmp_path / "out.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    merge = ["--merge", rev, "--config-from", "refs/x/pr^1"]
+    argv = ["changes", "--root", str(repo), "--event", "pull_request_target", *merge]
+    assert main(argv) == 3
+    assert out.read_text(encoding="utf-8").startswith("code=true\ndoc_tests=\nscope=full\n")
+    assert main(["changelog", "--root", str(repo), "check", "--pr", *merge]) == 3
 
 
 @pytest.mark.parametrize("rev", ["-x", "--output=/tmp/p", ""])

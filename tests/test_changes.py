@@ -244,12 +244,3 @@ def test_a_docs_only_merge_on_pull_request_target_is_docs_only(
         "doc_tests=tests/test_readme.py",
         "scope=docs",
     ]
-
-
-def test_a_merge_that_is_not_the_event_s_pull_request_s_runs_everything(
-    merge_repo: MergeRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo = merge_repo({"README.md": "better\n"})
-    monkeypatch.setenv("GITHUB_EVENT_PATH", pr_event(repo, head="HEAD^1"))
-    _unrelated_head(repo)
-    assert _changes(repo, tmp_path, monkeypatch)[:3] == ["code=true", "doc_tests=", "scope=full"]

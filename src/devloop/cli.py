@@ -263,15 +263,26 @@ def _write_changes(values: Mapping[str, str]) -> None:
         print("\n".join(lines))
 
 
+def _changes_not_judged(doubt: str) -> int:
+    """Answer "code changed" for a merge that is not judged, and return 3 so the check fails."""
+    from devloop.scope import outputs
+    from devloop.selection import Scope
+
+    print(f"devloop changes: not judged: {doubt} Every check runs.")
+    _write_changes(outputs(Scope("full", doubt), []))
+    return 3
+
+
 def _changes(args: argparse.Namespace, root: Path) -> int:
-    """Write the scope of a push for GitHub Actions; 0 unless the rules are unreadable.
+    """Write the scope of a push for GitHub Actions; 0 unless it is not judged.
 
     On a pull request, ``--config-from`` reads the rules from the base. If they cannot
     be read the answer is "code changed" and the exit code is 2: never docs-only, never
-    a selection. ``--local --base REV`` prints the working tree's scope as a preview.
+    a selection. With ``--merge``, any doubt about the merge or a git error answers
+    "code changed" and exits 3, not judged. ``--local --base REV`` prints the working
+    tree's scope as a preview.
     """
     from devloop import scope as push_scope
-    from devloop.selection import Scope
 
     if args.local:
         if os.environ.get("GITHUB_ACTIONS"):
@@ -290,10 +301,8 @@ def _changes(args: argparse.Namespace, root: Path) -> int:
             print("Run: python -m pytest " + " ".join(found.selected))
         return 0
     doubt = "" if args.merge is None else _merge_doubt(root, args.merge)
-    if doubt:  # never docs-only, never a selection
-        print(f"devloop changes: not judged: {doubt} Every check runs.")
-        _write_changes(push_scope.outputs(Scope("full", doubt), []))
-        return 0
+    if doubt:  # never docs-only, never a selection, and the check fails
+        return _changes_not_judged(doubt)
     on_pr = args.event in PR_EVENTS  # no other event is ever docs-only or selected
     from_base = on_pr and args.config_from is not None
     try:
@@ -308,8 +317,11 @@ def _changes(args: argparse.Namespace, root: Path) -> int:
         if from_base:
             _write_changes({"code": "true", "doc_tests": "", "scope": "full"})
         raise
-    found = push_scope.for_pull_request(args.event, root, config, from_base, args.merge)
-    tests = changes.doc_tests(root, config.docs, args.merge) if found.kind == "docs" else []
+    try:  # without --merge, a git error is already "full"; with it, not judged
+        found = push_scope.for_pull_request(args.event, root, config, from_base, args.merge)
+        tests = changes.doc_tests(root, config.docs, args.merge) if found.kind == "docs" else []
+    except (OSError, subprocess.CalledProcessError) as error:
+        return _changes_not_judged(f"git could not read {args.merge} ({failure(error)}).")
     print(push_scope.summary(found), end="")
     if found.kind == "docs":
         print(f"The {len(tests)} test files that read documents still run.")
@@ -324,7 +336,7 @@ def _changes(args: argparse.Namespace, root: Path) -> int:
 
 
 def _changelog(args: argparse.Namespace, root: Path) -> int:
-    """Check or build the changelog fragments; return 1 only for invalid fragments."""
+    """Check or build the changelog fragments; 1 for invalid ones, 3 for a merge not judged."""
     if args.action == "build":
         log = load_config(root / CONFIG_FILE).changelog
         try:
@@ -347,7 +359,7 @@ def _changelog(args: argparse.Namespace, root: Path) -> int:
             doubt = f"git could not read the fragments ({failure(exc)})."
     if doubt:
         print(job_log.error("Changelog", f"not judged: {doubt}"), file=sys.stderr)
-        return 2
+        return 3
     for error in errors:
         print(job_log.error("Changelog fragment", error), file=sys.stderr)
     if not errors:

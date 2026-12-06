@@ -522,8 +522,12 @@ def test_dev_loop_checks_never_check_out_the_pull_request() -> None:
 
 
 def test_dev_loop_checks_read_the_pull_request_as_objects() -> None:
-    commands = {"changes": "devloop changes", "changelog": "devloop changelog check --pr"}
-    commands["size"] = "devloop size"
+    event = '--event "$GITHUB_EVENT_NAME" '
+    commands = {
+        "changes": f"devloop changes {event}{FROM_MERGE}",
+        "changelog": f"devloop changelog check --pr {FROM_MERGE}",
+        "size": f"devloop size {event}{FROM_MERGE}",
+    }
     for name in OWN_CHECKS:
         for job_id, job in _load(name)["jobs"].items():
             steps = job["steps"]
@@ -536,7 +540,7 @@ def test_dev_loop_checks_read_the_pull_request_as_objects() -> None:
             assert steps[2]["with"]["enable-cache"] is False
             assert steps[3]["env"] == {"DEVLOOP": "."}
             check = steps[-1]["run"]
-            assert check.startswith(commands[job_id]) and FROM_MERGE in check, job_id
+            assert check == commands[job_id], job_id
             assert len(steps) == 5, job_id
 
 

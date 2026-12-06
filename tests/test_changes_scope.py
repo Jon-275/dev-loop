@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from conftest import MergeRepo, git
+from conftest import MergeRepo, git, pr_event
 from test_size_doubts import _unrelated_head
 
 from devloop.cli import main
@@ -219,6 +219,7 @@ def test_with_merge_the_selection_reads_the_merge_not_the_working_tree(
 ) -> None:
     """``--merge REV``: the change, the files and their imports are REV's git objects."""
     repo = merge_repo({"src/p/a.py": "x = 2\n"}, base=BASE)
+    monkeypatch.setenv("GITHUB_EVENT_PATH", pr_event(repo))
     _unrelated_head(repo)
     out = tmp_path / "out.txt"
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))

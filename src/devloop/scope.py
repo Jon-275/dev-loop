@@ -53,11 +53,12 @@ def for_pull_request(
 ) -> Scope:
     """Return the scope of the pull request checked out at ``root`` (a merge ref).
 
-    With ``rev`` it is that merge's instead, and no file of the working tree is read.
+    With ``rev`` it is that merge's instead, no file of the working tree is read, and a
+    git error is raised.
     """
     skills = (config.skills.project, *config.agents.skills_targets)
     if config.checks is None:
-        code, _ = decide(event, root, config.docs, skills, rev or "HEAD")
+        code, _ = decide(event, root, config.docs, skills, rev)
         if not code:
             return Scope("docs", "every changed file is a document")
         return Scope("full", "no [checks] table: every test runs on a code change")
@@ -73,6 +74,8 @@ def for_pull_request(
         files = _tracked(root) if rev is None else blob_paths(root, rev)
         tests = doc_tests(root, config.docs, rev)
     except (OSError, subprocess.CalledProcessError) as error:
+        if rev is not None:  # the caller fails closed: not judged
+            raise
         return Scope("full", f"git could not read the change: {type(error).__name__}")
     return _select(listed, files, root, config, config.checks, tests, rev)
 

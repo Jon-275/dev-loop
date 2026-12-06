@@ -33,8 +33,8 @@ from pathlib import Path
 
 from devloop.config import Config, ExcludeBlock
 from devloop.git import GitTimeout, failure, file_at, git, git_raw, is_merge_ref
-from devloop.github import carries_pull_request, current_labels, head_sha
-from devloop.merge_rev import PR_EVENTS, merge_ref, not_this_merge
+from devloop.github import carries_pull_request, current_labels
+from devloop.merge_rev import PR_EVENTS, merge_ref, not_this_merge, payload_head
 from devloop.sync import MANIFEST
 
 TOP_FILES = 10
@@ -491,12 +491,9 @@ def run(
             f"devloop size: not judged: devloop size measures {' and '.join(PR_EVENTS)}, not "
             f"{event[:40]}, and this event carries a pull request."
         ]
-    head = head_sha(event_path)
-    if head is None:
-        return 3, [
-            "devloop size: not judged: the event names no pull request head commit, so the "
-            "merge cannot be checked as this pull request's."
-        ]
+    head, doubt = payload_head(event_path)
+    if doubt:
+        return 3, [f"devloop size: not judged: {doubt}"]
     label = config.pr.large_label
     unknown = (
         f"; the size is unknown, so the check fails. Re-run the job; the `{label}` label "

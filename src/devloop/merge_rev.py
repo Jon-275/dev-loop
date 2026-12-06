@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from devloop.git import git, git_raw
-from devloop.github import head_sha, pull_request
+from devloop.github import head_sha
 
 #: The events whose pull request is judged; another that carries one is not judged.
 PR_EVENTS = ("pull_request", "pull_request_target")
@@ -59,17 +59,19 @@ def not_this_merge(rev: str, found: Sequence[str], head: str) -> str:
     return ""
 
 
-def merge_doubt(root: Path, rev: str, event_path: str | None) -> str:
-    """Return why ``rev`` is not the event's pull request's merge, or "".
+def payload_head(event_path: str | None) -> tuple[str, str]:
+    """Return (the payload's pull request head commit, "") or ("", why there is none).
 
-    "" too when the payload carries no pull request: there is no head to compare.
+    A payload that is missing or cannot be read names no head: the merge is not judged.
     """
-    if pull_request(event_path) is None:
-        return ""
     head = head_sha(event_path)
-    if head is None:
-        return NO_HEAD
-    return not_this_merge(rev, commits(root, rev), head)
+    return (head, "") if head else ("", NO_HEAD)
+
+
+def merge_doubt(root: Path, rev: str, event_path: str | None) -> str:
+    """Return why ``rev`` is not the event's pull request's merge, or "" when it is."""
+    head, doubt = payload_head(event_path)
+    return doubt or not_this_merge(rev, commits(root, rev), head)
 
 
 def tree_entries(root: Path, rev: str, folder: str = "") -> list[tuple[str, str, str]]:

@@ -70,19 +70,22 @@ def doc_tests(root: Path, docs: Docs, rev: str | None = None) -> list[str]:
 
 
 def decide(
-    event: str, root: Path, docs: Docs, code_dirs: Sequence[str] = (), rev: str = "HEAD"
+    event: str, root: Path, docs: Docs, code_dirs: Sequence[str] = (), rev: str | None = None
 ) -> tuple[bool, list[str]]:
-    """Return (code changed, changed files) for ``event`` on the merge ``rev``.
+    """Return (code changed, changed files) for ``event`` on HEAD's merge, or ``rev``'s.
 
-    Every doubt is "code changed".
+    Every doubt is "code changed". With ``rev`` a git error is raised, not swallowed.
     """
     if event not in PR_EVENTS:
         return True, []
+    merge = rev or "HEAD"
     try:
-        if not is_merge(root, rev):
+        if not is_merge(root, merge):
             return True, []
-        names = git(root, "diff", "--name-only", "-z", "--no-renames", *merge_ref(rev))
+        names = git(root, "diff", "--name-only", "-z", "--no-renames", *merge_ref(merge))
     except (OSError, subprocess.CalledProcessError):
+        if rev is not None:
+            raise
         return True, []
     files = [name for name in names.split("\0") if name]
     return not docs_only(files, docs, code_dirs), files
