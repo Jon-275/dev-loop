@@ -31,6 +31,12 @@ pull request's own copy. The checks that judge a pull request do not use that co
   the base commit. A pull request cannot widen `docs.files`, raise `pr.max_lines`, add
   to `pr.exclude` or `pr.test_paths`, or move `changelog.dir` for its own run. A change
   to these settings takes effect from the next pull request.
+- **No `.gitattributes` changes the size.** `devloop size` reads attributes from the
+  empty tree, not from the checkout, so `* -diff` or `* binary` in the pull request (or
+  in the base) cannot make its files count 0 lines. A file is binary only by its
+  content; it counts 0 lines and is named under "Binary files git counts no lines in".
+  A submodule counts even if `.gitmodules` says `ignore = all`. This needs git 2.40 or
+  later; an older git leaves the size not judged.
 - **Except dev-loop's own size check.** In this repository `repository-pr-size.yml`
   runs on `pull_request` and calls `pr-size.yml` with `devloop: .`, so a pull request's
   own workflow files and its own `size.py` judge it: it could change how it is counted,

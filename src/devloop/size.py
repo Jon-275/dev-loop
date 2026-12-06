@@ -2,7 +2,9 @@
 
 It counts added plus deleted lines on GitHub's merge ref (``HEAD^1..HEAD``), leaving
 out the paths in ``pr.exclude``, the marked blocks in ``pr.exclude_blocks`` and the
-skill copies ``devloop sync`` writes. Every excluded file is named. Lines in files that
+skill copies ``devloop sync`` writes. Every excluded file is named. No ``.gitattributes``
+changes the count: attributes are read from the empty tree, so a file is binary only by
+its content; a binary file counts no lines and is named (git 2.40 or later). Lines in files that
 match ``pr.test_paths`` count half: the figure judged is the other lines plus half the
 test lines, rounded up once on the total (decision 0019). Both parts and the raw total
 are printed. Over the limit it fails unless the PR has the ``pr.large_label`` label.
@@ -34,7 +36,16 @@ from devloop.sync import MANIFEST
 TOP_FILES = 10
 SYNC_REASON = "written by devloop sync"
 _HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-_OPTIONS = ("--no-ext-diff", "--no-textconv", "--no-renames")
+_OPTIONS = ("--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none")
+#: The empty tree of each object format. Diffs read their attributes from it, so no
+#: ``.gitattributes`` (the pull request's, the base's or the working tree's) changes the
+#: count: ``* -diff`` once made every file binary and counted 0 lines.
+EMPTY_TREES = {
+    "sha1": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "sha256": "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+}
+#: What ``devloop size`` says when git refuses ``--attr-source`` (added in git 2.40).
+OLD_GIT = "this git does not know --attr-source; devloop size needs git 2.40 or later"
 #: In CI, the merge ref's first parent (the base) and the merge itself.
 MERGE_REF = ("HEAD^1", "HEAD")
 
@@ -48,6 +59,7 @@ class FileCount:
     deleted: int
     reason: str = ""
     test: bool = False
+    binary: bool = False
 
     @property
     def lines(self) -> int:
@@ -91,13 +103,39 @@ class Size:
         return sum(item.lines for item in self.excluded)
 
 
+def _diff(root: Path, *args: str) -> str:
+    """Run ``git diff`` with ``args`` and no attributes from any ``.gitattributes``.
+
+    Attributes come from the empty tree of the repository's object format, so a file
+    is binary only by its content. A git older than 2.40 refuses ``--attr-source``: that
+    is raised as a failure that says so, never measured without it.
+
+    Raises:
+        ValueError: the repository's object format is not one devloop knows.
+        subprocess.CalledProcessError: git failed, or is older than 2.40.
+
+    """
+    form = git(root, "rev-parse", "--show-object-format").strip()
+    if form not in EMPTY_TREES:
+        raise ValueError(f"unknown object format {form[:40]!r}")
+    try:
+        return git(root, f"--attr-source={EMPTY_TREES[form]}", "diff", *_OPTIONS, *args)
+    except subprocess.CalledProcessError as error:
+        said = error.stderr if isinstance(error.stderr, str) else ""
+        if "unknown option" in said and "attr-source" in said:
+            raise subprocess.CalledProcessError(
+                error.returncode, error.cmd, error.output, OLD_GIT
+            ) from None
+        raise
+
+
 def _numstat(root: Path, revs: tuple[str, str]) -> list[FileCount]:
     """Return each file's added and deleted lines from ``revs[0]`` to ``revs[1]``.
 
-    A binary file counts 0.
+    A file git counts no lines in (binary by its content) counts 0 and is marked binary.
     """
     counts = []
-    for record in git(root, "diff", "--numstat", "-z", *_OPTIONS, *revs).split("\0"):
+    for record in _diff(root, "--numstat", "-z", *revs).split("\0"):
         if record:
             added, deleted, path = record.split("\t", 2)
             counts.append(
@@ -105,6 +143,7 @@ def _numstat(root: Path, revs: tuple[str, str]) -> list[FileCount]:
                     path,
                     int(added) if added.isdigit() else 0,
                     int(deleted) if deleted.isdigit() else 0,
+                    binary=added == "-" and deleted == "-",
                 )
             )
     return counts
@@ -166,7 +205,7 @@ def _split_block(
     root: Path, item: FileCount, block: ExcludeBlock, revs: tuple[str, str]
 ) -> list[FileCount]:
     """Split ``item`` into the lines outside its marked block and those inside."""
-    diff = git(root, "diff", "-U0", *_OPTIONS, *revs, "--", item.path)
+    diff = _diff(root, "-U0", *revs, "--", item.path)
     deleted, added = _changed_lines(diff)
     old = _block_lines(file_at(root, revs[0], item.path), block.start, block.end)
     new = _block_lines(file_at(root, revs[1], item.path), block.start, block.end)
@@ -227,7 +266,7 @@ def _parts(size: Size) -> str:
 
 
 def report(size: Size, test_paths: Sequence[str] = ()) -> list[str]:
-    """Return the counted total and its parts, the largest files and every excluded file."""
+    """Return the counted total and its parts, the largest files, binary and excluded files."""
     halved = f"pr.test_paths: {', '.join(test_paths)}; counted at half"
     lines = [
         f"Counted: {size.total} changed lines (added + deleted) in {len(size.counted)} files: "
@@ -240,6 +279,10 @@ def report(size: Size, test_paths: Sequence[str] = ()) -> list[str]:
         for i in largest:
             half = "  (tests, half)" if i.test else ""
             lines.append(f"  {i.lines:6d}  (+{i.added} -{i.deleted})  {i.path}{half}")
+    binary = sorted(i.path for i in size.counted if i.binary)
+    if binary:
+        lines.append(f"Binary files git counts no lines in: {len(binary)}.")
+        lines += [f"  {path}" for path in binary]
     lines.append(f"Excluded: {size.excluded_total} lines in {len(size.excluded)} files.")
     lines += [
         f"  {i.lines:6d}  {i.path}: {i.reason}"

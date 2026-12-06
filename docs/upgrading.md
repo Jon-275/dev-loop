@@ -95,6 +95,14 @@ copy the pin from the release's notes.
   and now names git and why rather than asking whether the base is fetched; a `--base`
   that starts with `-` is refused.
 
+- **No `.gitattributes` changes the size.** `devloop size` once read the checkout's
+  `.gitattributes`, so a pull request that added `* -diff` counted 0 lines. It now
+  ignores every `.gitattributes`. A text file you marked `-diff` or `binary` (a lock
+  file, say) to keep it out of the count now counts: list it in `pr.exclude` instead,
+  where it is named. A file binary by its content still counts 0 lines and is now named.
+  `devloop size` needs git 2.40 or later (Ubuntu 24.04 has 2.43); on an
+  older git it is not judged: exit 3 in CI, 2 with `--base`.
+
 - **Doctor checks the pins.** `devloop doctor --check` now fails while the project's
   workflows name more than one ref of `Jon-275/dev-loop`, a branch, or a job's `devloop`
   input at another ref than its call, or while a tag or wheel pin is of another minor than
