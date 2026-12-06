@@ -52,6 +52,10 @@ TEST_JOB = "Every check"
 MERGEABLE_WAITS = (3.0, 6.0, 12.0)
 _REPO = re.compile(r"[\w.-]+/[\w.-]+")
 _SHA = re.compile(r"[0-9a-f]{40,64}")
+#: GitHub's form of a time, in UTC: two of them compare as text in the order of time.
+_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+#: How a commit stands to the default branch, by GitHub's comparison: on it, or not.
+_CONTAINED = {"behind": True, "identical": True, "ahead": False, "diverged": False}
 
 
 class GitHub(Protocol):
@@ -190,13 +194,44 @@ def _lane_of(hub: GitHub, repo: str, pull: dict[str, Any], gate: Gate) -> tuple[
     return found, len(files)
 
 
+def _is_job(name: object, job: str) -> bool:
+    """Return whether a job's ``name`` names ``job``: its last `` / `` part is exactly it.
+
+    GitHub names a job of a called workflow ``<caller job> / <job>``, once per level of
+    calls, and the caller's job name is the project's own.
+    """
+    return isinstance(name, str) and name.rsplit(" / ", 1)[-1] == job
+
+
+def _stamp(value: object, what: str) -> str:
+    """Return ``value`` when it is a time in GitHub's form; raises when it is not."""
+    if not isinstance(value, str) or not _STAMP.fullmatch(value):
+        raise fb.FeedbackError(f"{what} in GitHub's form")
+    return value
+
+
+def _contained(answer: object) -> bool:
+    """Return whether a comparison with the default branch puts the commit on it.
+
+    Only an answer GitHub documents is one: anything else raises, never "not on it".
+    """
+    status = _field(answer, "status")
+    if not isinstance(status, str) or status not in _CONTAINED:
+        raise fb.FeedbackError(
+            "the comparison of a full run's commit with the default branch could not be read"
+        )
+    return _CONTAINED[status]
+
+
 def _job_ends(hub: GitHub, repo: str, run_id: int, finished: bool) -> tuple[str | None, str | None]:
     """Return how the run's bind and test jobs ended (``None`` while one has not).
 
     A run not yet finished may list no job yet (queued, or held by its concurrency
     group): both are ``None``, so the gate waits. A finished run without one of the two
     jobs (cancelled while pending, or failed at start-up) is ``"missing"``: never a pass,
-    and not a test that failed. Two jobs of one name cannot be told apart: could not check.
+    and not a test that failed. A job is named by the last `` / `` part of its name
+    (:func:`_is_job`), so ``full / Not Every check`` is not the test job. Two jobs of one
+    name cannot be told apart: could not check.
     Every page of the run's jobs is read before a job is called missing; a page that
     cannot be read, more pages than :data:`MAX_PAGES`, or fewer jobs than the answer's
     ``total_count`` is could not check.
@@ -205,7 +240,7 @@ def _job_ends(hub: GitHub, repo: str, run_id: int, finished: bool) -> tuple[str 
     listed = _pages(hub, path, "jobs", counted=True)
     ends: dict[str, str | None] = {}
     for key, name in (("bind", BIND_JOB), ("test", TEST_JOB)):
-        mine = [job for job in listed if str(job.get("name", "")).endswith(name)]
+        mine = [job for job in listed if _is_job(job.get("name"), name)]
         if len(mine) > 1:
             raise fb.FeedbackError(f"a full run has two {key} jobs of full-checks.yml")
         if not mine:
@@ -249,6 +284,12 @@ def _full_runs(
     an older name of it) can never be verified, so nothing more is read for it: no
     comparison, no workflow file and no jobs. It still counts toward the bound, and a run
     named for this tree with no id or commit is could not check, whatever its path.
+
+    ``made`` and the ``created_at`` of each finished run named for this pull request and
+    head are times in GitHub's form, or the read is could not check: they are compared as
+    text. A named run's comparison with the default branch is ``ahead``, ``behind``,
+    ``identical`` or ``diverged``, asked for with one commit and one file; any other
+    answer is could not check, never "not on the default branch".
     """
     default = str(_field(pull, "base", "repo", "default_branch"))
     since = str(_field(pull, "created_at") or "")
@@ -266,8 +307,12 @@ def _full_runs(
         for run in batch:
             shown = str(run.get("display_title"))
             finished = run.get("status") == "completed"
-            if shown.startswith(prefix) and finished and str(run.get("created_at")) >= made:
-                counted.add(run.get("id"))  # this head, whatever tree or text it names
+            if shown.startswith(prefix) and finished:
+                created = _stamp(
+                    run.get("created_at"), "a full run for this head has no creation time"
+                )
+                if created >= made:
+                    counted.add(run.get("id"))  # this head, whatever tree or text it names
             if full_run.parse(shown) is None:
                 unparsed += 1
                 continue
@@ -293,8 +338,8 @@ def _full_runs(
         run_id, sha = run.get("id"), run.get("head_sha")
         if type(run_id) is not int or not isinstance(sha, str) or not _SHA.fullmatch(sha):
             raise fb.FeedbackError("a full run has no id or commit")
-        where = hub.get(f"repos/{repo}/compare/{quote(default, safe='')}...{sha}")
-        contained = isinstance(where, dict) and where.get("status") in ("behind", "identical")
+        where = hub.get(f"repos/{repo}/compare/{quote(default, safe='')}...{sha}?per_page=1&page=1")
+        contained = _contained(where)
         bind, test = _job_ends(hub, repo, run_id, run.get("status") == "completed")
         found.append(
             rules.FullRun(
@@ -367,7 +412,7 @@ def _full(
         raise fb.FeedbackError("the test merge names no tree")
     default = str(_field(pull, "base", "repo", "default_branch"))
     title = full_run.title(int(pull["number"]), head, tree)
-    made = str(_field(commit, "committer", "date") or "")
+    made = _stamp(_field(commit, "committer", "date"), "the test merge has no commit date")
     runs, started = _full_runs(hub, repo, gate, pull, title, made)
     path = f".github/workflows/{gate.full_workflow}"
     answer = rules.full_signal(runs, title=title, path=path, default=default, started=started)
