@@ -40,6 +40,7 @@ SYNC_REASON = "written by devloop sync"
 _HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 _OPTIONS = (
     "--no-color",
+    "--no-relative",
     "--no-ext-diff",
     "--no-textconv",
     "--no-renames",

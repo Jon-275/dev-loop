@@ -296,3 +296,12 @@ def test_colored_diffs_in_git_config_do_not_hide_lines(tmp_path: Path, key: str)
     git(repo, "config", key, "always")
     out = _ci(repo)[1]
     assert out[0].startswith("Counted: 1001 changed lines (added + deleted) in 2 files:")
+
+
+def test_diff_relative_in_git_config_does_not_hide_files(tmp_path: Path) -> None:
+    """``diff.relative`` would limit a subfolder project's diff to that subfolder."""
+    repo = _bytes_pr(tmp_path, {"blob.bin": b"\0\n" * 1000, "a.md": b"x\n"}, {})
+    git(repo, "config", "diff.relative", "true")
+    (repo / "app").mkdir()
+    out = _ci(repo / "app")[1]
+    assert out[0].startswith("Counted: 1001 changed lines (added + deleted) in 2 files:")

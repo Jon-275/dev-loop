@@ -5,7 +5,7 @@
   `.gitattributes` changes the count, and a file git calls binary has its lines counted
   as text and is named, with its lines
   ([decision 0031](docs/decisions/0031-size-counts-every-file.md)). A submodule counts
-  even when `.gitmodules` says `ignore = all`, a colored-diff setting in git config
+  even when `.gitmodules` says `ignore = all`, a colored-diff or `diff.relative` setting in git config
   hides no lines, and a project in a repository subfolder counts its binary files and
   marked blocks in full. A text file kept out of the count with
   `-diff`, and a real binary such as an image, now count: list them in `pr.exclude`.
