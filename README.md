@@ -1,7 +1,7 @@
 # dev-loop
 
 A standard review and delivery loop across coding agents. Review rules come from one
-source and are enforced in the CI/CD process.
+source and are enforced in CI.
 
 It works with Claude Code, Codex, Gemini CLI, Antigravity CLI, Cursor and Copilot.
 
