@@ -416,3 +416,22 @@ def test_no_session_starts_in_a_worktree_the_owner_locked(
     assert sum(1 for e in world.log if e[0] == "session") == sessions
     assert stop.kind == "owner"
     assert "a waits for you: the worktree of run/a is locked (mine)" in stop.reason
+
+
+def test_no_session_starts_when_the_worktree_folder_is_gone(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder deleted while git still lists it makes that task wait; the run goes on."""
+    world = _world()
+    world.raises["checks"] = WorldError("GitHub did not answer")
+    _run(world, tmp_path)
+    sessions = sum(1 for e in world.log if e[0] == "session")
+    clone.prepare(TASK, clone.trusted())
+    shutil.rmtree(clone.worktree("a"))
+    assert clone._listed(clone.worktree("a")) is not None  # git still lists it
+    monkeypatch.setattr(world, "ready", clone.ready)
+    monkeypatch.setattr(world, "judge", lambda task, trusted, head: False)  # the gate fails
+    stop = _run(world, tmp_path)
+    assert sum(1 for e in world.log if e[0] == "session") == sessions
+    assert stop.kind == "owner"
+    assert "a waits for you: the worktree of run/a is missing" in stop.reason

@@ -438,12 +438,17 @@ class Clone:
         return self.head(task)
 
     def ready(self, task: Task) -> None:
-        """Raise Unfinished when the task's worktree is locked, not listed, or mid-merge.
+        """Raise Unfinished when the task's worktree is missing, locked, not listed, or mid-merge.
 
         A task with an open pull request reaches its review session without
         :meth:`prepare`, so a session checks here what ``prepare`` checks.
         """
         path = self.worktree(task.id)
+        if not path.exists():  # git may still list it: no git command may run there
+            raise Unfinished(
+                f"the worktree of {branch(task.id)} is missing: {path} is gone; run "
+                f"`git worktree prune`, then `devloop run --release {task.id}`"
+            )
         self._finished(path)
         self._no_merge_left(task.id, path)
 
