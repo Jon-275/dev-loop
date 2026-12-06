@@ -399,7 +399,11 @@ class Clone:
         return Changes(tuple(paths), frozenset(added), frozenset(submodules))
 
     def contains(self, head: str, commit: str) -> bool:
-        """Return whether ``commit`` is in ``head``'s history (false when git cannot tell)."""
+        """Return whether ``commit`` is in ``head``'s history (false when git fails).
+
+        A git that does not answer raises :class:`~devloop.git.GitTimeout`, so the run
+        stops not judged and never catches up (merges) from a read that did not answer.
+        """
         return in_history(self.root, commit, head)
 
     def catch_up(self, task: Task, trusted: str) -> str | None:

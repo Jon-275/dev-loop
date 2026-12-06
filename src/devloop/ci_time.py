@@ -202,12 +202,12 @@ class SetupError(Exception):
 def repository(root: Path, given: str | None, env: Mapping[str, str]) -> str | None:
     """Return ``owner/name`` from ``--repo``, ``GITHUB_REPOSITORY`` or the ``origin`` remote.
 
-    ``None`` when there is none (no origin, or not on github.com); a ``git`` that does not
-    answer within ``LOCAL_TIMEOUT`` is ``SetupError``, never "no origin".
+    ``None`` when there is none (no origin, or not on github.com); a ``git`` or ``ssh -G``
+    that does not answer within ``LOCAL_TIMEOUT`` is ``SetupError``, never "no origin".
     """
     text = given or env.get("GITHUB_REPOSITORY", "")
     if not text:
-        from devloop.pr_open import repo_from_url
+        from devloop.pr_open import HostUnresolved, repo_from_url
 
         try:
             url = subprocess.run(
@@ -223,7 +223,10 @@ def repository(root: Path, given: str | None, env: Mapping[str, str]) -> str | N
             ) from None
         except (OSError, subprocess.CalledProcessError):
             return None
-        found = repo_from_url(url, run=subprocess.run) or ""
+        try:
+            found = repo_from_url(url, run=subprocess.run) or ""
+        except HostUnresolved as error:
+            raise SetupError(f"origin's host is not known: {error}") from None
         text = found.removeprefix("github.com/") if found.startswith("github.com/") else ""
     return text if REPO.fullmatch(text) and not text.endswith(("/.", "/..")) else None
 

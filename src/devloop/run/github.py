@@ -26,7 +26,7 @@ from typing import Any, Literal
 
 from devloop.council_report import Verdict
 from devloop.council_status import covers
-from devloop.pr_open import Runner, repo_from_url
+from devloop.pr_open import HostUnresolved, Runner, repo_from_url
 from devloop.run.api import Checks, PullRequest, Status, WorldError
 from devloop.run.local import branch
 from devloop.task_file import Task
@@ -348,10 +348,14 @@ def for_clone(root: Path, base: str, origin: str, run: Runner = subprocess.run) 
     to the host it connects to, as ``devloop status`` does.
 
     Raises:
-        WorldError: ``origin`` is not a GitHub repository's address.
+        WorldError: ``origin`` is not a GitHub repository's address, or its ssh host
+            alias could not be resolved (``ssh -G`` did not answer).
 
     """
-    found = repo_from_url(origin, run=run)
+    try:
+        found = repo_from_url(origin, run=run)
+    except HostUnresolved as error:
+        raise WorldError(f"origin's host is not known: {error}") from error
     if found is None or not found.startswith("github.com/"):
         raise WorldError(f"origin {origin!r} is not a repository on github.com")
     return GitHub(base, found.removeprefix("github.com/"), lambda args: gh(args, cwd=root))

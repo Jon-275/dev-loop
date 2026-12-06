@@ -22,7 +22,8 @@ proof. Only git is asked; no model is called and no key is read.
 
 It fails open, with a warning, only when it cannot ask GitHub: ``gh`` missing or signed
 out, a timeout, or no network. A remote that is not a GitHub repository is not checked
-(a warning). Any other failure refuses the push.
+(a warning). Any other failure refuses the push, a local ``git`` or ``ssh -G`` that does
+not answer within :data:`LOCAL_TIMEOUT` included.
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ from typing import Any
 
 from devloop import local_review
 from devloop.atomic import NotFlushed, replace_file
+from devloop.git import GitTimeout
 
 #: Seconds to wait for ``gh``; past this the guard fails open.
 GH_TIMEOUT = 15.0
@@ -98,8 +100,23 @@ def redact_url(url: str) -> str:
     return url
 
 
+class HostUnresolved(Exception):
+    """``ssh -G`` did not answer, so the host an ssh alias connects to is not known.
+
+    Not an ``OSError``: no caller may read it as "no remote" or "not on github.com".
+    """
+
+
 def _ssh_hostname(alias: str, run: Runner) -> str:
-    """Return the host an ssh alias (``Host github-work`` in ssh config) connects to."""
+    """Return the host an ssh alias (``Host github-work`` in ssh config) connects to.
+
+    With no ``ssh`` to run, or one that fails, it is the alias itself, as no ssh config
+    applies.
+
+    Raises:
+        HostUnresolved: ``ssh -G`` did not answer within :data:`LOCAL_TIMEOUT`.
+
+    """
     if alias.startswith("-"):
         return alias  # never an ssh option
     try:
@@ -110,7 +127,9 @@ def _ssh_hostname(alias: str, run: Runner) -> str:
             timeout=LOCAL_TIMEOUT,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        raise HostUnresolved(f"ssh -G did not answer within {LOCAL_TIMEOUT:g}s") from None
+    except OSError:
         return alias
     for line in (done.stdout or "").splitlines() if done.returncode == 0 else []:
         key, _, value = line.partition(" ")
@@ -124,6 +143,10 @@ def repo_from_url(url: str, *, run: Runner | None = None) -> str | None:
 
     Local paths, ``file://`` URLs and bare remote names give None. With ``run``,
     an ssh host alias is resolved to the host it connects to.
+
+    Raises:
+        HostUnresolved: ``ssh -G`` did not answer for an ssh host alias.
+
     """
     url = url.strip()
     if not url or url.startswith(("/", ".", "file:")):
@@ -297,14 +320,20 @@ def check_push(
 
 
 def _git_output(args: Sequence[str], run: Runner, *, empty: bool = False) -> str | None:
-    """Return the stripped output of a git command, or None when it fails.
+    """Return the stripped output of a git command, or None when git fails or cannot run.
 
     Empty output is a failure too, unless ``empty`` says it is an answer (a list of
     nothing).
+
+    Raises:
+        GitTimeout: git did not answer within :data:`LOCAL_TIMEOUT`; never None.
+
     """
     try:
         done = run(list(args), capture_output=True, text=True, timeout=LOCAL_TIMEOUT, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        raise GitTimeout(args[1:], LOCAL_TIMEOUT) from None
+    except OSError:
         return None
     out = (done.stdout or "").strip()
     return out if done.returncode == 0 and (out or empty) else None
@@ -323,21 +352,26 @@ def review_note(push: Push, run: Runner) -> str:
     if push.sha is None:
         return ""
     run_review = "devloop review --local --provider <name> (the review-locally skill)"
-    common = _git_output(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], run)
-    listed = _git_output(  # the branch's own commits: none another remote branch holds
-        [
-            "git",
-            "rev-list",
-            f"--max-count={local_review.LOOK_BACK}",
-            push.sha,
-            "--not",
-            f"--exclude=*/{push.branch}",  # matched against the name after refs/remotes/
-            "--remotes",
-            "--",
-        ],
-        run,
-        empty=True,
-    )
+    try:
+        common = _git_output(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], run
+        )
+        listed = _git_output(  # the branch's own commits: none another remote branch holds
+            [
+                "git",
+                "rev-list",
+                f"--max-count={local_review.LOOK_BACK}",
+                push.sha,
+                "--not",
+                f"--exclude=*/{push.branch}",  # matched against the name after refs/remotes/
+                "--remotes",
+                "--",
+            ],
+            run,
+            empty=True,
+        )
+    except GitTimeout as error:  # a note, never a refusal: the review record is advice
+        return f"note: could not read the local review records ({error}); not checked."
     if common is None or listed is None:
         return "note: could not read the local review records (git failed); not checked."
     if not listed:  # every commit is on another remote branch: none of its own to review
@@ -367,9 +401,20 @@ def _report(
     run: Runner,
 ) -> bool:
     """Check every push to ``url``; True when any is refused. Messages go to stderr."""
-    repo = repo_from_url(url, run=run)
+    try:
+        repo, unresolved = repo_from_url(url, run=run), ""
+    except HostUnresolved as error:  # a local failure, not GitHub unavailable: refuse
+        repo, unresolved = None, str(error)
     refused = False
     for push in pushes:
+        if unresolved:
+            verdict = _broken(push.branch, unresolved)
+            if env.get(OVERRIDE) == "1":
+                print(f"warning: {OVERRIDE}=1; {verdict.message}", file=sys.stderr)
+            else:
+                print(verdict.message, file=sys.stderr)
+                refused = True
+            continue
         if repo is None:
             reason = f"{source} {redact_url(url)!r} is not a GitHub repository"
             print(_fail_open(push.branch, reason).message, file=sys.stderr)
@@ -422,13 +467,21 @@ def install(run: Runner = subprocess.run) -> int:
 
     A pre-push hook generated by pre-commit keeps its place and the guard becomes
     ``pre-push.legacy``; any other hook is never replaced. After writing, it checks that
-    git would run the guard and fails if not.
+    git would run the guard and fails if not. A git that does not answer is an error.
     """
-    hooks = _hooks_dir(run)
+    try:
+        hooks = _hooks_dir(run)
+        custom = (
+            None
+            if hooks is None
+            else _git_output(["git", "config", "--get", "core.hooksPath"], run)
+        )
+    except GitTimeout as error:
+        print(f"error: {error}; the hook is as it was", file=sys.stderr)
+        return 2
     if hooks is None:
         print("error: not inside a git repository", file=sys.stderr)
         return 2
-    custom = _git_output(["git", "config", "--get", "core.hooksPath"], run)
     where = f" (core.hooksPath is {custom!r})" if custom else ""
     hooks.mkdir(parents=True, exist_ok=True)
     target = hooks / "pre-push"
@@ -455,7 +508,14 @@ def install(run: Runner = subprocess.run) -> int:
     except OSError as error:
         print(f"error: could not write {target}: {error}; the hook is as it was", file=sys.stderr)
         return 2
-    active = _hooks_dir(run)
+    try:
+        active = _hooks_dir(run)
+    except GitTimeout as error:
+        print(
+            f"error: wrote {target}{where}, but {error}; whether git runs it is not known",
+            file=sys.stderr,
+        )
+        return 2
     if active is None or not _runs_guard(active):
         print(f"error: wrote {target}{where}, but git would not run it", file=sys.stderr)
         return 2
