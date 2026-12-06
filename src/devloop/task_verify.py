@@ -33,8 +33,8 @@ from devloop.task_records import Failed, Passed, Record, TaskFile
 from devloop.task_store import (
     StoreError,
     common_dir,
-    in_history,
     load,
+    pass_in_history,
     plain_git,
     read_records,
     resolve,
@@ -452,7 +452,8 @@ def _judge(root: Path, task: Task, head: str, run: Runner, log: Path) -> Outcome
         KeyboardInterrupt: the run was interrupted; nothing was written.
         _TreeChanged: the tree or ``HEAD`` is not as it was; nothing was written.
         _OthersChanged: another task's record changed during the run; nothing was written.
-        StoreError: the records cannot be read; nothing was written.
+        StoreError: the records, or the history of the pass a failure rests on, cannot be
+            read; nothing was written.
         GitTimeout: git did not answer; nothing was written.
 
     """
@@ -492,7 +493,7 @@ def _judge(root: Path, task: Task, head: str, run: Runner, log: Path) -> Outcome
     done = Outcome(task.id, verdict, "" if ran == 0 else f"exit {ran}", ran, log, seconds)
     passed_at = record.passed_at
     depends = new != record or record.regressed is not None  # the outcome rests on that pass
-    if ran and passed_at and depends and not in_history(root, passed_at.commit, head):
+    if ran and passed_at and depends and not pass_in_history(root, passed_at.commit, head):
         cause = f"exit {ran}, but its pass at {passed_at.commit[:12]} is not in this history"
         return Outcome(task.id, "not judged", cause, ran, log, seconds)
     if new == record:

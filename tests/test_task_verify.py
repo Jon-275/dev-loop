@@ -1005,9 +1005,14 @@ def test_a_command_that_moves_git_elsewhere_is_reported(world: World, tmp_path: 
     assert report["b"] == "not judged: not run: the work tree changed while a ran"
 
 
-def test_a_fail_is_checked_against_this_history_when_it_rests_on_a_pass(world: World) -> None:
+@pytest.mark.parametrize("known", [True, False], ids=["another-branch", "not-in-this-clone"])
+def test_a_fail_is_checked_against_this_history_when_it_rests_on_a_pass(
+    world: World, known: bool
+) -> None:
+    """A pass on a commit this clone does not have is outside this history too, not an error."""
     tree = git(world.root, "rev-parse", "HEAD^{tree}").strip()
-    elsewhere = git(world.root, "commit-tree", tree, "-m", "not in this history").strip()
+    made = git(world.root, "commit-tree", tree, "-m", "not in this history").strip()
+    elsewhere = made if known else "e" * 40
     record = Record("in_progress", None, PassedAt(elsewhere, "v1:x"), Regressed(world.head(), 1))
     store.update_record(world.root, "a", Record(), record)  # a fail already recorded
     report = tv.verify(world.root, rev="HEAD", ids=["a"])

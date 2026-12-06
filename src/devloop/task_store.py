@@ -95,17 +95,48 @@ def common_dir(root: Path) -> Path:
     return Path(found.removesuffix("\n"))
 
 
+def _said(error: subprocess.CalledProcessError) -> str:
+    """Return git's last line (its ``fatal:``, after any hints), or its exit code."""
+    lines = str(error.stderr).strip().splitlines()
+    return lines[-1] if lines else f"exit {error.returncode}"
+
+
 def in_history(root: Path, commit: str, head: str) -> bool:
     """Return whether ``commit`` is in ``head``'s history.
 
-    False too when git fails (an unknown commit). A git that does not answer raises
-    :class:`~devloop.git.GitTimeout`: it is never "not in history".
+    False only on git's own "not an ancestor" (exit 1).
+
+    Raises:
+        StoreError: git cannot tell (an unknown commit or head, a corrupt repository):
+            never "not in history".
+        devloop.git.GitTimeout: git did not answer.
+
     """
     try:
         plain_git(root, "merge-base", "--is-ancestor", commit, head)
-    except subprocess.CalledProcessError:
-        return False
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:
+            return False
+        said = _said(error)
+        raise StoreError(f"git cannot tell if {commit[:12]} is in {head[:12]}: {said}") from error
     return True
+
+
+def pass_in_history(root: Path, commit: str, head: str) -> bool:
+    """Return whether a pass recorded at ``commit`` is in ``head``'s history.
+
+    False too for a commit this clone does not have (another clone's, or one gone): that
+    pass says nothing about this history. A commit it has is asked about as
+    :func:`in_history` asks, and raises as it does.
+    """
+    try:
+        plain_git(root, "rev-parse", "-q", "--verify", "--end-of-options", f"{commit}^{{commit}}")
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:
+            return False
+        said = _said(error)
+        raise StoreError(f"git cannot read {commit[:12]}: {said}") from error
+    return in_history(root, commit, head)
 
 
 def _record(data: object) -> Record:
@@ -279,6 +310,7 @@ def load(root: Path, rev: str | None = None) -> TaskFile:
 
     A pass recorded on a commit outside ``HEAD``'s history (another worktree's branch, or
     one this clone does not have) reads as ``stale``: it says nothing about this history.
+    A history git cannot read is a StoreError, never stale.
 
     Raises:
         FileNotFoundError, tf.TaskFileError: the work tree's file is missing or not valid.
@@ -295,6 +327,6 @@ def load(root: Path, rev: str | None = None) -> TaskFile:
         task_id
         for task_id, record in records.items()
         if record.passed_at is not None
-        and not (head and in_history(root, record.passed_at.commit, head))
+        and not (head and pass_in_history(root, record.passed_at.commit, head))
     )
     return TaskFile(tasks, records, elsewhere)

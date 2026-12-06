@@ -532,10 +532,14 @@ class Clone:
     def contains(self, head: str, commit: str) -> bool:
         """Return whether ``commit`` is in ``head``'s history (false when git says it is not).
 
-        A git that does not answer raises :class:`~devloop.git.GitTimeout`, so the run
-        stops not judged and never catches up (merges) from a read that did not answer.
+        A git that cannot tell (an unknown commit, a corrupt repository) raises
+        WorldError, and one that does not answer :class:`~devloop.git.GitTimeout`: the
+        run stops not judged and never catches up (merges) from a read that failed.
         """
-        return in_history(self.root, commit, head)
+        try:
+            return in_history(self.root, commit, head)
+        except StoreError as error:
+            raise WorldError(str(error)) from error
 
     def catch_up(self, task: Task, trusted: str) -> str | None:
         """Merge ``trusted`` into the task's branch; None (and nothing left) on a conflict.

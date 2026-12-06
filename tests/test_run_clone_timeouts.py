@@ -251,6 +251,30 @@ def test_a_failed_read_of_the_merge_in_progress_is_never_no(
         clone.catch_up(TASK, clone.trusted())
 
 
+def test_a_history_git_cannot_read_is_never_not_in_history(clone: Clone) -> None:
+    """Only git's "no" (exit 1) is "not in history"; an unknown commit (128) is a WorldError."""
+    trusted = clone.trusted()
+    assert not clone.contains(trusted, _commit(clone.root, "local.txt"))
+    with pytest.raises(WorldError, match=r"git cannot tell if cccccccccccc is in .*: fatal"):
+        clone.contains(trusted, "c" * 40)
+
+
+def test_a_failed_history_read_stops_the_run_and_merges_nothing(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scripted world's commits are unknown to the real clone: git exits 128.
+
+    Read as "not in history", the loop caught up (merged the base into the branch); now
+    the run stops not judged, with nothing caught up, pushed, opened or merged.
+    """
+    world = _world()
+    monkeypatch.setattr(world, "contains", clone.contains)
+    stop = _run(world, tmp_path)
+    assert stop.kind == "not_judged" and "git cannot tell if c0" in stop.reason
+    assert not [e for e in world.log if e[0] in ("caught up", "pushed", "merged")]
+    assert not world.prs
+
+
 @pytest.mark.parametrize("where", ["prepare", "catch_up"])
 def test_an_unfinished_worktree_or_merge_sets_only_its_task_aside(
     tmp_path: Path, where: str, monkeypatch: pytest.MonkeyPatch

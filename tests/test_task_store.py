@@ -352,3 +352,24 @@ def test_a_pass_outside_this_history_reads_as_stale(repo: Path, tmp_path: Path) 
             "passed" if commit != "c" * 40 else "stale"
         )
         assert store.load(repo, "HEAD").standing("parse-header") == "stale"
+
+
+def test_only_git_s_no_is_not_in_history(repo: Path) -> None:
+    """Exit 1 is "not an ancestor"; an unknown commit (exit 128) is a failed read, raised."""
+    head = store.resolve(repo, "HEAD")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "later")
+    later = store.resolve(repo, "HEAD")
+    assert store.in_history(repo, head, later) and not store.in_history(repo, later, head)
+    with pytest.raises(store.StoreError, match=r"git cannot tell if cccccccccccc is in .*: fatal"):
+        store.in_history(repo, "c" * 40, head)
+    with pytest.raises(store.StoreError, match=r"cannot tell if .* is in dddddddddddd: fatal"):
+        store.in_history(repo, head, "d" * 40)
+
+
+def test_a_pass_on_a_commit_this_clone_lacks_is_outside_its_history(repo: Path) -> None:
+    """Only a commit the clone has is asked about; a history git cannot read still raises."""
+    head = store.resolve(repo, "HEAD")
+    assert not store.pass_in_history(repo, "c" * 40, head)
+    assert store.pass_in_history(repo, head, head)
+    with pytest.raises(store.StoreError, match=r"cannot tell if .* is in dddddddddddd"):
+        store.pass_in_history(repo, head, "d" * 40)
