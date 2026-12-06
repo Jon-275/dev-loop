@@ -1,13 +1,15 @@
 """Tests for ``devloop changes``, which spots a pull request that changes only documentation."""
 
+import itertools
 from pathlib import Path
 
 import pytest
 from conftest import MergeRepo, git
 
-from devloop.changes import decide, doc_tests, docs_only
+from devloop.changes import decide, doc_tests, docs_only, is_document
 from devloop.cli import main
 from devloop.config import Docs
+from devloop.gate import rules as gate
 
 DOCS = Docs()
 
@@ -110,3 +112,72 @@ def test_skill_folders_are_code_not_documentation(merge_repo: MergeRepo) -> None
     assert docs_only(["docs/skills.md"], DOCS, skills)
     repo = merge_repo({"devloop/skills/s/SKILL.md": "x\n"})
     assert decide("pull_request", repo, DOCS, skills)[0]
+
+
+#: A ``docs.files`` that names every path, so only the control-file rule can say "code".
+EVERYTHING = Docs(files=("*", "**"))
+#: Control files to the merge gate's built-in rules, hidden or not, in any case.
+CONTROL = (
+    ".coveragerc",
+    ".pre-commit-config.yaml",
+    ".GitHub/workflows/x.yml",
+    ".GITHUB/x.md",
+    ".claude/settings.json",
+    "a/.b/c.md",
+    "docs/.vale/vocab.md",
+    "./x.md",
+    "devloop/x.md",
+    "DevLoop.toml",
+    "AGENTS.md",
+    "sub/Claude.md",
+    "docs/SKILL.md",
+    "docs/CODEOWNERS",
+    "PyProject.toml",
+    "pkg/conftest.py",
+    "mkdocs.yml",
+    "uv.lock",
+)
+
+
+@pytest.mark.parametrize("path", CONTROL)
+def test_a_control_file_is_never_a_document_whatever_docs_files_says(path: str) -> None:
+    """Without ``[checks]`` too, a file the merge gate calls a control file runs everything."""
+    assert gate.is_control(path), path
+    assert not is_document(path, EVERYTHING), path
+    assert not docs_only(["README.md", path], EVERYTHING), path
+
+
+@pytest.mark.parametrize("path", ["README.md", "docs/guide.md", "docs/img/a.png", "docs/v1.2.md"])
+def test_a_plain_document_is_still_a_document(path: str) -> None:
+    assert is_document(path, EVERYTHING) and is_document(path, Docs(files=("*.md", "docs/*"))), path
+
+
+def test_a_skills_folder_that_is_neither_hidden_nor_a_control_file_is_still_code() -> None:
+    assert is_document("agent_skills/s/notes.md", DOCS)
+    assert not is_document("agent_skills/s/notes.md", DOCS, ("agent_skills",))
+
+
+def test_changes_and_the_gate_agree_on_every_control_file() -> None:
+    """Every path the gate's built-in rules call a control file is never a document."""
+    parts = ("x", "X.md", "docs", ".x", ".GitHub", ".coveragerc", ".", "..")
+    paths = ["/".join(p) for n in (1, 2, 3) for p in itertools.product(parts, repeat=n)]
+    paths += [*gate.CONTROL_FILES, *(f"{folder}/x.md" for folder in gate.CONTROL_FOLDERS)]
+    paths += [f"docs/{name.replace('*', 'x')}" for name in gate.CONTROL_NAMES]
+    disagree = [p for p in paths if gate.is_control(p) and is_document(p, EVERYTHING)]
+    hidden = [p for p in paths if any(part.startswith(".") for part in p.split("/"))]
+    assert not disagree, disagree
+    assert hidden and all(gate.is_control(p) for p in hidden)
+
+
+def test_a_pr_that_changes_only_a_hidden_settings_file_runs_the_code_checks(
+    merge_repo: MergeRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No ``[checks]`` and a ``docs.files`` that names it: still ``code=true``."""
+    toml = '[framework]\nversion = "0.1"\n[docs]\nfiles = ["*"]\n'
+    repo = merge_repo({".coveragerc": "[run]\n"}, base={"devloop.toml": toml})
+    out = tmp_path / "out.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    for extra in ((), ("--config-from", "HEAD^1")):
+        out.unlink(missing_ok=True)
+        assert main(["changes", "--root", str(repo), "--event", "pull_request", *extra]) == 0
+        assert out.read_text(encoding="utf-8").startswith("code=true\n"), extra

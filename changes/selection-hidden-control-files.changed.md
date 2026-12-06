@@ -4,6 +4,5 @@
   counted as a document when a `docs.files` glob matched it, and run only the document
   tests, although the merge gate calls it a control file. Selection now asks the gate's
   rule, so every file the gate's built-in rules call a control file runs everything. This
-  changes which paths run
-  everything for every project with `[checks]`: pushes that change a hidden file now run
-  the whole suite. Without `[checks]`, `devloop changes` answers as before.
+  changes which paths run everything for every project with `[checks]`: pushes that
+  change a hidden file now run the whole suite.

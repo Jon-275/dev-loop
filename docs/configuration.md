@@ -133,14 +133,15 @@ nothing is limited.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `files` | Markdown and images in `docs/` | Globs of documentation files; a change to only these skips the code checks. |
+| `files` | Markdown and images in `docs/` | Globs of documentation files; a change to only these skips the code checks. A control file to the merge gate (any hidden file or folder, `AGENTS.md`, `CLAUDE.md`, `pyproject.toml` and the rest of its built-in list) is never documentation, whatever these say. |
 | `tests` | `["tests/*test_*.py"]` | Test files that still run on a docs-only change when they read a `.md` file. |
 
 ## [checks]
 
 Which tests a pull request's push runs (`devloop changes`), read from the module import
 graph. Not to be confused with `[tiers]`, the council's risk tiers. With no `[checks]`
-table, `devloop changes` answers as before: documents only, or everything. The rules
+table, `devloop changes` answers documents only, or everything, and a control file to
+the merge gate is never a document. The rules
 come from the base commit (`--config-from`), so a pull request cannot narrow its own
 selection. See [quick and full checks](checks.md).
 

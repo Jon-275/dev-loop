@@ -47,7 +47,9 @@ def test_a_change_to_the_configuration_is_always_code() -> None:
     wide = Docs(files=("*.md", "*.toml", "devloop.toml"))
     assert not docs_only(["devloop.toml"], wide)
     assert not docs_only(["README.md", "devloop.toml"], wide)
-    assert docs_only(["pyproject.toml"], wide)  # only the configuration file is special
+    # pyproject.toml is a control file to the merge gate, so never a document either.
+    assert not docs_only(["pyproject.toml"], wide)
+    assert docs_only(["notes.toml"], wide)
 
 
 def test_a_pr_that_changes_only_the_configuration_is_code(

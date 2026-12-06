@@ -39,6 +39,14 @@ Then the owner answered two more:
   (Recommended)". The option read: "Once the stack merges, one follow-up PR after a
   first manual dispatch on a real PR; the required-status swap still waits for your go."
 
+On 5 December 2026 the owner was asked:
+
+> Should projects without [checks] also run everything when a hidden settings file changes?
+
+and answered:
+
+> Yes, separate PR
+
 ## Why
 
 The owner gave no reason with the answers. The reasons the design gives:
@@ -62,7 +70,8 @@ keeps it; it can change without a new decision.
   Any doubt runs everything. Every deselected test file is counted and named with its
   reason. Coverage and the time budget are judged on full runs only.
 - `[checks]` turns selection on (`docs/configuration.md`); without it `devloop changes`
-  answers as before. Test files that start a process, import by name, read files beside
+  answers documents only, or everything, as before, except for control files (the answer
+  of 5 December 2026). Test files that start a process, import by name, read files beside
   them or import no module of the project always run, named with the reason.
 - `full-checks.yml` binds a run to the pull request's current head and test merge, runs
   the tests with `contents: read` only, no secret and no OIDC token, and restores and
@@ -89,6 +98,15 @@ keeps it; it can change without a new decision.
   refresh caller, a `gate-wake.yml` job in `pr-full-checks.yml`) is a separate pull request
   after this work merges and after one manual dispatch on a real pull request. Making
   `Full checks` or the new gate required waits for the owner.
+
+- The answer of 5 December 2026 is kept by one rule shared with the merge gate:
+  `changes.is_document` returns false for every path the gate's built-in rules
+  (`gate.rules.is_control`) call a control file, as test selection does. That covers a
+  hidden file or folder in any folder, `.github/` in any case, and also the control files
+  that are not hidden (`AGENTS.md`, `CLAUDE.md`, a `SKILL.md`, `CODEOWNERS`,
+  `pyproject.toml`, `mkdocs.yml`, a lock file and the rest of the gate's list). The owner
+  was asked about hidden settings files only; the wider set is the author's reading, to
+  keep one rule, and waits on the owner's confirmation before it merges.
 
 ## Scope
 
