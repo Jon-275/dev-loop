@@ -15,7 +15,14 @@ from test_size_doubts import _unrelated_head
 
 from devloop.cli import main
 from devloop.config import Checks, Config, Docs, Framework, parse_config
-from devloop.scope import changes_from, for_pull_request, local, outputs, summary
+from devloop.scope import (
+    NO_SELECTION,
+    changes_from,
+    for_pull_request,
+    local,
+    outputs,
+    summary,
+)
 from devloop.selection import Change, Doubt, Scope
 
 RULES = '[framework]\nversion = "0.1"\n\n[checks]\nsources = ["src"]\n'
@@ -214,18 +221,17 @@ def test_rules_that_cannot_be_read_write_scope_full(
     assert "scope=full\n" in out.read_text(encoding="utf-8")
 
 
-def test_with_merge_the_selection_reads_the_merge_not_the_working_tree(
+def test_with_merge_a_checks_table_is_not_judged(
     merge_repo: MergeRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``--merge REV``: the change, the files and their imports are REV's git objects."""
+    """``--merge`` with ``[checks]``: the selection reads the working tree, so exit 3."""
     repo = merge_repo({"src/p/a.py": "x = 2\n"}, base=BASE)
     monkeypatch.setenv("GITHUB_EVENT_PATH", pr_event(repo))
     _unrelated_head(repo)
     out = tmp_path / "out.txt"
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
     argv = ["changes", "--root", str(repo), "--event", "pull_request_target"]
-    argv += ["--merge", "refs/x/pr", "--config-from", "refs/x/pr^1"]
-    assert main([*argv, "--selection", str(tmp_path / "selected.txt")]) == 0
+    assert main([*argv, "--merge", "refs/x/pr", "--config-from", "refs/x/pr^1"]) == 3
     found = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
-    assert (found["scope"], found["selected_count"], found["total_count"]) == ("selected", "1", "3")
-    assert (tmp_path / "selected.txt").read_text(encoding="utf-8") == "tests/test_a.py\n"
+    assert (found["code"], found["scope"]) == ("true", "full")
+    assert found["reason"] == f"{NO_SELECTION}."

@@ -1,8 +1,7 @@
 """The scope of a push for ``devloop changes``: read the change with git, then select.
 
 ``docs``, ``selected`` or ``full`` (:mod:`devloop.selection`). In CI the change is the
-merge ref's ``HEAD^1..HEAD`` (or ``REV^1..REV`` with ``--merge REV``, read only as git
-objects) and the rules are the base's; locally (``--local``) it is the
+merge ref's ``HEAD^1..HEAD`` and the rules are the base's; locally (``--local``) it is the
 working tree against where it left ``--base``, judged by the working tree's rules, as a
 preview. Every doubt is ``full`` with its reason, and a selection is ``selected`` only
 when ``[checks]`` is set, the rules came from the base, and the event is a pull request.
@@ -17,11 +16,15 @@ from pathlib import Path
 
 from devloop.changes import decide, doc_tests
 from devloop.config import Checks, Config
-from devloop.git import git
-from devloop.merge_rev import PR_EVENTS, blob_paths, blob_text, is_merge, merge_ref
+from devloop.git import git, is_merge_ref
 from devloop.selection import Change, Doubt, Scope, select
 
 UNRELATED = "imports none of the changed modules"
+#: Why ``--merge`` with ``[checks]`` is not judged: the selection reads the working tree.
+NO_SELECTION = (
+    "--merge with a [checks] table: the test selection reads the working tree, not the "
+    "merge, so the scope is not judged"
+)
 
 
 def changes_from(name_status: str) -> list[Change]:
@@ -53,31 +56,33 @@ def for_pull_request(
 ) -> Scope:
     """Return the scope of the pull request checked out at ``root`` (a merge ref).
 
-    With ``rev`` it is that merge's instead, no file of the working tree is read, and a
-    git error is raised.
+    With ``rev`` it is that merge's, read as git objects; only without ``[checks]``.
+
+    Raises:
+        ValueError: ``rev`` with ``[checks]``, whose selection reads the working tree.
+
     """
     skills = (config.skills.project, *config.agents.skills_targets)
+    if rev is not None and config.checks is not None:
+        raise ValueError(NO_SELECTION)
     if config.checks is None:
         code, _ = decide(event, root, config.docs, skills, rev)
         if not code:
             return Scope("docs", "every changed file is a document")
         return Scope("full", "no [checks] table: every test runs on a code change")
-    if event not in PR_EVENTS:
+    if event != "pull_request":
         return Scope("full", f"a {event or 'unnamed'} event runs every test")
     if not from_base:
         return Scope("full", "the rules are not the base's, so they cannot narrow the run")
-    merge = rev or "HEAD"
     try:
-        if not is_merge(root, merge):
-            return Scope("full", f"{merge} is not a pull request's merge ref")
-        listed = git(root, "diff", "--name-status", "-z", "--no-renames", *merge_ref(merge))
-        files = _tracked(root) if rev is None else blob_paths(root, rev)
-        tests = doc_tests(root, config.docs, rev)
+        if not is_merge_ref(root):
+            return Scope("full", "HEAD is not a pull request's merge ref")
+        listed = git(root, "diff", "--name-status", "-z", "--no-renames", "HEAD^1", "HEAD")
+        files = _tracked(root)
+        tests = doc_tests(root, config.docs)
     except (OSError, subprocess.CalledProcessError) as error:
-        if rev is not None:  # the caller fails closed: not judged
-            raise
         return Scope("full", f"git could not read the change: {type(error).__name__}")
-    return _select(listed, files, root, config, config.checks, tests, rev)
+    return _select(listed, files, root, config, config.checks, tests)
 
 
 def local(root: Path, base: str, config: Config) -> Scope:
@@ -103,12 +108,8 @@ def _select(
     config: Config,
     checks: Checks,
     tests: Sequence[str],
-    rev: str | None = None,
 ) -> Scope:
-    """Select for git's list of changes; a list that cannot be read is ``full``.
-
-    Files are read from the working tree, or from ``rev``'s blobs when it is given.
-    """
+    """Select for git's list of changes; a list that cannot be read is ``full``."""
     try:
         changed = changes_from(listed)
     except Doubt as doubt:
@@ -116,13 +117,8 @@ def _select(
     skills = (config.skills.project, *config.agents.skills_targets)
 
     def read(path: str) -> str:
-        """Return a file of the checkout, or of ``rev``, as text."""
-        if rev is None:
-            return (root / path).read_text(encoding="utf-8")
-        try:
-            return blob_text(root, rev, path)
-        except subprocess.CalledProcessError as error:  # a doubt the selection names, as for a file
-            raise OSError(f"git could not read {path} in the merge") from error
+        """Return a file of the checkout as text."""
+        return (root / path).read_text(encoding="utf-8")
 
     return select(changed, files, read, checks, config.docs, tests, skills)
 

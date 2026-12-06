@@ -56,6 +56,8 @@ reading, which can change without a new decision:
   `cat-file`, never the working tree. A merge whose second parent is not the payload's
   `pull_request.head.sha`, or a payload that is missing or cannot be read, is not
   judged: all three exit 3, and `changes` also answers `code=true`.
+  `changes --merge` with a `[checks]` table is not judged too: the test selection
+  reads the working tree (dev-loop has no `[checks]`).
 - `Changes from base` judges only that its answer could be given: the base's rules and
   the merge were read. No job reads its `code` output.
 - The threat model, each part with its test, is in the

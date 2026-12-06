@@ -322,6 +322,8 @@ def _changes(args: argparse.Namespace, root: Path) -> int:
         tests = changes.doc_tests(root, config.docs, args.merge) if found.kind == "docs" else []
     except (OSError, subprocess.CalledProcessError) as error:
         return _changes_not_judged(f"git could not read {args.merge} ({failure(error)}).")
+    except ValueError as error:  # --merge with [checks]
+        return _changes_not_judged(f"{error}.")
     print(push_scope.summary(found), end="")
     if found.kind == "docs":
         print(f"The {len(tests)} test files that read documents still run.")
