@@ -305,7 +305,10 @@ REFUSED = [
     ('[gate]\ncontrol = ["a\\\\b"]', "gate.control: 'a\\\\b'" + INSIDE),
     ('[gate]\nlight = "x"', "gate.light" + STRINGS),
     ('[gate]\nchecks = "x"', "gate.checks must be a list of { name, app } tables"),
-    ('[gate]\nchecks = [{ name = "a" }]', "gate.checks[0] must have exactly name and app"),
+    (
+        '[gate]\nchecks = [{ name = "a" }]',
+        "gate.checks[0] must have exactly name and app, or name, app, workflow and title",
+    ),
     ('[gate]\nchecks = [{ name = "", app = 1 }]', "gate.checks[0].name" + TEXT),
     ('[gate]\nchecks = [{ name = "a", app = 0 }]', "gate.checks[0].app" + POSITIVE),
     ('[gate]\nchecks = [{ name = "a", app = true }]', "gate.checks[0].app" + POSITIVE),

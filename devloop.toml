@@ -50,3 +50,9 @@ commands = [
 
 [gate]
 control = ["docs/decisions/**"]   # decisions bind the code: a change to one is never in the light lane
+# dev-loop's own checks count only from the default branch's workflows (decision 0032).
+checks = [
+    { name = "Changes from base", app = 15368, workflow = "repository-pr-checks.yml", title = "Repository PR checks" },
+    { name = "Changelog from base", app = 15368, workflow = "repository-pr-checks.yml", title = "Repository PR checks" },
+    { name = "PR size", app = 15368, workflow = "repository-pr-size.yml", title = "Repository PR size" },
+]

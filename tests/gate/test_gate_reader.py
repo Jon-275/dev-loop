@@ -30,6 +30,14 @@ CONFIG = (
 #: Strict needs the Alpha review and Review labels statuses and the Outside Review check.
 GATE = rules.rules(parse_config(CONFIG))
 CHECKS = f"/commits/{HEAD}/check-runs?check_name=Outside%20Review&app_id=4242"
+#: The PR size check, bound to the default branch's repository-pr-size.yml (decision 0032).
+BOUND = rules.rules(
+    parse_config(
+        '[framework]\nversion = "0.1"\n[gate]\nchecks = [{ name = "PR size", app = 15368, '
+        'workflow = "repository-pr-size.yml", title = "Repository PR size" }]\n'
+    )
+)
+BOUND_CHECKS = f"/commits/{HEAD}/check-runs?check_name=PR%20size&filter=all"
 OUTSIDER: dict[str, Any] = {
     "author_association": "CONTRIBUTOR",
     "user": {"login": "stranger", "type": "User"},
@@ -80,6 +88,8 @@ class Hub:
         self.answers: dict[str, object] = {}
         self.statuses: list[dict[str, Any]] = []
         self.checks: list[dict[str, Any]] = []
+        self.bound: list[dict[str, Any]] = []
+        self.runs: list[dict[str, Any]] = []
         self.branch_heads: list[str] = []
         self.posted: list[tuple[str, str, str]] = []
         self.asked: list[str] = []
@@ -112,6 +122,11 @@ class Hub:
             return self.statuses[(page - 1) * 100 : page * 100]
         if path == f"repos/o/r{CHECKS}&per_page=100&page={page}":
             return {"check_runs": self.checks[(page - 1) * 100 : page * 100]}
+        if path == f"repos/o/r{BOUND_CHECKS}&per_page=100&page={page}":
+            return {"check_runs": self.bound[(page - 1) * 100 : page * 100]}
+        if path == f"repos/o/r/actions/runs?head_sha={HEAD}&per_page=100&page={page}":
+            runs = self.runs[(page - 1) * 100 : page * 100]
+            return {"workflow_runs": runs, "total_count": len(self.runs)}
         if path == f"repos/o/r/commits/{HEAD}/branches-where-head":
             return [{"name": name} for name in self.branch_heads]
         raise AssertionError(path)
@@ -1607,3 +1622,101 @@ def test_a_run_created_as_the_test_merge_was_made_counts_and_one_a_second_before
         _api_run(id=2, display_title=shown, created_at=before),
     ]
     assert early.run_full(out) == 0 and "full_start=true" in out.read_text(encoding="utf-8")
+
+
+# A bound check: where its check run came from (decision 0032) ------------------------
+
+
+def _bound_check(n: int = 1, app: int = 15368, conclusion: str = "success") -> dict[str, Any]:
+    """Return check run ``n`` named PR size, as the API lists it, in check suite ``100 + n``."""
+    return {
+        "id": n,
+        "name": "PR size",
+        "app": {"id": app},
+        "head_sha": HEAD,
+        "check_suite": {"id": 100 + n},
+        "status": "completed",
+        "conclusion": conclusion,
+    }
+
+
+def _trusted_run(n: int = 1) -> dict[str, Any]:
+    """Return the default branch's run of repository-pr-size.yml for pull request 7."""
+    return {
+        "id": 9000 + n,
+        "check_suite_id": 100 + n,
+        "path": ".github/workflows/repository-pr-size.yml",
+        "event": "pull_request_target",
+        "head_sha": HEAD,
+        "display_title": "Repository PR size #7",
+        "referenced_workflows": [
+            {"path": "o/r/.github/workflows/gate.yml@x", "ref": "refs/heads/main"}
+        ],
+    }
+
+
+def _measured(*files: dict[str, Any]) -> Hub:
+    """Return a pull request whose head the trusted size check measured."""
+    hub = Hub(list(files) or [CORE])
+    hub.statuses = [_status("Review labels", "success")]
+    hub.bound, hub.runs = [_bound_check()], [_trusted_run()]
+    return hub
+
+
+def test_a_bound_check_passes_from_the_default_branch_s_workflow() -> None:
+    """Every check run of the name is read, from any app, with every attempt."""
+    hub = _measured()
+    assert hub.run(BOUND) == 0
+    assert hub.last[0] == "success"
+    reads = [path for path in hub.asked if "/check-runs?" in path]
+    assert reads and all("filter=all" in path and "app_id" not in path for path in reads)
+
+
+def test_a_check_run_of_the_name_from_another_app_fails_the_gate() -> None:
+    """A Greptile-made "PR size" is seen, so it cannot hide beside the trusted one."""
+    hub = _measured()
+    hub.bound.append(_bound_check(2, app=867647))
+    assert hub.run(BOUND) == 0
+    assert hub.last == (
+        "failure",
+        "Strict lane (files other than documents change): failed: PR size",
+    )
+
+
+def test_a_forged_check_fails_and_a_missing_one_waits_in_the_light_lane() -> None:
+    """A documents-only pull request is not a way round the check."""
+    forged = _measured(_file())
+    forged.bound.append(_bound_check(2, app=867647))
+    assert forged.run(BOUND) == 0
+    assert forged.last == ("failure", "Light lane: failed: PR size")
+    waiting = _measured(_file())
+    waiting.bound, waiting.runs = [], []
+    assert waiting.run(BOUND) == 0
+    assert waiting.last == ("pending", "Light lane: waiting for PR size")
+
+
+def test_workflow_runs_that_do_not_end_are_could_not_check() -> None:
+    """A full last page of runs may hide the run a check came from."""
+    hub = _measured()
+    hub.runs = [_trusted_run(i) for i in range(1, reader.MAX_PAGES * 100 + 1)]
+    assert hub.run(BOUND) == 1
+    assert hub.last == ("failure", "The merge gate could not check this head; re-run it")
+
+
+def test_a_check_run_whose_suite_has_no_run_is_could_not_check() -> None:
+    """The Actions app's check run with no workflow run on the head is not judged."""
+    hub = _measured()
+    hub.runs = []
+    assert hub.run(BOUND) == 1
+    assert hub.last == ("failure", "The merge gate could not check this head; re-run it")
+
+
+@pytest.mark.parametrize(
+    "missing", ["path", "event", "head_sha", "display_title", "referenced_workflows"]
+)
+def test_a_run_missing_a_field_is_could_not_check(missing: str) -> None:
+    """Never a pass, and never a guess about what the run was."""
+    hub = _measured()
+    del hub.runs[0][missing]
+    assert hub.run(BOUND) == 1
+    assert hub.last[0] == "failure"

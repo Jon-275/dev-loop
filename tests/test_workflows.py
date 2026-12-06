@@ -13,6 +13,8 @@ from runner_shell import runner_argv
 from workflow_install import FLAGS, WRITE
 from workflow_retry import GH_API
 
+from devloop.config import load_config
+
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 FILES = sorted(WORKFLOWS.glob("*.yml"))
 #: owner/repo, or owner/repo/sub-action (actions/cache/restore), at a full commit sha.
@@ -256,8 +258,6 @@ def test_dev_loop_reviews_itself_on_pull_request_target_from_the_base_branch() -
     assert keyed == ["gemini"] and re.findall(r"secrets\.\w+", text) == ["secrets.GEMINI_API_KEY"]
     # The labels check and the merge gate wait for exactly the reviews that run: a name no
     # job posts would leave them pending for ever, and no name would pass before a review.
-    from devloop.config import load_config
-
     config = load_config(WORKFLOWS.parents[1] / "devloop.toml")
     assert config.labels.wait_for == tuple(f"{name.capitalize()} review" for name in keyed)
     labels = caller["jobs"]["labels"]
@@ -498,18 +498,24 @@ FETCH = (
 FROM_MERGE = "--merge refs/devloop/pr --config-from refs/devloop/pr^1"
 
 
+def _check_jobs(name: str) -> dict[str, Any]:
+    """Return the check jobs of one of dev-loop's own check workflows, not its gate job."""
+    jobs: dict[str, Any] = _load(name)["jobs"]
+    return {job_id: job for job_id, job in jobs.items() if job_id != "gate"}
+
+
 def test_dev_loop_checks_run_on_pull_request_target_only() -> None:
     for name, (jobs, types) in OWN_CHECKS.items():
         flow = _load(name)
         assert _on(flow) == {"pull_request_target": {"types": types}}, name
-        assert set(flow["jobs"]) == set(jobs), name
+        assert set(flow["jobs"]) == {*jobs, "gate"}, name
 
 
 def test_dev_loop_checks_never_check_out_the_pull_request() -> None:
     for name in OWN_CHECKS:
         flow = _load(name)
         assert "defaults" not in flow, name
-        for job in flow["jobs"].values():
+        for job in _check_jobs(name).values():
             assert "defaults" not in job and "if" not in job, name
             for step in job["steps"]:
                 assert "working-directory" not in step and "shell" not in step, name
@@ -530,7 +536,7 @@ def test_dev_loop_checks_read_the_pull_request_as_objects() -> None:
         "size": f"devloop size {event}{FROM_MERGE}",
     }
     for name in OWN_CHECKS:
-        for job_id, job in _load(name)["jobs"].items():
+        for job_id, job in _check_jobs(name).items():
             steps = job["steps"]
             assert steps[0]["uses"].startswith("actions/checkout@")
             fetch = steps[1]
@@ -556,7 +562,7 @@ def test_dev_loop_checks_hold_no_secret_and_minimal_permissions() -> None:
         flow = _load(name)
         assert flow["permissions"] == {}, name
         assert re.findall(r"secrets\.", text) == [], name
-        for job_id, job in flow["jobs"].items():
+        for job_id, job in _check_jobs(name).items():
             assert job["permissions"] == wanted[job_id], job_id
             assert job["timeout-minutes"] <= 5, job_id
             for step in job["steps"][:-1]:
@@ -652,3 +658,51 @@ def test_the_fetch_step_leaves_the_working_tree_alone(
     )
     assert status.stdout == ""
     assert not (clone / "evil.py").exists() and not (clone / ".gitattributes").exists()
+
+
+# The merge gate checks where these checks came from (decision 0032) ------------------
+
+#: The gate's read of a bound check's origin: the permissions gate.yml's job asks for.
+GATE_PERMISSIONS = {
+    "checks": "read",
+    "contents": "read",
+    "pull-requests": "read",
+    "statuses": "write",
+}
+
+
+def _bound_checks() -> list[Any]:
+    """Return the checks dev-loop's own devloop.toml binds to a workflow file."""
+    config = load_config(WORKFLOWS.parents[1] / "devloop.toml")
+    return [check for check in config.gate.checks if check.workflow]
+
+
+def test_every_own_check_is_bound_to_its_workflow_and_named_like_its_job() -> None:
+    """A renamed job or file would leave the gate waiting for, or trusting, the wrong run."""
+    bound = {check.name: check for check in _bound_checks()}
+    assert set(bound) == {"Changes from base", "Changelog from base", "PR size"}
+    for check in bound.values():
+        assert check.app == 15368, check.name
+        names = [job.get("name") for job in _check_jobs(check.workflow).values()]
+        assert check.name in names, check.name
+
+
+def test_each_own_check_workflow_names_its_pull_request_in_its_run_name() -> None:
+    """The gate reads the pull request a run judged from its run-name, exactly."""
+    for check in _bound_checks():
+        run_name = _load(check.workflow)["run-name"]
+        assert run_name == f"{check.title} #${{{{ github.event.pull_request.number }}}}"
+
+
+def test_each_own_check_workflow_ends_by_waking_the_default_branch_s_gate() -> None:
+    """Last, after every check job whatever it did; its call is the gate's proof of the ref."""
+    for name in OWN_CHECKS:
+        jobs = _load(name)["jobs"]
+        assert list(jobs)[-1] == "gate", name
+        gate = jobs["gate"]
+        assert gate["uses"] == "./.github/workflows/gate.yml", name
+        assert gate["needs"] == list(_check_jobs(name)), name
+        assert gate["if"] == "always()", name
+        assert gate["permissions"] == GATE_PERMISSIONS, name
+        assert gate["with"] == {"devloop": "."}, name
+        assert set(gate) == {"needs", "if", "uses", "permissions", "with"}, name
