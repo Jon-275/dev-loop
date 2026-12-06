@@ -208,6 +208,15 @@ def test_a_reason_skips_git_s_hints_and_prefers_its_last_fatal_or_error_line() -
     )
 
 
+def test_a_path_git_lists_is_never_taken_for_its_reason() -> None:
+    """A tab-indented file name that reads ``fatal: x`` is git's list, not git's reason."""
+    argv = ["git", "-C", "/r", "checkout", "x"]
+    said = "error: these files would be overwritten:\n\tfatal: x\nAborting\n"
+    assert failure(subprocess.CalledProcessError(1, argv, "", said)) == (
+        "git checkout exited 1: error: these files would be overwritten:"
+    )
+
+
 def test_a_checkout_that_times_out_is_not_judged_and_says_git_timed_out(
     repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

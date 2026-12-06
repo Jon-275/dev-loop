@@ -166,10 +166,11 @@ def failure(error: OSError | ValueError | subprocess.CalledProcessError) -> str:
     if isinstance(error, subprocess.CalledProcessError):
         argv = error.cmd if isinstance(error.cmd, list) else []
         said = error.stderr if isinstance(error.stderr, str) else ""
-        lines = [line.strip() for line in said.splitlines() if line.strip()]
-        lines = [line for line in lines if not line.startswith("hint:")]
+        # Matched at the start of the raw line: an indented one is a path git lists.
+        raw = [line for line in said.splitlines() if line.strip()]
+        lines = [line for line in raw if not line.startswith("hint:")]
         reasons = [line for line in lines if line.startswith(("fatal:", "error:"))]
-        first = reasons[-1] if reasons else next(iter(lines), "")
+        first = (reasons[-1] if reasons else next(iter(lines), "")).strip()
         reason = f"git {_verb([str(a) for a in argv[1:]])} exited {error.returncode}"
         return f"{reason}: {first[:_SAID]}" if first else reason
     if isinstance(error, UnicodeDecodeError):
