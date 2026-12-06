@@ -398,3 +398,21 @@ def test_no_session_starts_on_a_merge_left_in_progress(
     assert sum(1 for e in world.log if e[0] == "session") == sessions
     assert stop.kind == "owner"
     assert "a waits for you: a merge is in progress in run/a's worktree" in stop.reason
+
+
+def test_no_session_starts_in_a_worktree_the_owner_locked(
+    clone: Clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A task with an open pull request reaches review without ``prepare``: the lock holds."""
+    world = _world()
+    world.raises["checks"] = WorldError("GitHub did not answer")
+    _run(world, tmp_path)
+    sessions = sum(1 for e in world.log if e[0] == "session")
+    clone.prepare(TASK, clone.trusted())
+    git(clone.root, "worktree", "lock", "--reason", "mine", str(clone.worktree("a")))
+    monkeypatch.setattr(world, "ready", clone.ready)
+    monkeypatch.setattr(world, "judge", lambda task, trusted, head: False)  # the gate fails
+    stop = _run(world, tmp_path)
+    assert sum(1 for e in world.log if e[0] == "session") == sessions
+    assert stop.kind == "owner"
+    assert "a waits for you: the worktree of run/a is locked (mine)" in stop.reason

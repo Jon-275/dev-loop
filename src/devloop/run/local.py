@@ -314,16 +314,22 @@ class Clone:
     def _checkout(self, path: Path, *args: str) -> None:
         """Make the worktree at ``path`` (``git worktree add`` with ``args``) if it is not there.
 
-        A folder already there must be a finished worktree: one git lists and has not
-        locked. ``git worktree add`` locks it ("initializing") until it is done, so a
-        stopped add leaves it locked, half checked out. Either case is
-        :class:`~devloop.run.api.Unfinished`, naming the commands that clear it; never a
-        session there.
+        A folder already there must be a finished worktree (:meth:`_finished`).
         """
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             self.git(self.root, "worktree", "add", "-q", *args)
             return
+        self._finished(path)
+
+    def _finished(self, path: Path) -> None:
+        """Raise Unfinished unless the worktree at ``path`` is one git lists and has not locked.
+
+        ``git worktree add`` locks it ("initializing") until it is done, so a stopped add
+        leaves it locked, half checked out; the owner can lock it too. Either case is
+        :class:`~devloop.run.api.Unfinished`, naming the commands that clear it; never a
+        session there.
+        """
         name, quoted = path.name, shlex.quote(str(path))
         release = f"then `devloop run --release {name}`"
         fields = self._listed(path)
@@ -432,8 +438,14 @@ class Clone:
         return self.head(task)
 
     def ready(self, task: Task) -> None:
-        """Raise Unfinished when a merge is in progress in the task's worktree."""
-        self._no_merge_left(task.id, self.worktree(task.id))
+        """Raise Unfinished when the task's worktree is locked, not listed, or mid-merge.
+
+        A task with an open pull request reaches its review session without
+        :meth:`prepare`, so a session checks here what ``prepare`` checks.
+        """
+        path = self.worktree(task.id)
+        self._finished(path)
+        self._no_merge_left(task.id, path)
 
     def head(self, task: Task) -> str:
         """Return the head of the task's worktree."""
