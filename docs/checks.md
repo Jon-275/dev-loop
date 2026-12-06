@@ -81,8 +81,9 @@ what such a test reaches, so it is never pruned. `checks.always` adds test files
 own.
 
 When a document changes beside code, the tests that read documents run too. A
-document that is also a control file (`AGENTS.md`, `CLAUDE.md`, a `SKILL.md`, anything
-under `.github/`) or a `checks.full` path runs every test, on its own or beside code.
+document that is also a control file (`AGENTS.md`, `CLAUDE.md`, a `SKILL.md`, any
+hidden file or folder such as `.github/`) or a `checks.full` path runs every test, on its
+own or beside code.
 Without `[checks]`, `devloop changes` answers as it always has: such a document alone is
 a documents-only change.
 
@@ -93,10 +94,14 @@ The scope is `full`, with the reason, when:
 - the event is not a pull request, the head is not a merge ref, or git fails;
 - the rules are not the base's (a base with no `devloop.toml`);
 - a module is added, removed or renamed;
-- a control file changes: `devloop.toml`, anything under `.github/`, any `conftest.py`,
-  `pyproject.toml`, `setup.py`, `setup.cfg`, a `*.ini` the tools read, any settings file
-  pytest reads (`pytest.ini`, `.pytest.ini`, `pytest.toml`, `.pytest.toml`, `tox.ini`),
-  a lock file, requirements or constraints, or a path in `checks.full`;
+- a control file changes: any hidden file or folder in any folder (a name that starts
+  with a dot, such as `.github/`, `.coveragerc`, `.flake8` or `.vscode/settings.json`),
+  `devloop.toml`, any `conftest.py`, `pyproject.toml`, `setup.py`, `setup.cfg`, a `*.ini`
+  the tools read, any settings file pytest reads (`pytest.ini`, `.pytest.ini`,
+  `pytest.toml`, `.pytest.toml`, `tox.ini`), a lock file, requirements or constraints, or
+  a path in `checks.full`. Every file the merge gate's built-in rules call a control file
+  is in this list, whatever `docs.files` says: selection asks the gate's rule. The
+  globs a project adds with `gate.control` are not; use `checks.full` for those;
 - a path is not a document, a test file or a module the graph knows (data files,
   templates, scripts);
 - a file cannot be read or parsed, or a module is in two places;

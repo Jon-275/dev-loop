@@ -14,7 +14,9 @@ Invariants:
 
 1. **Any doubt runs everything.** A path that is not a document, a test or a module the
    graph knows; a module added, removed or renamed; a control or lock file, anything
-   under ``.github/``, ``devloop.toml`` or a ``checks.full`` path; a file that cannot be
+   under ``.github/``, ``devloop.toml`` or a ``checks.full`` path; any file the merge
+   gate calls a control file (:func:`devloop.gate.rules.is_control`: any hidden file or
+   folder, at any depth, whatever ``docs.files`` says); a file that cannot be
    read or parsed; a module in two places; a changed module that no test imports; or a
    selection that is empty: each gives ``full``. Only a change that every rule
    classified can give ``selected``, and it is built in one place.
@@ -40,7 +42,7 @@ from pathlib import PurePosixPath
 
 from devloop.changes import is_document
 from devloop.config import CONFIG_FILE, Checks, Docs
-from devloop.gate.rules import CONTROL_FILES, CONTROL_FOLDERS, CONTROL_NAMES
+from devloop.gate.rules import CONTROL_FILES, CONTROL_FOLDERS, CONTROL_NAMES, is_control
 from devloop.import_graph import Doubt as Doubt
 from devloop.import_graph import build, closure, conftests_above
 
@@ -235,6 +237,8 @@ def _forces_full(path: str, checks: Checks) -> str | None:
         return f"{path} decides how tests are found, built or run"
     if any(fnmatchcase(path, pattern) for pattern in checks.full):
         return f"{path} matches checks.full"
+    if is_control(path):  # the gate's own rule, so the two never disagree
+        return f"{path} is a hidden file or folder, or another control file to the merge gate"
     return None
 
 
