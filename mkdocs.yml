@@ -59,3 +59,4 @@ nav:
       - Writable defaults to the project: decisions/0025-writable-defaults-to-the-project.md
       - Unread review feedback runs and is named: decisions/0026-unread-feedback-runs-and-names-it.md
       - Greptile reviews on open: decisions/0027-greptile-reviews-on-open.md
+      - Base takes no root: decisions/0028-base-takes-no-root.md

@@ -64,7 +64,7 @@ class FakeGh:
             cursor = start + first
         raise AssertionError("gh would page forever: the query ignores its cursor")
 
-    def __call__(self, args: list[str]) -> str:
+    def __call__(self, args: list[str], cwd: Path | None = None) -> str:
         """Answer one gh command, changing the store as gh would."""
         self.calls.append(args)
         if args[:2] == LISTING:
@@ -273,7 +273,7 @@ def test_missing_job_results_are_a_configuration_error(
 def test_a_failed_gh_call_is_one_line_not_a_traceback(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def failing(args: list[str]) -> str:
+    def failing(args: list[str], cwd: Path | None = None) -> str:
         """Fail like gh without permission."""
         raise subprocess.CalledProcessError(1, ["gh", *args], stderr="HTTP 403: Forbidden\n")
 

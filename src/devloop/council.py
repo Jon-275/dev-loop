@@ -41,6 +41,7 @@ from importlib import resources
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, NamedTuple
 
+from devloop.cli_args import add_root
 from devloop.config import CONFIG_FILE, Config, ConfigError, load_config, parse_config
 from devloop.git import GitTimeout, git
 from devloop.review.gitread import every_changed
@@ -1065,7 +1066,7 @@ def main(argv: Sequence[str]) -> int:
         ("report", "judge a council report for this change: the Council review verdict"),
     ):
         sub = actions.add_parser(action, help=text)
-        sub.add_argument("--root", type=Path, default=Path.cwd(), help="project root")
+        add_root(sub)
         if action in ("plan", "report"):
             sub.add_argument("--base", default="origin/main", help="the branch's base")
             sub.add_argument("--paths", nargs="*", help="the changed files (default: git)")
@@ -1097,7 +1098,7 @@ def main(argv: Sequence[str]) -> int:
             print(f"{'always' if name in ALWAYS else 'pack  '}  {name}  {card.title}")
         return 0
     try:
-        root: Path = args.root.resolve()
+        root: Path = args.root
         if args.action == "add":
             for path in add(root, args.roles):
                 print(f"created {path}")

@@ -12,8 +12,8 @@ import fcntl
 import os
 import sys
 from collections.abc import Mapping, Sequence
-from pathlib import Path
 
+from devloop.cli_args import add_root
 from devloop.config import CONFIG_FILE, ConfigError, load_config
 from devloop.run.github import for_clone
 from devloop.run.ledger import Ledger, LedgerError
@@ -30,7 +30,7 @@ WARNING = (
 def _parser() -> argparse.ArgumentParser:
     """Build the argument parser."""
     parser = argparse.ArgumentParser(prog="devloop run", description=__doc__)
-    parser.add_argument("--root", type=Path, default=Path.cwd(), help="project root")
+    add_root(parser)
     owner = parser.add_mutually_exclusive_group()
     owner.add_argument(
         "--accept-unknown-tokens",

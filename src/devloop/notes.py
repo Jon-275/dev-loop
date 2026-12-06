@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from devloop.cli_args import add_root
 from devloop.git import FULL_ID, git
 
 #: Where the notes are, under the main checkout.
@@ -543,7 +544,7 @@ def main(argv: Sequence[str]) -> int:
     show.add_argument("--last", type=int, default=3, help="how many notes to print (default 3)")
     show.add_argument("--branch", help="another branch's notes (default: the one checked out)")
     for action in (add, show):
-        action.add_argument("--root", type=Path, default=Path.cwd(), help="project root")
+        add_root(action)
     args = parser.parse_args(list(argv))
     try:
         if args.action == "show":

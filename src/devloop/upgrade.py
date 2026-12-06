@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from devloop import __version__
+from devloop.cli_args import add_root
 from devloop.config import CONFIG_FILE, ConfigError, load_config
 from devloop.init import (
     Request,
@@ -258,12 +259,12 @@ def _printer(dry_run: bool) -> Callable[[Plan, list[str]], None]:
 def main(argv: Sequence[str]) -> int:
     """Run ``devloop upgrade``: 0 done, 1 refused, 2 could not run, 3 steps not judged."""
     parser = argparse.ArgumentParser(prog="devloop upgrade", description=__doc__.split("\n")[0])
-    parser.add_argument("--root", type=Path, default=Path.cwd(), help="project root")
+    add_root(parser)
     parser.add_argument("--ref", help="the commit of the installed release, if not recorded")
     parser.add_argument("--dry-run", action="store_true", help="print the plan, write nothing")
     args = parser.parse_args(argv)
     try:
-        done = upgrade(args.root.resolve(), args.ref, args.dry_run, _printer(args.dry_run))
+        done = upgrade(args.root, args.ref, args.dry_run, _printer(args.dry_run))
     except Refused as error:
         print(f"devloop upgrade: {error}", file=sys.stderr)
         return 1

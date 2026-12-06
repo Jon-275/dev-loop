@@ -169,8 +169,12 @@ def _run(table: Mapping[str, Any]) -> Run:
     }
     if numbers["idle_minutes"] >= numbers["session_minutes"]:
         raise ConfigError("run.idle_minutes must be less than run.session_minutes")
-    if numbers["poll_seconds"] > numbers["review_wait_minutes"] * 60:
-        raise ConfigError("run.poll_seconds must not be longer than run.review_wait_minutes")
+    poll, wait = numbers["poll_seconds"], numbers["review_wait_minutes"]
+    if poll > wait * 60:
+        raise ConfigError(
+            "run.poll_seconds must not be longer than run.review_wait_minutes, in seconds "
+            f"({poll} > {wait} × 60 = {wait * 60})"
+        )
     gates = _strs_value(table.get("gates", []), "run.gates")
     allowed = _strs_value(table.get("allowed_tools", list(d.allowed_tools)), "run.allowed_tools")
     if not allowed:

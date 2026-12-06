@@ -13,11 +13,12 @@ import os
 import subprocess
 import sys
 import traceback
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 
-from devloop import __version__, changelog, changes, job_log, main_health, pr_open
+from devloop import __version__, changelog, changes, job_log, main_health
+from devloop.cli_args import add_root
 from devloop.config import CONFIG_FILE, Config, ConfigError, load_config
 from devloop.doctor import diagnose
 from devloop.init import CALLERS, from_flags
@@ -29,6 +30,27 @@ CONFIG_FROM_HELP = (
     "in CI, read devloop.toml from this base revision (HEAD^1 on a merge ref), "
     "so a pull request is not judged by rules it changed"
 )
+
+#: The commands that parse their own arguments, each run by :func:`_own_main`. The
+#: top-level parser lists them for ``devloop --help`` and gives them no options.
+OWN_PARSERS = frozenset(
+    {
+        "pr-open",
+        "hook",
+        "agent",
+        "council",
+        "bench",
+        "notes",
+        "run",
+        "tasks",
+        "upgrade",
+        "status",
+        "verify",
+        "review",
+    }
+)
+#: Commands the top-level parser parses that read nothing from a project, so take no root.
+NO_ROOT = frozenset({"base"})
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -70,7 +92,10 @@ def _parser() -> argparse.ArgumentParser:
         ("release-wheel", "in CI, record the wheel built for a release: its hash and pin line"),
     ):
         sub = commands.add_parser(name, help=text)
-        sub.add_argument("--root", type=Path, default=Path.cwd(), help="project root")
+        if name in OWN_PARSERS:
+            continue
+        if name not in NO_ROOT:
+            add_root(sub)
         if name == "init":
             known = ", ".join(CALLERS)
             sub.add_argument("--callers", help=f"also write these caller workflows: {known}")
@@ -150,11 +175,16 @@ def _parser() -> argparse.ArgumentParser:
             check.add_argument("--config-from", metavar="REV", help=CONFIG_FROM_HELP)
             build = actions.add_parser("build", help="move the fragments into the changelog")
             build.add_argument("--dry-run", action="store_true", help="print, write nothing")
+            for action in (check, build):
+                add_root(action, inherited=True)
     return parser
 
 
-def _main_health(args: argparse.Namespace) -> int:
-    """Bring the workflow's main-red issue in line with this run."""
+def _main_health(args: argparse.Namespace, root: Path) -> int:
+    """Bring the workflow's main-red issue in line with this run, with gh run in ``root``.
+
+    Without ``GH_REPO``, gh names the repository from the remote of the folder it runs in.
+    """
     try:
         needs = json.loads(args.needs)
     except ValueError:
@@ -170,7 +200,8 @@ def _main_health(args: argparse.Namespace) -> int:
         )
         return 2
     try:
-        done = main_health.report(main_health.run_gh, args.workflow, args.sha, args.run_url, needs)
+        gh = partial(main_health.run_gh, cwd=root)
+        done = main_health.report(gh, args.workflow, args.sha, args.run_url, needs)
     except subprocess.CalledProcessError as exc:
         reason = (exc.stderr or "").strip().splitlines()
         command = " ".join(exc.cmd[:2]) if isinstance(exc.cmd, list) else "gh"
@@ -321,57 +352,74 @@ def _report(changes: list[Change]) -> None:
         print("up to date")
 
 
+def _own_main(name: str) -> Callable[[list[str]], int]:
+    """Return the function that parses and runs the command ``name`` of OWN_PARSERS.
+
+    Each is imported only when its command runs, by name in the source, so the scan
+    for modules that open a connection reads every import.
+    """
+    if name == "pr-open":
+        from devloop.pr_open import main as pr_open_main
+
+        return pr_open_main
+    if name == "hook":
+        from devloop.hook import main as hook_main
+
+        return hook_main
+    if name == "agent":
+        from devloop.agent import main as agent_main
+
+        return agent_main
+    if name == "council":
+        from devloop.council import main as council_main
+
+        return council_main
+    if name == "bench":
+        from devloop.bench.runner import main as bench_main
+
+        return bench_main
+    if name == "notes":
+        from devloop.notes import main as notes_main
+
+        return notes_main
+    if name == "run":
+        from devloop.run.cli import main as run_main
+
+        return run_main
+    if name == "tasks":
+        from devloop.task_file import main as tasks_main
+
+        return tasks_main
+    if name == "upgrade":
+        from devloop.upgrade import main as upgrade_main
+
+        return upgrade_main
+    if name == "status":
+        from devloop.status import main as status_main
+
+        return status_main
+    if name == "verify":
+        from devloop.verify import main as verify_main
+
+        return verify_main
+    if name == "review":
+        from devloop.review.command import main as review_main
+
+        return review_main
+    raise ValueError(f"{name} is not a command that parses its own arguments")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command line and return its exit code."""
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] == ["pr-open"]:  # the guard parses its own arguments
-        return pr_open.main(argv[1:])
-    if argv[:1] == ["hook"]:  # the agent hook parses its own arguments and never exits 1
-        from devloop.hook import main as hook_main
-
-        return hook_main(argv[1:])
-    if argv[:1] == ["agent"]:  # the hook parses its own arguments
-        from devloop.agent import main as agent_main
-
-        return agent_main(argv[1:])
-    if argv[:1] == ["council"]:  # the council parses its own arguments
-        from devloop.council import main as council_main
-
-        return council_main(argv[1:])
-    if argv[:1] == ["bench"]:  # the benchmark parses its own arguments
-        from devloop.bench.runner import main as bench_main
-
-        return bench_main(argv[1:])
-    if argv[:1] == ["notes"]:  # the notes parse their own arguments
-        from devloop.notes import main as notes_main
-
-        return notes_main(argv[1:])
-    if argv[:1] == ["run"]:  # the loop parses its own arguments
-        from devloop.run.cli import main as run_main
-
-        return run_main(argv[1:])
-    if argv[:1] == ["tasks"]:  # the task file parses its own arguments
-        from devloop.task_file import main as tasks_main
-
-        return tasks_main(argv[1:])
-    if argv[:1] == ["upgrade"]:  # the upgrade parses its own arguments
-        from devloop.upgrade import main as upgrade_main
-
-        return upgrade_main(argv[1:])
-    if argv[:1] == ["status"]:  # the status screen parses its own arguments
-        from devloop.status import main as status_main
-
-        return status_main(argv[1:])
-    if argv[:1] == ["verify"]:  # the local gates parse their own arguments
-        from devloop.verify import main as verify_main
-
-        return verify_main(argv[1:])
-    if argv[:1] == ["review"]:  # the review parses its own arguments
-        from devloop.review.command import main as review_main
-
-        return review_main(argv[1:])
+    if argv[:1] and argv[0] in OWN_PARSERS:
+        return _own_main(argv[0])(argv[1:])
     args = _parser().parse_args(argv)
-    root: Path = args.root.resolve()
+    if args.command == "base":
+        from devloop.base_check import cli as base_cli
+
+        return base_cli(args)
+    root: Path = args.root
     if args.command == "feedback":
         from devloop.review.feedback import main as feedback_main
 
@@ -384,10 +432,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         from devloop.gate.reader import main as gate_main
 
         return gate_main(root, args.repo, args.pr, args.run_url, os.environ, args.context)
-    if args.command == "base":
-        from devloop.base_check import cli as base_cli
-
-        return base_cli(args)
     if args.command in ("release-notes", "release-due", "release-wheel"):
         from devloop import release
 
@@ -444,7 +488,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "changes":
             return _changes(args, root)
         elif args.command == "main-health":
-            return _main_health(args)
+            if not root.is_dir():  # gh runs there; say so plainly, not as an OSError
+                print(f"devloop main-health: --root {root} is not a folder", file=sys.stderr)
+                return 2
+            return _main_health(args, root)
         else:
             problems = diagnose(root)
             from devloop.council import warnings
