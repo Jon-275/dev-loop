@@ -49,7 +49,7 @@ class HistoryError(StoreError):
 def git_bytes(root: Path, *args: str, extra: Mapping[str, str] | None = None) -> bytes:
     """Run git in ``root`` with replace refs and grafts ignored; return its output as bytes.
 
-    No ``GIT_*`` variable is inherited, but those in ``extra`` are set after.
+    No ``GIT_*`` variable is inherited; the variables in ``extra`` are set after.
     ``--no-replace-objects`` does not turn grafts off, so the graft file is pointed at an
     empty one. The call is stopped after :data:`devloop.git.LOCAL_TIMEOUT` seconds, read at
     call time.
@@ -129,6 +129,7 @@ def in_history(root: Path, commit: str, head: str) -> bool:
 
 #: What :func:`known` runs git with: no lazy fetch of a missing object, no trace output.
 _QUIET = {
+    "LC_ALL": "C",  # the ``error:`` prefix, untranslated
     "GIT_NO_LAZY_FETCH": "1",
     "GIT_TRACE2": "0",
     "GIT_TRACE2_PERF": "0",
@@ -144,7 +145,8 @@ def known(root: Path, commit: str) -> bool:
     that is a failed read. Other lines on stderr are not: a partial clone's failed lazy
     fetch (``fatal: … not our ref``, ``fatal: Could not read from remote repository``) or
     a trace2 target the owner's settings set. Both are also turned off for this call
-    (:data:`_QUIET`); a git older than 2.44 ignores ``GIT_NO_LAZY_FETCH``.
+    (:data:`_QUIET`); a git older than 2.44 ignores ``GIT_NO_LAZY_FETCH``. An unreadable
+    pack or index file prints nothing, so it reads as missing: a pass there reads stale.
 
     Raises:
         HistoryError: git cannot read it otherwise.

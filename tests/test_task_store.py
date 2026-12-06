@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import random
+import re
 import stat
 import subprocess
 import time
@@ -391,6 +392,12 @@ def test_a_commit_git_cannot_open_is_not_a_commit_it_lacks(repo: Path) -> None:
         found.chmod(0o644)
 
 
+def _git_version() -> tuple[int, ...]:
+    """Return the installed git's version, such as (2, 54)."""
+    words = subprocess.run(["git", "version"], capture_output=True, text=True, check=True).stdout
+    return tuple(int(part) for part in re.findall(r"\d+", words.split()[2])[:2])
+
+
 def _partial(repo: Path, tmp_path: Path) -> Path:
     """Return a partial clone (``--filter=blob:none``) of ``repo``: git fetches missing objects."""
     part = tmp_path / "part"
@@ -417,6 +424,9 @@ def test_a_partial_clone_s_missing_commit_is_missing_and_its_pass_stale(
     assert store.load(part, "HEAD").standing("parse-header") == "stale"
 
 
+@pytest.mark.skipif(
+    _git_version() < (2, 44), reason="git before 2.44 ignores GIT_NO_LAZY_FETCH and would fetch"
+)
 def test_asking_for_a_commit_never_fetches_it(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -464,3 +474,27 @@ def test_only_an_error_line_makes_git_s_no_a_failed_read(
 
     monkeypatch.setattr(store, "git_bytes", older)
     assert not store.known(repo, "c" * 40)
+
+
+def test_asking_for_a_commit_reads_git_untranslated(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ``error:`` prefix is matched as git prints it in English, whatever the locale."""
+    seen: list[dict[str, str]] = []
+    run = subprocess.run
+
+    def spy(
+        command: list[str],
+        *,
+        env: dict[str, str],
+        check: bool,
+        capture_output: bool,
+        timeout: float,
+    ) -> subprocess.CompletedProcess[bytes]:
+        seen.append(env)
+        return run(command, env=env, check=check, capture_output=capture_output, timeout=timeout)
+
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    monkeypatch.setattr(subprocess, "run", spy)
+    assert store.known(repo, "HEAD")
+    assert seen[-1]["LC_ALL"] == "C"
