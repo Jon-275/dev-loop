@@ -318,3 +318,50 @@ def test_a_worktree_add_that_stopped_is_not_a_change_to_the_settings(
     monkeypatch.setattr(gitmod, "NETWORK_TIMEOUT", 120.0)
     assert clone.at_start == clone.fingerprint()
     clone.note(None, Stop("not_judged", "not judged: git worktree add did not answer"))
+
+
+def test_a_settings_change_before_a_stopped_add_is_still_reported(
+    clone: Clone, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the run's own folder is taken in: a change made before the add still refuses noting."""
+    trusted = _slow_checkout(clone, monkeypatch)
+    clone.snapshot()
+    git(clone.root, "config", "devloop.probe", "changed")  # as a session could
+    with pytest.raises(GitTimeout, match="git worktree add did not answer"):
+        clone.prepare(TASK, trusted)
+    monkeypatch.setattr(gitmod, "NETWORK_TIMEOUT", 120.0)
+    with pytest.raises(WorldError, match="the git settings or hooks changed during the run"):
+        clone.note(None, Stop("not_judged", "x"))
+
+
+def test_a_stopped_add_raises_its_own_error_when_the_read_after_it_stalls(
+    clone: Clone, stall: Stall, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fingerprint read after the add stalls too: the add's timeout is the one raised."""
+    trusted = _slow_checkout(clone, monkeypatch)
+    clone.snapshot()
+    stall.on("--show-origin", armed=False)
+    real = Clone._checkout
+
+    def arming(self: Clone, path: Path, *args: str) -> None:
+        """Add the worktree; once the add has failed, stall the fingerprint's reads."""
+        try:
+            real(self, path, *args)
+        except GitTimeout:
+            stall.marker.touch()
+            raise
+
+    monkeypatch.setattr(Clone, "_checkout", arming)
+    with pytest.raises(GitTimeout, match=r"^git worktree add did not answer within 1s$"):
+        clone.prepare(TASK, trusted)
+
+
+def test_a_merge_left_in_progress_is_never_handed_to_a_session(
+    clone: Clone, tmp_path: Path
+) -> None:
+    """``prepare`` refuses it too, so no session starts on a half-done merge (I4)."""
+    base = _conflict(clone, tmp_path)
+    with pytest.raises(subprocess.CalledProcessError):  # left in progress, as a stopped merge
+        git(clone.worktree("a"), "merge", "-q", base)
+    with pytest.raises(Unfinished, match=r"a merge is in progress in run/a's worktree"):
+        clone.prepare(TASK, base)

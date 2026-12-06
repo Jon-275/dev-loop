@@ -411,7 +411,8 @@ class Clone:
         A new worktree is part of the fingerprint: the one the run started with is moved
         on to include it, unless the settings had already changed (then it stays apart).
         So is a half-made one an add that failed or stopped left, so the run never reports
-        its own folder as settings changed during the run.
+        its own folder as settings changed during the run. A merge left in progress in it
+        is :class:`~devloop.run.api.Unfinished`, as in :meth:`catch_up`.
         """
         path, name = self.worktree(task.id), branch(task.id)
         unchanged = self.at_start is not None and self.fingerprint() == self.at_start
@@ -427,6 +428,7 @@ class Clone:
             raise
         if unchanged:
             self.at_start = self.fingerprint()
+        self._no_merge_left(task.id, path)  # a session never starts on a half-done merge
         return self.head(task)
 
     def head(self, task: Task) -> str:
@@ -529,12 +531,7 @@ class Clone:
         merge or in any read after it, raises GitTimeout: never a conflict.
         """
         path = self.worktree(task.id)
-        if self._merging(path):
-            raise Unfinished(
-                f"a merge is in progress in {branch(task.id)}'s worktree, which this run did "
-                f"not start: in {path}, commit it or run `git merge --abort`, then "
-                f"`devloop run --release {task.id}`"
-            )
+        self._no_merge_left(task.id, path)
         try:
             self._run(path, "merge", "-q", "--ff", "--no-edit", trusted)
         except WorldError as error:
@@ -549,6 +546,15 @@ class Clone:
                 f"the base could not be merged into {branch(task.id)}: {error}"
             ) from error
         return self.head(task)
+
+    def _no_merge_left(self, task_id: str, path: Path) -> None:
+        """Raise Unfinished when a merge is in progress in the task's worktree at ``path``."""
+        if self._merging(path):
+            raise Unfinished(
+                f"a merge is in progress in {branch(task_id)}'s worktree, which this run did "
+                f"not start: in {path}, commit it or run `git merge --abort`, then "
+                f"`devloop run --release {task_id}`"
+            )
 
     def _merging(self, path: Path) -> bool:
         """Return whether a merge is in progress in the worktree at ``path``.
