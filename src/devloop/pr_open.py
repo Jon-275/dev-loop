@@ -23,7 +23,9 @@ proof. Only git is asked; no model is called and no key is read.
 It fails open, with a warning, only when it cannot ask GitHub: ``gh`` missing or signed
 out, a timeout, or no network. A remote that is not a GitHub repository is not checked
 (a warning). Any other failure refuses the push, a local ``git`` or ``ssh -G`` that does
-not answer within :data:`LOCAL_TIMEOUT` included.
+not answer within :data:`LOCAL_TIMEOUT` included. Only git's documented "no" is absent
+(exit 1: a detached HEAD, no such branch, a setting not set); any other git exit, outside
+a repository say, or a git that cannot start, refuses (:class:`GitFailed`).
 """
 
 from __future__ import annotations
@@ -319,14 +321,35 @@ def check_push(
     return Verdict(allowed=True, no_pr=not prs)
 
 
-def _git_output(args: Sequence[str], run: Runner, *, empty: bool = False) -> str | None:
-    """Return the stripped output of a git command, or None when git fails or cannot run.
+class GitFailed(Exception):
+    """Git failed, other than with its documented "no", or could not be started.
 
-    Empty output is a failure too, unless ``empty`` says it is an answer (a list of
-    nothing).
+    The message names only git's command and its exit code, never what git printed.
+    """
+
+    def __init__(self, args: Sequence[str], code: int | None) -> None:
+        """Say which git command (``args``, with ``git``) failed, and its exit ``code``.
+
+        ``code`` is None when git could not be started.
+        """
+        verb = args[1] if len(args) > 1 else "git"
+        super().__init__(
+            f"git {verb} could not be started" if code is None else f"git {verb} exited {code}"
+        )
+
+
+def _git_output(
+    args: Sequence[str], run: Runner, *, absent: int | None = None, empty: bool = False
+) -> str | None:
+    """Return the stripped output of a git command, or None when git says "no".
+
+    None only when git exits ``absent``, the code its documentation gives for "no" (1 for
+    ``symbolic-ref --quiet``, ``rev-parse --verify --quiet`` and ``config --get``), or
+    exits 0 with no output, unless ``empty`` says that is an answer (a list of nothing).
 
     Raises:
         GitTimeout: git did not answer within :data:`LOCAL_TIMEOUT`; never None.
+        GitFailed: any other exit, or git could not be started; never None.
 
     """
     try:
@@ -334,9 +357,13 @@ def _git_output(args: Sequence[str], run: Runner, *, empty: bool = False) -> str
     except subprocess.TimeoutExpired:
         raise GitTimeout(args[1:], LOCAL_TIMEOUT) from None
     except OSError:
+        raise GitFailed(args, None) from None
+    if done.returncode == absent:
         return None
+    if done.returncode != 0:
+        raise GitFailed(args, done.returncode)
     out = (done.stdout or "").strip()
-    return out if done.returncode == 0 and (out or empty) else None
+    return out if out or empty else None
 
 
 def review_note(push: Push, run: Runner) -> str:
@@ -370,7 +397,7 @@ def review_note(push: Push, run: Runner) -> str:
             run,
             empty=True,
         )
-    except GitTimeout as error:  # a note, never a refusal: the review record is advice
+    except (GitTimeout, GitFailed) as error:  # a note, never a refusal: the record is advice
         return f"note: could not read the local review records ({error}); not checked."
     if common is None or listed is None:
         return "note: could not read the local review records (git failed); not checked."
@@ -474,10 +501,13 @@ def install(run: Runner = subprocess.run) -> int:
         custom = (
             None
             if hooks is None
-            else _git_output(["git", "config", "--get", "core.hooksPath"], run)
+            else _git_output(["git", "config", "--get", "core.hooksPath"], run, absent=1)
         )
     except GitTimeout as error:
         print(f"error: {error}; the hook is as it was", file=sys.stderr)
+        return 2
+    except GitFailed as error:
+        print(f"error: not inside a git repository, or git failed ({error})", file=sys.stderr)
         return 2
     if hooks is None:
         print("error: not inside a git repository", file=sys.stderr)
@@ -510,7 +540,7 @@ def install(run: Runner = subprocess.run) -> int:
         return 2
     try:
         active = _hooks_dir(run)
-    except GitTimeout as error:
+    except (GitTimeout, GitFailed) as error:
         print(
             f"error: wrote {target}{where}, but {error}; whether git runs it is not known",
             file=sys.stderr,
@@ -550,7 +580,7 @@ def _check(
         return REFUSED if _report(pushes, url, f"remote {remote!r} URL", env, run) else 0
     branches = [b for b in args.branches if b and b not in PROTECTED]
     if not args.branches:
-        current = _git_output(["git", "symbolic-ref", "--quiet", "--short", "HEAD"], run)
+        current = _git_output(["git", "symbolic-ref", "--quiet", "--short", "HEAD"], run, absent=1)
         if current is None:
             print(
                 "nothing checked: HEAD is detached; name the branch you will push", file=sys.stderr
@@ -560,7 +590,12 @@ def _check(
     if not branches:
         return 0
     pushes = [
-        Push(b, _git_output(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{b}"], run))
+        Push(
+            b,
+            _git_output(
+                ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{b}"], run, absent=1
+            ),
+        )
         for b in branches
     ]
     url = _git_output(["git", "remote", "get-url", "--push", args.remote], run) or ""

@@ -533,7 +533,10 @@ class TestLocalReviewNote:
     ) -> None:
         """When git cannot name the common folder, the guard says so."""
         err = self._push(World(common=None), capsys)
-        assert err == "note: could not read the local review records (git failed); not checked.\n"
+        assert err == (
+            "note: could not read the local review records (git rev-parse exited 128); "
+            "not checked.\n"
+        )
 
     def test_the_guard_asks_only_gh_and_git(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
