@@ -387,8 +387,10 @@ class Machine:
         try:
             if pending.committed and not self.world.contains(pr.head, pending.after):
                 return True  # its commit is not on GitHub yet: posted after the push
-        except UnknownCommit:  # only this task waits: the others go on
-            why = (
+        except UnknownCommit as error:
+            if error.missing != (pr.head,):  # the loop's own commit is gone: the run stops
+                raise
+            why = (  # only GitHub's head, pushed outside the loop: only this task waits
                 f"#{pr.number}'s head {pr.head[:12]} on GitHub is not in this clone (pushed "
                 f"outside the loop): `devloop run --release {task.id}` drops session "
                 f"{pending.n}'s replies"

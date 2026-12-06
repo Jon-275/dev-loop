@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -710,28 +710,29 @@ def test_a_build_turn_whose_worktree_is_not_ready_pushes_nothing(
     assert _count(world, "session") == _count(world, "pushed") == 0 and not world.prs
 
 
-def test_a_pull_request_head_pushed_outside_the_loop_sets_only_its_task_aside(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """GitHub's head is a commit this clone lacks: that task waits with its replies kept.
+#: GitHub's head of #1 after the owner clicked "Update branch": not a commit the world has.
+FOREIGN = "f" * 40
 
-    Run 1 crashes between the push and the post of a's replies; then the owner clicks
-    "Update branch" on #1, and a's worktree is not ready. b merges, a waits, named, with
-    nothing posted for it, run after run.
+
+def _pushed_outside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, foreign: Callable[[str], bool]
+) -> Scripted:
+    """Return a world whose run 1 crashed between a's push and the post of its replies.
+
+    Then #1's head became :data:`FOREIGN`: ``foreign(commit)`` answers (or raises) what
+    ``contains(FOREIGN, commit)`` gives. a's worktree is not ready; b is still to build.
     """
     world = _world(_task("a"), _task("b"))
     world.gate = "failure"
     world.raises["replies"] = Crash("between the push and the post")
     with pytest.raises(Crash):
         _run(world, tmp_path)
-    world.prs[1].head = "f" * 40  # not a commit this clone has
+    world.prs[1].head = FOREIGN
     real = world.contains
 
     def contains(head: str, commit: str) -> bool:
-        """Raise as the clone does for a commit it does not have."""
-        if head not in world.commits:
-            raise UnknownCommit(f"git cannot tell: {head[:12]} is not in this clone")
-        return real(head, commit)
+        """Answer for GitHub's new head as ``foreign`` says."""
+        return foreign(commit) if head == FOREIGN else real(head, commit)
 
     def ready(task: Task) -> None:
         """Refuse a's worktree, as a merge left in progress is refused."""
@@ -741,6 +742,22 @@ def test_a_pull_request_head_pushed_outside_the_loop_sets_only_its_task_aside(
     monkeypatch.setattr(world, "contains", contains)
     monkeypatch.setattr(world, "ready", ready)
     world.gate = "success"
+    return world
+
+
+def test_a_pull_request_head_pushed_outside_the_loop_sets_only_its_task_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub's head is a commit this clone lacks: that task waits with its replies kept.
+
+    b merges, a waits, named, with nothing posted for it, run after run.
+    """
+
+    def foreign(commit: str) -> bool:
+        """Raise as the clone does when it lacks GitHub's head."""
+        raise UnknownCommit("git cannot tell (ffffffffffff not in this clone)", (FOREIGN,))
+
+    world = _pushed_outside(tmp_path, monkeypatch, foreign)
     why = (
         "#1's head ffffffffffff on GitHub is not in this clone (pushed outside the loop): "
         "`devloop run --release a` drops session 2's replies"
@@ -752,3 +769,21 @@ def test_a_pull_request_head_pushed_outside_the_loop_sets_only_its_task_aside(
     assert [e[2] for e in world.log if e[0] == "merged"] == ["b"]
     assert not [e for e in world.log if e[0] == "replies" and e[2] == "a"]
     assert Ledger(tmp_path / "ledger.jsonl").unposted("a") is not None
+
+
+def test_a_session_commit_gone_from_the_clone_stops_the_run_not_github_s_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The missing commit is the loop's own (the session's): never blamed on GitHub."""
+
+    def foreign(commit: str) -> bool:
+        """Raise as the clone does when it lacks the session's commit."""
+        raise UnknownCommit(f"git cannot tell ({commit} not in this clone)", (commit,))
+
+    world = _pushed_outside(tmp_path, monkeypatch, foreign)
+    stop = _run(world, tmp_path)
+    after = Ledger(tmp_path / "ledger.jsonl").unposted("a")
+    assert after is not None and stop.kind == "not_judged"
+    assert stop.reason == f"not judged: git cannot tell ({after.after} not in this clone)"
+    assert "a" not in Ledger(tmp_path / "ledger.jsonl").waiting()
+    assert not [e for e in world.log if e[0] in ("merged", "replies") and e[2] == "a"]

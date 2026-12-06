@@ -28,7 +28,13 @@ class UnknownCommit(WorldError):
     """A commit asked about is not in this clone (pushed to GitHub outside the loop, say).
 
     Only git's own "no such commit": any other failed read is a plain WorldError.
+    ``missing`` names every commit asked about that the clone lacks.
     """
+
+    def __init__(self, message: str, missing: tuple[str, ...]) -> None:
+        """Keep the message and the missing commits."""
+        super().__init__(message)
+        self.missing = missing
 
 
 class Unfinished(WorldError):

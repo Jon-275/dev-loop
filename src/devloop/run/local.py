@@ -541,7 +541,8 @@ class Clone:
             except StoreError as unread:
                 raise WorldError(f"{error}; {unread}") from error
             if missing:
-                raise UnknownCommit(f"{error} ({missing[0][:12]} is not in this clone)") from error
+                lacks = f"{', '.join(c[:12] for c in missing)} not in this clone"
+                raise UnknownCommit(f"{error} ({lacks})", tuple(missing)) from error
             raise WorldError(str(error)) from error
 
     def catch_up(self, task: Task, trusted: str) -> str | None:
