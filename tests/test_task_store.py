@@ -423,7 +423,7 @@ def test_asking_for_a_commit_never_fetches_it(
     """A partial clone's origin that does not answer: no lazy fetch, so no stall, just "no"."""
     part = _partial(repo, tmp_path)
     git(part, "remote", "set-url", "origin", "ssh://example.invalid/r.git")
-    git(part, "config", "core.sshCommand", "sleep 30")  # a host that never answers
+    git(part, "config", "core.sshCommand", "sleep 10; :")  # a host that never answers
     monkeypatch.setattr(gitmod, "LOCAL_TIMEOUT", 3.0)
     started = time.monotonic()
     assert not store.known(part, "c" * 40)
