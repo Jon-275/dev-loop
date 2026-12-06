@@ -151,7 +151,8 @@ class Machine:
         A crash between a push and its replies, or before replies with no commit to push,
         leaves them in the ledger; they are posted here, before anything else can start a
         session on the task or merge it. Not for a task that waits for the owner: the wait
-        holds them until the owner's ``--release``, which drops them.
+        holds them until the owner's ``--release``, which drops them when the wait names
+        their session; after any other wait they are posted once it is released.
         """
         trusted = self.world.trusted()
         waits = self.ledger.waiting()
