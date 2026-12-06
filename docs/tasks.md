@@ -35,7 +35,7 @@ it.
 | `id` | The task's one name: lower-case letters, digits and hyphens, at most 64, unique. |
 | `title` | One line saying what the task is. |
 | `tier` | 1, 2 or 3: the task's [risk tier](configuration.md). |
-| `files` | The path patterns the task may touch, at least one. Recorded, not yet enforced. |
+| `files` | The path patterns the task may touch, at least one. `devloop run` enforces them: a head that changes a path none of them matches is not judged, and the task waits for you ([the loop](run.md#merge-authority)). `devloop tasks verify` does not check them. |
 | `acceptance` | One shell command that exits 0 when the task is done, with no NUL character. Write it before the code. |
 | `depends_on` | Optional. The ids of the tasks that must be merged before this one starts. |
 | `timeout` | Optional. Seconds the acceptance command may run: 1 to 3600, 600 when left out. |
