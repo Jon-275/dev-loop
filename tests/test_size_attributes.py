@@ -143,8 +143,34 @@ def test_an_excluded_binary_file_is_not_counted(tmp_path: Path) -> None:
     code, out = _ci(repo, cfg)
     assert code == 0
     assert out[0].startswith("Counted: 5 changed lines (added + deleted) in 1 files:")
-    assert "       0  img.png: matches pr.exclude '*.png'" in out
+    assert "Excluded: 2000 lines in 1 files." in out  # its lines named, never shown as 0
+    assert "    2000  img.png: matches pr.exclude '*.png'" in out
     assert not any(line.startswith("Binary files") for line in out)
+
+
+def test_a_binary_file_turned_into_a_symlink_counts_only_its_true_lines(tmp_path: Path) -> None:
+    """A type change is two patches in git: the second's headers are not lines."""
+    repo = _bytes_pr(tmp_path, {"a.py": b"x\n"}, {"f.dat": b"\0\n" * 1001})
+    git(repo, "checkout", "-q", "pr")
+    (repo / "f.dat").unlink()
+    (repo / "f.dat").symlink_to("README.md")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "symlink")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge 2", "pr")
+    out = _ci(repo)[1]
+    assert out[0].startswith("Counted: 1002 changed lines (added + deleted) in 1 files:")
+
+
+def test_a_block_path_with_glob_characters_matches_only_itself(merge_repo: MergeRepo) -> None:
+    """A sibling the block path matches as a pattern never shrinks the count."""
+    start, end = "<!-- gen:start -->", "<!-- gen:end -->"
+    block = ExcludeBlock(path="a[1].md", start=start, end=end)
+    cfg = replace(CFG, pr=PR(max_lines=800, exclude_blocks=(block,)))
+    text = f"own\n{start}\n{lines(900, 'gen')}{end}\n"
+    repo = merge_repo({"a[1].md": text, "a1.md": lines(902)})
+    out = _ci(repo, cfg)[1]
+    assert out[0].startswith("Counted: 903 changed lines (added + deleted) in 2 files:")
 
 
 def test_a_marked_block_file_made_binary_counts_in_full(merge_repo: MergeRepo) -> None:

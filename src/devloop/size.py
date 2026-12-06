@@ -167,7 +167,9 @@ def _as_text(root: Path, item: FileCount, revs: tuple[str, str]) -> FileCount:
     added = deleted = 0
     in_hunk = False
     for line in patch.split(b"\n"):
-        if line.startswith(b"@@ "):
+        if line.startswith(b"diff --git "):  # a type change is two patches: headers again
+            in_hunk = False
+        elif line.startswith(b"@@ "):
             in_hunk = True
         elif in_hunk and line.startswith(b"+"):
             added += 1
@@ -252,7 +254,7 @@ def _split_block(
     root: Path, item: FileCount, block: ExcludeBlock, revs: tuple[str, str]
 ) -> list[FileCount]:
     """Split ``item`` into the lines outside its marked block and those inside."""
-    diff = _diff(root, "-U0", *revs, "--", item.path)
+    diff = _diff(root, "-U0", *revs, "--", f":(literal){item.path}")
     deleted, added = _changed_lines(diff)
     old = _block_lines(file_at(root, revs[0], item.path), block.start, block.end)
     new = _block_lines(file_at(root, revs[1], item.path), block.start, block.end)
@@ -295,8 +297,9 @@ def measure(root: Path, config: Config, revs: tuple[str, str] | None = None) -> 
     excluded: list[FileCount] = []
     for item in _numstat(root, revs):
         reason = _reason(item.path, config.pr.exclude, synced)
-        if reason:  # an excluded file is left out, never halved
-            excluded.append(FileCount(item.path, item.added, item.deleted, reason))
+        if reason:  # an excluded file is left out, never halved; a binary's lines named
+            seen = _as_text(root, item, revs) if item.binary else item
+            excluded.append(FileCount(item.path, seen.added, seen.deleted, reason))
         elif item.binary:  # counted in full, never split: its text may not decode
             counted.append(_as_text(root, item, revs))
         elif item.path in blocks and item.lines:
