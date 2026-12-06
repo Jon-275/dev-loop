@@ -4,7 +4,9 @@ Each change adds one file, ``<changelog.dir>/<slug>.<section>.md``, instead of e
 the changelog, so open pull requests never edit the same lines. ``changelog.sections``
 maps ``<section>`` to its ``###`` heading under ``## [Unreleased]``.
 
-``check`` validates every fragment's name and section and that it is not empty.
+``check`` validates every fragment's name and section and that it is not empty. With
+``rev`` (``--merge REV``) it reads the fragments from that commit's git objects, never
+the working tree (decision 0032).
 ``build`` inserts each fragment at the top of its section, in file name order, and
 deletes it; an entry already there is not inserted again, so a second run changes
 nothing.
@@ -14,14 +16,16 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from functools import partial
 from pathlib import Path
 
 from devloop.atomic import NotFlushed, replace_file
 from devloop.config import Changelog
-from devloop.git import git, is_merge_ref
+from devloop.git import git
+from devloop.merge_rev import blob_text, is_merge, merge_ref, tree_entries
 
 NOT_FRAGMENTS = frozenset({"README.md"})
 NAME = re.compile(r"^(?P<slug>[a-z0-9][a-z0-9-]*)\.(?P<section>[a-z]+)\.md$")
@@ -53,22 +57,42 @@ def fragment_files(root: Path, log: Changelog) -> list[Path]:
     return sorted(p for p in folder.iterdir() if p.is_file() and p.name not in NOT_FRAGMENTS)
 
 
-def check(root: Path, log: Changelog) -> list[str]:
+def listed(
+    root: Path, log: Changelog, rev: str | None = None
+) -> list[tuple[str, bool, Callable[[], str]]]:
+    """Return (name, is a symlink, reader) for each fragment folder file but its README.
+
+    Sorted by name. With ``rev`` they are that commit's blobs (mode ``120000``: a symlink).
+    """
+    if rev is None:
+        return [
+            (path.name, path.is_symlink(), partial(path.read_text, encoding="utf-8"))
+            for path in fragment_files(root, log)
+        ]
+    found = []
+    for mode, kind, path in tree_entries(root, rev, log.dir):
+        folder, _, name = path.rpartition("/")
+        if kind == "blob" and folder == log.dir and name not in NOT_FRAGMENTS:
+            found.append((name, mode == "120000", partial(blob_text, root, rev, path)))
+    return sorted(found, key=lambda item: item[0])
+
+
+def check(root: Path, log: Changelog, rev: str | None = None) -> list[str]:
     """Return one error per bad fragment name, unknown section or empty fragment."""
     errors: list[str] = []
-    for path in fragment_files(root, log):
-        match = NAME.fullmatch(path.name)
-        if path.is_symlink():  # a symlink could pull any file's text into the changelog
-            errors.append(f"{path.name}: is a symlink; a fragment must be a file")
+    for name, link, read in listed(root, log, rev):
+        match = NAME.fullmatch(name)
+        if link:  # a symlink could pull any file's text into the changelog
+            errors.append(f"{name}: is a symlink; a fragment must be a file")
         elif match is None:
-            errors.append(f"{path.name}: name must be <slug>.<section>.md (lower-case slug)")
+            errors.append(f"{name}: name must be <slug>.<section>.md (lower-case slug)")
         elif match["section"] not in log.sections:
             errors.append(
-                f"{path.name}: unknown section {match['section']!r}; "
+                f"{name}: unknown section {match['section']!r}; "
                 f"use one of {', '.join(log.sections)}"
             )
-        elif not path.read_text(encoding="utf-8").strip():
-            errors.append(f"{path.name}: empty fragment")
+        elif not read().strip():
+            errors.append(f"{name}: empty fragment")
     return errors
 
 
@@ -218,9 +242,9 @@ def needs_entry(changed: Sequence[tuple[str, str]], log: Changelog) -> bool:
     return any(fnmatchcase(path, pattern) for _, path in changed for pattern in log.code)
 
 
-def changed_files(root: Path) -> list[tuple[str, str]] | None:
-    """Return the PR's (status, path) pairs, or None when HEAD is not a merge ref."""
-    if not is_merge_ref(root):
+def changed_files(root: Path, rev: str = "HEAD") -> list[tuple[str, str]] | None:
+    """Return the PR's (status, path) pairs, or None when ``rev`` is not a merge ref."""
+    if not is_merge(root, rev):
         return None
-    out = git(root, "diff", "--name-status", "--diff-filter=ACMRD", "HEAD^1", "HEAD")
+    out = git(root, "diff", "--name-status", "--diff-filter=ACMRD", *merge_ref(rev))
     return [(f[0][0], f[-1]) for f in (line.split("\t") for line in out.splitlines())]

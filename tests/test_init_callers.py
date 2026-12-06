@@ -37,8 +37,8 @@ TAG = f"v{__version__}"  # the installed release, which a tag --ref must name
 GEMINI = (("gemini", "GEMINI_API_KEY"),)
 EVERY = Request(tuple(CALLERS), NEW, "main", GEMINI)
 #: dev-loop's own caller of each shared workflow, which its own tests pin and CI runs.
+#: None calls ``pr-size.yml``: dev-loop measures itself on pull_request_target (decision 0032).
 OWN = {
-    "size": "repository-pr-size.yml",
     "drift": "repository-drift.yml",
     "council": "council-trusted.yml",
     "base": "base-trusted.yml",

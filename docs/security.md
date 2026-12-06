@@ -23,8 +23,9 @@ token, using the base branch's devloop.
 
 ## A pull request does not choose its own rules
 
-`pr-hygiene.yml` runs on `pull_request`, so the `devloop.toml` in its checkout is the
-pull request's own copy. The checks that judge a pull request do not use that copy.
+`pr-hygiene.yml`, `pr-validation.yml` and `pr-size.yml` run on `pull_request`, so the
+`devloop.toml` in their checkout is the pull request's own copy. The checks that judge a
+pull request do not use that copy.
 
 - **Rules come from the base.** `devloop changes`, `devloop size` and
   `devloop changelog check` run with `--config-from HEAD^1` and read `devloop.toml` from
@@ -40,13 +41,6 @@ pull request's own copy. The checks that judge a pull request do not use that co
   their lines counted as text" ([decision 0031](decisions/0031-size-counts-every-file.md)).
   A submodule counts even if `.gitmodules` says `ignore = all`. This needs git 2.41 or
   later; an older git leaves the size not judged.
-- **Except dev-loop's own size check.** In this repository `repository-pr-size.yml`
-  runs on `pull_request` and calls `pr-size.yml` with `devloop: .`, so a pull request's
-  own workflow files and its own `size.py` judge it: it could change how it is counted,
-  or undo its failure when git cannot be read
-  ([decision 0030](decisions/0030-size-fails-closed-on-git.md)). An adopter on a released devloop is not affected. Here `PR size` is advisory and not a
-  required check; what would close it is a `pull_request_target` caller that installs
-  devloop from the default branch and reads the pull request only through git.
 - **A change to `devloop.toml` is code.** Like a change under `.github/` or a skills
   folder, it never skips the caller's code checks.
 - **A base with no `devloop.toml`.** This is the pull request that adopts devloop. Its
@@ -62,6 +56,31 @@ This protects the rules, not the workflow. A `pull_request` run uses the pull re
 copy of the calling workflow. So protect `.github/workflows/` as described under
 [Statuses any workflow can post](#statuses-any-workflow-can-post), and pin the shared
 workflow and devloop to a release.
+
+### In dev-loop, the pull request's code does not run these checks
+
+dev-loop's own changes, changelog and size checks (`Changes from base`,
+`Changelog from base`, `PR size`) run on `pull_request_target`
+([decision 0032](decisions/0032-dev-loop-checks-from-the-default-branch.md)). That event
+runs the default branch's workflow, which may hold a write token and secrets, while the
+pull request's author controls its content. Each control below has a test in
+`tests/test_workflows.py`:
+
+| Threat | Control |
+|---|---|
+| The pull request's code runs | Nothing from it is checked out, installed, imported or run. Its merge is fetched into `refs/devloop/pr` and read only with `git diff`, `ls-tree` and `cat-file` (`--merge`); devloop is installed from the default branch's checkout |
+| Secrets, or a token that can write | The files name no secret. `permissions: {}` at the top; each job reads contents, and the size job also reads pull requests, with the token only in that step's `env` |
+| Script injection | No `${{ }}` in a `run:`; the pull request number reaches the shell through `env`. Its title and branch name are never used |
+| Credentials or git behaviour from the pull request | `persist-credentials: false` and an anonymous fetch. No checkout, so its `.gitattributes`, `.gitmodules` and hooks never reach the disk; `--no-recurse-submodules` |
+| Its own rules | `devloop.toml` is read from `refs/devloop/pr^1`, the base GitHub merged it into |
+| A stale or forged merge, or a payload that cannot be read | The merge's second parent must be the event's `pull_request.head.sha`, or the check is not judged and fails |
+| A poisoned cache | No cache is restored or saved |
+| A label event replacing a required result with a skip | Two workflows with concurrency groups of their own, keyed on the pull request number; the required jobs have no `if:` |
+| A workflow the pull request adds, with a job of the same name | **Not closed.** Its check run comes from the same GitHub Actions app, so GitHub cannot tell it apart and can take its pass. See [Statuses any workflow can post](#statuses-any-workflow-can-post) |
+
+Residual risk: git itself parses the pull request's objects, as it does for the review
+and council workflows. `devloop doctor --check` in `ci.yml` still runs the pull
+request's own code, on purpose: the layout must match the pull request's own files.
 
 `devloop council report --post` reads those rules as git objects at the commit GitHub
 names as the default branch's tip. Two limits: it trusts that GitHub resolves `HEAD` to

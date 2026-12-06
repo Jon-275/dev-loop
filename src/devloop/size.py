@@ -41,7 +41,8 @@ from devloop.git import (
     git_raw,
     is_merge_ref,
 )
-from devloop.github import carries_pull_request, current_labels, head_sha
+from devloop.github import carries_pull_request, current_labels
+from devloop.merge_rev import PR_EVENTS, merge_ref, not_this_merge, payload_head
 from devloop.sync import MANIFEST
 
 TOP_FILES = 10
@@ -57,17 +58,10 @@ _OPTIONS = (
 )
 #: What ``devloop size`` says when git refuses ``--attr-source`` (added in git 2.41).
 OLD_GIT = "this git does not know --attr-source; devloop size needs git 2.41 or later"
-#: The events whose pull request is measured; another that carries one is not judged.
-PR_EVENTS = ("pull_request", "pull_request_target")
 #: The events known to carry no pull request, which pass with "nothing to do". Every
 #: other event is not judged: ``workflow_run`` and the check events list pull requests,
 #: ``merge_group`` names one only in its ``head_ref``, and an event not listed may too.
 NO_PR_EVENTS = ("push", "schedule", "workflow_dispatch", "release", "create")
-
-
-def merge_ref(rev: str) -> tuple[str, str]:
-    """Return the merge ``rev``'s first parent (the base) and the merge itself."""
-    return f"{rev}^1", rev
 
 
 @dataclass(frozen=True)
@@ -453,22 +447,6 @@ def _shallow_at(root: Path, commit: str) -> bool:
     return commit in cut.split()
 
 
-def _not_this_merge(rev: str, commits: Sequence[str], head: str) -> str:
-    """Return why ``rev`` (``commits``: it, then its parents) is not ``head``'s merge, or ""."""
-    if len(commits) != 3:
-        return (
-            f"{rev} is not a merge ref, so the pull request was not measured. Check out "
-            "GitHub's merge ref for the pull request (actions/checkout does so on pull_request)."
-        )
-    if commits[2] != head:
-        return (
-            f"{rev} is a merge, but not this pull request's: its second parent is "
-            f"{commits[2]}, the event's pull request head is {head[:64]}, so the pull "
-            "request was not measured. Check out GitHub's merge ref for this pull request."
-        )
-    return ""
-
-
 def run(
     event: str,
     event_path: str | None,
@@ -511,12 +489,9 @@ def run(
             f"devloop size: not judged: devloop size measures {' and '.join(PR_EVENTS)}, not "
             f"{event[:40]}, and this event carries a pull request."
         ]
-    head = head_sha(event_path)
-    if head is None:
-        return 3, [
-            "devloop size: not judged: the event names no pull request head commit, so the "
-            "merge cannot be checked as this pull request's."
-        ]
+    head, doubt = payload_head(event_path)
+    if doubt:
+        return 3, [f"devloop size: not judged: {doubt}"]
     label = config.pr.large_label
     unknown = (
         f"; the size is unknown, so the check fails. Re-run the job; the `{label}` label "
@@ -525,7 +500,7 @@ def run(
     try:
         commits = git(root, "rev-list", "--parents", "-n", "1", "--end-of-options", merge).split()
         cut = len(commits) == 1 and _shallow_at(root, commits[0])
-        why = "" if cut else _not_this_merge(merge, commits, head)
+        why = "" if cut else not_this_merge(merge, commits, head)
         size = None if cut or why else measure(root, config, merge_ref(commits[0]))
     except GitTimeout as error:
         return 3, [

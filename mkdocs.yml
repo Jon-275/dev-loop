@@ -63,3 +63,4 @@ nav:
       - Council library takes no root: decisions/0029-council-library-takes-no-root.md
       - Size fails closed on git: decisions/0030-size-fails-closed-on-git.md
       - Size counts every file: decisions/0031-size-counts-every-file.md
+      - dev-loop's checks from the default branch: decisions/0032-dev-loop-checks-from-the-default-branch.md

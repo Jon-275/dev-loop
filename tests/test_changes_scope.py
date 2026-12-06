@@ -10,7 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from conftest import MergeRepo, git
+from conftest import MergeRepo, git, pr_event
+from test_size_doubts import _unrelated_head
 
 from devloop.cli import main
 from devloop.config import Checks, Config, Docs, Framework, parse_config
@@ -211,3 +212,19 @@ def test_rules_that_cannot_be_read_write_scope_full(
     argv = ["changes", "--root", str(repo), "--event", "pull_request", "--config-from", "HEAD^1"]
     assert main(argv) == 2
     assert "scope=full\n" in out.read_text(encoding="utf-8")
+
+
+def test_with_merge_a_checks_table_is_not_judged(
+    merge_repo: MergeRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--merge`` with ``[checks]``: the selection reads the working tree, so exit 3."""
+    repo = merge_repo({"src/p/a.py": "x = 2\n"}, base=BASE)
+    monkeypatch.setenv("GITHUB_EVENT_PATH", pr_event(repo))
+    _unrelated_head(repo)
+    out = tmp_path / "out.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    argv = ["changes", "--root", str(repo), "--event", "pull_request_target"]
+    assert main([*argv, "--merge", "refs/x/pr", "--config-from", "refs/x/pr^1"]) == 3
+    found = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
+    assert (found["code"], found["scope"]) == ("true", "full")
+    assert found["reason"].startswith("--merge with a [checks] table")

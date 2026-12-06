@@ -20,6 +20,11 @@ from devloop.git import git, is_merge_ref
 from devloop.selection import Change, Doubt, Scope, select
 
 UNRELATED = "imports none of the changed modules"
+#: Why ``--merge`` with ``[checks]`` is not judged: the selection reads the working tree.
+NO_SELECTION = (
+    "--merge with a [checks] table: the test selection reads the working tree, not the "
+    "merge, so the scope is not judged"
+)
 
 
 def changes_from(name_status: str) -> list[Change]:
@@ -46,11 +51,22 @@ def _tracked(root: Path, *extra: str) -> list[str]:
     return [p for p in git(root, "ls-files", "-z", *extra).split("\0") if p]
 
 
-def for_pull_request(event: str, root: Path, config: Config, from_base: bool) -> Scope:
-    """Return the scope of the pull request checked out at ``root`` (a merge ref)."""
+def for_pull_request(
+    event: str, root: Path, config: Config, from_base: bool, rev: str | None = None
+) -> Scope:
+    """Return the scope of the pull request checked out at ``root`` (a merge ref).
+
+    With ``rev`` it is that merge's, read as git objects; only without ``[checks]``.
+
+    Raises:
+        ValueError: ``rev`` with ``[checks]``, whose selection reads the working tree.
+
+    """
     skills = (config.skills.project, *config.agents.skills_targets)
+    if rev is not None and config.checks is not None:
+        raise ValueError(NO_SELECTION)
     if config.checks is None:
-        code, _ = decide(event, root, config.docs, skills)
+        code, _ = decide(event, root, config.docs, skills, rev)
         if not code:
             return Scope("docs", "every changed file is a document")
         return Scope("full", "no [checks] table: every test runs on a code change")

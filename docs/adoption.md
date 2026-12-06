@@ -194,7 +194,7 @@ of code CI and use `pr-validation.yml` there. Use caller job ID `hygiene` in bot
 workflows to preserve the reported check names. Use a single publisher for
 `hygiene / PR size`, so the size exception can update the current result.
 See the [code caller](https://github.com/Jon-275/dev-loop/blob/main/.github/workflows/ci.yml)
-and [size caller](https://github.com/Jon-275/dev-loop/blob/main/.github/workflows/repository-pr-size.yml).
+and the size caller that `devloop init --callers size` writes.
 In the rehearsal, verify that only size runs on label changes and that the failing
 code, doctor, or changelog verdict stays on the same check run. Use the actual size
 exception label to verify that size can pass and fail again on the same PR head. [GitHub's required status checks guide](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)

@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 import yaml
+from conftest import git
 from runner_shell import runner_argv
 from workflow_install import FLAGS, WRITE
 from workflow_retry import GH_API
@@ -125,22 +126,12 @@ def test_the_docs_only_answer_is_a_workflow_output() -> None:
     assert outputs["doc_tests"]["value"] == "${{ jobs.changes.outputs.doc_tests }}"
 
 
-def test_size_has_one_publisher_and_only_it_runs_on_label_events() -> None:
+def test_only_the_size_check_runs_on_label_events() -> None:
     """Labels remeasure size without publishing a replacement code or validation result."""
     code = _load("ci.yml")
-    size = _load("repository-pr-size.yml")
     code_events = _on(code)["pull_request"]["types"]
     assert set(code_events) == {"opened", "reopened", "synchronize"}
-    assert _on(size) == {"pull_request": {"types": [*code_events, "labeled", "unlabeled"]}}
-    assert code["concurrency"]["group"] != size["concurrency"]["group"]
     assert "if" not in code["jobs"]["check"]
-    assert size["jobs"] == {
-        "hygiene": {
-            "uses": "./.github/workflows/pr-size.yml",
-            "permissions": {"contents": "read", "pull-requests": "read"},
-            "with": {"devloop": "."},
-        },
-    }
     jobs = _load("pr-validation.yml")["jobs"]
     assert set(jobs) == {"changes", "doctor", "changelog"}
     assert "if" not in jobs["doctor"]
@@ -456,11 +447,23 @@ def test_a_caller_that_grants_what_a_shared_job_asks_for_can_start_it(path: Path
             assert asked.get(scope) in (level, "write"), (path.name, name, scope)
 
 
-@pytest.mark.parametrize("workflow", ["pr-size.yml", "pr-hygiene.yml"])
-def test_the_size_step_fails_when_devloop_size_is_not_judged(tmp_path: Path, workflow: str) -> None:
+CHECK_STEPS = [
+    ("pr-size.yml", "size", "Measure the pull request"),
+    ("pr-hygiene.yml", "size", "Measure the pull request"),
+    ("repository-pr-size.yml", "size", "Measure the pull request"),
+    ("repository-pr-checks.yml", "changes", "Check the changes"),
+    ("repository-pr-checks.yml", "changelog", "Check the changelog"),
+]
+
+
+@pytest.mark.parametrize(("workflow", "job_id", "name"), CHECK_STEPS)
+def test_the_size_step_fails_when_devloop_size_is_not_judged(
+    tmp_path: Path, workflow: str, job_id: str, name: str
+) -> None:
     """Exit 3 (git could not be read, decision 0030) fails the job: nothing turns it green."""
-    job = _load(workflow)["jobs"]["size"]
+    job = _load(workflow)["jobs"][job_id]
     step = job["steps"][-1]
+    assert step["name"] == name
     assert "continue-on-error" not in job and "continue-on-error" not in step
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -468,10 +471,184 @@ def test_the_size_step_fails_when_devloop_size_is_not_judged(tmp_path: Path, wor
     fake.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
     fake.chmod(0o755)
     done = subprocess.run(
-        runner_argv(workflow, "size", "Measure the pull request"),
+        runner_argv(workflow, job_id, name),
         env={"PATH": f"{bin_dir}:/usr/bin:/bin", "GITHUB_EVENT_NAME": "pull_request"},
         capture_output=True,
         text=True,
         check=False,
     )
     assert done.returncode == 3
+
+
+# dev-loop's own checks, judged by the default branch (decision 0032) ---------------------
+
+#: dev-loop's own pull request checks: each file, its jobs, and the types it starts on.
+OWN_CHECKS = {
+    "repository-pr-checks.yml": (("changes", "changelog"), ["opened", "synchronize", "reopened"]),
+    "repository-pr-size.yml": (
+        ("size",),
+        ["opened", "synchronize", "reopened", "labeled", "unlabeled"],
+    ),
+}
+DEFAULT_BRANCH = "${{ github.event.repository.default_branch }}"
+FETCH = (
+    "git fetch --no-tags --no-recurse-submodules --depth=2 origin "
+    '"+refs/pull/$PR/merge:refs/devloop/pr"'
+)
+FROM_MERGE = "--merge refs/devloop/pr --config-from refs/devloop/pr^1"
+
+
+def test_dev_loop_checks_run_on_pull_request_target_only() -> None:
+    for name, (jobs, types) in OWN_CHECKS.items():
+        flow = _load(name)
+        assert _on(flow) == {"pull_request_target": {"types": types}}, name
+        assert set(flow["jobs"]) == set(jobs), name
+
+
+def test_dev_loop_checks_never_check_out_the_pull_request() -> None:
+    for name in OWN_CHECKS:
+        flow = _load(name)
+        assert "defaults" not in flow, name
+        for job in flow["jobs"].values():
+            assert "defaults" not in job and "if" not in job, name
+            for step in job["steps"]:
+                assert "working-directory" not in step and "shell" not in step, name
+                if str(step.get("uses", "")).startswith("actions/checkout@"):
+                    assert step["with"]["ref"] == DEFAULT_BRANCH and "path" not in step["with"]
+                text = str(step)
+                assert "head.sha" not in text and "head.ref" not in text, name
+                run = str(step.get("run", ""))
+                for word in ("worktree", "switch", "checkout ", "restore"):
+                    assert word not in run, (name, word)
+
+
+def test_dev_loop_checks_read_the_pull_request_as_objects() -> None:
+    event = '--event "$GITHUB_EVENT_NAME" '
+    commands = {
+        "changes": f"devloop changes {event}{FROM_MERGE}",
+        "changelog": f"devloop changelog check --pr {FROM_MERGE}",
+        "size": f"devloop size {event}{FROM_MERGE}",
+    }
+    for name in OWN_CHECKS:
+        for job_id, job in _load(name)["jobs"].items():
+            steps = job["steps"]
+            assert steps[0]["uses"].startswith("actions/checkout@")
+            fetch = steps[1]
+            assert fetch["run"] == FETCH and fetch["env"] == {
+                "PR": "${{ github.event.pull_request.number }}"
+            }
+            assert steps[2]["uses"].startswith("astral-sh/setup-uv@")
+            assert steps[2]["with"]["enable-cache"] is False
+            assert steps[3]["env"] == {"DEVLOOP": "."}
+            check = steps[-1]["run"]
+            assert check == commands[job_id], job_id
+            assert len(steps) == 5, job_id
+
+
+def test_dev_loop_checks_hold_no_secret_and_minimal_permissions() -> None:
+    wanted = {
+        "changes": {"contents": "read"},
+        "changelog": {"contents": "read"},
+        "size": {"contents": "read", "pull-requests": "read"},
+    }
+    for name in OWN_CHECKS:
+        text = (WORKFLOWS / name).read_text(encoding="utf-8")
+        flow = _load(name)
+        assert flow["permissions"] == {}, name
+        assert re.findall(r"secrets\.", text) == [], name
+        for job_id, job in flow["jobs"].items():
+            assert job["permissions"] == wanted[job_id], job_id
+            assert job["timeout-minutes"] <= 5, job_id
+            for step in job["steps"][:-1]:
+                assert "github.token" not in str(step), job_id
+        tokens = text.count("github.token")
+        assert tokens == (1 if name == "repository-pr-size.yml" else 0), name
+    size = _load("repository-pr-size.yml")["jobs"]["size"]["steps"][-1]
+    assert size["env"] == {"GITHUB_TOKEN": "${{ github.token }}"}
+
+
+def test_dev_loop_checks_concurrency_is_per_pull_request() -> None:
+    groups = []
+    for name in OWN_CHECKS:
+        concurrency = _load(name)["concurrency"]
+        assert "github.event.pull_request.number" in concurrency["group"], name
+        assert "github.ref" not in concurrency["group"], name
+        assert concurrency["cancel-in-progress"] is True, name
+        groups.append(concurrency["group"])
+    assert len(set(groups)) == len(groups)
+    code = _on(_load("repository-pr-checks.yml"))["pull_request_target"]["types"]
+    assert "labeled" not in code and "unlabeled" not in code
+
+
+def test_dev_loop_check_names_are_the_required_contexts() -> None:
+    """The names branch protection requires (decision 0032)."""
+    jobs = _load("repository-pr-checks.yml")["jobs"]
+    assert jobs["changes"]["name"] == "Changes from base"
+    assert jobs["changelog"]["name"] == "Changelog from base"
+    assert _load("repository-pr-size.yml")["jobs"]["size"]["name"] == "PR size"
+
+
+def _merge_origin(tmp_path: Path) -> Path:
+    """Return a clone at main of an origin whose ``refs/pull/7/merge`` adds a hostile file."""
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git(origin, "init", "-q", "-b", "main")
+    (origin / "README.md").write_text("x\n", encoding="utf-8")
+    git(origin, "add", "-A")
+    git(origin, "commit", "-q", "-m", "base")
+    git(origin, "checkout", "-q", "-b", "pr")
+    (origin / "evil.py").write_text("raise SystemExit('ran')\n", encoding="utf-8")
+    (origin / ".gitattributes").write_text("* filter=evil\n", encoding="utf-8")
+    git(origin, "add", "-A")
+    git(origin, "commit", "-q", "-m", "pr")
+    git(origin, "checkout", "-q", "main")
+    git(origin, "merge", "-q", "--no-ff", "-m", "merge", "pr")
+    git(origin, "update-ref", "refs/pull/7/merge", "HEAD")
+    git(origin, "reset", "-q", "--hard", "HEAD^1")
+    clone = tmp_path / "clone"
+    subprocess.run(
+        ["git", "clone", "-q", "--depth=1", f"file://{origin}", str(clone)],
+        check=True,
+        capture_output=True,
+    )
+    return clone
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job_id"),
+    [("repository-pr-checks.yml", "changes"), ("repository-pr-checks.yml", "changelog")]
+    + [("repository-pr-size.yml", "size")],
+)
+def test_the_fetch_step_leaves_the_working_tree_alone(
+    tmp_path: Path, workflow: str, job_id: str
+) -> None:
+    clone = _merge_origin(tmp_path)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    done = subprocess.run(
+        runner_argv(workflow, job_id, "Fetch the pull request as objects"),
+        cwd=clone,
+        env={**env, "PR": "7"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+
+    def rev(name: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(clone), "rev-parse", "--verify", "-q", name],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    assert rev("refs/devloop/pr^1") and rev("refs/devloop/pr^2")
+    assert rev("refs/devloop/pr") != rev("HEAD")
+    status = subprocess.run(
+        ["git", "-C", str(clone), "status", "--porcelain", "--ignored"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert status.stdout == ""
+    assert not (clone / "evil.py").exists() and not (clone / ".gitattributes").exists()
