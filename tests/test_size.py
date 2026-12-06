@@ -111,7 +111,10 @@ def test_a_similar_path_outside_the_exclusions_counts(merge_repo: MergeRepo) -> 
 
 @pytest.mark.parametrize("event", ["push", "workflow_dispatch", ""])
 def test_every_other_event_passes(merge_repo: MergeRepo, event: str) -> None:
-    code, out = run(event, None, merge_repo({"a.py": lines(500)}), CFG, NO_API)
+    repo = merge_repo({"a.py": lines(500)})
+    payload = repo / ".git" / "other.json"
+    payload.write_text(json.dumps({"ref": "refs/heads/main"}), encoding="utf-8")
+    code, out = run(event, str(payload), repo, CFG, NO_API)
     assert code == 0
     assert "not a pull request" in out[0]
 

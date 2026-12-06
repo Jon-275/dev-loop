@@ -42,6 +42,25 @@ def pull_request(event_path: str | None) -> dict[str, object] | None:
     return pr if isinstance(pr, dict) else None
 
 
+def carries_pull_request(event_path: str | None) -> bool | None:
+    """Return whether the event payload carries a pull request; None if it cannot be read.
+
+    A pull request event has ``pull_request``; ``issue_comment`` on a pull request has
+    ``issue.pull_request``.
+    """
+    if not event_path:
+        return None
+    try:
+        with open(event_path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    issue = payload.get("issue")
+    return "pull_request" in payload or (isinstance(issue, dict) and "pull_request" in issue)
+
+
 def payload_labels(event_path: str | None) -> set[str] | None:
     """Return the label names in the event payload, or None if unreadable."""
     pr = pull_request(event_path)

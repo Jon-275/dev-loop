@@ -20,11 +20,15 @@ from test_size import CFG, FakeApi, _on_pr_branch
 
 from devloop import github, size
 from devloop.cli import main
-from devloop.config import PR
+from devloop.config import PR, Config
 
 FIRST = {"GITHUB_RUN_ATTEMPT": "1"}
 APPROVED = ("large-pr-approved",)
 NOT_JUDGED = "devloop size: not judged: "
+HELP = (
+    "Re-run the job once the GitHub API can be read (it needs GITHUB_TOKEN with "
+    "pull-requests: read), or push or relabel to start a new run."
+)
 
 
 # 1. Unreadable labels -------------------------------------------------------------------
@@ -39,9 +43,7 @@ def test_unreadable_labels_over_the_limit_are_not_judged(merge_repo: MergeRepo) 
     code, out = size.run("pull_request", str(payload), repo, CFG, FIRST)
     assert code == 3
     assert out[-1].startswith(f"{NOT_JUDGED}the labels could not be read (")
-    assert out[-1].endswith(
-        "the size is over the limit (500 of 100), so the check fails. Re-run the job."
-    )
+    assert out[-1].endswith(f"the size is over the limit (500 of 100), so the check fails. {HELP}")
     assert "passes" not in "\n".join(out)
 
 
@@ -66,6 +68,7 @@ def test_a_rerun_does_not_trust_the_payload_labels(
     assert code == 3
     assert out[-1].startswith(f"{NOT_JUDGED}the labels could not be read (")
     assert "a re-run does not refresh them" in out[-1]
+    assert out[-1].endswith(HELP)
 
 
 def test_the_first_attempt_trusts_the_payload_labels(merge_repo: MergeRepo) -> None:
@@ -127,6 +130,20 @@ def test_a_merge_of_another_head_is_not_judged(merge_repo: MergeRepo) -> None:
     ]
 
 
+def test_a_head_that_shares_only_a_prefix_is_not_judged(merge_repo: MergeRepo) -> None:
+    """The whole sha is compared: a head that differs after its first characters is another."""
+    repo = merge_repo({"a.py": lines(5)})
+    second = git(repo, "rev-parse", "HEAD^2").strip()
+    other = second[:12] + ("0" if second[12] != "0" else "1") * (len(second) - 12)
+    payload = Path(pr_event(repo))
+    data = json.loads(payload.read_text(encoding="utf-8"))
+    data["pull_request"]["head"]["sha"] = other
+    payload.write_text(json.dumps(data), encoding="utf-8")
+    code, out = size.run("pull_request", str(payload), repo, CFG, FIRST)
+    assert code == 3
+    assert "is a merge, but not this pull request's" in out[0]
+
+
 def test_a_payload_with_no_head_is_not_judged(merge_repo: MergeRepo) -> None:
     repo = merge_repo({"a.py": lines(5)})
     code, out = size.run("pull_request", pr_event(repo, head=None), repo, CFG, FIRST)
@@ -173,6 +190,47 @@ def test_an_event_with_no_pull_request_still_passes(merge_repo: MergeRepo) -> No
     payload.write_text(json.dumps({"ref": "refs/heads/main"}), encoding="utf-8")
     code, out = size.run("push", str(payload), repo, CFG, FIRST)
     assert (code, out) == (0, ["devloop size: not a pull request (push); nothing to do."])
+
+
+def test_an_issue_comment_on_a_pull_request_is_not_judged(merge_repo: MergeRepo) -> None:
+    """``issue_comment`` carries its pull request as ``issue.pull_request``."""
+    repo = merge_repo({"a.py": lines(500)})
+    payload = repo / ".git" / "comment.json"
+    issue = {"number": 7, "pull_request": {"url": "https://api.github.com/repos/o/r/pulls/7"}}
+    payload.write_text(json.dumps({"issue": issue}), encoding="utf-8")
+    code, out = size.run("issue_comment", str(payload), repo, CFG, FIRST)
+    assert code == 3
+    assert out == [
+        f"{NOT_JUDGED}devloop size measures pull_request and pull_request_target, not "
+        "issue_comment, and this event carries a pull request."
+    ]
+
+
+def test_an_issue_comment_on_an_issue_passes(merge_repo: MergeRepo) -> None:
+    repo = merge_repo({"a.py": lines(500)})
+    payload = repo / ".git" / "comment.json"
+    payload.write_text(json.dumps({"issue": {"number": 7}}), encoding="utf-8")
+    assert size.run("issue_comment", str(payload), repo, CFG, FIRST)[0] == 0
+
+
+@pytest.mark.parametrize("event", ["pull_request_review", "push", ""])
+@pytest.mark.parametrize("unreadable", ["missing", "not json", "not an object"])
+def test_another_event_whose_payload_cannot_be_read_is_not_judged(
+    merge_repo: MergeRepo, event: str, unreadable: str
+) -> None:
+    """Whether the event carries a pull request is unknown, so it is not judged."""
+    repo = merge_repo({"a.py": lines(500)})
+    payload: str | None = None
+    if unreadable != "missing":
+        path = repo / ".git" / "event.json"
+        path.write_text("{not json" if unreadable == "not json" else "[]", encoding="utf-8")
+        payload = str(path)
+    code, out = size.run(event, payload, repo, CFG, FIRST)
+    assert code == 3
+    assert out == [
+        f"{NOT_JUDGED}the event payload could not be read, so whether this "
+        f"{event or 'run'} carries a pull request is unknown."
+    ]
 
 
 # 7. Local runs -------------------------------------------------------------------------
@@ -265,6 +323,25 @@ def test_the_exit_code_over_every_combination(
     wrong = [case for case in seen if case[1] != case[2]]
     assert wrong == []
     assert {code for _, code, _ in seen} == {0, 1, 3}
+
+
+def test_the_merge_counted_is_the_one_checked_even_if_the_ref_moves(
+    two_merges: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The range is the commit the check resolved, not the ref name read again later."""
+    repo = two_merges
+    git(repo, "update-ref", "refs/x/pr", "HEAD")
+    real = size.measure
+
+    def moved(root: Path, config: Config, revs: tuple[str, str] | None = None) -> size.Size | None:
+        git(repo, "update-ref", "refs/x/pr", "refs/x/other")
+        return real(root, config, revs)
+
+    monkeypatch.setattr(size, "measure", moved)
+    code, out = size.run("pull_request", pr_event(repo), repo, CFG, FIRST, merge="refs/x/pr")
+    assert code == 0
+    assert any(line.endswith("  a.py") for line in out)
+    assert not any("b.py" in line for line in out)
 
 
 # 9 and 10. --merge REV -----------------------------------------------------------------

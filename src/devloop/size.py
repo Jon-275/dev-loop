@@ -11,12 +11,13 @@ A binary file's lines are counted as text, and it is named (decision 0031). Line
 match ``pr.test_paths`` count half: the figure judged is the other lines plus half the
 test lines, rounded up once on the total (decision 0019). Both parts and the raw total
 are printed. Over the limit it fails unless the PR has the ``pr.large_label`` label.
-An event with no pull request passes: there is nothing to measure. A pull request is
-measured or not judged, exit 3 (decision 0030): on a git that cannot be read, a shallow
-checkout that stops at the merge, an event other than ``pull_request`` or
-``pull_request_target``, a merge ref missing or not the pull request's (its second
-parent is not the event's head), and labels that cannot be read, or only from a
-re-run's payload, for a pull request over the limit.
+An event whose payload names no pull request passes: there is nothing to measure. A pull
+request is measured or not judged, exit 3 (decision 0030): on a git that cannot be read,
+a shallow checkout that stops at the merge, an event other than ``pull_request`` or
+``pull_request_target`` that carries one or whose payload cannot be read, a merge ref
+missing or not the pull request's (its second parent is not the event's head), and
+labels that cannot be read, or only from a re-run's payload, for a pull request over the
+limit.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from pathlib import Path
 
 from devloop.config import Config, ExcludeBlock
 from devloop.git import GitTimeout, failure, file_at, git, git_raw, is_merge_ref
-from devloop.github import current_labels, head_sha, pull_request
+from devloop.github import carries_pull_request, current_labels, head_sha
 from devloop.sync import MANIFEST
 
 TOP_FILES = 10
@@ -374,7 +375,9 @@ def verdict(
         why = source.removeprefix("Labels: ").rstrip(".")
         return 3, (
             f"devloop size: not judged: the labels could not be read ({why}); the size is "
-            f"over the limit ({size.weighted} of {limit}), so the check fails. Re-run the job."
+            f"over the limit ({size.weighted} of {limit}), so the check fails. Re-run the job "
+            "once the GitHub API can be read (it needs GITHUB_TOKEN with pull-requests: read), "
+            "or push or relabel to start a new run."
         )
     if label in labels:
         return 0, f"{over} It has the `{label}` label, so the check passes."
@@ -479,15 +482,22 @@ def run(
     ``merge`` (HEAD by default), whose second parent must be the event's pull request
     head. Labels are read only for a PR over the limit, the one case where they matter.
     Any doubt about the pull request, its size or its labels leaves it not judged:
-    exit 3, never a pass (decision 0030). An event with no pull request passes. With
-    ``base``, the committed branch is measured locally instead (:func:`local`).
+    exit 3, never a pass (decision 0030). An event whose readable payload names no pull
+    request passes. With ``base``, the committed branch is measured locally instead
+    (:func:`local`).
     """
     if base is not None:
         return local(root, config, base)
     if not merge or merge.startswith("-"):
         return 2, [f"devloop size: {merge!r} is not a revision"]
     if event not in PR_EVENTS:
-        if pull_request(event_path) is None:
+        carries = carries_pull_request(event_path)
+        if carries is None:
+            return 3, [
+                "devloop size: not judged: the event payload could not be read, so whether "
+                f"this {event[:40] or 'run'} carries a pull request is unknown."
+            ]
+        if not carries:
             return 0, [f"devloop size: not a pull request ({event or 'no event'}); nothing to do."]
         return 3, [
             f"devloop size: not judged: devloop size measures {' and '.join(PR_EVENTS)}, not "
