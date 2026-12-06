@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 import yaml
+from runner_shell import runner_argv
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "review.yml"
 APPROVAL = "ai-review-approved"
@@ -41,11 +42,10 @@ def _jobs() -> dict[str, Any]:
 
 def _decide(tmp_path: Path, **env: str) -> dict[str, str]:
     """Run the gate's own script with ``env``; return what it wrote to its outputs."""
-    script = next(s for s in _jobs()["gate"]["steps"] if s.get("id") == "decide")["run"]
     output = tmp_path / "output"
     output.write_text("", encoding="utf-8")
     done = subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", script],
+        runner_argv("review.yml", "gate", "decide"),
         env={
             "PATH": "/usr/bin:/bin",
             "GITHUB_OUTPUT": str(output),

@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 import yaml
+from runner_shell import runner_argv
 from workflow_install import INSTALL
 from workflow_retry import GH_API
 
@@ -229,7 +230,7 @@ def _guard(tmp_path: Path, head_repo: str, gh: str) -> tuple[int, str, str, str]
     fake.write_text(f'#!/bin/sh\necho "$@" >> "{asked}"\n{gh}\n', encoding="utf-8")
     fake.chmod(0o755)
     done = subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", str(GUARD["run"])],
+        runner_argv("review.yml", "gate", str(GUARD["name"]), str(GUARD["run"])),
         env={
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "GITHUB_OUTPUT": str(output),

@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 import yaml
+from runner_shell import runner_argv
 from workflow_retry import GH_API, ISSUE_CREATE
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
@@ -36,9 +37,9 @@ Reply = tuple[int, str, str]
 
 
 def _run(
-    tmp_path: Path, script: str, replies: list[Reply], **env: str
+    tmp_path: Path, argv: list[str], replies: list[Reply], **env: str
 ) -> tuple[int, str, str, list[str], list[str]]:
-    """Run ``script`` as a workflow step does, with a fake ``gh`` that gives ``replies`` in turn.
+    """Run ``argv`` (from runner_argv) with a fake ``gh`` that gives ``replies`` in turn.
 
     Return the exit code, stdout, stderr, the arguments of each ``gh`` call and the
     seconds each ``sleep`` was asked for (the fake ``sleep`` returns at once).
@@ -71,7 +72,7 @@ def _run(
     sleep.write_text(f"#!/bin/sh\necho \"$1\" >> '{slept}'\n", encoding="utf-8")
     sleep.chmod(0o755)
     done = subprocess.run(
-        ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script],
+        argv,
         env={"PATH": f"{bin_dir}:/usr/bin:/bin", "GITHUB_REPOSITORY": "o/r", **env},
         capture_output=True,
         text=True,
@@ -82,12 +83,15 @@ def _run(
 
 
 CALL = GH_API + 'gh_api "repos/o/r/x y" --jq .a\n'
+#: One call of the function, run in the shell of a step that holds it.
+UNAPPROVE = ("unapprove.yml", "unapprove", "Remove the approval label")
+AS_STEP = runner_argv(*UNAPPROVE, CALL)
 ASKED = "[api][repos/o/r/x y][--jq][.a]"
 
 
 def test_a_call_that_succeeds_is_made_once_and_its_output_passed_on(tmp_path: Path) -> None:
-    assert _run(tmp_path, CALL, [(0, "", "7")]) == (0, "7\n", "", [ASKED], [])
-    assert _run(tmp_path, CALL, [OK]) == (0, "", "", [ASKED], [])
+    assert _run(tmp_path, AS_STEP, [(0, "", "7")]) == (0, "7\n", "", [ASKED], [])
+    assert _run(tmp_path, AS_STEP, [OK]) == (0, "", "", [ASKED], [])
 
 
 @pytest.mark.parametrize(
@@ -99,12 +103,12 @@ def test_a_transient_failure_is_tried_again_and_only_the_good_answer_is_output(
     tmp_path: Path, transient: Reply
 ) -> None:
     """The failed try's body never reaches stdout, where a caller would read it as the answer."""
-    code, out, _, calls, slept = _run(tmp_path, CALL, [transient, (0, "", "7")])
+    code, out, _, calls, slept = _run(tmp_path, AS_STEP, [transient, (0, "", "7")])
     assert (code, out, calls, slept) == (0, "7\n", [ASKED, ASKED], ["2"])
 
 
 def test_three_transient_failures_fail_after_waits_of_two_and_four_seconds(tmp_path: Path) -> None:
-    code, out, err, calls, slept = _run(tmp_path, CALL, [UNAVAILABLE] * 4)
+    code, out, err, calls, slept = _run(tmp_path, AS_STEP, [UNAVAILABLE] * 4)
     assert (code, out, calls, slept) == (1, "", [ASKED] * 3, ["2", "4"])
     assert "HTTP 503" in err
 
@@ -116,13 +120,13 @@ def test_three_transient_failures_fail_after_waits_of_two_and_four_seconds(tmp_p
 )
 def test_any_other_failure_is_returned_at_once(tmp_path: Path, final: Reply) -> None:
     """A 4xx is an answer, not an outage: asking again would not change it."""
-    code, out, err, calls, slept = _run(tmp_path, CALL, [final, OK, OK])
+    code, out, err, calls, slept = _run(tmp_path, AS_STEP, [final, OK, OK])
     assert (code, out, calls, slept) == (1, "", [ASKED], [])
     assert final[1] in err
 
 
 def test_a_transient_failure_then_a_final_one_stops_there(tmp_path: Path) -> None:
-    code, _, err, calls, slept = _run(tmp_path, CALL, [BAD_GATEWAY, FORBIDDEN, OK])
+    code, _, err, calls, slept = _run(tmp_path, AS_STEP, [BAD_GATEWAY, FORBIDDEN, OK])
     assert (code, len(calls), slept) == (1, 2, ["2"]) and "HTTP 403" in err
 
 
@@ -208,7 +212,11 @@ def test_the_status_guard_reads_again_after_a_transient_failure(tmp_path: Path) 
     output = tmp_path / "output"
     output.write_text("", encoding="utf-8")
     code, _, _, calls, _ = _run(
-        tmp_path, _step(*GUARD_STEP), [BAD_GATEWAY, (0, "", "0")], GITHUB_OUTPUT=str(output), **FORK
+        tmp_path,
+        runner_argv(*GUARD_STEP),
+        [BAD_GATEWAY, (0, "", "0")],
+        GITHUB_OUTPUT=str(output),
+        **FORK,
     )
     assert (code, len(calls), output.read_text()) == (0, 2, "due=true\n")
 
@@ -221,7 +229,7 @@ def test_the_status_guard_still_fails_closed_when_the_read_fails(
     output = tmp_path / "output"
     output.write_text("", encoding="utf-8")
     code, _, _, calls, _ = _run(
-        tmp_path, _step(*GUARD_STEP), replies, GITHUB_OUTPUT=str(output), **FORK
+        tmp_path, runner_argv(*GUARD_STEP), replies, GITHUB_OUTPUT=str(output), **FORK
     )
     assert code != 0 and output.read_text() == "" and len(calls) == len(replies)
 
@@ -246,8 +254,7 @@ def test_withdrawing_approval_retries_an_outage_and_still_fails_on_any_final_fai
     tmp_path: Path, replies: list[Reply], expected: int, calls: int
 ) -> None:
     """A 404 is success; a 403, or an outage that outlasts the tries, fails the job."""
-    script = _step("unapprove.yml", "unapprove", "Remove the approval label")
-    code, _, _, asked, _ = _run(tmp_path, script, replies, **LABEL)
+    code, _, _, asked, _ = _run(tmp_path, runner_argv(*UNAPPROVE), replies, **LABEL)
     assert (code, len(asked)) == (expected, calls)
     assert set(asked) == {"[api][-X][DELETE][repos/o/r/issues/7/labels/ai-review-approved]"}
 
@@ -278,11 +285,13 @@ def test_a_status_post_is_sent_again_after_an_outage_and_fails_when_it_never_lan
         "DESCRIPTION": "",
     }
     # ${PROVIDER^} needs bash 4, which the runner has and an older local bash may not.
-    script = _step(workflow, job, name).replace("${PROVIDER^}", "Gemini")
-    code, _, _, calls, slept = _run(tmp_path, script, [BAD_GATEWAY, OK], **env)
+    argv = runner_argv(
+        workflow, job, name, _step(workflow, job, name).replace("${PROVIDER^}", "Gemini")
+    )
+    code, _, _, calls, slept = _run(tmp_path, argv, [BAD_GATEWAY, OK], **env)
     assert (code, len(calls), slept) == (0, 2, ["2"]) and calls[0] == calls[1]
     assert calls[0].startswith(f"[api][repos/o/r/statuses/{'a' * 40}][-f][state=")
     assert "[target_url=https://example.invalid/run]" in calls[0]
-    assert _run(tmp_path, script, [UNAVAILABLE] * 3, **env)[0] != 0
-    code, _, _, calls, slept = _run(tmp_path, script, [INVALID, OK], **env)
+    assert _run(tmp_path, argv, [UNAVAILABLE] * 3, **env)[0] != 0
+    code, _, _, calls, slept = _run(tmp_path, argv, [INVALID, OK], **env)
     assert code != 0 and len(calls) == 1 and slept == []

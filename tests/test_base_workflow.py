@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 import yaml
+from runner_shell import runner_argv
 from workflow_install import INSTALL
 from workflow_retry import GH_API
 
@@ -198,7 +199,7 @@ def _post(tmp_path: Path, code: int, written: str) -> tuple[int, str]:
     env |= {"EVENT": "edited", "HEAD_SHA": HEAD, "BASE_SHA": BASE, "RUN_URL": "run"}
     env |= {"BASE_REF": "main"}
     done = subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", POST],
+        runner_argv("base.yml", "base", "Post the Base check status for the head", POST),
         env={**env, "GITHUB_REPOSITORY": "o/r"},
         capture_output=True,
         text=True,
@@ -247,7 +248,7 @@ def _report(tmp_path: Path, heads: str = "0", **env: str) -> tuple[int, str, str
     base |= {"PR_NUMBER": "7", "EVENT": "labeled", "HEAD_SHA": HEAD, "BASE_SHA": BASE}
     base |= {"BASE_REF": "main"}
     done = subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", REPORT],
+        runner_argv("base.yml", "base", "Report a run that could not check", REPORT),
         env={**base, "HEAD_REPO": "o/r", "SHA": NAMED, **env},
         capture_output=True,
         text=True,

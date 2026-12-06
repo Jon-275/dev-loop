@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 import yaml
+from runner_shell import runner_argv
 from workflow_install import BUILD_HERE, ROOT
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
@@ -163,12 +164,23 @@ needs_tools = pytest.mark.skipif(
 )
 
 
-def _bash(script: str, env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    """Run a step's text as the runner does, with only ``env`` and the tools it needs."""
+#: The release job's steps the tests run, by name.
+BUILD_STEP = "Build the wheel of this commit and install devloop from it"
+RECORD_STEP = "Record the wheel (its SHA-256 and its pin line, added to the notes)"
+CHECK_STEP = "Check the published wheel is the file that was recorded"
+
+
+def _bash(
+    step: str, script: str, env: dict[str, str], cwd: Path
+) -> subprocess.CompletedProcess[str]:
+    """Run the release job's step ``step`` (its text is ``script``) as the runner does.
+
+    Only ``env`` and the tools it needs are given.
+    """
     tools = {str(Path(shutil.which(name) or "/missing").parent) for name in ("uv", "sha256sum")}
     path = os.pathsep.join([env.get("PATH", ""), *sorted(tools), "/usr/bin", "/bin"])
     return subprocess.run(
-        ["bash", "-e", "-c", script],
+        runner_argv("release.yml", "release", step, script),
         env=env | {"PATH": path},
         cwd=cwd,
         capture_output=True,
@@ -183,12 +195,16 @@ def test_the_build_step_leaves_one_wheel_and_the_record_is_of_that_file(tmp_path
     temp.mkdir()
     env = {"RUNNER_TEMP": str(temp), "HOME": str(tmp_path), "UV_PYTHON": sys.executable}
     env |= {"UV_TOOL_DIR": str(tmp_path / "tools"), "UV_TOOL_BIN_DIR": str(tmp_path / "bin")}
-    built = _bash(BUILD_HERE, env, ROOT)
+    built = _bash(
+        "Build the wheel of this commit and install devloop from it", BUILD_HERE, env, ROOT
+    )
     assert built.returncode == 0, built.stderr
     (wheel,) = (temp / "dist").glob("*.whl")
     (temp / "release-notes.md").write_text("### Fixed\n\n- A fix.\n")
     env |= {"PATH": str(tmp_path / "bin"), "GITHUB_OUTPUT": str(tmp_path / "out")}
-    recorded = _bash(RECORD, env, ROOT)  # the devloop the build step installed
+    recorded = _bash(
+        "Record the wheel (its SHA-256 and its pin line, added to the notes)", RECORD, env, ROOT
+    )  # the devloop the build step installed
     assert recorded.returncode == 0, recorded.stderr
     digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
     outputs = dict(line.split("=", 1) for line in (tmp_path / "out").read_text().splitlines())
@@ -225,7 +241,7 @@ def test_the_last_step_fails_when_what_was_published_is_not_what_was_built(
     env = {"PATH": str(fake.parent), "RUNNER_TEMP": str(tmp_path), "SEEN": str(tmp_path / "url")}
     env |= {"SERVED": str(tmp_path / served), "GITHUB_REPOSITORY": "o/r", "TAG": "v1.4.0"}
     env |= {"NAME": "w.whl", "SHA256": hashlib.sha256(b"wheel").hexdigest()}
-    done = _bash(CHECK, env, tmp_path)
+    done = _bash(CHECK_STEP, CHECK, env, tmp_path)
     assert done.returncode == code, done.stdout + done.stderr
     assert said in done.stdout and (code == 1) == ("::error title=Release::" in done.stdout)
     assert (

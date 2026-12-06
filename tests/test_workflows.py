@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 import yaml
+from runner_shell import runner_argv
 from workflow_install import FLAGS, WRITE
 from workflow_retry import GH_API
 
@@ -343,6 +344,9 @@ def test_a_push_withdraws_the_approval_without_a_key_or_a_checkout() -> None:
     }
 
 
+UNAPPROVE_STEP = ("unapprove.yml", "unapprove", "Remove the approval label")
+
+
 @pytest.mark.parametrize(
     ("code", "said", "expected"),
     [
@@ -366,7 +370,7 @@ def test_removing_a_label_that_is_gone_succeeds_and_any_other_failure_fails(
         "APPROVAL_LABEL": "needs review/ok",
     }
     done = subprocess.run(
-        ["bash", "-e", "-c", UNAPPROVE], env=env, capture_output=True, check=False
+        runner_argv(*UNAPPROVE_STEP, UNAPPROVE), env=env, capture_output=True, check=False
     )
     assert done.returncode == expected, done.stderr
     assert "repos/o/r/issues/7/labels/needs%20review%2Fok" in (tmp_path / "args").read_text()
@@ -376,7 +380,7 @@ def test_the_label_job_refuses_an_event_with_no_pull_request(tmp_path: Path) -> 
     """A caller on the wrong event gets an error, not a request for another path."""
     env = {"PATH": os.environ["PATH"], "GITHUB_REPOSITORY": "o/r", "PR_NUMBER": ""}
     done = subprocess.run(
-        ["bash", "-e", "-c", UNAPPROVE], env=env, capture_output=True, check=False
+        runner_argv(*UNAPPROVE_STEP, UNAPPROVE), env=env, capture_output=True, check=False
     )
     assert done.returncode == 1 and b"no pull request number" in done.stdout
 
