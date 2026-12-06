@@ -33,6 +33,7 @@ import shlex
 import shutil
 import subprocess
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -323,31 +324,52 @@ class Clone:
             path.parent.mkdir(parents=True, exist_ok=True)
             self.git(self.root, "worktree", "add", "-q", *args)
             return
-        listing = self.git(self.root, "worktree", "list", "--porcelain", "-z").split("\0\0")
-        where, name, quoted = path.resolve(), path.name, shlex.quote(str(path))
+        name, quoted = path.name, shlex.quote(str(path))
         release = f"then `devloop run --release {name}`"
-        for entry in listing:
-            fields = entry.strip("\0").split("\0")
-            if fields[0].startswith("worktree ") and Path(fields[0][9:]).resolve() == where:
-                lock = next((f for f in fields if f == "locked" or f.startswith("locked ")), None)
-                if lock is None:
-                    return
-                raise Unfinished(
-                    f"the worktree of {branch(name)} is locked ({lock[7:] or 'no reason'}): "
-                    "if `git worktree add` stopped (reason initializing), remove it with "
-                    f"`git worktree remove -f -f {quoted}`; if you locked it, "
-                    f"`git worktree unlock {quoted}`; {release}"
-                )
+        fields = self._listed(path)
+        if fields is not None:
+            lock = self._lock(fields)
+            if lock is None:
+                return
+            raise Unfinished(
+                f"the worktree of {branch(name)} is locked ({lock[7:] or 'no reason'}): "
+                "if `git worktree add` stopped (reason initializing), remove it with "
+                f"`git worktree remove -f -f {quoted}`; if you locked it, "
+                f"`git worktree unlock {quoted}`; {release}"
+            )
         raise Unfinished(
             f"the worktree of {branch(name)} is not finished: git does not list {path} as a "
             f"worktree; delete {path}, run `git worktree prune`, {release}"
         )
 
+    def _listed(self, path: Path) -> list[str] | None:
+        """Return git's porcelain fields for the worktree at ``path``, or None if not listed."""
+        listing = self.git(self.root, "worktree", "list", "--porcelain", "-z").split("\0\0")
+        where = path.resolve()
+        for entry in listing:
+            fields = entry.strip("\0").split("\0")
+            if fields[0].startswith("worktree ") and Path(fields[0][9:]).resolve() == where:
+                return fields
+        return None
+
+    @staticmethod
+    def _lock(fields: list[str]) -> str | None:
+        """Return a listed worktree's ``locked`` field (``locked <reason>``), or None."""
+        return next((f for f in fields if f == "locked" or f.startswith("locked ")), None)
+
     def verify_merged(self, trusted: str, ids: list[str]) -> None:
-        """Run the merged tasks' acceptance commands at ``trusted``, in a fresh checkout."""
+        """Run the merged tasks' acceptance commands at ``trusted``, in a fresh checkout.
+
+        The checkout is the loop's own, made again each time: a lock a stopped
+        ``git worktree add`` left on it is lifted, since ``prune`` keeps a locked entry
+        and every later add would refuse it.
+        """
         path = self.home / "base"
         if path.exists():
             shutil.rmtree(path)
+        listed = self._listed(path)
+        if listed is not None and self._lock(listed) is not None:
+            self.git(self.root, "worktree", "unlock", str(path))
         self.git(self.root, "worktree", "prune")
         self._checkout(path, "--detach", str(path), trusted)
         try:
@@ -388,13 +410,21 @@ class Clone:
 
         A new worktree is part of the fingerprint: the one the run started with is moved
         on to include it, unless the settings had already changed (then it stays apart).
+        So is a half-made one an add that failed or stopped left, so the run never reports
+        its own folder as settings changed during the run.
         """
         path, name = self.worktree(task.id), branch(task.id)
         unchanged = self.at_start is not None and self.fingerprint() == self.at_start
-        if self.git(self.root, "branch", "--list", name).strip():
-            self._checkout(path, str(path), name)
-        else:
-            self._checkout(path, "-b", name, str(path), trusted)
+        try:
+            if self.git(self.root, "branch", "--list", name).strip():
+                self._checkout(path, str(path), name)
+            else:
+                self._checkout(path, "-b", name, str(path), trusted)
+        except BaseException:
+            if unchanged and path.exists():
+                with suppress(GitTimeout):  # the add's own error is the one raised
+                    self.at_start = self.fingerprint()
+            raise
         if unchanged:
             self.at_start = self.fingerprint()
         return self.head(task)

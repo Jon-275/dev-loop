@@ -271,3 +271,50 @@ def test_an_unfinished_worktree_or_merge_sets_only_its_task_aside(
     assert Ledger(tmp_path / "ledger.jsonl").waiting() == {
         "a": "a merge is in progress in run/a's worktree"
     }
+
+
+def _slow_checkout(clone: Clone, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Make every checkout of the base download slowly (a smudge filter); return the base.
+
+    Only the checkout gets the short bound: 1 s stands for 120 s against a slow
+    download, and the filter sleeps 3 s, so ``git worktree add`` is stopped part way.
+    """
+    (clone.root / ".gitattributes").write_text("src/big filter=slow\n", encoding="utf-8")
+    _commit(clone.root, "src/big", "data")
+    git(clone.root, "push", "-q", "origin", "main")
+    git(clone.root, "config", "filter.slow.smudge", "sleep 3; cat")
+    trusted = clone.trusted()
+    monkeypatch.setattr(gitmod, "NETWORK_TIMEOUT", 1.0)
+    return trusted
+
+
+def test_a_base_checkout_a_stopped_git_left_locked_is_made_again(
+    clone: Clone, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The base checkout is the loop's own: what a stopped add left never strands later runs."""
+    trusted = _slow_checkout(clone, monkeypatch)
+    with pytest.raises(GitTimeout, match="git worktree add did not answer within 1s"):
+        clone.verify_merged(trusted, [])
+    listing = git(clone.root, "worktree", "list", "--porcelain")
+    assert "locked initializing" in listing  # what git leaves behind
+    git(clone.root, "config", "--unset", "filter.slow.smudge")
+    monkeypatch.setattr(gitmod, "NETWORK_TIMEOUT", 120.0)
+    for _ in range(2):
+        clone.verify_merged(trusted, [])
+        base = clone.home / "base"
+        assert (base / "src" / "big").read_text(encoding="utf-8") == "data"
+    assert "locked" not in git(clone.root, "worktree", "list", "--porcelain")
+
+
+def test_a_worktree_add_that_stopped_is_not_a_change_to_the_settings(
+    clone: Clone, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The half-made folder is the run's own: noting says nothing changed during the run."""
+    trusted = _slow_checkout(clone, monkeypatch)
+    clone.snapshot()
+    with pytest.raises(GitTimeout, match="git worktree add did not answer"):
+        clone.prepare(TASK, trusted)
+    assert clone.worktree("a").exists()
+    monkeypatch.setattr(gitmod, "NETWORK_TIMEOUT", 120.0)
+    assert clone.at_start == clone.fingerprint()
+    clone.note(None, Stop("not_judged", "not judged: git worktree add did not answer"))
