@@ -89,6 +89,15 @@ def test_every_doubt_runs_everything_and_says_why(changed: str, status: str, why
     assert scope.kind == "full" and why in scope.reason, scope.reason
 
 
+@pytest.mark.parametrize("path", [".pytest.ini", ".pytest.toml", "tests/.pytest.ini"])
+def test_a_dot_pytest_settings_file_runs_everything_even_when_docs_name_it(path: str) -> None:
+    """A dot-prefixed pytest settings file runs everything, even when ``docs.files`` names it."""
+    tree = dict(TREE, **{path: "[pytest]\n"})
+    docs = Docs(files=("*.md", "*.ini", "*.toml", "tests/*"))
+    scope = select([Change("M", path)], sorted(tree), tree.__getitem__, CHECKS, docs)
+    assert scope.kind == "full" and "decides how tests are found" in scope.reason, scope
+
+
 def test_a_file_that_is_not_python_or_a_module_in_two_places_runs_everything() -> None:
     assert "could not be read" in _scope(dict(TREE, **{"src/p/b.py": "def ("}), "src/p/a.py").reason
     twice = dict(TREE, **{"tests/p/a.py": ""})

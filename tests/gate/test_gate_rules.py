@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _pytest.config import findpaths
 
 from devloop.config import Config, GateCheck, parse_config
 from devloop.gate import rules as gate
@@ -104,6 +105,8 @@ CONTROL = (
     "tests/ruff.toml",
     "pytest.ini",
     "pytest.toml",
+    ".pytest.ini",
+    "pkg/.pytest.toml",
     "setup.cfg",
     "tox.ini",
     "uv.toml",
@@ -162,6 +165,17 @@ def test_a_control_file_is_strict_and_flagged(name: str) -> None:
     # ... also beside documents, and whatever its case.
     assert _lane("docs/index.md", name).control is True
     assert _lane(name.upper()).light is False
+
+
+@pytest.mark.parametrize("name", [*findpaths.CONFIG_LOADERS_BY_NAME, "conftest.py"])
+def test_every_settings_file_pytest_reads_is_a_control_file_by_name(name: str) -> None:
+    """Each name pytest looks for is named itself, not only caught by the hidden-file rule.
+
+    Test selection runs everything on a change to a name in :data:`CONTROL_NAMES`, so a
+    dot-prefixed name left out of it can be counted as a document there.
+    """
+    assert gate.matches(name.casefold(), gate.CONTROL_NAMES), name
+    assert _lane(f"pkg/{name}").control is True, name
 
 
 @pytest.mark.parametrize("name", CORE)

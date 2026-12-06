@@ -94,8 +94,9 @@ The scope is `full`, with the reason, when:
 - the rules are not the base's (a base with no `devloop.toml`);
 - a module is added, removed or renamed;
 - a control file changes: `devloop.toml`, anything under `.github/`, any `conftest.py`,
-  `pyproject.toml`, `setup.py`, `setup.cfg`, a `*.ini` the tools read, a lock file,
-  requirements or constraints, or a path in `checks.full`;
+  `pyproject.toml`, `setup.py`, `setup.cfg`, a `*.ini` the tools read, any settings file
+  pytest reads (`pytest.ini`, `.pytest.ini`, `pytest.toml`, `.pytest.toml`, `tox.ini`),
+  a lock file, requirements or constraints, or a path in `checks.full`;
 - a path is not a document, a test file or a module the graph knows (data files,
   templates, scripts);
 - a file cannot be read or parsed, or a module is in two places;

@@ -42,6 +42,9 @@ CONTROL_FOLDERS = ("devloop",)
 CONTROL_FILES = ("devloop.toml", "uv.lock", "mkdocs.yml", "docker-compose.yml")
 #: Control files by their name in any folder: instructions an agent reads, and settings
 #: a check or a build picks up from the folder it runs in. Compared without regard to case.
+#: The pytest names are every file pytest reads its settings from by name (``.pytest.ini``
+#: and ``.pytest.toml`` too: a hidden file is a control file to the gate anyway, but test
+#: selection runs everything only on a name listed here).
 CONTROL_NAMES = (
     "agents.*",
     "claude.*",
@@ -60,7 +63,9 @@ CONTROL_NAMES = (
     "setup.cfg",
     "mypy.ini",
     "pytest.ini",
+    ".pytest.ini",
     "pytest.toml",
+    ".pytest.toml",
     "tox.ini",
     "ruff.toml",
     "uv.toml",

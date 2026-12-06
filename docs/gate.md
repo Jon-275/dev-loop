@@ -48,8 +48,8 @@ control file is never a document. These are built in, compared without regard to
   `SKILL.md`;
 - build and tool settings in any folder: `pyproject.toml`, `setup.py`, `setup.cfg`,
   `conftest.py`, `sitecustomize.py`, `usercustomize.py`, `*.pth`, `mypy.ini`,
-  `pytest.ini`, `pytest.toml`, `tox.ini`, `ruff.toml`, `uv.toml`, `Dockerfile`,
-  `Dockerfile.*` and `CODEOWNERS`;
+  `pytest.ini`, `.pytest.ini`, `pytest.toml`, `.pytest.toml`, `tox.ini`, `ruff.toml`,
+  `uv.toml`, `Dockerfile`, `Dockerfile.*` and `CODEOWNERS`;
 - at the root: `uv.lock`, `mkdocs.yml` and `docker-compose.yml`.
 
 `gate.control` adds more, such as `scripts/**` or a folder of decision records. It cannot
