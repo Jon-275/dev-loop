@@ -164,8 +164,16 @@ jobs:
               if full "$BASE_SHA"; then
                 # The event's base commit and branch as one digest, as devloop writes it:
                 # a later run that knows both reads the branch's tip and settles it.
+                # The step has no pipefail: cut decides the pipe's status, so the digest is
+                # checked. With none, a bare failure would forget that a check ran on this
+                # base: the head gets the record that only a push clears.
                 at="$(printf '%s\n%s' "$BASE_SHA" "$BASE_REF" | shasum -a 256 | cut -c1-40)"
-                text="could not settle a base this head's checks ran against: re-run the job [#${PR_NUMBER} at ${at}]"
+                if full "$at"; then
+                  text="could not settle a base this head's checks ran against: re-run the job [#${PR_NUMBER} at ${at}]"
+                else
+                  echo "::error title=Base check::could not compute the digest of this event's base: only a push to the pull request clears its Base check"
+                  text="checks ran against bases that cannot stand for one another: update the branch [#${PR_NUMBER} tip 0000000000000000000000000000000000000000]"
+                fi
                 on="$HEAD_SHA"
               fi
               ;;

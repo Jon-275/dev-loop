@@ -22,6 +22,7 @@ from workflow_install import INSTALL
 from workflow_retry import GH_API
 
 from devloop import base_check as bc
+from devloop.base_record import NONE, Record, write
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 EVENTS = ["opened", "synchronize", "reopened", "ready_for_review", "edited", "labeled", "unlabeled"]
@@ -59,9 +60,19 @@ REPORT = (
     '    if full "$BASE_SHA"; then\n'
     "      # The event's base commit and branch as one digest, as devloop writes it:\n"
     "      # a later run that knows both reads the branch's tip and settles it.\n"
+    "      # The step has no pipefail: cut decides the pipe's status, so the digest is\n"
+    "      # checked. With none, a bare failure would forget that a check ran on this\n"
+    "      # base: the head gets the record that only a push clears.\n"
     """      at="$(printf '%s\\n%s' "$BASE_SHA" "$BASE_REF" | shasum -a 256 | cut -c1-40)"\n"""
-    "      text=\"could not settle a base this head's checks ran against: re-run the job "
+    '      if full "$at"; then\n'
+    "        text=\"could not settle a base this head's checks ran against: re-run the job "
     '[#${PR_NUMBER} at ${at}]"\n'
+    "      else\n"
+    "        echo \"::error title=Base check::could not compute the digest of this event's base: "
+    'only a push to the pull request clears its Base check"\n'
+    '        text="checks ran against bases that cannot stand for one another: update the branch '
+    '[#${PR_NUMBER} tip 0000000000000000000000000000000000000000]"\n'
+    "      fi\n"
     '      on="$HEAD_SHA"\n'
     "    fi\n"
     "    ;;\n"
@@ -282,6 +293,23 @@ def test_the_last_step_posts_what_devloop_s_fallback_says(
     text = bc.fallback(7, event, base, "main") if marked else bc.COULD_NOT
     assert _report(tmp_path, EVENT=event, BASE_SHA=base, SHA="")[2] == _posted(HEAD, text)
     assert not (tmp_path / "x").exists() and not Path("x").exists()  # nothing in the name ran
+
+
+@pytest.mark.parametrize("event", bc.JUDGED)
+def test_a_digest_that_cannot_be_made_marks_the_head_for_a_push_not_a_bare_failure(
+    tmp_path: Path, event: str
+) -> None:
+    """No shasum: the pipe's status is cut's, so the step checks the digest itself.
+
+    A bare failure would forget that a check ran on this base, and a later run could
+    settle an older record to a pass; the record that only a push clears cannot.
+    """
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "shasum").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    (tmp_path / "bin" / "shasum").chmod(0o755)
+    code, said, asked = _report(tmp_path, EVENT=event)
+    assert (code, asked) == (0, _posted(HEAD, write(bc.MIXED, Record(7, NONE))))
+    assert "::error title=Base check::could not compute the digest" in said
 
 
 @pytest.mark.parametrize(

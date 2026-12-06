@@ -28,6 +28,8 @@ to a commit that still contains the recorded base commit. It is accepted, not cl
 code. A project that requires the status forbids force-pushes and deletions, with a
 ruleset, on every branch a pull request may have as its base.
 
+On 5 December 2026 the owner was asked "Accept that Base check stays failing until a new push when the digest can't be made?" and answered "Accept it". When a run that could not check cannot compute the digest of what it read, it posts the failure that only a new head clears, in place of a bare failure that forgets the base or posting nothing.
+
 ## Why
 
 Checks cannot be run again against a new base without a new head: a run started by the
@@ -53,6 +55,8 @@ choices, checked by the council, which can change without a new decision.
   that read files) or the base branch's tip (the tests). Both are settled into the
   record, and the status is judged against the branch's tip as it is now. A trial on
   2 December 2026 showed the two can differ.
+- The fallback of a run that could not check: `base.yml` checks the digest it makes,
+  and with none posts "cannot stand for one another" (said in `docs/base-check.md`).
 - Before the status is required, the merge gate must read it for its own pull request
   and fail when the base job did not succeed.
 - Before the status is required, the ruleset above is in place (`docs/base-check.md`,
