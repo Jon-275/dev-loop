@@ -95,8 +95,14 @@ def test_every_key_can_be_set() -> None:
         ('checks = [{ name = "A", app = true }]', r"gate\.checks\[0\]\.app"),
         ('checks = [{ name = "A", app = 0 }]', r"gate\.checks\[0\]\.app"),
         # A bound check names both its workflow file and its run-name, or neither.
-        ('checks = [{ name = "A", app = 1, workflow = "a.yml" }]', r"gate\.checks\[0\]"),
-        ('checks = [{ name = "A", app = 1, title = "A" }]', r"gate\.checks\[0\]"),
+        (
+            'checks = [{ name = "A", app = 1, workflow = "a.yml" }]',
+            r"gate\.checks\[0\] must have exactly",
+        ),
+        (
+            'checks = [{ name = "A", app = 1, title = "A" }]',
+            r"gate\.checks\[0\] must have exactly",
+        ),
         (
             'checks = [{ name = "A", app = 1, workflow = "../a.yml", title = "A" }]',
             r"gate\.checks\[0\]\.workflow",
