@@ -807,6 +807,8 @@ FULL_CONFIG = (
 )
 FULL_GATE = rules.rules(parse_config(FULL_CONFIG))
 BLOB, OLD_BLOB = "4" * 40, "5" * 40
+#: The jobs' total_count is as many jobs as the run has; or the answer has none.
+LISTED, ABSENT = object(), object()
 
 
 class FullHub(Hub):
@@ -828,6 +830,8 @@ class FullHub(Hub):
             {"name": "full / Every check", "status": "completed", "conclusion": "success"},
             {"name": "full / Wake the merge gate", "status": "completed", "conclusion": "failure"},
         ]
+        self.short: set[int] = set()  # pages of jobs answered empty
+        self.total: object = LISTED  # the jobs' total_count
         self.on_main: dict[str, str] = {}
         self.blobs: dict[str, str] = {}
         self.parents = ["c" * 40, HEAD]
@@ -859,7 +863,11 @@ class FullHub(Hub):
             return {"sha": self.blobs.get(path.rsplit("=", 1)[1], BLOB)}
         if "/jobs?" in path:
             self.asked.append(path)
-            return {"jobs": self.jobs}
+            assert path.count("per_page=100") == 1, path
+            page = int(path.rsplit("page=", 1)[1]) if "&page=" in path else 1
+            listed = [] if page in self.short else self.jobs[(page - 1) * 100 : page * 100]
+            total = len(self.jobs) if self.total is LISTED else self.total
+            return {"jobs": listed} if total is ABSENT else {"total_count": total, "jobs": listed}
         return super().get(path)
 
     def run_full(self, outputs: Path | None = None) -> int:
@@ -1193,3 +1201,186 @@ def test_named_runs_that_are_never_verified_stop_the_gate_with_the_run_name(
     hub.runs = [_api_run(id=n, path=".github/workflows/old.yml") for n in (1, 2)]
     assert hub.run_full() == 1
     assert full_run.RUN_NAME in capsys.readouterr().err
+
+
+# --- every page of a run's jobs, and runs of another workflow path ---------------------
+
+
+def _filled(hub: FullHub, before: int, after: int = 0) -> None:
+    """Put ``before`` other jobs ahead of the bind, test and wake jobs, and ``after`` behind."""
+    filler = {"name": "full / shard", "status": "completed", "conclusion": "success"}
+    hub.jobs = [*[filler] * before, *hub.jobs, *[filler] * after]
+
+
+def _job_pages(hub: FullHub) -> list[int]:
+    """Return the pages of a run's jobs that the gate read, in order."""
+    return [int(p.rsplit("page=", 1)[1]) for p in hub.asked if "/jobs?" in p]
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "pages"),
+    [(0, 0, [1]), (96, 0, [1]), (97, 0, [1, 2]), (99, 0, [1, 2]), (99, 99, [1, 2, 3])],
+    ids=["three", "99-jobs", "100-jobs", "test-on-page-2", "201-jobs"],
+)
+def test_every_page_of_a_run_s_jobs_is_read_before_a_job_is_missing(
+    before: int, after: int, pages: list[int], tmp_path: Path
+) -> None:
+    """A run with more than 100 jobs is judged by its real bind and test jobs."""
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.runs = [_api_run()]
+    _filled(hub, before, after)
+    assert hub.run_full(out) == 0
+    assert hub.last[0] == "success" and "full_start" not in out.read_text(encoding="utf-8")
+    assert _job_pages(hub)[: len(pages)] == pages and max(_job_pages(hub)) == pages[-1]
+    assert all("filter=latest" in p for p in hub.asked if "/jobs?" in p)
+
+
+def test_a_test_job_still_running_on_a_later_page_waits(tmp_path: Path) -> None:
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.runs = [_api_run(status="in_progress", conclusion=None)]
+    _filled(hub, 99)
+    hub.jobs[100] = {**hub.jobs[100], "status": "in_progress", "conclusion": None}
+    assert hub.run_full(out) == 0
+    assert hub.last[0] == "pending" and "full_start" not in out.read_text(encoding="utf-8")
+
+
+def test_two_bind_jobs_on_two_pages_are_could_not_check() -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run()]
+    _filled(hub, 99)
+    hub.jobs.insert(0, dict(hub.jobs[99]))  # a second bind on page 1; the first is on page 2
+    assert hub.jobs[0]["name"].endswith(reader.BIND_JOB)
+    assert hub.run_full() == 1 and hub.last[0] == "failure"
+
+
+def test_a_page_of_jobs_that_cannot_be_read_is_could_not_check_never_missing(
+    tmp_path: Path,
+) -> None:
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.runs = [_api_run()]
+    _filled(hub, 99)
+    hub.fail = "jobs?filter=latest&per_page=100&page=2"
+    assert hub.run_full(out) == 1 and hub.last[0] == "failure"
+    assert "full_start" not in out.read_text(encoding="utf-8")
+
+
+def test_more_pages_of_jobs_than_the_gate_reads_is_could_not_check() -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run()]
+    _filled(hub, 0, reader.MAX_PAGES * 100)
+    assert hub.run_full() == 1 and hub.last[0] == "failure"
+
+
+OLD_PATH, OLD_SHA = ".github/workflows/full-checks-before-rename.yml", "8" * 40
+
+
+def test_a_run_of_an_old_workflow_path_gets_no_read_and_still_counts(tmp_path: Path) -> None:
+    """A renamed workflow's old run can never be verified: reading it can only fail."""
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.runs = [_api_run(id=5, path=OLD_PATH, head_sha=OLD_SHA)]
+    hub.fail = f"ref={OLD_SHA}"  # the configured file does not exist at its commit
+    assert hub.run_full(out) == 0
+    assert hub.last[0] == "pending" and "full_start=true" in out.read_text(encoding="utf-8")
+    assert not [p for p in hub.asked if OLD_SHA in p or "/runs/5/" in p or "contents/" in p]
+
+
+def test_an_old_path_run_beside_a_verified_run_leaves_the_pass_standing() -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run(id=5, path=OLD_PATH, head_sha=OLD_SHA), _api_run()]
+    hub.fail = f"ref={OLD_SHA}"
+    assert hub.run_full() == 0 and hub.last[0] == "success"
+    assert {p for p in hub.asked if "/jobs?" in p or "contents/" in p} == {
+        "repos/o/r/actions/runs/99/jobs?filter=latest&per_page=100&page=1",
+        f"repos/o/r/contents/{PATH}?ref=main",
+        f"repos/o/r/contents/{PATH}?ref={'9' * 40}",
+    }
+
+
+@pytest.mark.parametrize(
+    "other",
+    [OLD_PATH, PATH + "@refs/heads/main", PATH.upper(), "x/" + PATH, PATH.rsplit("/", 1)[1]],
+    ids=["old-name", "suffix", "case", "prefix", "base-name"],
+)
+def test_only_the_exact_configured_path_is_read_as_the_workflow(other: str) -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run(path=other, head_sha=OLD_SHA)]
+    assert rules.of_workflow(other, PATH) is False
+    assert hub.run_full() == 0 and hub.last[0] == "pending"
+    assert not [p for p in hub.asked if OLD_SHA in p or "/jobs?" in p or "contents/" in p]
+
+
+def test_old_path_runs_count_toward_the_bound_and_the_message_says_so(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run(id=n, path=OLD_PATH, head_sha=OLD_SHA) for n in (1, 2)]
+    hub.fail = f"ref={OLD_SHA}"
+    assert hub.run_full() == 1 and hub.last[0] == "failure"
+    assert "any workflow path" in capsys.readouterr().err
+
+
+def test_old_path_runs_still_running_count_toward_the_bound(tmp_path: Path) -> None:
+    """Named for this exact tree, they count by their name alone, finished or not."""
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.runs = [
+        _api_run(id=n, path=OLD_PATH, head_sha=OLD_SHA, status="in_progress", conclusion=None)
+        for n in (1, 2)
+    ]
+    assert hub.run_full(out) == 1 and hub.last[0] == "failure"
+    assert "full_start" not in out.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [{"id": None}, {"id": "5"}, {"head_sha": None}, {"head_sha": "not-a-commit"}],
+    ids=["no-id", "text-id", "no-commit", "bad-commit"],
+)
+def test_a_run_named_for_this_tree_with_no_id_or_commit_is_could_not_check_on_any_path(
+    missing: dict[str, object], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A malformed listing is never a start, whatever path the run names."""
+    for where in (OLD_PATH, PATH):
+        hub, out = FullHub([CORE]), tmp_path / "out"
+        hub.runs = [_api_run(path=where, **missing)]
+        assert hub.run_full(out) == 1 and hub.last[0] == "failure"
+        assert "full_start" not in out.read_text(encoding="utf-8")
+        assert "a full run has no id or commit" in capsys.readouterr().err
+
+
+def test_a_short_page_of_jobs_below_their_total_count_is_could_not_check(
+    tmp_path: Path,
+) -> None:
+    """Page 2 answers no jobs although total_count says two more: never "missing"."""
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.runs = [_api_run()]
+    _filled(hub, 99)
+    hub.short = {2}
+    assert hub.run_full(out) == 1 and hub.last[0] == "failure"
+    assert "full_start" not in out.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "total", [4, 2, "3", None, True], ids=["more", "fewer", "text", "null", "bool"]
+)
+def test_a_jobs_total_count_that_is_not_the_number_listed_is_could_not_check(
+    total: object,
+) -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run()]
+    hub.total = total  # three jobs are listed
+    assert hub.run_full() == 1 and hub.last[0] == "failure"
+
+
+def test_a_true_total_count_is_not_the_number_one() -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run()]
+    hub.jobs, hub.total = hub.jobs[:1], True  # one job listed
+    assert hub.run_full() == 1 and hub.last[0] == "failure"
+
+
+def test_a_jobs_answer_without_a_total_count_is_read_by_its_pages() -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run()]
+    _filled(hub, 99)
+    hub.total = ABSENT
+    assert hub.run_full() == 0 and hub.last[0] == "success"

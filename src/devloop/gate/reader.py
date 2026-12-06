@@ -117,11 +117,18 @@ def _records(value: object) -> list[dict[str, Any]]:
     return value
 
 
-def _pages(hub: GitHub, path: str, key: str | None = None) -> list[dict[str, Any]]:
-    """Return every item of a paged list, read to its last page; raises when it does not end."""
+def _pages(
+    hub: GitHub, path: str, key: str | None = None, *, counted: bool = False
+) -> list[dict[str, Any]]:
+    """Return every item of a paged list, read to its last page; raises when it does not end.
+
+    With ``counted``, a last page that carries ``total_count`` must count exactly the
+    items read: a short page that ends the list early is could not check, never its end.
+    """
     items: list[dict[str, Any]] = []
     for page in range(1, MAX_PAGES + 1):
         answer = hub.get(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
+        record = answer if isinstance(answer, dict) else {}
         if key is not None:
             if not isinstance(answer, dict):
                 raise fb.FeedbackError("an answer from the API is not a record")
@@ -129,6 +136,11 @@ def _pages(hub: GitHub, path: str, key: str | None = None) -> list[dict[str, Any
         batch = _records(answer)
         items.extend(batch)
         if len(batch) < 100:
+            total = record.get("total_count", len(items))
+            if counted and (type(total) is not int or total != len(items)):
+                raise fb.FeedbackError(
+                    f"a list from the API listed {len(items)} items, not its total_count"
+                )
             return items
     raise fb.FeedbackError("a list from the API has more pages than the gate reads")
 
@@ -185,9 +197,12 @@ def _job_ends(hub: GitHub, repo: str, run_id: int, finished: bool) -> tuple[str 
     group): both are ``None``, so the gate waits. A finished run without one of the two
     jobs (cancelled while pending, or failed at start-up) is ``"missing"``: never a pass,
     and not a test that failed. Two jobs of one name cannot be told apart: could not check.
+    Every page of the run's jobs is read before a job is called missing; a page that
+    cannot be read, more pages than :data:`MAX_PAGES`, or fewer jobs than the answer's
+    ``total_count`` is could not check.
     """
-    jobs = hub.get(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")
-    listed = _records(jobs.get("jobs") if isinstance(jobs, dict) else None)
+    path = f"repos/{repo}/actions/runs/{run_id}/jobs?filter=latest"
+    listed = _pages(hub, path, "jobs", counted=True)
     ends: dict[str, str | None] = {}
     for key, name in (("bind", BIND_JOB), ("test", TEST_JOB)):
         mine = [job for job in listed if str(job.get("name", "")).endswith(name)]
@@ -229,6 +244,11 @@ def _full_runs(
     this tree: the caller's ``run-name`` may not say what it tested. A run started by a gate
     that read the earlier test merge, seconds after a new one was made, also counts here:
     the message says so, and a re-run of the gate judges again.
+
+    A run named for this tree whose ``path`` is not the configured workflow file (a run of
+    an older name of it) can never be verified, so nothing more is read for it: no
+    comparison, no workflow file and no jobs. It still counts toward the bound, and a run
+    named for this tree with no id or commit is could not check, whatever its path.
     """
     default = str(_field(pull, "base", "repo", "default_branch"))
     since = str(_field(pull, "created_at") or "")
@@ -253,8 +273,11 @@ def _full_runs(
                 continue
             parsed += 1
             if shown == title:
-                named.append(run)
-                counted.add(run.get("id"))
+                if type(run.get("id")) is not int or not _SHA.fullmatch(str(run.get("head_sha"))):
+                    raise fb.FeedbackError("a full run has no id or commit")
+                counted.add(run.get("id"))  # of any workflow path
+                if rules.of_workflow(run.get("path"), path):
+                    named.append(run)
         if len(batch) < 100:
             break
     else:
@@ -291,8 +314,8 @@ def _full_runs(
         rules.verified(run, title=title, path=path, default=default) for run in found
     ):
         raise fb.FeedbackError(
-            f"{started} runs of {gate.full_workflow} named this pull request and head "
-            "(finished since its test merge was made, or named for its tree), and none "
+            f"{started} runs named this pull request and head (finished since its test "
+            "merge was made, or named for its tree; runs of any workflow path count), and none "
             "counts for that test merge: "
             f"check the caller's run-name is {full_run.RUN_NAME!r}; if the default branch "
             "moved while a run was starting, re-run the gate"

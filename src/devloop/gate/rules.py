@@ -401,6 +401,16 @@ class FullAnswer:
     reason: str
 
 
+def of_workflow(run_path: object, path: str) -> bool:
+    """Return whether a run's ``path`` is the configured workflow file ``path``, exactly.
+
+    No prefix, suffix or case match: a run of any other file, or of an older name of this
+    one, is not the configured workflow. The reader's filter and :func:`verified` both
+    use this, so they cannot drift apart.
+    """
+    return isinstance(run_path, str) and run_path == path
+
+
 def verified(run: FullRun, *, title: str, path: str, default: str) -> bool:
     """Return whether ``run`` is a full run the gate trusts for ``title``.
 
@@ -411,7 +421,7 @@ def verified(run: FullRun, *, title: str, path: str, default: str) -> bool:
     """
     return (
         run.title == title
-        and run.path == path
+        and of_workflow(run.path, path)
         and run.event == "workflow_dispatch"
         and run.branch == default
         and run.on_default
