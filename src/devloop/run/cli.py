@@ -117,7 +117,8 @@ def _owner(ledger: Ledger, accept: str | None, release: str | None) -> int:
             if kept is not None:  # never silent: what the release lets go out
                 print(
                     f"{release}: the replies its session {kept.n} left for #{kept.pr} are "
-                    f"kept, and posted by the next run while #{kept.pr} is open"
+                    f"kept, and posted by the next run while #{kept.pr} is open and {release} "
+                    "is not blocked"
                 )
             gone = ledger.released_replies(release)
             if gone is not None:  # never silent: what the release gives up

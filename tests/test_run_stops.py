@@ -817,7 +817,10 @@ def test_a_session_commit_gone_from_the_clone_stops_the_run_not_github_s_head(
     assert not [e for e in world.log if e[0] in ("merged", "replies") and e[2] == "a"]
 
 
-HELD = "its session 2's replies to #1 are held, and posted once you release it"
+HELD = (
+    "its session 2's replies to #1 are held, and posted once you release it, "
+    "while #1 is open and a is not blocked"
+)
 
 
 def test_replies_held_by_a_wait_that_does_not_name_them_are_said_and_posted_after_release(

@@ -354,7 +354,7 @@ def test_releasing_a_wait_that_holds_replies_says_the_next_run_posts_them(
     assert main(["run", "--root", str(root), "--release", "a"]) == 0
     out = capsys.readouterr().out
     said = "a: the replies its session 1 left for #5 are kept, and posted by the next run"
-    assert f"{said} while #5 is open" in out and "dropped" not in out
+    assert f"{said} while #5 is open and a is not blocked" in out and "dropped" not in out
 
 
 def test_a_git_that_does_not_answer_while_checking_the_clone_is_a_plain_error(

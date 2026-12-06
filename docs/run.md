@@ -51,8 +51,8 @@ off that question: see [Merge authority](#merge-authority).
    authority), opens the pull request (once), and waits for the gate's status on that
    head, looking every `run.poll_seconds` for at most `run.review_wait_minutes`. A gate
    still pending then stops the run not judged, unless you block the task meanwhile: the
-   record is read after each pending look, so it is left aside at once, said so, and
-   judged again once unblocked. A red
+   record is read after each pending look, so it is left aside at the next look, said
+   so, and judged again once unblocked. A red
    gate gets one review session per round: the open review threads are written to a
    file the agent reads as data, the agent writes its replies to another file, and the
    loop posts only replies labelled `accepted:` or `rejected:` to the threads that
@@ -74,7 +74,8 @@ off that question: see [Merge authority](#merge-authority).
    changed during the session, when the session was `interrupted` or never started,
    and when you `--release` a wait that is about them (the release says which session's
    replies it drops); after any other wait they are kept, the stop says so, and they are
-   posted once you release it.
+   posted once you release it, while the pull request is open and the task is not
+   blocked.
 7. When the gate is green, no open review thread holds a `rejected:` reply (read on
    GitHub, so a reply posted just before a crash still counts), the tier allows it and,
    where `council.require_status` names the tier, `Council review` has passed (the

@@ -190,7 +190,8 @@ class Machine:
         if held is None:
             return why
         replies = f"its session {held.n}'s replies to #{held.pr}"
-        return f"{why}; {replies} are held, and posted once you release it"
+        when = f"while #{held.pr} is open and {task} is not blocked"  # as _resume and _post
+        return f"{why}; {replies} are held, and posted once you release it, {when}"
 
     def _hold(self, task: Task, reason: str, durable: bool, replies: int | None = None) -> None:
         """Set ``task`` aside for the owner; a durable wait is written to the ledger.
