@@ -166,3 +166,21 @@ def test_a_git_timeout_in_the_loop_is_a_not_judged_stop_never_raised(tmp_path: P
     assert '"reason": "not judged: git merge did not answer within 60s"' in (
         tmp_path / "ledger.jsonl"
     ).read_text(encoding="utf-8")
+
+
+def test_a_failed_read_of_the_merge_in_progress_is_never_no(
+    clone: Clone, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only git's "no" (exit 1) means no merge is in progress; 128 is a WorldError."""
+    clone.prepare(TASK, clone.trusted())
+    real = Clone._call
+
+    def broken(self: Clone, cwd: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+        """Fail the MERGE_HEAD read as a broken repository does."""
+        if "MERGE_HEAD" in args:
+            return subprocess.CompletedProcess(list(args), 128, b"", b"fatal: bad")
+        return real(self, cwd, *args)
+
+    monkeypatch.setattr(Clone, "_call", broken)
+    with pytest.raises(WorldError, match="git rev-parse failed: fatal: bad"):
+        clone.catch_up(TASK, clone.trusted())
