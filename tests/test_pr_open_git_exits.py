@@ -87,9 +87,14 @@ def test_a_remote_that_is_not_there_is_refused_never_read_as_not_github(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """``remote get-url`` has no "no": a missing remote is not "not a GitHub repository"."""
-    assert guard.main(["feat/x"], env={}, run=Exits(verb="remote", code=2)) == 1
-    err = capsys.readouterr().err
-    assert "git remote exited 2" in err and "not a GitHub repository" not in err
+    assert (
+        guard.main(["--remote", "nosuch", "feat/x"], env={}, run=Exits(verb="remote", code=2)) == 1
+    )
+    assert capsys.readouterr().err == (
+        "error: the pre-push guard could not check 'feat/x' (remote 'nosuch' has no push URL "
+        "here: git remote exited 2); push refused. To push anyway, set "
+        "ALLOW_PUSH_TO_FINISHED_PR=1.\n"
+    )
 
 
 def test_the_review_note_stays_a_note_when_git_fails(capsys: pytest.CaptureFixture[str]) -> None:

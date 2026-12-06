@@ -426,12 +426,19 @@ def _report(
     source: str,
     env: Mapping[str, str],
     run: Runner,
+    *,
+    unresolved: str = "",
 ) -> bool:
-    """Check every push to ``url``; True when any is refused. Messages go to stderr."""
-    try:
-        repo, unresolved = repo_from_url(url, run=run), ""
-    except HostUnresolved as error:  # a local failure, not GitHub unavailable: refuse
-        repo, unresolved = None, str(error)
+    """Check every push to ``url``; True when any is refused. Messages go to stderr.
+
+    With ``unresolved`` (why the remote cannot be known), every push is refused with it.
+    """
+    repo = None
+    if not unresolved:
+        try:
+            repo = repo_from_url(url, run=run)
+        except HostUnresolved as error:  # a local failure, not GitHub unavailable: refuse
+            unresolved = str(error)
     refused = False
     for push in pushes:
         if unresolved:
@@ -598,7 +605,11 @@ def _check(
         )
         for b in branches
     ]
-    url = _git_output(["git", "remote", "get-url", "--push", args.remote], run) or ""
+    try:
+        url = _git_output(["git", "remote", "get-url", "--push", args.remote], run) or ""
+    except GitFailed as error:  # a remote that is not there: refused, never "not GitHub"
+        why = f"remote {args.remote!r} has no push URL here: {error}"
+        return 1 if _report(pushes, "", "", env, run, unresolved=why) else 0
     return 1 if _report(pushes, url, f"remote {args.remote!r} URL", env, run) else 0
 
 
