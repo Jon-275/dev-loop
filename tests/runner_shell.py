@@ -30,10 +30,22 @@ SHELLS = {
 }
 
 
-def _default(block: dict[str, Any]) -> str | None:
-    """Return the ``defaults.run.shell`` of a job or workflow, or None."""
-    shell: str | None = ((block.get("defaults") or {}).get("run") or {}).get("shell")
-    return shell
+def _default(block: dict[str, Any], key: str = "shell") -> str | None:
+    """Return the ``defaults.run.<key>`` of a job or workflow, or None."""
+    value: str | None = ((block.get("defaults") or {}).get("run") or {}).get(key)
+    return value
+
+
+def working_directory_of(
+    flow: dict[str, Any], job: dict[str, Any], step: dict[str, Any]
+) -> str | None:
+    """Return the folder the runner runs ``step`` in: the step's, the job's, the workflow's.
+
+    None when none of the three sets ``working-directory``: the workspace itself.
+    """
+    key = "working-directory"
+    found: str | None = step.get(key) or _default(job, key) or _default(flow, key)
+    return found
 
 
 def shell_of(flow: dict[str, Any], job: dict[str, Any], step: dict[str, Any]) -> tuple[str, ...]:
@@ -78,20 +90,24 @@ def runner_argv(
     """Return the command GitHub's Linux runner uses to run this step, with its text.
 
     ``script`` replaces the step's own ``run`` text, so a test that changes the text
-    shows it at the call. It may not add a ``set -`` line the step does not hold: that
-    would give the test a flag the runner does not use. A step with a
-    ``working-directory`` must be named with ``working_directory``, so the test says
-    which folder stands for it. Raise ValueError, or LookupError for a missing step.
+    shows it at the call. It may not hold a ``set -`` line, anywhere, that the step does
+    not hold: that would give the test a flag the runner does not use. A step that runs
+    in a ``working-directory`` (its own, or the job's or workflow's default) must be
+    named with ``working_directory``, so the test says which folder stands for it.
+    Raise ValueError, or LookupError for a missing step.
     """
     flow, block, found = find_step(workflow, job, step, root)
     run = str(found["run"])
     text = run if script is None else script
-    first = text.lstrip().split("\n", 1)[0]
-    if first.startswith("set -") and not run.lstrip().startswith(first):
-        raise ValueError(f"{workflow}: {step}: the test adds {first!r}, which the step lacks")
-    if found.get("working-directory") != working_directory:
+    held = {line.strip() for line in run.splitlines()}
+    for line in text.splitlines():
+        if line.strip().startswith("set -") and line.strip() not in held:
+            raise ValueError(
+                f"{workflow}: {step}: the test adds {line.strip()!r}, which the step lacks"
+            )
+    folder = working_directory_of(flow, block, found)
+    if folder != working_directory:
         raise ValueError(
-            f"{workflow}: {step}: runs in {found.get('working-directory')!r}, "
-            f"the test says {working_directory!r}"
+            f"{workflow}: {step}: runs in {folder!r}, the test says {working_directory!r}"
         )
     return [*shell_of(flow, block, found), "-c", text]

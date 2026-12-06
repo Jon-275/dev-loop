@@ -26,14 +26,29 @@ import yaml
 from runner_shell import SHELLS, UNSET, WORKFLOWS, runner_argv, shell_of
 
 TESTS = Path(__file__).resolve().parent
-#: Shell command lines a test may spell itself, because they run no workflow step.
+#: Where a test may spell a shell command line itself, by (file, function holding it),
+#: because it runs no workflow step. ``*`` exempts a whole file, only for a file that
+#: never reads the workflows (checked).
 EXEMPT = {
-    "runner_shell.py": "the helper itself",
-    "test_runner_shell.py": "spells GitHub's table, to check the helper against it",
-    "test_run_box.py": "runs sh inside the sandbox it tests, not a workflow step",
-    "test_sync_permissions.py": "runs the Claude hook command as Claude Code does (/bin/sh -c)",
+    ("runner_shell.py", "<module>"): "the helper's own table",
+    ("test_runner_shell.py", "test_the_shell_is_the_steps_then_the_jobs_then_the_workflows"): (
+        "spells GitHub's table, to check the helper against it"
+    ),
+    ("test_runner_shell.py", "test_a_test_that_expects_a_planted_failing_pipe_to_fail_fails"): (
+        "runs pytest on the planted test"
+    ),
+    ("test_runner_shell.py", "test_the_test_may_change_the_text_but_not_add_flags"): (
+        "the helper's output, compared"
+    ),
+    ("test_hook.py", "<module>"): "a command the hook refuses: data, not a command run",
+    ("test_run_box.py", "*"): "runs sh inside the sandbox it tests, not a workflow step",
+    ("test_sync_permissions.py", "test_the_hook_line_refuses_when_devloop_is_not_on_path"): (
+        "runs the Claude hook command as Claude Code does (/bin/sh -c)"
+    ),
+    ("test_sync_permissions.py", "test_the_hook_line_runs_devloop_when_it_is_on_path"): (
+        "runs the Claude hook command as Claude Code does (/bin/sh -c)"
+    ),
 }
-SHELL_WORDS = {"bash", "sh", "/bin/bash", "/bin/sh", "/usr/bin/bash", "/usr/bin/sh"}
 
 
 def _plant(root: Path, run: str, **keys: dict[str, Any]) -> None:
@@ -180,6 +195,35 @@ def test_the_test_may_change_the_text_but_not_add_flags(tmp_path: Path) -> None:
         runner_argv("planted.yml", "job", "Planted", "set -o pipefail\ntrue\n", root=tmp_path)
 
 
+def test_a_set_line_anywhere_in_the_text_must_be_the_steps(tmp_path: Path) -> None:
+    _plant(tmp_path, "true\nset +e\nfalse\nset -e\n")
+    script = "echo changed\nset +e\nfalse\nset -e\n"
+    assert runner_argv("planted.yml", "job", "Planted", script, root=tmp_path)[-1] == script
+    with pytest.raises(ValueError, match="the test adds 'set -o pipefail'"):
+        runner_argv("planted.yml", "job", "Planted", "true\n  set -o pipefail\n", root=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        {"job": {"defaults": {"run": {"working-directory": "pr"}}}},
+        {"flow": {"defaults": {"run": {"working-directory": "pr"}}}},
+        {
+            "flow": {"defaults": {"run": {"working-directory": "other"}}},
+            "step": {"working-directory": "pr"},
+        },
+    ],
+    ids=["job", "workflow", "step-over-workflow"],
+)
+def test_a_default_working_directory_counts_as_the_steps(
+    tmp_path: Path, keys: dict[str, Any]
+) -> None:
+    _plant(tmp_path, "true\n", **keys)
+    with pytest.raises(ValueError, match="runs in 'pr', the test says None"):
+        runner_argv("planted.yml", "job", "Planted", root=tmp_path)
+    assert runner_argv("planted.yml", "job", "Planted", working_directory="pr", root=tmp_path)
+
+
 def test_a_working_directory_must_be_named_by_the_test(tmp_path: Path) -> None:
     _plant(tmp_path, "true\n", step={"working-directory": "pr"})
     with pytest.raises(ValueError, match="runs in 'pr', the test says None"):
@@ -202,30 +246,101 @@ def test_no_shared_workflow_sets_a_shell_today() -> None:
     assert chosen == [] and set(SHELLS) == {"bash", "sh"}
 
 
-def _own_shells(path: Path) -> int:
-    """Count the list or tuple literals in ``path`` that spell a shell and a flag."""
-    found = 0
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if not isinstance(node, (ast.List, ast.Tuple)) or not node.elts:
-            continue
-        words = [e.value for e in node.elts if isinstance(e, ast.Constant)]
-        if (
-            words[:1]
-            and words[0] in SHELL_WORDS
-            and any(isinstance(w, str) and w.startswith("-") for w in words[1:])
-        ):
-            found += 1
+def _is_shell(word: object) -> bool:
+    """Return whether ``word`` names bash or sh, by any path."""
+    return isinstance(word, str) and Path(word).name in {"bash", "sh"}
+
+
+def _spells_a_shell(node: ast.AST) -> bool:
+    """Return whether ``node`` runs a shell command line the helper did not give.
+
+    Caught: a list or tuple whose first word is bash or sh by any path, or ``env`` then
+    bash or sh, with or without flags; a call with ``shell=True``; and ``os.system``,
+    ``os.popen``, ``subprocess.getoutput`` or ``getstatusoutput`` and
+    ``create_subprocess_shell``, which always run a shell.
+    """
+    if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
+        words = [e.value if isinstance(e, ast.Constant) else None for e in node.elts]
+        if Path(str(words[0])).name == "env":
+            words = words[1:]
+        return bool(words) and _is_shell(words[0])
+    if isinstance(node, ast.Call):
+        name = node.func.attr if isinstance(node.func, ast.Attribute) else ""
+        if name in {"system", "popen", "getoutput", "getstatusoutput"}:
+            return name in {"getoutput", "getstatusoutput"} or (
+                isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "os"
+            )
+        if name == "create_subprocess_shell":
+            return True
+        return any(
+            k.arg == "shell" and isinstance(k.value, ast.Constant) and k.value.value is True
+            for k in node.keywords
+        )
+    return False
+
+
+def _own_shells(path: Path) -> dict[str, int]:
+    """Count, by the function that holds them, the shell command lines ``path`` spells.
+
+    Code outside any function counts under ``<module>``. Not seen: a shell named
+    through a variable or built at run time (``[shell, "-c", x]``, ``"ba" + "sh"``),
+    and a helper of another module that runs one.
+    """
+    found: dict[str, int] = {}
+
+    def visit(node: ast.AST, holder: str) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            holder = node.name
+        if _spells_a_shell(node):
+            found[holder] = found.get(holder, 0) + 1
+        for child in ast.iter_child_nodes(node):
+            visit(child, holder)
+
+    visit(ast.parse(path.read_text(encoding="utf-8")), "<module>")
     return found
 
 
 def test_no_test_spells_its_own_shell_for_a_workflow_step() -> None:
-    """Every harness takes its command line from runner_argv; the exemptions are named."""
+    """Every harness takes its command line from runner_argv; the exemptions are named.
+
+    An exemption names a file and the one function in it that may spell a shell, so a
+    new harness in an exempt file is still caught; an exemption no longer used fails.
+    """
     found = {
-        str(path.relative_to(TESTS)): count
+        (str(path.relative_to(TESTS)), holder): count
         for path in sorted(TESTS.rglob("*.py"))
-        if (count := _own_shells(path))
+        for holder, count in _own_shells(path).items()
     }
-    exempt = {name: count for name, count in found.items() if name in EXEMPT}
-    assert {name: n for name, n in found.items() if name not in EXEMPT} == {}
-    assert set(exempt) == set(EXEMPT), "an exemption no longer used: remove it"
-    print(f"{len(exempt)} files exempt: " + ", ".join(f"{k} ({v})" for k, v in exempt.items()))
+    whole = {name for name, holder in EXEMPT if holder == "*"}
+    for name in whole:
+        assert ".github" not in (TESTS / name).read_text(encoding="utf-8"), name
+    left = {key: n for key, n in found.items() if key not in EXEMPT and key[0] not in whole}
+    assert left == {}
+    used = {key for key in found if key in EXEMPT} | {(f, "*") for f, _ in found if f in whole}
+    assert used == set(EXEMPT), f"exemptions no longer used: {set(EXEMPT) - used}"
+    print(f"{len(EXEMPT)} exempt: " + ", ".join(f"{f}:{h}" for f, h in sorted(EXEMPT)))
+
+
+GUARDED = """
+import os, subprocess
+
+def harness(step, shell):
+    subprocess.run(["bash", step])
+    subprocess.run(("/opt/homebrew/bin/bash", "-c", step))
+    subprocess.run(["/usr/bin/env", "bash", "-c", step])
+    subprocess.run(["sh", "-c", step])
+    subprocess.run(step, shell=True)
+    os.system(step)
+    subprocess.getoutput(step)
+    subprocess.run([shell, "-c", step])  # a shell held in a variable: not seen
+    subprocess.run(["python", "-c", step])  # not a shell
+
+PLAIN = ["bash", "-e"]
+"""
+
+
+def test_the_guard_sees_each_form_of_a_shell_and_names_where(tmp_path: Path) -> None:
+    (tmp_path / "harness.py").write_text(GUARDED, encoding="utf-8")
+    assert _own_shells(tmp_path / "harness.py") == {"harness": 7, "<module>": 1}
