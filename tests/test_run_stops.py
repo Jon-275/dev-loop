@@ -22,6 +22,7 @@ from devloop.run.machine import (
     SessionOutcome,
     Status,
     Stop,
+    Unfinished,
     WorldError,
 )
 from devloop.task_file import Task
@@ -675,3 +676,35 @@ def test_a_review_session_that_did_not_exit_still_has_its_replies_posted(
     world.crashes, world.gate = False, "failure"
     _run(world, tmp_path, Run(sessions=2))
     assert [e[3] for e in world.log if e[0] == "replies"] == [2]
+
+
+def test_a_build_turn_whose_worktree_is_not_ready_pushes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``ready`` holds the task before its build session: the turn ends there (I4).
+
+    The judge fails before the session and would pass after it, and ``ready`` refuses
+    only once: a turn that judged again would push and open a pull request for a task
+    set aside, with no session run.
+    """
+    world = _world()
+    world.branches["a"] = world._commit([world.base], True, ("src/app.py",))
+    verdicts = [False]
+
+    def judge(task: Task, trusted: str, head: str) -> bool:
+        """Fail the first time, pass after."""
+        return verdicts.pop() if verdicts else True
+
+    refusals = ["a merge is in progress in run/a's worktree"]
+
+    def ready(task: Task) -> None:
+        """Refuse once, as a merge left in progress is refused."""
+        if refusals:
+            raise Unfinished(refusals.pop())
+
+    monkeypatch.setattr(world, "judge", judge)
+    monkeypatch.setattr(world, "ready", ready)
+    stop = _run(world, tmp_path)
+    assert "a waits for you: a merge is in progress in run/a's worktree" in stop.reason
+    assert not refusals and not verdicts
+    assert _count(world, "session") == _count(world, "pushed") == 0 and not world.prs
