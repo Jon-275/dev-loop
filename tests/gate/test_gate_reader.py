@@ -807,6 +807,8 @@ FULL_CONFIG = (
 )
 FULL_GATE = rules.rules(parse_config(FULL_CONFIG))
 BLOB, OLD_BLOB = "4" * 40, "5" * 40
+#: The jobs' total_count is as many jobs as the run has; or the answer has none.
+LISTED, ABSENT = object(), object()
 
 
 class FullHub(Hub):
@@ -828,6 +830,8 @@ class FullHub(Hub):
             {"name": "full / Every check", "status": "completed", "conclusion": "success"},
             {"name": "full / Wake the merge gate", "status": "completed", "conclusion": "failure"},
         ]
+        self.short: set[int] = set()  # pages of jobs answered empty
+        self.total: object = LISTED  # the jobs' total_count
         self.on_main: dict[str, str] = {}
         self.blobs: dict[str, str] = {}
         self.parents = ["c" * 40, HEAD]
@@ -861,7 +865,9 @@ class FullHub(Hub):
             self.asked.append(path)
             assert path.count("per_page=100") == 1, path
             page = int(path.rsplit("page=", 1)[1]) if "&page=" in path else 1
-            return {"jobs": self.jobs[(page - 1) * 100 : page * 100]}
+            listed = [] if page in self.short else self.jobs[(page - 1) * 100 : page * 100]
+            total = len(self.jobs) if self.total is LISTED else self.total
+            return {"jobs": listed} if total is ABSENT else {"total_count": total, "jobs": listed}
         return super().get(path)
 
     def run_full(self, outputs: Path | None = None) -> int:
@@ -1322,3 +1328,59 @@ def test_old_path_runs_still_running_count_toward_the_bound(tmp_path: Path) -> N
     ]
     assert hub.run_full(out) == 1 and hub.last[0] == "failure"
     assert "full_start" not in out.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [{"id": None}, {"id": "5"}, {"head_sha": None}, {"head_sha": "not-a-commit"}],
+    ids=["no-id", "text-id", "no-commit", "bad-commit"],
+)
+def test_a_run_named_for_this_tree_with_no_id_or_commit_is_could_not_check_on_any_path(
+    missing: dict[str, object], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A malformed listing is never a start, whatever path the run names."""
+    for where in (OLD_PATH, PATH):
+        hub, out = FullHub([CORE]), tmp_path / "out"
+        hub.runs = [_api_run(path=where, **missing)]
+        assert hub.run_full(out) == 1 and hub.last[0] == "failure"
+        assert "full_start" not in out.read_text(encoding="utf-8")
+        assert "a full run has no id or commit" in capsys.readouterr().err
+
+
+def test_a_short_page_of_jobs_below_their_total_count_is_could_not_check(
+    tmp_path: Path,
+) -> None:
+    """Page 2 answers no jobs although total_count says two more: never "missing"."""
+    hub, out = FullHub([CORE]), tmp_path / "out"
+    hub.runs = [_api_run()]
+    _filled(hub, 99)
+    hub.short = {2}
+    assert hub.run_full(out) == 1 and hub.last[0] == "failure"
+    assert "full_start" not in out.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "total", [4, 2, "3", None, True], ids=["more", "fewer", "text", "null", "bool"]
+)
+def test_a_jobs_total_count_that_is_not_the_number_listed_is_could_not_check(
+    total: object,
+) -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run()]
+    hub.total = total  # three jobs are listed
+    assert hub.run_full() == 1 and hub.last[0] == "failure"
+
+
+def test_a_true_total_count_is_not_the_number_one() -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run()]
+    hub.jobs, hub.total = hub.jobs[:1], True  # one job listed
+    assert hub.run_full() == 1 and hub.last[0] == "failure"
+
+
+def test_a_jobs_answer_without_a_total_count_is_read_by_its_pages() -> None:
+    hub = FullHub([CORE])
+    hub.runs = [_api_run()]
+    _filled(hub, 99)
+    hub.total = ABSENT
+    assert hub.run_full() == 0 and hub.last[0] == "success"
