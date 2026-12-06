@@ -143,13 +143,38 @@ def recording_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Put first on ``PATH`` a ``git`` that prints nothing and records how it was run.
 
     Each call writes its arguments, one a line, to ``argv`` and its environment to
-    ``env`` in the returned folder.
+    ``env`` in the returned folder. It names the object format ``sha1`` without recording,
+    so ``argv`` holds the call that reads the format's empty tree.
     """
     folder = tmp_path / "recording-bin"
     folder.mkdir()
     fake = folder / "git"
     fake.write_text(
-        f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{folder}/argv'\nenv > '{folder}/env'\n",
+        "#!/bin/sh\n"
+        'case " $* " in *" --show-object-format "*) echo sha1; exit 0 ;; esac\n'
+        f"printf '%s\\n' \"$@\" > '{folder}/argv'\nenv > '{folder}/env'\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    return folder
+
+
+@pytest.fixture()
+def unknown_format_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Put first on ``PATH`` a ``git`` that names the object format ``sha512``.
+
+    Every other call runs the real git. Returns the folder it is in.
+    """
+    real = shutil.which("git")
+    assert real is not None
+    folder = tmp_path / "sha512-bin"
+    folder.mkdir()
+    fake = folder / "git"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" --show-object-format "*) echo sha512; exit 0 ;; esac\n'
+        f'exec "{real}" "$@"\n',
         encoding="utf-8",
     )
     fake.chmod(0o755)
