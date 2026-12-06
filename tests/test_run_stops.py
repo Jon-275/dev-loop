@@ -12,6 +12,7 @@ from run_fakes import CONFIG, TIERS, Crash, FakePR, FakeWorld
 
 from devloop.config import Run
 from devloop.run import machine
+from devloop.run.api import Unfinished
 from devloop.run.ledger import Ledger
 from devloop.run.machine import (
     Answer,
@@ -22,7 +23,6 @@ from devloop.run.machine import (
     SessionOutcome,
     Status,
     Stop,
-    Unfinished,
     WorldError,
 )
 from devloop.task_file import Task
