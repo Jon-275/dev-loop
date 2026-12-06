@@ -129,8 +129,8 @@ def failure(error: OSError | ValueError | subprocess.CalledProcessError) -> str:
 
     A timeout says which command and how long; a failed command, which command, its
     exit code and the first line git wrote to standard error (at most 200 characters);
-    output that is not UTF-8, so. Never the command line, which holds the root and the
-    revisions.
+    output that is not UTF-8 (git's file names or error text), so. Never the command
+    line, which holds the root and the revisions.
     """
     if isinstance(error, subprocess.CalledProcessError):
         argv = error.cmd if isinstance(error.cmd, list) else []
@@ -139,7 +139,7 @@ def failure(error: OSError | ValueError | subprocess.CalledProcessError) -> str:
         reason = f"git {_verb([str(a) for a in argv[1:]])} exited {error.returncode}"
         return f"{reason}: {first[:_SAID]}" if first else reason
     if isinstance(error, UnicodeDecodeError):
-        return "git's output is not UTF-8 text, such as a file name that is not"
+        return "git's output is not UTF-8 text: a file name, or git's own error text"
     if isinstance(error, GitTimeout):
         return str(error)
     if isinstance(error, OSError):

@@ -36,9 +36,10 @@ class Break:
         self.log = folder / "calls"
         self.monkeypatch = monkeypatch
 
-    def on(self, word: str) -> None:
-        """Make every git call with ``word`` as an argument fail with exit 128."""
+    def on(self, word: str, code: int = 128) -> None:
+        """Make every git call with ``word`` as an argument fail with exit ``code``."""
         self.monkeypatch.setenv("BREAK_ON", word)
+        self.monkeypatch.setenv("BREAK_CODE", str(code))
 
 
 @pytest.fixture()
@@ -54,7 +55,7 @@ def broken(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Break:
         f'echo "$*" >> "{found.log}"\n'
         'if [ -n "$BREAK_ON" ]; then\n'
         '  case " $* " in *" $BREAK_ON "*)\n'
-        "    echo 'fatal: unable to read 1234abcd' >&2; exit 128 ;;\n"
+        "    echo 'fatal: unable to read 1234abcd' >&2; exit \"${BREAK_CODE:-128}\" ;;\n"
         "  esac\n"
         "fi\n"
         f'exec "{real}" "$@"\n',
@@ -178,7 +179,7 @@ def test_a_reason_is_one_line_and_names_no_command_line() -> None:
     quiet = subprocess.CalledProcessError(1, ["git", "-C", "/r", "show", "x"], "", "")
     assert failure(quiet) == "git show exited 1"
     assert failure(UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad")) == (
-        "git's output is not UTF-8 text, such as a file name that is not"
+        "git's output is not UTF-8 text: a file name, or git's own error text"
     )
 
 
@@ -207,6 +208,18 @@ def test_local_rev_parse_failure_names_git_never_asks_if_fetched(
     assert code == 2
     assert "is it fetched" not in out[-1]
     assert out[-1].startswith(f"{NOT_JUDGED}git rev-parse exited 128: ")
+
+
+def test_local_rev_parse_that_exits_1_with_an_error_names_git_never_asks_if_fetched(
+    merge_repo: MergeRepo, broken: Break
+) -> None:
+    """Exit 1 is git's "no" only when git says nothing: with error text, git failed."""
+    repo = _on_pr_branch(merge_repo({"a.py": lines(10)}))
+    broken.on("--verify", code=1)
+    code, out = _local(repo)
+    assert code == 2
+    assert "is it fetched" not in out[-1]
+    assert out[-1].startswith(f"{NOT_JUDGED}git rev-parse exited 1: fatal: unable to read")
 
 
 def test_local_base_that_does_not_exist_still_asks_if_fetched(merge_repo: MergeRepo) -> None:
