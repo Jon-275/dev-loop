@@ -26,7 +26,12 @@ sources = ["src"]        # the folders that hold your packages
 test_paths = ["tests"]   # where the tests import helpers from (pytest's pythonpath)
 ```
 
-Without the table, `devloop changes` answers as before: documents only, or everything.
+Without the table, `devloop changes` answers documents only, or everything. A file the
+merge gate's built-in rules call a control file is never a document, with or without the
+table. The globs a project adds with `gate.control`, and the files devloop adds from its
+settings (other than the skills folders), are still documents without the table when
+`docs.files` matches them: keep them out of `docs.files`, or turn on `[checks]` and name
+them in `checks.full`.
 
 Before you rely on it, run `devloop ci-time` ([cost model](cost.md#waiting-or-running)).
 If most of your CI job time is spent waiting for a runner, selection saves little:
@@ -84,8 +89,8 @@ When a document changes beside code, the tests that read documents run too. A
 document that is also a control file (`AGENTS.md`, `CLAUDE.md`, a `SKILL.md`, any
 hidden file or folder such as `.github/`) or a `checks.full` path runs every test, on its
 own or beside code.
-Without `[checks]`, `devloop changes` answers as it always has: such a document alone is
-a documents-only change.
+Without `[checks]`, such a file alone is not a documents-only change either: `devloop
+changes` answers "everything", by the same rule (decision 0020, 5 December 2026).
 
 ## Any doubt runs everything
 
@@ -102,8 +107,9 @@ The scope is `full`, with the reason, when:
   a path in `checks.full`. Every file the merge gate's built-in rules call a control file
   is in this list, whatever `docs.files` says: selection asks the gate's rule. Two kinds
   of control file to the gate are not: the globs a project adds with `gate.control`, and
-  the files devloop adds from the project's settings (the skills, lenses and council
-  folders, the lessons seed and page, and the review's feedback and patterns files). Name
+  the files devloop adds from the project's settings (the skills folders and the folders
+  skills are rendered to, the lenses and council folders, the lessons seed and page and
+  the file the lessons' rules go in, and the review's feedback and patterns files). Name
   those in `checks.full` to run everything when they change;
 - a path is not a document, a test file or a module the graph knows (data files,
   templates, scripts);

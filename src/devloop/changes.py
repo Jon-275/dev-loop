@@ -8,8 +8,11 @@ It writes two outputs for GitHub Actions:
 - ``doc_tests``: the test files matching ``docs.tests`` that mention a ``.md`` file. A
   docs-only run still runs them, because they read documents.
 
-Nothing under ``.github/`` or a skills folder is documentation, and neither is
-``devloop.toml``, so a workflow, skill or configuration change always runs every check.
+No control file to the merge gate's built-in rules is documentation, whatever
+``docs.files`` says (:func:`devloop.gate.rules.is_control`: any hidden file or folder in
+any folder, ``.github/`` in any case, ``devloop.toml``, agent instructions and tool
+settings), and neither is anything in a skills folder. So a workflow, skill, settings or
+configuration change always runs every check.
 """
 
 from __future__ import annotations
@@ -19,19 +22,20 @@ from collections.abc import Iterable, Sequence
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-from devloop.config import CONFIG_FILE, Docs
+from devloop.config import Docs
+from devloop.gate.rules import is_control
 from devloop.git import git, is_merge_ref
 
 
 def is_document(path: str, docs: Docs, code_dirs: Sequence[str] = ()) -> bool:
     """Return whether ``path`` is documentation (case-insensitive match on ``docs.files``).
 
-    Paths under ``.github/`` or ``code_dirs`` (the skills folders) are never documentation,
-    and neither is ``devloop.toml``: it holds the rules the checks apply.
+    A control file to the merge gate (its built-in rules, the same ones test selection
+    follows) and anything under ``code_dirs`` (the skills folders) are never documentation.
     """
-    if path == CONFIG_FILE:
+    if is_control(path):
         return False
-    if any(path.startswith(f"{folder}/") for folder in (".github", *code_dirs)):
+    if any(path.startswith(f"{folder}/") for folder in code_dirs):
         return False
     return any(fnmatchcase(path.lower(), pattern.lower()) for pattern in docs.files)
 

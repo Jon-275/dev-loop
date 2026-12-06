@@ -39,6 +39,22 @@ Then the owner answered two more:
   (Recommended)". The option read: "Once the stack merges, one follow-up PR after a
   first manual dispatch on a real PR; the required-status swap still waits for your go."
 
+On 5 December 2026 the owner was asked:
+
+> Should projects without [checks] also run everything when a hidden settings file changes?
+
+and answered:
+
+> Yes, separate PR
+
+Then the owner was asked:
+
+> Without [checks], should every file the merge gate calls a control file (AGENTS.md, CLAUDE.md, pyproject.toml, mkdocs.yml, lock files) also run all checks, not only hidden settings files? With the default docs glob (*.md), a PR that only edits AGENTS.md or CLAUDE.md would then run every check.
+
+and answered:
+
+> All control files
+
 ## Why
 
 The owner gave no reason with the answers. The reasons the design gives:
@@ -62,7 +78,8 @@ keeps it; it can change without a new decision.
   Any doubt runs everything. Every deselected test file is counted and named with its
   reason. Coverage and the time budget are judged on full runs only.
 - `[checks]` turns selection on (`docs/configuration.md`); without it `devloop changes`
-  answers as before. Test files that start a process, import by name, read files beside
+  answers documents only, or everything, as before, except for control files (the answer
+  of 5 December 2026). Test files that start a process, import by name, read files beside
   them or import no module of the project always run, named with the reason.
 - `full-checks.yml` binds a run to the pull request's current head and test merge, runs
   the tests with `contents: read` only, no secret and no OIDC token, and restores and
@@ -90,14 +107,23 @@ keeps it; it can change without a new decision.
   after this work merges and after one manual dispatch on a real pull request. Making
   `Full checks` or the new gate required waits for the owner.
 
+- The answer of 5 December 2026 is kept by one rule shared with the merge gate:
+  `changes.is_document` returns false for every path the gate's built-in rules
+  (`gate.rules.is_control`) call a control file, as test selection does. That covers a
+  hidden file or folder in any folder, `.github/` in any case, and also the control files
+  that are not hidden (`AGENTS.md`, `CLAUDE.md`, a `SKILL.md`, `CODEOWNERS`,
+  `pyproject.toml`, `mkdocs.yml`, a lock file and the rest of the gate's list). The owner
+  chose that wider set in the second answer of 5 December 2026 ("All control files").
+
 ## Scope
 
 How dev-loop and the projects that use it run tests on pull requests: `devloop changes`,
-`[checks]`, `full-checks.yml` and the merge gate's full-run requirement, and the six
+`[checks]`, `full-checks.yml` and the merge gate's full-run requirement, and the eight
 later answers above. It does not set any project's required statuses, and it does not
 cover a GitHub merge queue.
 
 ## Date and source
 
 3 December 2026: the owner's answers, relayed in the brief for the `ci-tiers` work and
-in later messages during it.
+in later messages during it. 5 December 2026: the two answers on control files without
+`[checks]`, relayed in the brief for the `changes-hidden-control-files` work.

@@ -1,7 +1,8 @@
 """``[checks]``: which tests a pull request's push runs, read from the module import graph.
 
 Not to be confused with ``[tiers]``, the council's risk tiers. With no ``[checks]`` table,
-``devloop changes`` answers as before: documents only, or everything.
+``devloop changes`` answers documents only, or everything; a file the merge gate's
+built-in rules call a control file is never a document either way.
 """
 
 from __future__ import annotations
