@@ -5,7 +5,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
-from conftest import MergeRepo, git
+from conftest import MergeRepo, git, pr_event
+from test_size_doubts import _unrelated_head
 
 from devloop import changes
 from devloop.changes import decide, doc_tests, docs_only, is_document
@@ -196,3 +197,59 @@ def test_changes_asks_the_gate_which_files_are_control_files(
     monkeypatch.setattr(changes, "is_control", only)
     assert not is_document("docs/x.md", EVERYTHING)
     assert is_document(".coveragerc", EVERYTHING)
+
+
+# --merge REV: the pull request read as git objects (decision 0032) -----------------------
+
+
+def _merge_with_doc_tests(merge_repo: MergeRepo) -> Path:
+    """Return a docs-only merge kept as ``refs/x/pr``, with an unrelated commit checked out."""
+    repo = merge_repo(
+        {"README.md": "better\n"},
+        base={
+            "devloop.toml": '[framework]\nversion = "0.1"\n',
+            "tests/test_readme.py": "p = 'README.md'\n",
+        },
+    )
+    _unrelated_head(repo)
+    return repo
+
+
+def test_doc_tests_come_from_the_merge_s_blobs(merge_repo: MergeRepo) -> None:
+    repo = _merge_with_doc_tests(merge_repo)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_tree.py").write_text("p = 'a.md'\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    assert doc_tests(repo, DOCS, "refs/x/pr") == ["tests/test_readme.py"]
+    assert decide("pull_request_target", repo, DOCS, rev="refs/x/pr") == (False, ["README.md"])
+
+
+def _changes(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Run ``devloop changes --merge refs/x/pr`` on pull_request_target; return its outputs."""
+    out = tmp_path / "out.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    argv = ["changes", "--root", str(repo), "--event", "pull_request_target"]
+    assert main([*argv, "--merge", "refs/x/pr", "--config-from", "refs/x/pr^1"]) == 0
+    return out.read_text(encoding="utf-8").splitlines()
+
+
+def test_a_docs_only_merge_on_pull_request_target_is_docs_only(
+    merge_repo: MergeRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = merge_repo({"README.md": "better\n"}, base={"tests/test_readme.py": "p = 'README.md'\n"})
+    monkeypatch.setenv("GITHUB_EVENT_PATH", pr_event(repo))
+    _unrelated_head(repo)
+    assert _changes(repo, tmp_path, monkeypatch)[:3] == [
+        "code=false",
+        "doc_tests=tests/test_readme.py",
+        "scope=docs",
+    ]
+
+
+def test_a_merge_that_is_not_the_event_s_pull_request_s_runs_everything(
+    merge_repo: MergeRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = merge_repo({"README.md": "better\n"})
+    monkeypatch.setenv("GITHUB_EVENT_PATH", pr_event(repo, head="HEAD^1"))
+    _unrelated_head(repo)
+    assert _changes(repo, tmp_path, monkeypatch)[:3] == ["code=true", "doc_tests=", "scope=full"]

@@ -21,12 +21,15 @@ from devloop import __version__, changelog, changes, job_log, main_health
 from devloop.cli_args import add_root
 from devloop.config import CONFIG_FILE, Config, ConfigError, load_config
 from devloop.doctor import diagnose
-from devloop.git import GitTimeout
+from devloop.git import GitTimeout, failure
 from devloop.init import CALLERS, from_flags
+from devloop.merge_rev import PR_EVENTS, is_revision, merge_doubt
 from devloop.rules import base_config
 from devloop.size import run as run_size
 from devloop.sync import Change, SyncError, apply
 
+#: What ``--merge`` does on ``changes`` and ``changelog check``.
+MERGE_HELP = "in CI, read the pull request's merge REV as git objects, not the working tree"
 CONFIG_FROM_HELP = (
     "in CI, read devloop.toml from this base revision (HEAD^1 on a merge ref), "
     "so a pull request is not judged by rules it changed"
@@ -52,6 +55,21 @@ OWN_PARSERS = frozenset(
 )
 #: Commands the top-level parser parses that read nothing from a project, so take no root.
 NO_ROOT = frozenset({"base"})
+
+
+def _revision(text: str) -> str:
+    """Return ``text`` for ``--merge``; refuse one git would read as an option, or empty."""
+    if not is_revision(text):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a revision")
+    return text
+
+
+def _merge_doubt(root: Path, rev: str) -> str:
+    """Return why ``rev`` is not the event's pull request's merge, or ""; a git error is one."""
+    try:
+        return merge_doubt(root, rev, os.environ.get("GITHUB_EVENT_PATH"))
+    except (OSError, subprocess.CalledProcessError) as error:
+        return f"git could not read {rev} ({failure(error)})."
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -131,6 +149,7 @@ def _parser() -> argparse.ArgumentParser:
                 help="in CI, measure the pull request's merge REV instead of HEAD",
             )
         if name == "changes":
+            sub.add_argument("--merge", metavar="REV", type=_revision, help=MERGE_HELP)
             sub.add_argument("--local", action="store_true", help="preview the working tree")
             sub.add_argument("--base", help="with --local: compare with where it left BASE")
             sub.add_argument("--selection", type=Path, help="write the selected test files here")
@@ -180,6 +199,7 @@ def _parser() -> argparse.ArgumentParser:
             check = actions.add_parser("check", help="validate the fragments")
             check.add_argument("--pr", action="store_true", help="note code with no entry")
             check.add_argument("--config-from", metavar="REV", help=CONFIG_FROM_HELP)
+            check.add_argument("--merge", metavar="REV", type=_revision, help=MERGE_HELP)
             build = actions.add_parser("build", help="move the fragments into the changelog")
             build.add_argument("--dry-run", action="store_true", help="print, write nothing")
             for action in (check, build):
@@ -251,6 +271,7 @@ def _changes(args: argparse.Namespace, root: Path) -> int:
     a selection. ``--local --base REV`` prints the working tree's scope as a preview.
     """
     from devloop import scope as push_scope
+    from devloop.selection import Scope
 
     if args.local:
         if os.environ.get("GITHUB_ACTIONS"):
@@ -268,7 +289,12 @@ def _changes(args: argparse.Namespace, root: Path) -> int:
         if found.kind == "selected":
             print("Run: python -m pytest " + " ".join(found.selected))
         return 0
-    on_pr = args.event == "pull_request"  # no other event is ever docs-only or selected
+    doubt = "" if args.merge is None else _merge_doubt(root, args.merge)
+    if doubt:  # never docs-only, never a selection
+        print(f"devloop changes: not judged: {doubt} Every check runs.")
+        _write_changes(push_scope.outputs(Scope("full", doubt), []))
+        return 0
+    on_pr = args.event in PR_EVENTS  # no other event is ever docs-only or selected
     from_base = on_pr and args.config_from is not None
     try:
         if from_base:
@@ -282,8 +308,8 @@ def _changes(args: argparse.Namespace, root: Path) -> int:
         if from_base:
             _write_changes({"code": "true", "doc_tests": "", "scope": "full"})
         raise
-    found = push_scope.for_pull_request(args.event, root, config, from_base)
-    tests = changes.doc_tests(root, config.docs) if found.kind == "docs" else []
+    found = push_scope.for_pull_request(args.event, root, config, from_base, args.merge)
+    tests = changes.doc_tests(root, config.docs, args.merge) if found.kind == "docs" else []
     print(push_scope.summary(found), end="")
     if found.kind == "docs":
         print(f"The {len(tests)} test files that read documents still run.")
@@ -310,14 +336,25 @@ def _changelog(args: argparse.Namespace, root: Path) -> int:
             print(result, end="")
         return 0
     log = _rules(root, args.config_from).changelog
-    errors = changelog.check(root, log)
+    doubt = "" if args.merge is None else _merge_doubt(root, args.merge)
+    errors: list[str] = []
+    count = 0
+    if not doubt:
+        try:
+            errors = changelog.check(root, log, args.merge)
+            count = len(changelog.listed(root, log, args.merge))
+        except (GitTimeout, subprocess.CalledProcessError) as exc:
+            doubt = f"git could not read the fragments ({failure(exc)})."
+    if doubt:
+        print(job_log.error("Changelog", f"not judged: {doubt}"), file=sys.stderr)
+        return 2
     for error in errors:
         print(job_log.error("Changelog fragment", error), file=sys.stderr)
     if not errors:
-        print(f"devloop changelog: {len(changelog.fragment_files(root, log))} fragment(s) valid.")
+        print(f"devloop changelog: {count} fragment(s) valid.")
     if args.pr:
         try:
-            changed = changelog.changed_files(root)
+            changed = changelog.changed_files(root, args.merge or "HEAD")
         except (OSError, UnicodeDecodeError, subprocess.CalledProcessError) as exc:
             changed = None
             print(f"devloop changelog: cannot read the change ({exc}); skipping the note.")

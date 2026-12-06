@@ -33,6 +33,7 @@ from pathlib import Path
 from devloop.config import Config, ExcludeBlock
 from devloop.git import GitTimeout, failure, file_at, git, git_raw, is_merge_ref
 from devloop.github import current_labels, head_sha, pull_request
+from devloop.merge_rev import PR_EVENTS, merge_ref, not_this_merge
 from devloop.sync import MANIFEST
 
 TOP_FILES = 10
@@ -55,13 +56,6 @@ EMPTY_TREES = {
 }
 #: What ``devloop size`` says when git refuses ``--attr-source`` (added in git 2.41).
 OLD_GIT = "this git does not know --attr-source; devloop size needs git 2.41 or later"
-#: The events whose pull request is measured; another that carries one is not judged.
-PR_EVENTS = ("pull_request", "pull_request_target")
-
-
-def merge_ref(rev: str) -> tuple[str, str]:
-    """Return the merge ``rev``'s first parent (the base) and the merge itself."""
-    return f"{rev}^1", rev
 
 
 @dataclass(frozen=True)
@@ -448,22 +442,6 @@ def _shallow_at(root: Path, commit: str) -> bool:
     return commit in cut.split()
 
 
-def _not_this_merge(rev: str, commits: Sequence[str], head: str) -> str:
-    """Return why ``rev`` (``commits``: it, then its parents) is not ``head``'s merge, or ""."""
-    if len(commits) != 3:
-        return (
-            f"{rev} is not a merge ref, so the pull request was not measured. Check out "
-            "GitHub's merge ref for the pull request (actions/checkout does so on pull_request)."
-        )
-    if commits[2] != head:
-        return (
-            f"{rev} is a merge, but not this pull request's: its second parent is "
-            f"{commits[2]}, the event's pull request head is {head[:64]}, so the pull "
-            "request was not measured. Check out GitHub's merge ref for this pull request."
-        )
-    return ""
-
-
 def run(
     event: str,
     event_path: str | None,
@@ -507,7 +485,7 @@ def run(
     try:
         commits = git(root, "rev-list", "--parents", "-n", "1", "--end-of-options", merge).split()
         cut = len(commits) == 1 and _shallow_at(root, commits[0])
-        why = "" if cut else _not_this_merge(merge, commits, head)
+        why = "" if cut else not_this_merge(merge, commits, head)
         size = None if cut or why else measure(root, config, merge_ref(commits[0]))
     except GitTimeout as error:
         return 3, [

@@ -2,9 +2,10 @@
 
 It writes two outputs for GitHub Actions:
 
-- ``code``: ``false`` only when the event is a pull request and every file it changes
-  matches ``docs.files``. Any doubt (another event, a head that is not a merge ref, a
-  git error, an empty diff) gives ``true``, so every check runs.
+- ``code``: ``false`` only when the event is a pull request (``pull_request`` or
+  ``pull_request_target``) and every file it changes matches ``docs.files``. Any doubt
+  (another event, a head that is not a merge ref, a git error, an empty diff) gives
+  ``true``, so every check runs.
 - ``doc_tests``: the test files matching ``docs.tests`` that mention a ``.md`` file. A
   docs-only run still runs them, because they read documents.
 
@@ -13,6 +14,9 @@ No control file to the merge gate's built-in rules is documentation, whatever
 any folder, ``.github/`` in any case, ``devloop.toml``, agent instructions and tool
 settings), and neither is anything in a skills folder. So a workflow, skill, settings or
 configuration change always runs every check.
+
+The change is HEAD's merge, or with ``rev`` (``--merge REV``) that merge, read only as
+git objects: the working tree is not read (decision 0032).
 """
 
 from __future__ import annotations
@@ -24,7 +28,8 @@ from pathlib import Path
 
 from devloop.config import Docs
 from devloop.gate.rules import is_control
-from devloop.git import git, is_merge_ref
+from devloop.git import git
+from devloop.merge_rev import PR_EVENTS, blob_paths, blob_text, is_merge, merge_ref
 
 
 def is_document(path: str, docs: Docs, code_dirs: Sequence[str] = ()) -> bool:
@@ -46,26 +51,37 @@ def docs_only(paths: Iterable[str], docs: Docs, code_dirs: Sequence[str] = ()) -
     return bool(changed) and all(is_document(path, docs, code_dirs) for path in changed)
 
 
-def doc_tests(root: Path, docs: Docs) -> list[str]:
-    """Return, sorted, every tracked test file matching ``docs.tests`` that mentions ``.md``."""
+def doc_tests(root: Path, docs: Docs, rev: str | None = None) -> list[str]:
+    """Return, sorted, every tracked test file matching ``docs.tests`` that mentions ``.md``.
+
+    With ``rev`` the files are ``rev``'s blobs, not the working tree's.
+    """
+    names = git(root, "ls-files", "-z").split("\0") if rev is None else blob_paths(root, rev)
     found = []
-    for rel in sorted(git(root, "ls-files", "-z").split("\0")):
+    for rel in sorted(names):
         if rel and any(fnmatchcase(rel, pattern) for pattern in docs.tests):
-            if ".md" in (root / rel).read_text(encoding="utf-8", errors="replace"):
+            if rev is None:
+                text = (root / rel).read_text(encoding="utf-8", errors="replace")
+            else:
+                text = blob_text(root, rev, rel, errors="replace")
+            if ".md" in text:
                 found.append(rel)
     return found
 
 
 def decide(
-    event: str, root: Path, docs: Docs, code_dirs: Sequence[str] = ()
+    event: str, root: Path, docs: Docs, code_dirs: Sequence[str] = (), rev: str = "HEAD"
 ) -> tuple[bool, list[str]]:
-    """Return (code changed, changed files) for ``event``; every doubt is "code changed"."""
-    if event != "pull_request":
+    """Return (code changed, changed files) for ``event`` on the merge ``rev``.
+
+    Every doubt is "code changed".
+    """
+    if event not in PR_EVENTS:
         return True, []
     try:
-        if not is_merge_ref(root):
+        if not is_merge(root, rev):
             return True, []
-        names = git(root, "diff", "--name-only", "-z", "--no-renames", "HEAD^1", "HEAD")
+        names = git(root, "diff", "--name-only", "-z", "--no-renames", *merge_ref(rev))
     except (OSError, subprocess.CalledProcessError):
         return True, []
     files = [name for name in names.split("\0") if name]
