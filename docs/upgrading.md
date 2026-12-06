@@ -101,14 +101,16 @@ copy the pin from the release's notes.
   - over the limit, labels that could not be read, and on a re-run (`GITHUB_RUN_ATTEMPT`
     above 1) the event payload's labels, which a re-run does not refresh: re-run once the
     API can be read (`GITHUB_TOKEN` with `pull-requests: read`), or push or relabel;
-  - an event other than `pull_request` or `pull_request_target` that carries a pull
-    request (`issue_comment` on one included), or whose event payload cannot be read:
-    call the size job on `pull_request`, as `pr-size.yml`'s callers do;
+  - any event other than `pull_request` or `pull_request_target`, unless it is one of
+    `push`, `schedule`, `workflow_dispatch`, `release` and `create` with a readable
+    payload naming no pull request: call the size job on `pull_request`, as
+    `pr-size.yml`'s callers do. It measures a pull request on `pull_request`; do not
+    trigger it on `merge_group`, where it is not judged;
   - a checkout that is not GitHub's merge ref: check out the default ref on
     `pull_request` (`actions/checkout` does), with `fetch-depth: 2`;
   - a merge ref whose second parent is not the event's pull request head.
 
-  An event whose payload names no pull request still passes. If your own size job checks out something
+  `push`, `schedule`, `workflow_dispatch`, `release` and `create` still pass. If your own size job checks out something
   else, or runs on another pull request event, it turns red until you fix it.
   `pull_request_target` is now measured, and `devloop size --merge REV` measures the
   merge `REV` instead of HEAD.

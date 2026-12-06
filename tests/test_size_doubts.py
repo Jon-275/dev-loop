@@ -3,8 +3,9 @@
 A pull request is measured or not judged (exit 3): labels that cannot be read for one
 over the limit, a re-run's stale payload labels, a head that is not a merge, a merge
 that is not this pull request's, and an event other than ``pull_request`` or
-``pull_request_target`` that carries a pull request. A run with no pull request passes:
-there is nothing to measure. ``--merge REV`` measures that merge, not HEAD.
+``pull_request_target`` unless it is known to carry none. A run of such an event
+(``push``, ``schedule`` and a few more) passes: there is nothing to measure.
+``--merge REV`` measures that merge, not HEAD.
 """
 
 from __future__ import annotations
@@ -25,6 +26,10 @@ from devloop.config import PR, Config
 FIRST = {"GITHUB_RUN_ATTEMPT": "1"}
 APPROVED = ("large-pr-approved",)
 NOT_JUDGED = "devloop size: not judged: "
+OTHER = (
+    "devloop size measures pull_request and pull_request_target, not {}: only push, "
+    "schedule, workflow_dispatch, release and create are known to carry no pull request."
+)
 HELP = (
     "Re-run the job once the GitHub API can be read (it needs GITHUB_TOKEN with "
     "pull-requests: read), or push or relabel to start a new run."
@@ -178,10 +183,7 @@ def test_another_event_that_carries_a_pull_request_is_not_judged(merge_repo: Mer
     repo = merge_repo({"a.py": lines(5)})
     code, out = size.run("pull_request_review", pr_event(repo), repo, CFG, FIRST)
     assert code == 3
-    assert out == [
-        f"{NOT_JUDGED}devloop size measures pull_request and pull_request_target, not "
-        "pull_request_review, and this event carries a pull request."
-    ]
+    assert out == [NOT_JUDGED + OTHER.format("pull_request_review")]
 
 
 def test_an_event_with_no_pull_request_still_passes(merge_repo: MergeRepo) -> None:
@@ -200,20 +202,65 @@ def test_an_issue_comment_on_a_pull_request_is_not_judged(merge_repo: MergeRepo)
     payload.write_text(json.dumps({"issue": issue}), encoding="utf-8")
     code, out = size.run("issue_comment", str(payload), repo, CFG, FIRST)
     assert code == 3
-    assert out == [
-        f"{NOT_JUDGED}devloop size measures pull_request and pull_request_target, not "
-        "issue_comment, and this event carries a pull request."
-    ]
+    assert out == [NOT_JUDGED + OTHER.format("issue_comment")]
 
 
-def test_an_issue_comment_on_an_issue_passes(merge_repo: MergeRepo) -> None:
+def test_an_issue_comment_on_an_issue_is_not_judged_either(merge_repo: MergeRepo) -> None:
+    """Only events known to carry no pull request pass; issue_comment is not one."""
     repo = merge_repo({"a.py": lines(500)})
     payload = repo / ".git" / "comment.json"
     payload.write_text(json.dumps({"issue": {"number": 7}}), encoding="utf-8")
-    assert size.run("issue_comment", str(payload), repo, CFG, FIRST)[0] == 0
+    assert size.run("issue_comment", str(payload), repo, CFG, FIRST)[0] == 3
 
 
-@pytest.mark.parametrize("event", ["pull_request_review", "push", ""])
+LISTED = {
+    "workflow_run": {"workflow_run": {"pull_requests": [{"number": 7}]}},
+    "check_suite": {"check_suite": {"pull_requests": [{"number": 7}]}},
+    "check_run": {"check_run": {"pull_requests": [{"number": 7}]}},
+    "merge_group": {"merge_group": {"head_ref": "refs/heads/gh-readonly-queue/main/pr-7-abc"}},
+    "pull_request_review_comment": {"comment": {"id": 1}},
+    "deployment": {"deployment": {"ref": "main"}},
+}
+
+
+@pytest.mark.parametrize("event", sorted(LISTED))
+def test_an_event_not_known_to_carry_no_pull_request_is_not_judged(
+    merge_repo: MergeRepo, event: str
+) -> None:
+    """An event that is not measured and not known to carry no pull request is not judged.
+
+    ``workflow_run`` and the check events list their pull requests; ``merge_group`` names
+    its own only in ``head_ref``.
+    """
+    repo = merge_repo({"a.py": lines(500)})
+    payload = repo / ".git" / "event.json"
+    payload.write_text(json.dumps(LISTED[event]), encoding="utf-8")
+    code, out = size.run(event, str(payload), repo, CFG, FIRST)
+    assert (code, out) == (3, [NOT_JUDGED + OTHER.format(event)])
+
+
+@pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch", "release", "create"])
+def test_an_event_known_to_carry_no_pull_request_passes(merge_repo: MergeRepo, event: str) -> None:
+    repo = merge_repo({"a.py": lines(500)})
+    payload = repo / ".git" / "event.json"
+    payload.write_text(json.dumps({"ref": "refs/heads/main"}), encoding="utf-8")
+    code, out = size.run(event, str(payload), repo, CFG, FIRST)
+    assert (code, out) == (0, [f"devloop size: not a pull request ({event}); nothing to do."])
+
+
+def test_a_known_event_whose_payload_carries_a_pull_request_is_not_judged(
+    merge_repo: MergeRepo,
+) -> None:
+    repo = merge_repo({"a.py": lines(500)})
+    code, out = size.run("push", pr_event(repo), repo, CFG, FIRST)
+    assert code == 3
+    assert out == [
+        f"{NOT_JUDGED}devloop size measures pull_request and pull_request_target, not "
+        "push, and this event carries a pull request."
+    ]
+
+
+@pytest.mark.parametrize("event", ["push", "schedule"])
 @pytest.mark.parametrize("unreadable", ["missing", "not json", "not an object"])
 def test_another_event_whose_payload_cannot_be_read_is_not_judged(
     merge_repo: MergeRepo, event: str, unreadable: str
@@ -229,7 +276,7 @@ def test_another_event_whose_payload_cannot_be_read_is_not_judged(
     assert code == 3
     assert out == [
         f"{NOT_JUDGED}the event payload could not be read, so whether this "
-        f"{event or 'run'} carries a pull request is unknown."
+        f"{event} carries a pull request is unknown."
     ]
 
 

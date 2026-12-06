@@ -11,13 +11,13 @@ A binary file's lines are counted as text, and it is named (decision 0031). Line
 match ``pr.test_paths`` count half: the figure judged is the other lines plus half the
 test lines, rounded up once on the total (decision 0019). Both parts and the raw total
 are printed. Over the limit it fails unless the PR has the ``pr.large_label`` label.
-An event whose payload names no pull request passes: there is nothing to measure. A pull
-request is measured or not judged, exit 3 (decision 0030): on a git that cannot be read,
-a shallow checkout that stops at the merge, an event other than ``pull_request`` or
-``pull_request_target`` that carries one or whose payload cannot be read, a merge ref
-missing or not the pull request's (its second parent is not the event's head), and
-labels that cannot be read, or only from a re-run's payload, for a pull request over the
-limit.
+An event known to carry no pull request (``NO_PR_EVENTS``), whose payload names none,
+passes: there is nothing to measure. A pull request is measured or not judged, exit 3
+(decision 0030): on a git that cannot be read, a shallow checkout that stops at the
+merge, any other event (``merge_group`` included) or one whose payload cannot be read
+or carries a pull request, a merge ref missing or not the pull request's (its second
+parent is not the event's head), and labels that cannot be read, or only from a re-run's
+payload, for a pull request over the limit.
 """
 
 from __future__ import annotations
@@ -57,6 +57,10 @@ EMPTY_TREES = {
 }
 #: What ``devloop size`` says when git refuses ``--attr-source`` (added in git 2.41).
 OLD_GIT = "this git does not know --attr-source; devloop size needs git 2.41 or later"
+#: The events known to carry no pull request, which pass with "nothing to do". Every
+#: other event is not judged: ``workflow_run`` and the check events list pull requests,
+#: ``merge_group`` names one only in its ``head_ref``, and an event not listed may too.
+NO_PR_EVENTS = ("push", "schedule", "workflow_dispatch", "release", "create")
 
 
 @dataclass(frozen=True)
@@ -468,6 +472,12 @@ def run(
         return local(root, config, base)
     if not merge or merge.startswith("-"):
         return 2, [f"devloop size: {merge!r} is not a revision"]
+    if event not in PR_EVENTS and event not in NO_PR_EVENTS:
+        return 3, [
+            f"devloop size: not judged: devloop size measures {' and '.join(PR_EVENTS)}, not "
+            f"{event[:40] or 'no event'}: only {', '.join(NO_PR_EVENTS[:-1])} and "
+            f"{NO_PR_EVENTS[-1]} are known to carry no pull request."
+        ]
     if event not in PR_EVENTS:
         carries = carries_pull_request(event_path)
         if carries is None:
