@@ -501,6 +501,8 @@ def _judge(root: Path, task: Task, head: str, run: Runner, log: Path) -> Outcome
         if not update_record(root, task.id, record, new):
             cause = "its record changed while the command ran"
             return Outcome(task.id, "not judged", cause, ran, log, seconds)
+    except GitTimeout:  # nothing was written: verify stops at it, as at any other
+        raise
     except OSError as error:
         cause = f"its record could not be written: {error}"
         return Outcome(task.id, "not judged", cause, ran, log, seconds)
@@ -545,7 +547,8 @@ def verify(
 
     Raises:
         StoreError: ``rev``, the task file at it or the records cannot be read.
-        GitTimeout: git did not answer before any task ran.
+        GitTimeout: git did not answer before any task ran (once one has run, the task is
+            not judged with git's words and the rest are not run).
         tr.UnknownTask: an id in ``ids`` is not a task at ``rev``.
 
     """
@@ -582,8 +585,9 @@ def verify(
                 cause = f"its definition at HEAD differs from the one at {commit[:12]}"
                 outcomes.append(Outcome(task.id, "not judged", cause))
             else:
-                log = logs / log_name(root, task.id)
-                try:
+                log: Path | None = None
+                try:  # the log's name asks git too: a timeout there stops here, named
+                    log = logs / log_name(root, task.id)
                     outcomes.append(_judge(root, task, head, run, log))
                 except KeyboardInterrupt:
                     stopped = "interrupted"

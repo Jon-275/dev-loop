@@ -336,3 +336,18 @@ def test_releasing_a_task_names_the_replies_it_drops(
     ledger.append("wait", "a", reason="its replies cannot be posted", n=1)
     assert main(["run", "--root", str(root), "--release", "a"]) == 0
     assert "the replies its session 1 left for #5 will be dropped" in capsys.readouterr().out
+
+
+def test_a_git_that_does_not_answer_while_checking_the_clone_is_a_plain_error(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Exit 2 with git's command named, as any other refusal at the start; no traceback."""
+    from devloop.git import GitTimeout
+
+    def stalled(self: Clone) -> list[str]:
+        """Stall as ``git status`` does."""
+        raise GitTimeout(["status"], 60.0)
+
+    monkeypatch.setattr(Clone, "dirty", stalled)
+    assert main(["run", "--root", str(root)]) == 2
+    assert capsys.readouterr().err == "devloop run: git status did not answer within 60s\n"

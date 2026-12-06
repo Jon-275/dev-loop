@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 
 from devloop.cli_args import add_root
 from devloop.config import CONFIG_FILE, ConfigError, load_config
+from devloop.git import GitTimeout
 from devloop.run.github import for_clone
 from devloop.run.ledger import Ledger, LedgerError
 from devloop.run.local import Clone
@@ -87,7 +88,7 @@ def _run(clone: Clone, base: str, ledger: Ledger) -> int:
         rules = clone.rules(trusted).config
         origin = clone.git(clone.root, "config", "--local", "--get", "remote.origin.url").strip()
         github = for_clone(clone.root, base, origin)
-    except WorldError as error:
+    except (WorldError, GitTimeout) as error:
         return _fail(str(error))
     run = rules.run
     if run.base != base:

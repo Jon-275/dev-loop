@@ -21,6 +21,7 @@ from devloop import __version__, changelog, changes, job_log, main_health
 from devloop.cli_args import add_root
 from devloop.config import CONFIG_FILE, Config, ConfigError, load_config
 from devloop.doctor import diagnose
+from devloop.git import GitTimeout
 from devloop.init import CALLERS, from_flags
 from devloop.rules import base_config
 from devloop.size import run as run_size
@@ -520,7 +521,8 @@ def entry(argv: list[str] | None = None, environ: Mapping[str, str] | None = Non
     In GitHub Actions everything written is guarded (:func:`devloop.job_log.guard`),
     an error's traceback and an exit's message included, so text from a pull request
     cannot reach the job log as a workflow command. The exit codes are ``main``'s own;
-    an uncaught error is 1 and an interrupt 130.
+    a git that did not answer is 2 with git's command named (never a traceback), any
+    other uncaught error 1 and an interrupt 130.
     """
     with job_log.guard(os.environ if environ is None else environ):
         try:
@@ -533,6 +535,9 @@ def entry(argv: list[str] | None = None, environ: Mapping[str, str] | None = Non
         except KeyboardInterrupt:
             traceback.print_exc()
             return 130
+        except GitTimeout as error:  # an error, never an answer: plain, like the others
+            print(f"devloop: {error}", file=sys.stderr)
+            return 2
         except BaseException:  # main's own failure is never left for the interpreter to print
             traceback.print_exc()
             return 1

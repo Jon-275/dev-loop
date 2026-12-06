@@ -24,7 +24,7 @@ from test_status import run as run_local
 from test_status_github import run as run_status
 from test_task_verify import IDS, World
 
-from devloop import ci_time, size, status
+from devloop import ci_time, cli, size, status
 from devloop import git as gitmod
 from devloop import task_store as store
 from devloop import task_verify as tv
@@ -208,6 +208,46 @@ def test_a_timeout_after_a_task_ran_records_nothing_and_stops(tmp_path: Path, st
     assert (records.read_bytes() if records.exists() else None) == before
 
 
+def test_a_timeout_naming_the_next_log_keeps_the_recorded_pass_in_the_report(
+    tmp_path: Path, stall: Stall, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Task a passed and was recorded; git stalls naming b's log: the report still says so.
+
+    Never exit 2 ("could not start") with the pass hidden: a passed, b not judged with
+    git's words, c not run, exit 3.
+    """
+    world = World(tmp_path)
+    world.exit("a", 0)
+    (world.ledger / "a.do").write_text(f"touch '{stall.marker}'\n")
+    stall.on("--git-dir", armed=False)  # only the log's name asks for it
+    assert tv.command(world.root, "HEAD", [], {}) == 3
+    out = capsys.readouterr().out.splitlines()
+    assert "passed     a" in out
+    assert "not judged b: git rev-parse did not answer within 60s" in out
+    assert "not judged c: not run: git did not answer" in out
+    assert store.read_records(world.root)["a"].state == "passed"
+
+
+def test_a_record_write_that_git_stalls_stops_verify_and_is_never_a_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A timeout writing a's record is not "its record could not be written" and on."""
+    world = World(tmp_path)
+    world.exit("a", 0)
+
+    def stalled(*args: object) -> bool:
+        """Stall as the records' git does, before anything is written."""
+        raise GitTimeout(["rev-parse"], 60.0)
+
+    monkeypatch.setattr(tv, "update_record", stalled)
+    report = tv.verify(world.root, rev="HEAD")
+    assert [(o.id, o.verdict, o.cause) for o in report.outcomes] == [
+        ("a", "not judged", "git rev-parse did not answer within 60s"),
+        *((task_id, "not judged", "not run: git did not answer") for task_id in IDS[1:]),
+    ]
+    assert store.read_records(world.root) == {}
+
+
 # devloop size --base -----------------------------------------------------------------
 
 
@@ -279,3 +319,17 @@ def test_a_run_stops_when_ssh_does_not_answer(tmp_path: Path) -> None:
 
     with pytest.raises(WorldError, match=r"origin's host is not known: ssh -G did not answer"):
         github.for_clone(tmp_path, "main", ALIAS, run=hangs)
+
+
+def test_a_git_timeout_that_reaches_the_command_line_is_a_plain_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Exit 2 naming git's command, never a traceback (exit 1)."""
+
+    def stalled(argv: object = None) -> int:
+        """Stall as a command's git does."""
+        raise GitTimeout(["status"], 60.0)
+
+    monkeypatch.setattr(cli, "main", stalled)
+    assert cli.entry(["status"], environ={}) == 2
+    assert capsys.readouterr().err == "devloop: git status did not answer within 60s\n"
