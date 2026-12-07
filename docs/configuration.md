@@ -177,6 +177,7 @@ inside one folder and `**` crosses folders.
 | `trusted_bots` | list | `["dependabot[bot]"]` | Bots whose pull requests from a branch of the repository are judged as a member's. |
 | `max_light_files` | int | `100` | The most files a light pull request may change; more is strict. |
 | `full_workflow` | string | `""` | The workflow file that runs full checks, such as `"pr-full-checks.yml"`. Set: the strict lane also needs a full run on the exact head, which the gate starts ([the full run](checks.md#the-full-run)). |
+| `base_check` | bool | `false` | Both lanes also need this pull request's `Base check` to be a success recorded at the default branch's tip, and the base job to have passed. On, `checks` must name the base job once (`<caller job> / Base check run`), bound with `workflow` and `title`, and none of `statuses`, `light_blocks` and `checks` may name `Base check` ([Base check](gate.md#base-check), [decision 0033](decisions/0033-gate-reads-base-check.md)). |
 
 Rules: `statuses` and `checks` may not both be empty, and no name appears twice across
 them. None of `statuses`, `checks` or `light_blocks` may name `context`. With

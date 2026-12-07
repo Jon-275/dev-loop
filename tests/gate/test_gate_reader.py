@@ -14,7 +14,7 @@ import pytest
 import yaml
 from budgets import quiet
 
-from devloop import full_run
+from devloop import base_record, full_run
 from devloop.cli import main as cli
 from devloop.config import ConfigError, Gate, parse_config
 from devloop.gate import reader, rules
@@ -1812,3 +1812,143 @@ def test_a_run_missing_a_field_is_could_not_check(missing: str) -> None:
     del hub.runs[0][missing]
     assert hub.run(BOUND) == 1
     assert hub.last[0] == "failure"
+
+
+# --- Base check (gate.base_check, decision 0033) ------------------------------------------
+#
+# With gate.base_check on, both lanes also need the base job's newest run for this pull
+# request to have passed, with none still going, and this pull request's Base check to be
+# a success recorded at the default branch's tip, read after everything else.
+
+TIP = "9" * 40
+BASE_JOB_NAME = "base / Base check run"
+BASE_GATE = rules.rules(
+    parse_config(
+        '[framework]\nversion = "0.1"\n[gate]\nbase_check = true\nchecks = [{ name = '
+        f'"{BASE_JOB_NAME}", app = 15368, workflow = "base-trusted.yml", '
+        'title = "Base status" }]\n'
+    )
+)
+JOB_RUNS = f"/commits/{HEAD}/check-runs?check_name=base%20%2F%20Base%20check%20run"
+BRANCH = "repos/o/r/branches/main"
+
+
+def _base_status(state: str = "success", tip: str = TIP, pr: int = 7) -> dict[str, Any]:
+    """Return the base job's Base check status, recorded at ``tip`` for pull request ``pr``."""
+    said = base_record.write("this head's checks ran", base_record.Record(pr, tip))
+    return {**_status("Base check", state, n=50), "description": said}
+
+
+class BaseHub(Hub):
+    """A pull request whose base job ran for it, from the default branch, and passed."""
+
+    def __init__(self, files: list[dict[str, Any]]) -> None:
+        """Start with every review passed, the base job's run and its Base check status."""
+        super().__init__(files)
+        self.statuses = [_status("Review labels", "success"), _base_status()]
+        self.job = [{**_bound_check(), "name": BASE_JOB_NAME}]
+        run = _trusted_run()
+        run["path"], run["display_title"] = ".github/workflows/base-trusted.yml", "Base status #7"
+        self.runs = [run]
+        self.tip: object = {"name": "main", "commit": {"sha": TIP}}
+        self.job_checks: list[dict[str, Any]] = []
+
+    def get(self, path: str) -> object:
+        """Answer the base job's check runs and the default branch's tip too."""
+        if path == BRANCH and not (self.fail and self.fail in path):
+            self.asked.append(path)
+            return self.tip
+        if JOB_RUNS in path and "filter=all" in path:
+            self.asked.append(path)
+            return {"check_runs": self.job, "total_count": len(self.job)}
+        if JOB_RUNS in path and "app_id=15368" in path:
+            self.asked.append(path)
+            return {"check_runs": self.job_checks}
+        return super().get(path)
+
+
+def test_base_check_at_the_tip_and_a_passed_base_job_pass_and_the_tip_is_read_last() -> None:
+    hub = BaseHub([CORE])
+    assert hub.run(BASE_GATE) == 0
+    assert hub.last == (
+        "success",
+        "Strict lane (files other than documents change): reviews complete",
+    )
+    passes = [path for path in hub.asked if path != "repos/o/r/pulls/7"][-8:]
+    assert passes[3] == BRANCH and passes[7] == BRANCH  # last in each pass: read fresh twice
+
+
+def test_base_check_at_an_older_tip_waits_and_the_log_says_what_to_do(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    hub = BaseHub([CORE])
+    hub.statuses[-1] = _base_status(tip="8" * 40)
+    assert hub.run(BASE_GATE) == 0
+    assert hub.last[0] == "pending" and hub.last[1].endswith("waiting for Base check")
+    assert "- Base check: waiting (Base check judged base 8888888" in capsys.readouterr().out
+
+
+def test_base_check_failed_fails_the_light_lane_too() -> None:
+    hub = BaseHub([_file()])
+    hub.statuses[-1] = _base_status("failure")
+    assert hub.run(BASE_GATE) == 0
+    assert hub.last == ("failure", "Light lane: failed: Base check")
+    missing = BaseHub([_file()])
+    missing.statuses = [_status("Review labels", "success"), _base_status(pr=8)]
+    assert missing.run(BASE_GATE) == 0
+    assert missing.last == ("pending", "Light lane: waiting for Base check")
+
+
+@pytest.mark.parametrize(
+    "tip",
+    [
+        {"name": "other", "commit": {"sha": TIP}},
+        {"name": "main", "commit": {"sha": "zz"}},
+        {"name": "main"},
+        [],
+    ],
+)
+def test_a_tip_that_is_not_the_default_branch_s_commit_is_could_not_check(tip: object) -> None:
+    hub = BaseHub([CORE])
+    hub.tip = tip
+    assert hub.run(BASE_GATE) == 1
+    assert hub.last == ("failure", "The merge gate could not check this head; re-run it")
+
+
+def test_a_tip_that_cannot_be_read_is_could_not_check() -> None:
+    hub = BaseHub([CORE])
+    hub.fail = BRANCH
+    assert hub.run(BASE_GATE) == 1
+    assert hub.last[0] == "failure"
+
+
+def test_a_base_job_run_still_queued_keeps_the_gate_waiting() -> None:
+    """A run waiting its turn may have no check run yet: its workflow run shows it."""
+    hub = BaseHub([CORE])
+    queued = {**hub.runs[0], "id": 9002, "check_suite_id": 102, "status": "queued"}
+    hub.runs.append(queued)
+    assert hub.run(BASE_GATE) == 0
+    assert hub.last == (
+        "pending",
+        "Strict lane (files other than documents change): waiting for base / Base check run",
+    )
+
+
+def test_the_run_whose_last_job_is_this_gate_does_not_keep_it_waiting() -> None:
+    """Its base job has ended, though the run is still going while the gate reads."""
+    hub = BaseHub([CORE])
+    hub.runs[0]["status"] = "in_progress"
+    assert hub.run(BASE_GATE) == 0
+    assert hub.last[0] == "success"
+
+
+@pytest.mark.parametrize("conclusion", ["skipped", "failure"])
+def test_a_base_job_that_did_not_succeed_fails_either_lane_even_for_a_trusted_author(
+    conclusion: str,
+) -> None:
+    """A skipped base job measured nothing, whoever wrote the pull request."""
+    for files in ([CORE], [_file()]):
+        hub = BaseHub(files)
+        hub.job = [{**_bound_check(conclusion=conclusion), "name": BASE_JOB_NAME}]
+        assert hub.run(BASE_GATE) == 0
+        assert hub.last[0] == "failure", files

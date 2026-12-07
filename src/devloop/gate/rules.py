@@ -20,6 +20,10 @@ Invariants:
    the default branch's run for this pull request (:func:`judged_for`); its run for
    another pull request on the same head is left aside, and any other check run of its
    name fails it in both lanes (decision 0032).
+7. With ``gate.base_check``, both lanes also need this pull request's ``Base check`` to
+   be a success recorded at the base tip the gate read, with fewer than
+   :data:`MAX_STATUSES` of them on the head (:func:`base_signal`), and the base job's
+   newest run to have succeeded and none to be still going (decision 0033).
 """
 
 from __future__ import annotations
@@ -34,6 +38,8 @@ from pathlib import PurePosixPath
 from types import MappingProxyType
 from typing import Any
 
+from devloop.base_marks import CONTEXT as BASE_CHECK
+from devloop.base_marks import ours
 from devloop.config import Config, Gate, GateCheck
 from devloop.review.model import BOT_LOGIN, TRUSTED_ASSOCIATIONS
 
@@ -607,3 +613,74 @@ def full_signal(
             Signal.FAILED, False, f"full checks did not finish cleanly in {started} runs"
         )
     return FullAnswer(Signal.WAITING, True, "full checks started")
+
+
+#: GitHub keeps at most this many statuses of one name on a commit; past it no post is
+#: taken, so the one that stands may be stale.
+MAX_STATUSES = 1000
+
+
+def base_signal(statuses: Sequence[Mapping[str, Any]], number: int, tip: str) -> tuple[Signal, str]:
+    """Return what ``Base check`` says for pull request ``number`` at base tip ``tip``, and why.
+
+    Every ``Base check`` status on the head, from any account, counts toward
+    :data:`MAX_STATUSES`: at that many, FAILED. Then the newest (by id) that the workflow
+    account posted and that is this pull request's (:func:`devloop.base_marks.ours`)
+    decides; another pull request's, or one that names none, is left aside (decision
+    0032). Only a success whose record is ``tip`` passes. A success at another tip waits:
+    it judged an older base. A ``none`` status or a mark follows its state, and is never a
+    pass.
+    """
+    named = [status for status in statuses if status.get("context") == BASE_CHECK]
+    if len(named) >= MAX_STATUSES:
+        return Signal.FAILED, f"{MAX_STATUSES:,} statuses on this head: push a new commit"
+    own = [
+        status
+        for status in named
+        if (status.get("creator") or {}).get("login") == BOT_LOGIN
+        and ours(status, number) is not None
+    ]
+    if not own:
+        return Signal.WAITING, "no Base check for this pull request yet"
+    newest = max(own, key=lambda status: int(status.get("id") or 0))
+    state, record = newest.get("state"), ours(newest, number)
+    if state == "pending":
+        return Signal.WAITING, "Base check is pending: see its status"
+    if state != "success":
+        return Signal.FAILED, "Base check failed: see its status"
+    if record is None or record.kind != "tip":
+        return Signal.FAILED, "a Base check success with no record of its base"
+    if record.tip != tip:
+        return Signal.WAITING, (
+            f"Base check judged base {record.tip[:7]}, the base is now {tip[:7]}: "
+            "re-run Base status"
+        )
+    return Signal.PASSED, "passed"
+
+
+def running(
+    runs: Sequence[WorkflowRun],
+    check: GateCheck,
+    *,
+    head: str,
+    number: int,
+    seen: Collection[int],
+) -> bool:
+    """Return whether a run of ``check``'s bound workflow for pull request ``number`` is going.
+
+    A run waiting in its queue may have no check run yet, so its check runs alone do not
+    show it: one of the configured file, started by ``pull_request_target`` on ``head``,
+    named for this pull request, not completed, and whose check suite has no check run of
+    the check's name (``seen``: the suites that have one) keeps the check waiting. A run
+    whose check run exists is judged by that check run (:func:`origin_signal`); so is the
+    run whose last job is the gate reading it now.
+    """
+    return any(
+        run.status != "completed"
+        and run.suite not in seen
+        and run.event == "pull_request_target"
+        and of_workflow(run.path, f".github/workflows/{check.workflow}")
+        and run.head_sha == head
+        and run.title == f"{check.title} #{number}"
+        for run in runs
+    )

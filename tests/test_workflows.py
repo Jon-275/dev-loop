@@ -681,9 +681,15 @@ def _bound_checks() -> list[Any]:
 def test_every_own_check_is_bound_to_its_workflow_and_named_like_its_job() -> None:
     """A renamed job or file would leave the gate waiting for, or trusting, the wrong run."""
     bound = {check.name: check for check in _bound_checks()}
-    assert set(bound) == {"Changes from base", "Changelog from base", "PR size"}
+    base_job = "base / Base check run"  # <caller job> / <base.yml's job name>
+    assert set(bound) == {"Changes from base", "Changelog from base", "PR size", base_job}
     for check in bound.values():
         assert check.app == 15368, check.name
+        if check.name == base_job:
+            caller = _check_jobs(check.workflow)["base"]
+            assert caller["uses"] == "./.github/workflows/base.yml"
+            assert _load("base.yml")["jobs"]["base"]["name"] == "Base check run"
+            continue
         names = [job.get("name") for job in _check_jobs(check.workflow).values()]
         assert check.name in names, check.name
 
@@ -715,6 +721,7 @@ OWN_GATE_CALLERS = {
     "labels-replies.yml": "merge-gate",
     "repository-pr-checks.yml": "gate",
     "repository-pr-size.yml": "gate",
+    "base-trusted.yml": "gate",
 }
 
 

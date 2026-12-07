@@ -13,6 +13,10 @@ A status can also end ``[#<number> at <40 hex>]``: a check ran on an event whose
 branch could not be read. The 40 characters are a digest of that event's base commit
 and base branch name (:func:`digest`), so only a run that knows both can settle it.
 
+A status with no base to name ends ``[#<number> none <40 zeros>]``: it says only whose
+status it is, so that the merge gate reads it for that pull request alone. It is neither
+a record nor a mark.
+
 A record or a mark counts only when the workflow account posted it for this pull
 request, whatever the status's state (so no other text of this status may end that
 way), and both are looked for through every ``Base check`` status on the commit,
@@ -23,26 +27,24 @@ account, a failure that carries neither) does not erase them.
 from __future__ import annotations
 
 import hashlib
-import re
 from dataclasses import dataclass
 from urllib.parse import quote
 
+from devloop.base_marks import COMMIT, CONTEXT, Record, ours, read
 from devloop.council_report import DESCRIPTION_LIMIT
 from devloop.git import ref_ok
 from devloop.github_client import GITHUB_API
 from devloop.pull_reader import COMPARE_FILES, STATUS_PAGES, PullReader
 from devloop.review import feedback as fb
-from devloop.review.model import BOT_LOGIN
 
-CONTEXT = "Base check"
-#: A commit as a record names it. GitHub's commit ids are 40 hex characters.
-COMMIT = re.compile(r"[0-9a-f]{40}")
+#: Re-exported from :mod:`devloop.base_marks`, where the parsing lives: COMMIT, CONTEXT,
+#: Record and read.
+__all__ = ["COMMIT", "CONTEXT", "NONE", "Api", "Compared", "Posted", "Record", "digest", "read"]
+__all__ += ["write"]
+
 #: The tip a record names when checks on a head ran against bases that do not follow
 #: one another: no base contains it, so only a new head passes.
 NONE = "0" * 40
-_TAIL = re.compile(
-    r"(?P<text>.+) \[#(?P<pr>[1-9][0-9]*) (?P<kind>tip|ran|at) (?P<tip>[0-9a-f]{40})\]"
-)
 
 
 #: What GitHub says, with a 404, when a repository it can read has no such branch. A 404
@@ -71,19 +73,6 @@ def digest(base: str, ref: str, *, gone: bool = False) -> str:
     return hashlib.sha256(f"{base}\n{ref}{tail}".encode()).hexdigest()[:40]
 
 
-@dataclass(frozen=True)
-class Record:
-    """What a ``Base check`` status ends with: the pull request and a base commit.
-
-    ``kind`` is ``tip`` for the record itself and ``ran`` for a mark of a base commit.
-    For an ``at`` mark, ``tip`` is not a commit but a :func:`digest`.
-    """
-
-    pr: int
-    tip: str
-    kind: str = "tip"
-
-
 def write(text: str, record: Record) -> str:
     """Return a status description: ``text`` cut to fit, then ``record``.
 
@@ -100,18 +89,6 @@ def write(text: str, record: Record) -> str:
     if len(said) > DESCRIPTION_LIMIT or read(said) != (text, record):
         raise fb.FeedbackError("the base judged cannot be written in a status description")
     return said
-
-
-def read(description: str) -> tuple[str, Record] | None:
-    """Return a description's text and its record or mark, or None when it has none.
-
-    None unless the whole description is one line of text and then one record or mark
-    as :func:`write` writes it.
-    """
-    found = _TAIL.fullmatch(description)
-    if found is None:
-        return None
-    return found["text"], Record(int(found["pr"]), found["tip"], found["kind"])
 
 
 @dataclass(frozen=True)
@@ -177,12 +154,12 @@ class Api(PullReader):
                     login if isinstance(login, str) else "",
                 )
                 top = top or said
-                ours = read(said.description) if said.creator == BOT_LOGIN else None
-                if ours is None or ours[1].pr != number:
+                mine = ours(found, number)
+                if mine is None or mine.kind == "none":
                     continue
-                if ours[1].kind == "tip":
-                    return top, ours[1], tuple(reversed(marks))
-                marks.append(ours[1])
+                if mine.kind == "tip":
+                    return top, mine, tuple(reversed(marks))
+                marks.append(mine)
             url = reply.next_url
         if url is not None:
             raise fb.TooLong(f"the head has more than {STATUS_PAGES} pages of statuses")

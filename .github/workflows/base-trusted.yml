@@ -3,11 +3,13 @@
 # runs the default branch's copy of this file and of base.yml, and devloop is installed
 # from the default branch's checkout (devloop: "."). The job holds no secret.
 #
-# The status is reported, not required: nothing waits for it yet. A pull request that
-# was open before this file existed shows it pending until its next push; that is
-# expected, and not worth a push. A file of its own, so that it runs on every event that
-# runs a check and on `edited`, and on nothing else.
+# The merge gate reads the status for its own pull request, and needs this job to have
+# passed (gate.base_check, decision 0033): the gate binds the job's check run to this
+# file through the run-name below and the gate-bound.yml call. A file of its own, so
+# that it runs on every event that runs a check and on `edited`, and on nothing else.
 name: Base status
+# The merge gate reads which pull request a run judged from this (decisions 0032, 0033).
+run-name: "Base status #${{ github.event.pull_request.number }}"
 
 'on':
   pull_request_target:
@@ -20,6 +22,22 @@ jobs:
   base:
     uses: ./.github/workflows/base.yml
     permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    with:
+      devloop: "."
+
+  # Last: wakes the default branch's merge gate once the status is posted, since no
+  # other event does then. (The base.yml call already shows the gate that this run came
+  # from the default branch.)
+  gate:
+    needs: [base]
+    if: always()
+    uses: ./.github/workflows/gate-bound.yml
+    permissions:
+      actions: read
+      checks: read
       contents: read
       pull-requests: read
       statuses: write

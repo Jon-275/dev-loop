@@ -57,7 +57,8 @@ applied, since nothing is known of the pull request: a failure, never a pass. A 
 fails may still have posted nothing (the post itself can fail), so when :func:`judge`
 raises the workflow writes :func:`fallback`: for an event on which a check ran, the mark again, on
 the event's own head (a bare failure would forget it; on another head it would be
-false); otherwise the bare failure, on the head the run named or the event's.
+false); otherwise the failure that names only the pull request, on the head the run
+named or the event's.
 
 GitHub keeps at most 1,000 statuses of one name on a commit. Past that no post is
 taken, and what stands there is stale, so whatever gates on this status must also fail
@@ -105,15 +106,25 @@ UNSETTLED = "could not settle a base this head's checks ran against: re-run the 
 NO_RECORD = "no record of the base this head's checks ran against: push to it"
 
 
+def unrecorded(text: str, number: int) -> str:
+    """Return ``text`` for pull request ``number`` where there is no base to record.
+
+    It ends with a ``none`` mark (:mod:`devloop.base_record`), so the merge gate reads it
+    for this pull request alone: another pull request's on the same head neither passes
+    nor fails this one (decision 0032).
+    """
+    return write(text, Record(number, NONE, "none"))
+
+
 def fallback(number: int, event: str, base: str, ref: str) -> str:
     """Return what a workflow posts, as a failure, when the command itself posted nothing.
 
     The mark of the event (its base commit and base branch, as a digest) where a check
     ran on that event, so a later run that knows them reads the branch and settles it;
-    the bare "could not check" otherwise.
+    "could not check", for this pull request, otherwise.
     """
     if event not in JUDGED:
-        return COULD_NOT
+        return unrecorded(COULD_NOT, number)
     return write(UNSETTLED, Record(number, digest(base, ref), "at"))
 
 
@@ -276,7 +287,7 @@ def judge(
             for one in new[:-1]:
                 api.post(current, state, write(text, one), run_url)
             last = new[-1] if new else waiting[-1] if tip is not None else None
-            said = write(text, last) if last else text
+            said = write(text, last) if last else unrecorded(text, number)
         else:
             for fact in dict.fromkeys(facts):
                 tip = NONE if NONE in (fact, tip) else _settle(api, current, tip, fact)
@@ -292,7 +303,7 @@ def judge(
         if own:
             remember(current, marks, last=True)
         else:
-            api.closing().post(current, "failure", COULD_NOT, run_url)
+            api.closing().post(current, "failure", unrecorded(COULD_NOT, number), run_url)
         raise
     if unread is not None:  # after the verdict: it stands, and the workflow marks the event
         raise unread

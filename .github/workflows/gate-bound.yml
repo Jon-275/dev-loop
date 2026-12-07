@@ -5,7 +5,8 @@
 # grants actions: write. tests/test_gate_workflow.py keeps the two the same.
 #
 # Called only by dev-loop's own workflows (review-trusted.yml, labels-replies.yml,
-# repository-pr-checks.yml, repository-pr-size.yml), never from another repository.
+# repository-pr-checks.yml, repository-pr-size.yml, base-trusted.yml), never from another
+# repository.
 name: Merge gate, bound checks
 
 on:
