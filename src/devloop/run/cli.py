@@ -111,8 +111,15 @@ def _owner(ledger: Ledger, accept: str | None, release: str | None) -> int:
         if release:
             if release not in ledger.waiting():
                 return _fail(f"{release} does not wait for you")
+            kept = ledger.held(release)  # read before the release closes the wait
             ledger.append("release", release)
             print(f"{release}: released; the next devloop run takes it up again")
+            if kept is not None:  # never silent: what the release lets go out
+                print(
+                    f"{release}: the replies its session {kept.n} left for #{kept.pr} are "
+                    f"kept, and posted by the next run while #{kept.pr} is open and {release} "
+                    "is not blocked"
+                )
             gone = ledger.released_replies(release)
             if gone is not None:  # never silent: what the release gives up
                 print(

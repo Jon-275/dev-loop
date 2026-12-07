@@ -815,3 +815,79 @@ def test_a_session_commit_gone_from_the_clone_stops_the_run_not_github_s_head(
     assert stop.reason == f"not judged: git cannot tell ({after.after} not in this clone)"
     assert "a" not in Ledger(tmp_path / "ledger.jsonl").waiting()
     assert not [e for e in world.log if e[0] in ("merged", "replies") and e[2] == "a"]
+
+
+HELD = (
+    "its session 2's replies to #1 are held, and posted once you release it, "
+    "while #1 is open and a is not blocked"
+)
+
+
+def test_replies_held_by_a_wait_that_does_not_name_them_are_said_and_posted_after_release(
+    tmp_path: Path,
+) -> None:
+    """A wait with no session number holds the replies: the stop says so; the release posts.
+
+    The wait is the one ``_review`` writes after a conflicting catch-up. It holds the
+    replies a crash left (``_resume`` skips a task that waits), and the owner is told,
+    so releasing it does not post an agent's replies to GitHub unannounced.
+    """
+    world = _world()
+    world.gate = "failure"
+    world.raises["replies"] = Crash("between the push and the post")
+    with pytest.raises(Crash):
+        _run(world, tmp_path)
+    Ledger(tmp_path / "ledger.jsonl").append(
+        "wait", "a", reason="its branch conflicts with the base"
+    )
+    world.gate = "success"
+    stop = _run(world, tmp_path)
+    said = f"its branch conflicts with the base; {HELD}"
+    assert f"a waits for you: {said}" in stop.reason
+    assert stop.waiting == (f"a: {said}",)
+    assert not [e for e in world.log if e[0] == "replies" and e[2] == "a"]
+    Ledger(tmp_path / "ledger.jsonl").append("release", "a")
+    _run(world, tmp_path)
+    assert [e for e in world.log if e[0] == "replies"] == [("replies", 3, "a", 2, 1)]
+
+
+def test_a_conflict_after_a_review_session_holds_its_replies_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review session commits, the base moves and conflicts: the loop's own wait holds."""
+    world = _world()
+    world.gate = "failure"
+    real = world.session
+
+    def session(task: Task, kind: str, number: int, pr: int | None) -> SessionOutcome:
+        """End as the scripted world does; after a review, the base moves and conflicts."""
+        outcome = real(task, kind, number, pr)
+        if kind == "review":
+            world.base = world._commit([world.base], False, ("README.md",))
+            world.conflicts = True
+        return outcome
+
+    monkeypatch.setattr(world, "session", session)
+    stop = _run(world, tmp_path)
+    said = f"its branch conflicts with the base; {HELD}"
+    assert stop.kind == "owner" and f"a waits for you: {said}" in stop.reason, stop
+    assert stop.waiting == (f"a: {said}",)
+    assert Ledger(tmp_path / "ledger.jsonl").waiting() == {
+        "a": "its branch conflicts with the base"
+    }
+    assert not [e for e in world.log if e[0] == "replies"]
+
+
+def test_a_wait_that_names_the_replies_adds_no_held_clause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A wait about the replies is released to drop them: the stop never says they are held."""
+
+    def foreign(commit: str) -> bool:
+        """Raise as the clone does when it lacks GitHub's head."""
+        raise UnknownCommit("git cannot tell (ffffffffffff not in this clone)", (FOREIGN,))
+
+    world = _pushed_outside(tmp_path, monkeypatch, foreign)
+    stop = _run(world, tmp_path)
+    assert "a waits for you" in stop.reason and "are held" not in stop.reason
+    assert not any("are held" in wait for wait in stop.waiting)

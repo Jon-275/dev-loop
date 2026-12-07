@@ -35,6 +35,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import FrameType
 
+from devloop.git import failure
 from devloop.run.api import WorldError
 from devloop.task_file import Task
 from devloop.task_store import StoreError, plain_git
@@ -183,15 +184,19 @@ def fresh(
     Whatever was at ``place`` is removed first, and the checkout is removed after.
 
     Raises:
-        WorldError: the checkout cannot be made, or the records cannot be read.
+        WorldError: the checkout cannot be made (git failed or did not answer in time),
+            or the records cannot be read.
 
     """
     _remove(clone, place)
     try:
         place.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise WorldError(f"the judging folder cannot be made: {error.strerror or error}") from error
+    try:
         plain_git(clone, "worktree", "add", "-q", "--detach", str(place), head)
-    except (OSError, subprocess.CalledProcessError) as error:
-        raise WorldError(f"{head[:12]} cannot be checked out to judge: {error}") from error
+    except (OSError, subprocess.CalledProcessError) as error:  # a GitTimeout is an OSError
+        raise WorldError(f"{head[:12]} cannot be checked out to judge: {failure(error)}") from error
     try:
         return judge(place, task, trusted, head, gates, seconds, logs)
     finally:
@@ -204,6 +209,8 @@ def _remove(clone: Path, place: Path) -> None:
     The checkout is the loop's own: a lock on it (``initializing``, left by a stopped
     ``git worktree add``) is lifted, since ``prune`` keeps a locked entry and every later
     add would refuse it. So a half-made checkout is never judged and never strands a judge.
+    A git that does not answer raises its :class:`~devloop.git.GitTimeout`, which the loop
+    names as it is.
     """
     if place.exists():
         shutil.rmtree(place)
@@ -213,7 +220,7 @@ def _remove(clone: Path, place: Path) -> None:
             plain_git(clone, "worktree", "unlock", str(place))
         plain_git(clone, "worktree", "prune")
     except subprocess.CalledProcessError as error:
-        raise WorldError(f"the judging checkout cannot be cleared: {error.stderr}") from error
+        raise WorldError(f"the judging checkout cannot be cleared: {failure(error)}") from error
 
 
 def listed(listing: str, path: Path) -> list[str] | None:
