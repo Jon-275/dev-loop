@@ -696,7 +696,7 @@ OWN_GATE_CALLERS = {
 
 
 def test_dev_loop_s_gate_callers_use_the_copy_that_may_read_workflow_runs() -> None:
-    """dev-loop's gate may read workflow runs (decision 0032): actions: read, no more.
+    """dev-loop's gate may read workflow runs: actions: read, no more.
 
     Adopters keep gate.yml, which asks for no actions scope; nothing grants actions: write.
     """

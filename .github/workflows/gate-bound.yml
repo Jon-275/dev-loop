@@ -1,7 +1,7 @@
 # dev-loop's own "Merge gate": gate.yml word for word, with actions: read added to the
-# gate job, so the gate may list the workflow runs on the head: the merge gate's check of
-# where dev-loop's own checks came from needs them (decision 0032). Until that check is
-# configured it runs exactly as gate.yml does. Adopters keep gate.yml, which asks for no actions scope; nothing here
+# gate job, so the gate may list the workflow runs on the head. Until devloop.toml binds
+# a check to its workflow, the gate reads no workflow runs and this runs exactly as
+# gate.yml does. Adopters keep gate.yml, which asks for no actions scope; nothing here
 # grants actions: write. tests/test_gate_workflow.py keeps the two the same.
 #
 # Called only by dev-loop's own workflows (review-trusted.yml, labels-replies.yml,
