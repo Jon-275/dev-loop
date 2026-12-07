@@ -212,14 +212,27 @@ def test_only_the_entries_of_a_fragment_not_there_yet_are_inserted(tmp_path: Pat
     assert not (root / "changes" / "a.fixed.md").exists()
 
 
-def test_a_continuation_line_that_is_not_indented_stays_with_its_entry(tmp_path: Path) -> None:
-    text = "- lazy\nwrapped line\n"
+@pytest.mark.parametrize("text", ["- lazy\nwrapped line\n", "- item\n---\n", "- a\n## b\n"])
+def test_a_line_in_no_entry_is_refused_and_kept(tmp_path: Path, text: str) -> None:
     root = _repo(tmp_path, {"a.added.md": text})
-    once = changelog.build(root, LOG)
-    assert "### Added\n\n- lazy\n  wrapped line\n- old added\n" in once
-    assert not (root / "changes" / "a.added.md").exists()
-    (root / "changes" / "a.added.md").write_text(text, encoding="utf-8")
-    assert changelog.build(root, LOG) == once
+    assert any("in no entry" in error for error in changelog.check(root, LOG))
+    with pytest.raises(ValueError, match="a.added.md"):
+        changelog.build(root, LOG)
+    assert _log(root) == CHANGELOG
+    assert (root / "changes" / "a.added.md").exists()
+
+
+def test_a_fragment_is_present_only_when_every_entry_is_whole_in_its_section(
+    tmp_path: Path,
+) -> None:
+    fragment = changelog.Fragment(tmp_path / "a.fixed.md", "fixed", "- old fixed\n- new\n")
+    assert not changelog.present(CHANGELOG, fragment, LOG)  # "- new" is missing
+    both = CHANGELOG.replace("- old fixed\n", "- new\n- old fixed\n")
+    assert changelog.present(both, fragment, LOG)
+    elsewhere = CHANGELOG.replace("- old added\n", "- new\n- old added\n")
+    assert not changelog.present(elsewhere, fragment, LOG)  # in another section
+    empty = changelog.Fragment(tmp_path / "b.fixed.md", "fixed", "- \n")
+    assert not changelog.present(CHANGELOG, empty, LOG)  # no entry is never present
 
 
 @pytest.mark.parametrize("text", ["- \n  detail\n- real\n", "- \n", "- real\n-\n"])

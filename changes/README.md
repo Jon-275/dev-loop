@@ -15,8 +15,8 @@ The file holds the entry as it should read in the changelog:
 - **Short summary.** What changed and why it matters.
 ```
 
-A fragment may hold several entries, each its own top-level `- ` item; `build` deletes
-it once every one of them is in the changelog.
+A fragment may hold several entries, each its own top-level `- ` item with its other
+lines indented under it; `build` deletes it once every one of them is in the changelog.
 
 Commands:
 

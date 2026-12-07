@@ -42,13 +42,10 @@ class Fragment:
 
     @property
     def entry(self) -> list[str]:
-        """Return the fragment as list-item lines, adding ``- `` when the file omits it.
-
-        A continuation line that is not indented is indented, so it stays with its item.
-        """
+        """Return the fragment as list-item lines, adding ``- `` when the file omits it."""
         lines = self.text.strip("\n").splitlines()
         if lines[0].startswith("- "):
-            return [lines[0].rstrip(), *[_continued(line) for line in lines[1:]]]
+            return [line.rstrip() for line in lines]
         return ["- " + lines[0].rstrip(), *[f"  {line}".rstrip() for line in lines[1:]]]
 
     @property
@@ -57,11 +54,12 @@ class Fragment:
         return list_items(self.entry)
 
 
-def _continued(line: str) -> str:
-    """Return a line after a fragment's first, indented unless blank, indented or an item."""
-    if not line.strip() or line.startswith((" ", "- ")):
-        return line.rstrip()
-    return f"  {line}".rstrip()
+def _outside(text: str) -> bool:
+    """Return whether a ``- `` fragment has a line in no entry: not blank, indented or ``- ``."""
+    lines = text.strip("\n").splitlines()
+    return lines[0].startswith("- ") and any(
+        line.strip() and not line.startswith((" ", "- ")) for line in lines[1:]
+    )
 
 
 def fragment_files(root: Path, log: Changelog) -> list[Path]:
@@ -93,7 +91,7 @@ def listed(
 
 
 def check(root: Path, log: Changelog, rev: str | None = None) -> list[str]:
-    """Return one error per bad fragment name, unknown section, empty fragment or empty entry."""
+    """Return one error per bad fragment name, unknown section, empty or stray line."""
     errors: list[str] = []
     for name, link, read in listed(root, log, rev):
         match = NAME.fullmatch(name)
@@ -112,6 +110,8 @@ def check(root: Path, log: Changelog, rev: str | None = None) -> list[str]:
                 errors.append(f"{name}: empty fragment")
             elif any(line.strip() == "-" for line in text.splitlines()):
                 errors.append(f"{name}: a line holds only '-', an entry with no text")
+            elif _outside(text):
+                errors.append(f"{name}: a line is in no entry; indent it under its '- ' line")
     return errors
 
 
