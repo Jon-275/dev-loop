@@ -23,7 +23,7 @@ from devloop.gate import rules
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 GATE = "./.github/workflows/gate.yml"
-#: dev-loop's own callers: its gate may read workflow runs (decision 0032), so they call
+#: dev-loop's own callers: its gate may read workflow runs, so they call
 #: gate.yml's copy with actions: read, so adopters' gate.yml asks for no actions scope.
 OWN_GATE = "./.github/workflows/gate-bound.yml"
 PERMISSIONS = {
