@@ -1,1 +1,0 @@
-- **Decision 0023: session isolation for `devloop run`.** The owner accepted the design's nine recommendations: a separate macOS user inside a Seatbelt profile, a one-time admin setup devloop prints but never runs, an API-only network through a metering proxy, and a push token without the `workflow` scope.

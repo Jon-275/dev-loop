@@ -19,7 +19,7 @@ devloop runs on Linux and macOS only. It uses `fcntl` locks, process groups (`ki
 ## Get started
 
 ```bash
-uv tool install git+https://github.com/Jon-275/dev-loop@v0.14.0
+uv tool install git+https://github.com/Jon-275/dev-loop@v0.15.0
 cd your-project
 devloop init              # set up the project
 devloop doctor --check    # check nothing has drifted; run this in CI

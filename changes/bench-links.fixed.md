@@ -1,1 +1,0 @@
-- **The benchmark never follows a link the agent left.** "test fails without the fix" copied the checkout following links, so a link to `/dev/zero` filled the disk, and "no type: ignore" opened untracked links, so one to a named pipe hung the run. Links are now copied as links, and an untracked link is read as its target, as git records it.

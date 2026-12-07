@@ -1,1 +1,0 @@
-- **Decision 0024: the loop's push and merge authority is the project's configuration.** What `devloop run` pushes and merges, and which merges wait for a typed yes, become `[run]` settings whose defaults keep today's behaviour.
