@@ -32,11 +32,13 @@ gets no output, so Claude Code's own rules and prompts still decide it.
 
 | Tool | Rule |
 |---|---|
-| `Bash` | Split at `;`, `&&`, `||`, `|`, `|&`, `&` and newlines; every simple command must be allowed. `bash -c '...'` and `sh -c '...'` are judged by the command inside. `timeout`, `nice`, `nohup`, `time` and a plain `env` are removed and the command they run is judged. After `cd`, a relative path is refused. Every file a redirection writes must be writable; `/dev/null` and `2>&1` are fine. |
+| `Bash` | Split at each shell operator (below) and at newlines; every simple command must be allowed. `bash -c '...'` and `sh -c '...'` are judged by the command inside. `timeout`, `nice`, `nohup`, `time` and a plain `env` are removed and the command they run is judged. After `cd`, a relative path is refused. Every file a redirection writes must be writable; `/dev/null` and `2>&1` are fine. |
 | `Edit`, `Write`, `MultiEdit`, `NotebookEdit` | The file must be writable. |
 | `WebFetch`, `WebSearch` | Only with `network = true`. |
 | Tools that only read or plan (`Read`, `Glob`, `Grep`, `TodoWrite`, `Task`, ...) and the tools in `tools` | Pass. |
 | Any other tool, MCP tools included | Refused. |
+
+The shell operators that split a `Bash` command are `;`, `&&`, `||`, `|`, `|&` and `&`.
 
 **Writable** means inside a `writable` path (or `/dev/null`) and not a protected path.
 Links are followed, case is ignored, and a file with a second hard link is refused.
