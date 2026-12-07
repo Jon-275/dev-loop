@@ -87,8 +87,9 @@ For each pull request it reviews, a reviewer's vendor receives:
 - the full text of up to 15 changed files (up to 250,000 characters in all);
 - the names of changed files the diff leaves out.
 
-**Covers.** Nothing is sent for an outside author's pull request until a maintainer
-approves it ([outside pull requests](review.md#outside-pull-requests)). `review.secret_scan`
+**Covers.** By default (`gate: members` in the review caller), nothing is sent for an
+outside author's pull request until a maintainer approves it; `gate: everyone` sends it
+with no approval ([outside pull requests](review.md#outside-pull-requests)). `review.secret_scan`
 sends nothing when the text holds a known key format
 ([secrets are not sent](review.md#secrets-are-not-sent)).
 
@@ -102,8 +103,9 @@ Every workflow step that installs devloop from source builds it under
 `build-constraints.txt`: each build tool at one version with one wheel's hash, hashes
 required, no cache. A test holds every installer step in the shared workflows to one of
 the known steps. Renew the list with `uv run python scripts/renew_build_constraints.py`.
-If PyPI stops serving a listed file, every install fails until a devloop release renews
-the list.
+If PyPI stops serving a listed file, every install fails. Each step carries its own copy
+of the list, so the fix is a devloop release with a renewed list and then moving each
+caller's workflow ref to it.
 
 ### What is not pinned
 
@@ -141,9 +143,11 @@ replaced release file has another hash, so the job fails instead of installing i
 - A fork's own release: the URL always names `Jon-275/dev-loop`.
 
 These two workflows accept only the pin, a whole-input URL requirement
-(`git+https://`, `https://` or `dev-loop @ `), or `.`. A bare name, a version without a
-hash, another spelling, a range, an extra or a relative path is refused, since a package
-index could answer it and `dev-loop` is not registered on PyPI.
+(`git+https://`, `https://`, `dev-loop @ ` or, for the `anthropic` reviewer's SDK,
+`dev-loop[anthropic] @ `), or `.`. A bare name, a version without a hash, another
+spelling, a range, an extra on a version (`dev-loop[anthropic]==X.Y.Z`) or a relative
+path is refused, since a package index could answer it and `dev-loop` is not registered
+on PyPI.
 
 ## Statuses any workflow can post
 
@@ -192,7 +196,8 @@ repository that page is public.
 A branch nobody has read can choose the project's links and manifest, so `devloop sync`
 writes and deletes only in the skills targets, the adapters' folders, `.devloop`, and
 the one in-project file an adapter link names. A skills target may link only to another
-target; no folder below a target, nor `.gemini`, may be a link; no target is in `.git`;
+target; below a target, no folder on the way to a file sync writes or deletes may be a
+link, nor `.gemini` when sync writes the Gemini adapter; no target is in `.git`;
 `AGENTS.md`, `CLAUDE.md` or `.gemini/settings.json` as a link is written through only to
 a file inside the project and outside `.git`. A layout that breaks one is an error, and
 nothing is written.
