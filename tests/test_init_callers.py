@@ -122,22 +122,24 @@ def test_a_rendering_grants_and_passes_exactly_what_the_shared_workflow_asks(nam
         assert job["permissions"] == asked
 
 
-#: The one place dev-loop's own callers differ from what ``devloop init`` writes. dev-loop's
+#: The places dev-loop's own callers differ from what ``devloop init`` writes. dev-loop's
 #: gate may read workflow runs, so its callers call gate-bound.yml, gate.yml with
-#: ``actions: read``. Adopters keep gate.yml with no actions scope, so the rendering is
-#: compared with dev-loop's caller mapped back: the copy's name to gate.yml, and that one
-#: scope dropped.
+#: ``actions: read``; adopters keep gate.yml with no actions scope. dev-loop's weekly
+#: settings check passes its own read token; an adopter's has none until they make one
+#: (docs/github-settings.md). So the rendering is compared with dev-loop's caller mapped
+#: back: the copy's name to gate.yml, that one scope dropped, and the token line dropped.
 OWN_GATE_TO_ADOPTERS = (
     ("uses: ./.github/workflows/gate-bound.yml\n", "uses: ./.github/workflows/gate.yml\n"),
     (
         "    permissions:\n      actions: read\n      checks: read\n",
         "    permissions:\n      checks: read\n",
     ),
+    ("    secrets:\n      token: ${{ secrets.SETTINGS_READ_TOKEN }}\n", ""),
 )
 
 
 def _as_adopters(own: str) -> str:
-    """Return dev-loop's own caller as an adopter's would be: on gate.yml, no actions scope."""
+    """Return dev-loop's own caller as an adopter's: on gate.yml, no actions scope, no token."""
     for before, after in OWN_GATE_TO_ADOPTERS:
         own = own.replace(before, after)
     return own

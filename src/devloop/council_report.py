@@ -13,10 +13,11 @@ whose frontmatter records what was judged::
     base: "<the merge base the council read: the commit devloop council plan prints>"
     ---
 
-``base`` is optional: a report that names it is held to it wherever the change's merge
-base is known (not with ``--paths``, which compares nothing), so a review read against
-one base is not a verdict for the change against another. A verdict from a report that
-names none says so: its counts start "base not named".
+``base`` is required (decision 0034): a report is held to it, so a review read against
+one base is not a verdict for the change against another. A report that names none is
+refused by ``--post`` (:func:`require_base`) and is pending wherever it is judged; it
+still parses, so an old report gets that reason, not a parse error. With ``--paths``,
+which compares nothing, no report is held to its base, so none is a verdict: pending.
 
 :func:`judge` turns a report into a verdict for a pull request's current head. Only a
 report on that head, at the change's tier or a riskier one, from every reviewer the
@@ -56,10 +57,26 @@ from typing import NoReturn, TypeGuard
 from devloop.council import Plan
 
 KEYS = ("pr", "head", "tier", "reviewers", "verdict", "findings")
-#: What a verdict from a report that names no base says first, where one was known.
+#: What a verdict from a report that named no base said first, as devloop 0.15 and
+#: earlier posted it. Never written now; read only to judge such a status again.
 UNNAMED = "base not named, "
-#: Keys a report may leave out.
+#: Keys a report may leave out when it is read: an old report without ``base`` loads,
+#: and is then refused or pending with the reason (decision 0034).
 OPTIONAL = ("base",)
+#: Why a report that names no base is no verdict, and how to get one.
+NO_BASE = (
+    "the report names no `base`, so it cannot be posted. `base` is the merge base the "
+    "council read: the `Merge base:` line `devloop council plan` printed when the review "
+    "was planned. Copy it from that output or your review notes. If neither shows it, do "
+    "not take it from a plan run now (the base may have changed since the review): plan "
+    "again, review the files your review did not read, and write a new report "
+    "(council-review skill, Report)"
+)
+#: Why a report judged with ``--paths`` is no verdict.
+PATHS_NO_BASE = (
+    "--paths names no merge base, so the report's base {base} was not checked: "
+    "run without --paths to judge it"
+)
 SEVERITIES = ("P0", "P1", "P2", "P3")
 VERDICTS = ("safe", "not safe")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -450,6 +467,17 @@ def parse_report(text: str, proof: str | None = None) -> Report:
     )
 
 
+def require_base(report: Report) -> None:
+    """Refuse ``report`` when it names no ``base``: it cannot be posted (decision 0034).
+
+    Raises:
+        ReportError: the report names no base, with how to get one (:data:`NO_BASE`).
+
+    """
+    if report.base is None:
+        raise ReportError(NO_BASE)
+
+
 def judge(
     report: Report | None,
     head: str,
@@ -461,10 +489,11 @@ def judge(
     """Return the Council review verdict for ``head``, whose change ``plan`` describes.
 
     ``pr``, when known, is the pull request being judged: a report for another one is
-    pending, since one pull request's review never stands for another's. ``base``, when
-    known, is the merge base of ``head`` as it is now: a report that names another one
-    read other files, and is pending. The text is
-    whole: :func:`bind` cuts it to fit a status.
+    pending, since one pull request's review never stands for another's. ``base`` is the
+    merge base of ``head`` as it is now, or None with ``--paths``. A report is a verdict
+    only when it names a base and that base is ``base``: one that names none, one that
+    names another (it read other files), and any report when ``base`` is None are
+    pending (decision 0034). The text is whole: :func:`bind` cuts it to fit a status.
     """
     if plan.tier not in required:
         return Verdict("success", f"tier {plan.tier}: {NOT_REQUIRED}")
@@ -477,7 +506,11 @@ def judge(
             "pending",
             f"the report judged {report.head[:7]}, not the head {head[:7]}: run a delta check",
         )
-    if base is not None and report.base is not None and report.base != base:
+    if report.base is None:
+        return Verdict("pending", NO_BASE)
+    if base is None:
+        return Verdict("pending", PATHS_NO_BASE.format(base=report.base[:7]))
+    if report.base != base:
         return Verdict(
             "pending",
             f"the report judged against base {report.base[:7]}, not {base[:7]}: run a delta check",
@@ -490,8 +523,6 @@ def judge(
     if missing:
         return Verdict("pending", f"not reviewed by: {', '.join(missing)}")
     counts = ", ".join(f"{s} {report.findings[s]}" for s in SEVERITIES)
-    if base is not None and report.base is None:  # first, so it is never cut off
-        counts = UNNAMED + counts
     if report.verdict != "safe" or report.findings["P0"] or report.findings["P1"]:
         return Verdict("failure", f"{VERDICT_STARTS['failure']}{counts}")
     return Verdict("success", f"{VERDICT_STARTS['success']}{counts}")

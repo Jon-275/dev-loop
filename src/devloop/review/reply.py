@@ -92,8 +92,9 @@ def parse_review(provider: Provider, text: str) -> Review:
     """Parse and check a reviewer's JSON reply.
 
     Raises:
-        ReviewError: the reply is not the expected JSON. The check fails rather
-            than pass on a review it cannot read.
+        ReviewError: the reply is not the expected JSON, a number in it is too long for
+            Python to read, or it is nested too deeply. The check fails rather than pass
+            on a review it cannot read; no other error leaves this function.
 
     """
     name = provider.name
@@ -101,6 +102,10 @@ def parse_review(provider: Provider, text: str) -> Review:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
         raise ReviewError(f"{name}'s reply is not JSON: {exc}") from None
+    except ValueError:  # an integer over Python's digit limit (4,300 by default)
+        raise ReviewError(f"{name}'s reply is not JSON: a number too long") from None
+    except RecursionError:
+        raise ReviewError(f"{name}'s reply is not JSON: nested too deeply") from None
     if not isinstance(data, dict):
         raise ReviewError(f"{name}'s reply is not a JSON object")
     summary, raw = data.get("summary"), data.get("findings")

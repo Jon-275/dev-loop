@@ -30,7 +30,8 @@ author's choices, checked by the council, which can change without a new decisio
   (`[#<number> base <merge base> tier <tier>]`); one pair of functions writes and
   reads it. CI keeps a standing status only when it matches this run's.
 - A report may name the merge base the council read (`base`) and is then held to it.
-  The key is optional for now: requiring it is a later decision of the owner's.
+  Decision 0034 makes it required: a report with no `base` is never posted
+  ([0034](0034-report-requires-base.md)).
 - A caller of `council.yml` that names the `edited` event is run when the base
   changes, so the change is judged at once; `devloop doctor` warns about one that does
   not.
