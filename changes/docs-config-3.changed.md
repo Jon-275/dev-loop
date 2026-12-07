@@ -1,0 +1,1 @@
+- **The security model page is rewritten for 0.15.0.** It opens with the threat model and says, for each defense, what it covers and what it does not.
