@@ -10,7 +10,8 @@ list of tasks and are at the terminal to approve each merge. The decisions behin
 It never runs in GitHub Actions ([0006](decisions/0006-local-benchmark.md),
 [0015](decisions/0015-acceptance-commands-local-and-fail-closed.md)). Sessions are not
 isolated from you (see [Limits](#limits)), so stay at the terminal while it runs. With
-the default `run.confirm_tiers`, nothing merges until you type `yes`.
+the default `run.confirm_tiers`, nothing merges until you type `yes`; the line it prints
+at the start names which tiers wait for your `yes`.
 
 ## What you need
 
@@ -38,7 +39,8 @@ devloop run --accept-unknown-tokens <task>   # accept sessions whose tokens are 
 - **Start.** It refuses to start (exit 2) in GitHub Actions, with no `devloop.toml`, with
   uncommitted changes, when another `devloop run` holds the clone's lock, or when a git
   command fails before the loop starts. It then prints that sessions are not isolated,
-  and, when a tier merges with no `yes`, names those tiers.
+  and which tiers wait for your `yes`, which merge with no `yes`, and which you merge
+  yourself, read from `run.merge_tiers` and `run.confirm_tiers` at the trusted commit.
 - **Watch.** Warnings go to standard error. Session logs are under [Files](#files);
   [`devloop status`](status.md) and the [hand-off notes](notes.md) show where a task
   stands.

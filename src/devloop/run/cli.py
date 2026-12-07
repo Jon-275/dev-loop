@@ -14,7 +14,7 @@ import sys
 from collections.abc import Mapping, Sequence
 
 from devloop.cli_args import add_root
-from devloop.config import CONFIG_FILE, ConfigError, load_config
+from devloop.config import CONFIG_FILE, ConfigError, Run, load_config
 from devloop.git import GitTimeout
 from devloop.run.github import for_clone
 from devloop.run.ledger import Ledger, LedgerError
@@ -22,10 +22,41 @@ from devloop.run.local import Clone
 from devloop.run.machine import EXIT, Machine, WorldError
 from devloop.run.world import Real, printable
 
-WARNING = (
-    "Sessions are not isolated: an agent runs as you, with your files and your gh login. "
-    "Every merge waits for you to type yes here."
-)
+ISOLATION = "Sessions are not isolated: an agent runs as you, with your files and your gh login."
+
+
+def _tiers(tiers: Sequence[int]) -> str:
+    """Return tiers as words: ``1``, ``2 and 3``, or ``1, 2 and 3``."""
+    names = [str(t) for t in sorted(tiers)]
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def authority(run: Run) -> str:
+    """Say which tiers wait for a typed yes, which merge with none, and which you merge.
+
+    Each of the tiers 1, 2 and 3 is named once, in the set ``Machine`` puts it in: asked
+    (``merge_tiers`` and ``confirm_tiers``), merged with no yes (``Run.unconfirmed``), or
+    never merged by the loop (not in ``merge_tiers``), so you merge it yourself.
+    """
+    asked = [t for t in run.merge_tiers if t in run.confirm_tiers]
+    unasked = list(run.unconfirmed())
+    yours = [t for t in (1, 2, 3) if t not in run.merge_tiers]
+    if not run.merge_tiers:
+        return f"The loop merges nothing: you merge tiers {_tiers(yours)} yourself."
+    if len(asked) == 3:
+        return "Every merge, tiers 1, 2 and 3, waits for you to type yes here."
+    clauses = []
+    if asked:
+        clauses.append(f"tier {_tiers(asked)} merges wait for you to type yes here")
+    if unasked:
+        clauses.append(f"tier {_tiers(unasked)} merges need no typed yes")
+    if yours:
+        word = "tier" if len(yours) == 1 else "tiers"
+        clauses.append(f"you merge {word} {_tiers(yours)} yourself")
+    line = "; ".join(clauses)
+    if not asked:
+        line = f"No merge waits for a typed yes: {line}"
+    return f"{line[0].upper()}{line[1:]}."
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -93,7 +124,7 @@ def _run(clone: Clone, base: str, ledger: Ledger) -> int:
     run = rules.run
     if run.base != base:
         return _fail(f"run.base at {trusted[:12]} is {run.base!r}, not {base!r}")
-    print(WARNING)
+    print(f"{ISOLATION} {authority(run)}")
     world = Real(clone, github, run, rules.gate.context)
     stop = Machine(run, rules.tiers, rules.council.require_status, world, ledger).loop()
     print(f"devloop run stopped ({stop.kind}): {printable(stop.reason)}")

@@ -1,0 +1,1 @@
+- **`devloop run` says truly who merges each tier.** The line printed at the start no longer says every merge waits for your `yes` whatever `[run]` says: it names which tiers wait for your typed `yes`, which merge with no `yes`, and which you merge yourself, from `run.merge_tiers` and `run.confirm_tiers` at the trusted commit.
