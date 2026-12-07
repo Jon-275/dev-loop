@@ -89,8 +89,10 @@ def test_report_judges_a_moved_file_where_it_came_from(
     _moved(root)
     _commit(root)
     head = git(root, "rev-parse", "HEAD").strip()
+    base = git(root, "merge-base", "main", head).strip()
     report = tmp_path / "review-pr12.md"
-    report.write_text(_text(head=f'"{head}"', tier="2", reviewers="[]"), encoding="utf-8")
+    text = _text(head=f'"{head}"', tier="2", reviewers="[]", base=f'"{base}"')
+    report.write_text(text, encoding="utf-8")
     argv = ["report", "--root", str(root), "--base", "main", "--report", str(report)]
     assert main(argv) == 1
     first, merge, rules, _proof, verdict = capsys.readouterr().out.splitlines()
@@ -99,8 +101,7 @@ def test_report_judges_a_moved_file_where_it_came_from(
     assert first == (
         f"Files: 2 path(s) from git diff main...{head[:12]}, a moved file counted at both paths."
     )
-    assert "pending" in verdict
-    base = git(root, "merge-base", "main", head).strip()
+    assert "pending: reviewed as tier 2, but the change is tier 1" in verdict
     text = _text(head=f'"{head}"', reviewers='["core"]', base=f'"{base}"')
     report.write_text(text, encoding="utf-8")
     assert main(argv) == 0
