@@ -100,7 +100,9 @@ def test_report_judges_a_moved_file_where_it_came_from(
         f"Files: 2 path(s) from git diff main...{head[:12]}, a moved file counted at both paths."
     )
     assert "pending" in verdict
-    report.write_text(_text(head=f'"{head}"', reviewers='["core"]'), encoding="utf-8")
+    base = git(root, "merge-base", "main", head).strip()
+    text = _text(head=f'"{head}"', reviewers='["core"]', base=f'"{base}"')
+    report.write_text(text, encoding="utf-8")
     assert main(argv) == 0
 
 
