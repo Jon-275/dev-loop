@@ -191,6 +191,37 @@ def test_a_two_paragraph_fragment_is_inserted_once(tmp_path: Path) -> None:
     assert changelog.build(root, LOG) == once
 
 
+def test_a_fragment_of_several_entries_is_deleted_and_never_inserted_twice(
+    tmp_path: Path,
+) -> None:
+    text = "- first\n  more\n- second\n\n- third\n"
+    root = _repo(tmp_path, {"a.fixed.md": text})
+    once = changelog.build(root, LOG)
+    assert "### Fixed\n\n- first\n  more\n- second\n- third\n- old fixed\n" in once
+    assert not (root / "changes" / "a.fixed.md").exists()
+    (root / "changes" / "a.fixed.md").write_text(text, encoding="utf-8")
+    assert changelog.build(root, LOG) == once  # a leftover is not inserted twice
+    assert not (root / "changes" / "a.fixed.md").exists()
+
+
+def test_only_the_entries_of_a_fragment_not_there_yet_are_inserted(tmp_path: Path) -> None:
+    root = _repo(tmp_path, {"a.fixed.md": "- old fixed\n- brand new\n"})
+    result = changelog.build(root, LOG)
+    assert "### Fixed\n\n- brand new\n- old fixed\n\n" in result
+    assert result.count("- old fixed\n") == 1
+    assert not (root / "changes" / "a.fixed.md").exists()
+
+
+def test_a_continuation_line_that_is_not_indented_stays_with_its_entry(tmp_path: Path) -> None:
+    text = "- lazy\nwrapped line\n"
+    root = _repo(tmp_path, {"a.added.md": text})
+    once = changelog.build(root, LOG)
+    assert "### Added\n\n- lazy\n  wrapped line\n- old added\n" in once
+    assert not (root / "changes" / "a.added.md").exists()
+    (root / "changes" / "a.added.md").write_text(text, encoding="utf-8")
+    assert changelog.build(root, LOG) == once
+
+
 def test_identical_fragments_in_one_build_insert_one_entry(tmp_path: Path) -> None:
     root = _repo(tmp_path, {"a.added.md": "- same\n", "b.added.md": "- same\n"})
     assert changelog.build(root, LOG).count("- same\n") == 1
