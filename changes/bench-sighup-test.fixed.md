@@ -1,1 +1,0 @@
-- **The benchmark's stop-signal tests pass under nohup.** The test that sends SIGHUP to `devloop bench` starts its child with the stopping signals at their defaults, so a test run started with `nohup` or `&` no longer waits it out; a new test shows that a signal the caller ignores stays ignored.

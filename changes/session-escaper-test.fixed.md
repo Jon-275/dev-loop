@@ -1,1 +1,0 @@
-- **A session test no longer fails now and then under load.** The test that checks a process which left the agent's group cannot hold the launch let the agent end before that process had left; the launch then killed the group, process included, and the test waited for a file it never wrote. The agent now ends only once the process has left. No devloop code changed.

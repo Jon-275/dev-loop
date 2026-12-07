@@ -1,1 +1,0 @@
-- **dev-loop's own gate callers use `gate-bound.yml`.** It is `gate.yml` word for word with `actions: read`, so dev-loop's merge gate may read workflow runs; `Changes from base`, `Changelog from base` and `PR size` now wake the gate when they end. Adopters keep `gate.yml`, which asks for no `actions` scope.

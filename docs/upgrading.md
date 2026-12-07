@@ -74,7 +74,7 @@ printed. A workflow folder reached through a link (`.github` or `.github/workflo
 refused before anything is written. It does not install devloop, commit, or update a wheel pin:
 copy the pin from the release's notes.
 
-## From 0.14 to the next version
+## From 0.14 to 0.15
 
 - **`devloop base` takes no `--root`** ([decision 0028](decisions/0028-base-takes-no-root.md)).
   It never read it, and is now refused with exit 2. If a workflow or script of your own
