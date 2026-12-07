@@ -22,9 +22,10 @@ skill.
    name is the pull request's base branch. If it says the base's rules are missing or invalid,
    stop and tell the owner: they are fixed on the base first. `--rules worktree` is a
    preview, never the plan a review follows.
-   Then, before reviewing, start the report file (see Report) with `pr`, `head` and
-   `base` filled in: `base` is the commit on the plan's `Merge base:` line. Written now,
-   it stays on disk for a later session; a report without it cannot be posted.
+   Then, before reviewing, start the report file (see Report) with `head` and `base`
+   filled in: `base` is the commit on the plan's `Merge base:` line. Written now, it
+   stays on disk for a later session; a report without it cannot be posted. Fill in `pr`
+   now if the pull request exists, otherwise once it is opened.
 2. Read each summoned role's card: its mandate, checks, severity anchors, proof methods,
    the decisions it enforces, what is out of scope and its known false positives. Read
    it at the commit the `Rules:` line names (`git show <commit>:<card path>`), not in
