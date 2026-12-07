@@ -29,9 +29,11 @@ def test_every_heading_of_the_upgrading_notes_is_placed() -> None:
     assert notes_text() == text
 
 
-def test_the_notes_from_0_13_to_0_15_hold_both_steps() -> None:
+def test_the_notes_from_0_11_to_0_15_hold_every_step() -> None:
     text = (Path(__file__).resolve().parents[1] / "docs/upgrading.md").read_text("utf-8")
-    found, unplaced = sections(text, "0.13", "0.15")
-    heads = [part.split("\n", 1)[0] for part in found]
-    assert sorted(heads) == ["## From 0.13 to 0.14", "## From 0.14 to 0.15"]
-    assert unplaced == []
+    expected = [f"## From 0.{n} to 0.{n + 1}" for n in range(11, 15)]
+    for old in range(11, 15):
+        found, unplaced = sections(text, f"0.{old}", "0.15")
+        heads = sorted(part.split("\n", 1)[0] for part in found)
+        assert heads == sorted(expected[old - 11 :]), old
+        assert unplaced == []

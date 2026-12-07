@@ -56,9 +56,12 @@ It refuses, before it writes anything, and names each file:
 - a `--ref` that is not a 40-character commit or a release tag;
 - a release tag in the workflows newer than the installed release or the target tag,
   and a `framework.version` newer than the installed release;
-- a workflow init did not write that it cannot move to one clean pin;
+- a workflow init did not write, when moving its refs would not leave one pin: the
+  workflows name more than one old ref or a branch, or it installs by a wheel pin. Move
+  it by hand, or write it again with `devloop init --callers`;
 - a caller the new templates cannot render;
-- a `devloop.toml` it may not edit, a workflow folder reached through a link, or a
+- a `devloop.toml` that is a link, or whose version is not one `version = "X.Y"` line
+  under `[framework]`; a workflow folder reached through a link; or a
   layout `devloop sync` refuses.
 
 It reads nothing from the network. It does not install devloop, commit, or update a
@@ -67,20 +70,22 @@ keeps the old release in `.devloop/upgrade.json` until it has printed the steps.
 
 ## From 0.14 to 0.15
 
-Fix `framework.version` first (the third item), then move the pins.
+Fix `framework.version` first, then move the pins.
 
+- **`framework.version` must be `"X.Y"`.** A value such as `"0.14.0"`, `"v0.14"` or
+  `"latest"` does not load: every command that reads `devloop.toml` exits 2. In CI the
+  review, labels, merge gate and council jobs post a failure, and the hygiene, size and
+  drift jobs fail. Those jobs read the base branch's `devloop.toml`, so fix the value on
+  the default branch first, in its own pull request, while the old release is still
+  pinned. If the pins moved first, that pull request fails too: an administrator merges
+  it past the required statuses. `Base check` is not affected: `devloop base` reads no
+  `devloop.toml`.
 - **`devloop base` takes no `--root`.** A call that passes it exits 2, and the
   `Base check` posts a failure. Remove `--root` from any workflow or script of yours that
   runs `devloop base`; `base.yml` does not pass it
   ([decision 0028](decisions/0028-base-takes-no-root.md)).
 - **`devloop council library` takes no `--root`.** A call that passes it exits 2. Drop
   `--root`; the list is the same ([decision 0029](decisions/0029-council-library-takes-no-root.md)).
-- **`framework.version` must be `"X.Y"`.** A value such as `"0.14.0"`, `"v0.14"` or
-  `"latest"` does not load: every command that reads `devloop.toml` exits 2. In CI the
-  review, labels, merge gate and council jobs post a failure, and the hygiene, size and
-  drift jobs fail. Those jobs read the base branch's `devloop.toml`, so fix the value on
-  the default branch first, in its own pull request, while the old release is still
-  pinned.
 - **Doctor checks the pins.** `devloop doctor --check` fails while the workflows name
   more than one ref of `Jon-275/dev-loop`, a branch, a `devloop` input at another ref
   than its call, or a tag or wheel pin of another minor than `framework.version`. Move
@@ -88,7 +93,8 @@ Fix `framework.version` first (the third item), then move the pins.
 - **The size check fails when it cannot read git.** In CI, `devloop size` exits 3, not
   judged, and the `PR size` job fails; the size label does not help. Keep
   `fetch-depth: 2`, as `pr-size.yml` has. A pull request that adds a file name that is
-  not UTF-8 fails until the file is renamed. `devloop size` needs git 2.41 or later.
+  not UTF-8 fails until the file is renamed. `devloop size` needs git 2.41 or later; on
+  an older git it is not judged (exit 3 in CI, 2 with `--base`).
   `devloop size --base` exits 2 when git fails, and refuses a `--base` that starts with
   `-` ([decision 0030](decisions/0030-size-fails-closed-on-git.md)).
 - **The size check fails on any doubt about the pull request.** In CI it exits 3 and the
@@ -99,7 +105,11 @@ Fix `framework.version` first (the third item), then move the pins.
       `schedule`, `workflow_dispatch`, `release` and `create` with no pull request.
       Do not run it on `merge_group`;
     - the checkout is not the pull request's merge ref. Check out the default ref, with
-      `fetch-depth: 2`.
+      `fetch-depth: 2`;
+    - the merge ref's second parent is not the event's pull request head.
+
+  The label read needs `GITHUB_TOKEN` with `pull-requests: read`. `pull_request_target`
+  is measured, and `devloop size --merge REV` measures the merge `REV` instead of HEAD.
 - **No `.gitattributes` changes the size.** A file marked `-diff` or `binary` counts.
   A binary file's lines count as text, and it is named. List lock files and images in
   `pr.exclude` instead ([decision 0031](decisions/0031-size-counts-every-file.md)).
@@ -117,9 +127,9 @@ Fix `framework.version` first (the third item), then move the pins.
 - **The `session-start` skill.** If `devloop.toml` lists `[skills] include`, add
   `"session-start"` and run `devloop sync` ([status](status.md)).
 - **The council caller skips drafts.** `devloop init --callers council` writes it with an
-  `if:` that runs no job on a draft. In a caller you wrote, copy the `if:` and the
-  `ready_for_review` event from `src/devloop/templates/callers/council.yml`. `devloop
-  doctor` warns about a caller that skips drafts without that event.
+  `if:` that runs no job on a draft, or on an edit that keeps the base. In a caller you
+  wrote, copy the `if:` from [council](council.md) and keep `ready_for_review` in its
+  events; `devloop doctor` warns about a caller that skips drafts without it.
 - **The benchmark scorecard.** `scorecard.json` has `"schema": 3`. It replaces `tasks`
   and `chosen` with `plan` and `runs`, one row per trial with its task and trial number.
   `not_run` lists a task and a trial, and `tokens_total` gives each kind of token its own
@@ -129,7 +139,8 @@ Fix `framework.version` first (the third item), then move the pins.
 - **`.devloop/.gitignore` gains `upgrade.json`** on the next `devloop sync`. Nothing to do.
 - **The replay (dev-loop's own).** `replay.yml` takes the source repository as its
   `repository` input and reads it with the `REPLAY_READ_TOKEN` secret. Create that secret
-  before the next replay. `scripts/replay.py` takes `--source` in place of `--gtm`.
+  (a fine-grained token that reads the source's contents and pull requests) before the
+  next replay. `scripts/replay.py` takes `--source` in place of `--gtm`.
 
 ## From 0.13 to 0.14
 
@@ -161,7 +172,8 @@ The workflows:
   installed too ([council](council.md)).
 - **`Base check`, optional.** Nothing changes until you call `base.yml`
   ([base check](base-check.md)). Report it only; do not require it. Open pull requests
-  stay pending until pushed to. It needs `queue: max` (github.com and Enterprise Cloud).
+  stay pending until pushed to, and a change of base to one that does not contain the old
+  base needs a push. It needs `queue: max` (github.com and Enterprise Cloud).
 - **Installing by hash, optional.** A release's notes end with its wheel pin,
   `dev-loop==X.Y.Z --hash=sha256:...` ([security](security.md)). To use it, in the pull
   request that moves the refs:
@@ -183,8 +195,10 @@ GitHub:
   ([decision 0012](decisions/0012-github-budget.md)). devloop sends its token to
   `https://api.github.com/` whatever `GITHUB_API_URL` names, so take devloop's shared
   workflows out of a GHES repository. `devloop size` sends nothing when `GITHUB_API_URL`
-  names another host, and uses the event's labels.
-- **`pull_request_target` needs an Actions policy** in a public repository. Allow it for
+  names another host, and uses the event's labels, so a label added after the push
+  counts only on a new push.
+- **`pull_request_target` needs an Actions policy** in a public repository; without one,
+  these callers' statuses never arrive and the pull request waits. Allow it for
   these callers only: the `review.yml` caller (`devloop-reviews.yml`), the `council.yml`
   caller (`devloop-council.yml`), the `base.yml` caller (`devloop-base.yml`), and a
   `labels.yml` caller written like the example in `labels.yml`
@@ -192,4 +206,37 @@ GitHub:
   names any that no policy allows ([GitHub settings](github-settings.md)).
 - **`.devloop/.gitignore` gains `tmp/` and `sync.lock`** on the first sync. Nothing to do.
 
-Notes for 0.12 and older are in the [changelog](https://github.com/Jon-275/dev-loop/blob/main/CHANGELOG.md).
+## From 0.12 to 0.13
+
+Nothing breaks. Three things to know:
+
+- **The merge gate's workflow.** `gate.yml` has a `context` input, `Merge gate` by
+  default. If you set `gate.context`, pass the same name to the workflow; `devloop gate`
+  does not start when they differ.
+- **Review rounds.** `review.max_rounds` is off by default. If you turn it on, create
+  the `review-again` label, which a maintainer adds to get one more review.
+- **Repository settings.** `devloop doctor --repo OWNER/NAME` compares the live GitHub
+  settings with a `[github]` table. It reads only; list `required_checks` there so they
+  are judged. See [GitHub settings](github-settings.md).
+
+## From 0.11 to 0.12
+
+- **Model reviews.** `review.yml` now reviews only the owner, members, collaborators and
+  trusted bots unless a maintainer adds the approval label. If you passed no `gate` and
+  want every pull request reviewed, pass `gate: everyone`. An empty `gate` is an error.
+  To let outside pull requests be reviewed, trigger on `labeled` and call `unapprove.yml`.
+- **Hygiene checks.** `pr-hygiene.yml` reads `[docs]`, `[pr]` and `[changelog]` from the
+  base branch. A pull request that changes one of them is judged by the old values, so
+  merge the settings change first. A pull request that touches `devloop.toml` now runs
+  the full code checks.
+- **Statuses.** The gate job of `review.yml` needs `contents: read`. A pull request from
+  a fork whose head commit is also the head of a branch in your repository gets no
+  status ([why](security.md#a-status-belongs-to-a-commit)).
+- **New, and optional.** The [merge gate](gate.md) can replace one required status per
+  reviewer with one status. Nothing changes until you call `gate.yml`.
+
+A new minor version may add skills to the default `skills.include`; a project that sets
+`skills.include` itself keeps its own list. See the [changelog][changelog] for what
+changed in each version.
+
+[changelog]: https://github.com/Jon-275/dev-loop/blob/main/CHANGELOG.md

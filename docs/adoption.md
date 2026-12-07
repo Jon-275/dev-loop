@@ -35,7 +35,8 @@ Edit the source and run `devloop sync`, never edit a copy. Commit the result.
 ## 2. Call the shared workflows
 
 A project's CI calls devloop's shared workflows. Pin every call, and its `devloop` input,
-to one commit or one release tag; a tag is easier to read but can be moved. The two
+to one commit or one release tag; a tag is easier to read but can be moved. The `reviews`
+caller needs a commit, so with it, pin that commit everywhere. The two
 workflows that hold a secret, `review.yml` and `settings-check.yml`, may install the
 release's wheel by its hash instead ([security](security.md)).
 
@@ -91,7 +92,9 @@ devloop init --callers reviews,review-replies --reviewers gemini --ref <commit>
   ([decision 0016](decisions/0016-init-callers-refusals.md)).
 - **`--reviewers gemini,mine=MINE_KEY`** names each reviewer and, after `=`, the secret
   that holds its key (`<NAME>_API_KEY` when left out). The secret cannot be one of
-  GitHub's own. `reviews` holds the keys, so it needs a commit and refuses a tag.
+  GitHub's own. Init does not check that the reviewer or the secret exists: a review
+  whose key is missing fails closed. `reviews` holds the keys, so it needs a commit and
+  refuses a tag.
 - **`--ref`** defaults to the commit the installed devloop was built from, when it was
   installed from `https://github.com/Jon-275/dev-loop`. Otherwise pass a commit or a
   release tag.
@@ -99,7 +102,8 @@ devloop init --callers reviews,review-replies --reviewers gemini --ref <commit>
   only while that line still matches it. Any other file at a caller's path, or another
   workflow that already calls the same shared workflow, refuses the whole run, names the
   file, and writes nothing. A caller of `pr-hygiene.yml` counts as a caller of
-  `validation`'s and `size`'s workflows. Keep caller files out of a YAML formatter.
+  `validation`'s and `size`'s workflows. A mention of a shared workflow's reference on a
+  `run:` or `name:` line refuses the run too. Keep caller files out of a YAML formatter.
 - **One pin.** `devloop doctor` fails while the workflows name more than one ref of
   `Jon-275/dev-loop`, a branch, a `devloop` input at another ref than its call, or a tag
   of another minor version than `framework.version`
@@ -107,7 +111,8 @@ devloop init --callers reviews,review-replies --reviewers gemini --ref <commit>
 - **Stopped part-way,** run the same command again: it finishes, and a second run
   changes nothing.
 
-Init creates no secret, label or branch protection.
+Init creates no secret, label or branch protection, and adds no `merge_group` trigger:
+with a merge queue, add `merge_group` with `checks_requested` to the drift caller.
 
 ## 3. Secrets
 
@@ -124,7 +129,7 @@ you add a key.
 On the default branch, require a pull request, conversation resolution, and these
 statuses:
 
-- `hygiene / PR size`, the code checks of the validation caller, and
+- `hygiene / PR size`, `hygiene / Changelog`, your own CI's code checks, and
   `drift / Repository drift check`;
 - `Merge gate`, or else `<Name> review` for each reviewer (such as `Gemini review`) and
   `Review labels`;
