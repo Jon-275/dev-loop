@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import random
 import signal
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -898,7 +900,8 @@ def test_a_wait_that_names_the_replies_adds_no_held_clause(
 
 #: The signals that stop a run, and the moments of a run a test sends one at.
 SIGNALS = [signal.SIGINT, signal.SIGTERM, signal.SIGHUP]
-MOMENTS = ["wait", "checks", "find_pr", "session", "confirm"]
+#: ``open_pr`` and ``merge`` catch WorldError themselves: a stop there must not be one.
+MOMENTS = ["wait", "checks", "find_pr", "session", "open_pr", "confirm", "merge"]
 
 
 @dataclass
@@ -907,6 +910,8 @@ class Signalled(Scripted):
 
     at: list[str] = field(default_factory=list)
     number: int = signal.SIGINT
+    #: The stopping signals' handlers while the note was written.
+    while_noting: dict[int, object] = field(default_factory=dict)
 
     def _send(self, name: str) -> None:
         """Send the signal for real when the loop reaches the next moment the test named."""
@@ -941,8 +946,19 @@ class Signalled(Scripted):
         self._send("confirm")
         return super().confirm(task, pr, head, tier, paths)
 
+    def open_pr(self, task: Task, head: str) -> None:
+        """Open the pull request; the signal may come now."""
+        self._send("open_pr")
+        super().open_pr(task, head)
+
+    def merge(self, pr: PullRequest, head: str) -> None:
+        """Merge; the signal may come now."""
+        self._send("merge")
+        super().merge(pr, head)
+
     def note(self, task: str | None, stop: Stop) -> None:
-        """Write the note; the signal may come now, while the stop is written."""
+        """Write the note, keeping the handlers then; the signal may come now."""
+        self.while_noting = _handlers()
         self._send("note")
         super().note(task, stop)
 
@@ -1063,3 +1079,113 @@ def test_a_caller_s_own_handler_keeps_its_signal(tmp_path: Path, stops_at_defaul
     with stops_raise():
         assert _run(world, tmp_path) == Stop("done", "every task is merged")
     assert got == [signal.SIGTERM] and signal.getsignal(signal.SIGTERM) is own
+
+
+def test_a_caller_s_own_handler_and_an_ignored_hangup_are_kept_while_the_stop_is_written(
+    tmp_path: Path, stops_at_default: None
+) -> None:
+    """While the stop is written, only defaults are replaced (S2): the caller's stay."""
+    got: list[int] = []
+
+    def own(number: int, frame: FrameType | None) -> None:
+        """Note the signal, as the caller's own handler."""
+        got.append(number)
+
+    signal.signal(signal.SIGTERM, own)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    world = _signalled(["note"], signal.SIGTERM)
+    with stops_raise():
+        assert _run(world, tmp_path) == Stop("done", "every task is merged")
+    assert got == [signal.SIGTERM]
+    assert world.while_noting[signal.SIGTERM] is own
+    assert world.while_noting[signal.SIGHUP] is signal.SIG_IGN
+
+
+def test_off_the_main_thread_a_run_sets_no_handler_and_still_stops(tmp_path: Path) -> None:
+    """Only the main thread can set handlers: elsewhere the run sets none and works."""
+    before = _handlers()
+    errors: list[BaseException] = []
+    stops: list[Stop] = []
+
+    def work() -> None:
+        """Run the loop as ``devloop run`` does, recording what happened."""
+        try:
+            with stops_raise():
+                stops.append(_run(_world(), tmp_path))
+        except BaseException as error:  # the test reads it on the main thread
+            errors.append(error)
+
+    thread = threading.Thread(target=work)
+    thread.start()
+    thread.join()
+    assert errors == [] and stops == [Stop("done", "every task is merged")]
+    assert _handlers() == before
+
+
+class _FsyncSignals:
+    """``os`` for the ledger, sending a signal once, just after an event reaches the disk."""
+
+    def __init__(self, ledger: Path, number: int) -> None:
+        """Send ``number`` after the first fsync of the ledger file itself."""
+        self.ledger, self.number, self.sent = ledger, number, False
+
+    def __getattr__(self, name: str) -> object:
+        """Be ``os`` for everything else."""
+        return getattr(os, name)
+
+    def fsync(self, descriptor: int) -> None:
+        """Sync; then, the first time it is the ledger's own file, send the signal."""
+        os.fsync(descriptor)
+        same = self.ledger.exists() and os.fstat(descriptor).st_ino == self.ledger.stat().st_ino
+        if same and not self.sent:
+            self.sent = True
+            signal.raise_signal(self.number)
+
+
+@pytest.mark.parametrize("number", SIGNALS, ids=_name)
+def test_a_signal_just_after_an_event_is_on_disk_still_writes_the_stop(
+    number: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stops_at_default: None
+) -> None:
+    """The event and what the ledger knows it wrote agree before a stop can be raised.
+
+    Else the stop's own append reads the event as a byte the loop did not write, and no
+    stop is written.
+    """
+    path = tmp_path / "ledger.jsonl"
+    fake = _FsyncSignals(path, number)
+    monkeypatch.setattr("devloop.run.ledger.os", fake)
+    with stops_raise():
+        stop = _run(_world(), tmp_path)
+    reason = f"not judged: interrupted by {_name(number)}"
+    assert fake.sent and (stop.reason, stop.ledger_error) == (reason, "")
+    events = [e["event"] for e in Ledger(path).events()]
+    assert events[0] == "start" and events.count("stop") == 1 and events[-1] == "stop"
+
+
+@dataclass
+class Catching(Signalled):
+    """A world whose ``find_pr`` reads any error, or any WorldError, as "no pull request"."""
+
+    catches: type[Exception] = Exception
+
+    def find_pr(self, task: Task) -> PullRequest | None:
+        """Find the pull request; a failure of the kind it catches reads as none."""
+        try:
+            return super().find_pr(task)
+        except self.catches:
+            return None
+
+
+@pytest.mark.parametrize("number", SIGNALS, ids=_name)
+@pytest.mark.parametrize("catches", [Exception, WorldError], ids=["Exception", "WorldError"])
+def test_a_step_that_catches_errors_never_catches_a_stop(
+    number: int, catches: type[Exception], tmp_path: Path, stops_at_default: None
+) -> None:
+    """A stop is no error: ``except Exception`` or ``except WorldError`` in a step lets it by."""
+    world = Catching(random.Random(0), (_task(),), frozenset({"a"}), at=["find_pr"], number=number)
+    world.crashes, world.catches = False, catches
+    with stops_raise():
+        stop = _run(world, tmp_path)
+    reason = f"not judged: interrupted by {_name(number)}"
+    assert (stop.reason, world.at) == (reason, [])
+    assert _stops(tmp_path) == [reason]

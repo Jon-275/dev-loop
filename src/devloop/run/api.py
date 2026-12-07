@@ -8,7 +8,9 @@ this, so they are tested with fakes; ``devloop.run.world`` is the real one.
 from __future__ import annotations
 
 import signal
-from collections.abc import Mapping, Sequence
+import threading
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from types import FrameType
 from typing import Literal, NoReturn, Protocol
@@ -69,6 +71,38 @@ class Stopped(BaseException):
 def raise_stopped(number: int, frame: FrameType | None) -> NoReturn:
     """Raise :class:`Stopped`: ``devloop run``'s handler for SIGTERM and a hangup."""
     raise Stopped(number)
+
+
+@contextmanager
+def holding(deliver: bool) -> Iterator[None]:
+    """Hold Ctrl-C, SIGTERM and a hangup while the block runs, so it is never cut short.
+
+    Only a default handler (SIG_DFL, Python's Ctrl-C handler, or :func:`raise_stopped`)
+    is replaced, by one that notes the signal: a signal the caller ignores stays ignored,
+    and a caller's own handler keeps it. The handlers are put back after; then, when
+    ``deliver``, the first signal noted goes to its handler, as if it came just then.
+    Off the main thread nothing is installed.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    noted: list[int] = []
+
+    def note(number: int, frame: FrameType | None) -> None:
+        """Note the signal; it is delivered, or dropped, once the block is done."""
+        noted.append(number)
+
+    before = {number: signal.getsignal(number) for number in STOPPING}
+    for number, handler in before.items():
+        if handler in (signal.SIG_DFL, signal.default_int_handler, raise_stopped):
+            signal.signal(number, note)
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+        if deliver and noted:
+            signal.raise_signal(noted[0])
 
 
 @dataclass(frozen=True)
