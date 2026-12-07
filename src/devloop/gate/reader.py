@@ -19,6 +19,10 @@ Invariants:
 4. The changed files are read by the two commits, never by the pull request's number,
    and the commit judged is the commit posted on. A list that does not cover the pull
    request's commits and files counts as a control change.
+5. A check bound to its workflow is judged from every check run of its name, of any
+   app and every attempt, and the workflow runs on the head, all read whole. The Actions
+   app's check run whose suite has no workflow run there, or a run missing a field the
+   rule needs, is could not check.
 """
 
 from __future__ import annotations
@@ -26,14 +30,14 @@ from __future__ import annotations
 import re
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
 
 from devloop import full_run
-from devloop.config import CONFIG_FILE, ConfigError, Gate, load_config
+from devloop.config import CONFIG_FILE, ConfigError, Gate, GateCheck, load_config
 from devloop.gate import rules
 from devloop.github_client import GITHUB_API, Http, JobBudget, http, job_budget
 from devloop.review import feedback as fb
@@ -420,6 +424,89 @@ def _full(
     return answer, start if answer.start else {}
 
 
+def _whole(value: object, what: str) -> int:
+    """Return ``value`` when it is a whole number; raises when it is not."""
+    if type(value) is not int:
+        raise fb.FeedbackError(f"{what} is not a whole number")
+    return value
+
+
+def _text(value: object, what: str) -> str:
+    """Return ``value`` when it is text; raises when it is not."""
+    if not isinstance(value, str):
+        raise fb.FeedbackError(f"{what} is not text")
+    return value
+
+
+def _check_run(record: Mapping[str, Any]) -> rules.CheckRun:
+    """Return one check run of the API as the gate reads it; raises when a field is missing."""
+    conclusion = record.get("conclusion")
+    if conclusion is not None and not isinstance(conclusion, str):
+        raise fb.FeedbackError("a check run's conclusion is not text")
+    return rules.CheckRun(
+        id=_whole(record.get("id"), "a check run's id"),
+        name=_text(record.get("name"), "a check run's name"),
+        app=_whole(_field(record, "app", "id"), "a check run's app"),
+        head_sha=_text(record.get("head_sha"), "a check run's commit"),
+        suite=_whole(_field(record, "check_suite", "id"), "a check run's suite"),
+        status=_text(record.get("status"), "a check run's status"),
+        conclusion=conclusion,
+    )
+
+
+def _workflow_run(record: Mapping[str, Any]) -> rules.WorkflowRun:
+    """Return one workflow run of the API as the gate reads it; raises when a field is missing."""
+    called = _records(record.get("referenced_workflows"))
+    return rules.WorkflowRun(
+        status=_text(record.get("status"), "a workflow run's status"),
+        suite=_whole(record.get("check_suite_id"), "a workflow run's suite"),
+        path=_text(record.get("path"), "a workflow run's file"),
+        event=_text(record.get("event"), "a workflow run's event"),
+        head_sha=_text(record.get("head_sha"), "a workflow run's commit"),
+        title=_text(record.get("display_title"), "a workflow run's title"),
+        refs=tuple(_text(item.get("ref"), "a called workflow's ref") for item in called),
+    )
+
+
+def _bound_check_runs(hub: GitHub, repo: str, sha: str, check: GateCheck) -> list[rules.CheckRun]:
+    """Return every check run of ``check``'s name on ``sha``, from any app and of every attempt.
+
+    Read whole: a last page short of ``total_count`` may hide a forged run, so it is
+    could not check.
+    """
+    query = f"check_name={quote(check.name, safe='')}&filter=all"
+    path = f"repos/{repo}/commits/{sha}/check-runs?{query}"
+    listed = _pages(hub, path, "check_runs", counted=True)
+    return [_check_run(record) for record in listed]
+
+
+def _origin(
+    pull: Mapping[str, Any],
+    check: GateCheck,
+    found: Sequence[rules.CheckRun],
+    on_head: Sequence[Mapping[str, Any]],
+) -> tuple[rules.Signal, str]:
+    """Return the signal of ``check``, bound to its workflow, on the head of ``pull``.
+
+    ``found`` are its check runs, read before the workflow runs on the head (``on_head``),
+    so a run that starts between the two reads has its workflow run listed. The check's
+    app's run whose suite names no workflow run read is could not check, never a pass.
+    """
+    sha = str(_field(pull, "head", "sha"))
+    suites = {run.suite for run in found if run.app == check.app}
+    runs = [_workflow_run(record) for record in on_head if record.get("check_suite_id") in suites]
+    if suites - {run.suite for run in runs}:
+        raise fb.FeedbackError(f"a {check.name} check run has no workflow run on the head")
+    return rules.origin_signal(
+        found,
+        runs,
+        check,
+        head=sha,
+        number=_whole(pull.get("number"), "the pull request's number"),
+        default=str(_field(pull, "base", "repo", "default_branch")),
+    )
+
+
 def _verdict(
     hub: GitHub,
     repo: str,
@@ -438,12 +525,41 @@ def _verdict(
     sha = str(_field(pull, "head", "sha"))
     statuses = _pages(hub, f"repos/{repo}/commits/{sha}/statuses")
     needed = {context: rules.status_signal(statuses, context) for context in gate.statuses}
+    bound: dict[str, rules.Signal] = {}
+    why: dict[str, str] = {}
+    # The check runs first, then the workflow runs: a check run's workflow run exists
+    # before the check run does, so every check run read has its run in the later read.
+    checked = {
+        check.name: _bound_check_runs(hub, repo, sha, check)
+        for check in gate.checks
+        if check.workflow
+    }
+    on_head: list[dict[str, Any]] = []
+    if checked:
+        # Every workflow run on the head, read whole: a full last page is could not check.
+        path = f"repos/{repo}/actions/runs?head_sha={sha}"
+        try:
+            on_head = _pages(hub, path, "workflow_runs", counted=True)
+        except fb.FeedbackError as error:
+            if error.status != 403:
+                raise
+            raise fb.FeedbackError(
+                "GitHub refused to list the workflow runs (403): a check bound to its "
+                "workflow needs the gate job to hold actions: read"
+            ) from error
     for check in gate.checks:
+        if check.workflow:
+            signal, why[check.name] = _origin(pull, check, checked[check.name], on_head)
+            needed[check.name] = bound[check.name] = signal
+            continue
         query = f"check_name={quote(check.name, safe='')}&app_id={check.app}"
         runs = _pages(hub, f"repos/{repo}/commits/{sha}/check-runs?{query}", "check_runs")
         needed[check.name] = rules.check_signal(runs, check, trusted=trusted)
     blocking = {context: rules.status_signal(statuses, context) for context in gate.light_blocks}
-    lines = [f"- {name}: {signal.value}" for name, signal in {**blocking, **needed}.items()]
+    lines = [
+        f"- {name}: {signal.value}" + (f" ({why[name]})" if name in why else "")
+        for name, signal in {**blocking, **needed}.items()
+    ]
     start: dict[str, str] = {}
     if gate.full_workflow and not found.light and (trusted or not found.control):
         if all(signal is rules.Signal.PASSED for signal in needed.values()):
@@ -452,7 +568,7 @@ def _verdict(
             lines.append(f"- {full_run.CONTEXT}: {answer.reason}")
         else:
             lines.append(f"- {full_run.CONTEXT}: started once every other review passes")
-    verdict = rules.decide(found, trusted=trusted, needed=needed, blocking=blocking)
+    verdict = rules.decide(found, trusted=trusted, needed=needed, blocking=blocking, bound=bound)
     return verdict, lines, start
 
 

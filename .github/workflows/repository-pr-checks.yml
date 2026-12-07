@@ -2,6 +2,8 @@
 # judge the pull request, read only as git objects, never checked out or run (decision 0032).
 # No label events: a run they start would cancel these required checks.
 name: Repository PR checks
+# The merge gate reads which pull request a run judged from this (decision 0032).
+run-name: "Repository PR checks #${{ github.event.pull_request.number }}"
 
 on:
   pull_request_target:
@@ -88,8 +90,8 @@ jobs:
       - name: Check the changelog
         run: devloop changelog check --pr --merge refs/devloop/pr --config-from refs/devloop/pr^1
 
-  # Last: wakes the default branch's merge gate once the checks above have ended, so a
-  # gate that reads them (`[gate] checks` in devloop.toml) judges with their results.
+  # Last: wakes the default branch's merge gate once the checks above have ended. Its call
+  # of gate-bound.yml is also how the gate knows this run came from the default branch.
   gate:
     needs: [changes, changelog]
     if: always()

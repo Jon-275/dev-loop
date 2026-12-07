@@ -25,10 +25,18 @@ def gate_light(changelog_dir: str = "changes") -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class GateCheck:
-    """One check run the merge gate needs: its name, and the id of the app that makes it."""
+    """One check run the merge gate needs: its name, and the id of the app that makes it.
+
+    With ``workflow`` and ``title`` set, the check is bound: only a run of that workflow
+    file on the default branch, started by ``pull_request_target`` and whose ``run-name``
+    is ``"<title> #<pull request number>"``, counts, and any other check run of the name
+    fails the gate (decision 0032).
+    """
 
     name: str
     app: int
+    workflow: str = ""
+    title: str = ""
 
 
 @dataclass(frozen=True)
@@ -63,6 +71,8 @@ _GATE_KEYS = {
     "full_workflow",
 }
 _WORKFLOW_FILE = re.compile(r"[A-Za-z0-9._-]{1,100}\.ya?ml")
+#: The keys of a ``gate.checks`` entry: a check, or a check bound to its workflow.
+_CHECK_KEYS = ({"name", "app"}, {"name", "app", "workflow", "title"})
 
 
 def _globs(table: Mapping[str, Any], key: str, default: tuple[str, ...]) -> tuple[str, ...]:
@@ -75,16 +85,33 @@ def _globs(table: Mapping[str, Any], key: str, default: tuple[str, ...]) -> tupl
 
 
 def _gate_checks(value: object) -> tuple[GateCheck, ...]:
-    """Validate ``gate.checks``: a list of ``{ name, app }`` tables, ``app`` an app's id."""
+    """Validate ``gate.checks``: ``{ name, app }`` or ``{ name, app, workflow, title }`` tables.
+
+    ``app`` is an app's id, ``workflow`` a file in ``.github/workflows`` and ``title`` the
+    one-line start of that workflow's ``run-name``.
+    """
     where = "gate.checks"
     if not isinstance(value, list):
         raise ConfigError(f"{where} must be a list of {{ name, app }} tables")
     checks = []
     for i, item in enumerate(value):
-        if not isinstance(item, dict) or set(item) != {"name", "app"}:
-            raise ConfigError(f"{where}[{i}] must have exactly name and app")
+        if not isinstance(item, dict) or set(item) not in _CHECK_KEYS:
+            raise ConfigError(
+                f"{where}[{i}] must have exactly name and app, or name, app, workflow and title"
+            )
         name = _str(item, f"{where}[{i}].name", "name", "")
-        checks.append(GateCheck(name, _pos_int(item["app"], f"{where}[{i}].app")))
+        app = _pos_int(item["app"], f"{where}[{i}].app")
+        workflow = title = ""
+        if "workflow" in item:
+            workflow = item["workflow"]
+            if not isinstance(workflow, str) or not _WORKFLOW_FILE.fullmatch(workflow):
+                raise ConfigError(
+                    f"{where}[{i}].workflow must be a workflow file name in .github/workflows"
+                )
+            title = _str(item, f"{where}[{i}].title", "title", "")
+            if not title.isprintable() or len(title) > 100:
+                raise ConfigError(f"{where}[{i}].title must be one line of at most 100 characters")
+        checks.append(GateCheck(name, app, workflow, title))
     return tuple(checks)
 
 

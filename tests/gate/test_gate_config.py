@@ -57,7 +57,8 @@ def test_every_key_can_be_set() -> None:
         "light = []\n"
         'control = ["tools/**", "LICENSE"]\n'
         "statuses = []\n"
-        'checks = [{ name = "Outside Review", app = 4242 }]\n'
+        'checks = [{ name = "Outside Review", app = 4242 }, '
+        '{ name = "PR size", app = 1, workflow = "size.yml", title = "Size" }]\n'
         "light_blocks = []\n"
         'trusted_bots = ["dependabot[bot]", "helper[bot]"]\n'
         "max_light_files = 20\n"
@@ -67,7 +68,7 @@ def test_every_key_can_be_set() -> None:
         light=(),
         control=("tools/**", "LICENSE"),
         statuses=(),
-        checks=(GateCheck("Outside Review", 4242),),
+        checks=(GateCheck("Outside Review", 4242), GateCheck("PR size", 1, "size.yml", "Size")),
         light_blocks=(),
         trusted_bots=("dependabot[bot]", "helper[bot]"),
         max_light_files=20,
@@ -93,6 +94,31 @@ def test_every_key_can_be_set() -> None:
         ('checks = [{ name = "A", app = "1" }]', r"gate\.checks\[0\]\.app"),
         ('checks = [{ name = "A", app = true }]', r"gate\.checks\[0\]\.app"),
         ('checks = [{ name = "A", app = 0 }]', r"gate\.checks\[0\]\.app"),
+        # A bound check names both its workflow file and its run-name, or neither.
+        (
+            'checks = [{ name = "A", app = 1, workflow = "a.yml" }]',
+            r"gate\.checks\[0\] must have exactly",
+        ),
+        (
+            'checks = [{ name = "A", app = 1, title = "A" }]',
+            r"gate\.checks\[0\] must have exactly",
+        ),
+        (
+            'checks = [{ name = "A", app = 1, workflow = "../a.yml", title = "A" }]',
+            r"gate\.checks\[0\]\.workflow",
+        ),
+        (
+            'checks = [{ name = "A", app = 1, workflow = "a.txt", title = "A" }]',
+            r"gate\.checks\[0\]\.workflow",
+        ),
+        (
+            'checks = [{ name = "A", app = 1, workflow = "a.yml", title = "" }]',
+            r"gate\.checks\[0\]\.title",
+        ),
+        (
+            'checks = [{ name = "A", app = 1, workflow = "a.yml", title = "A\\nB" }]',
+            r"gate\.checks\[0\]\.title",
+        ),
         ("light_blocks = [true]", r"gate\.light_blocks"),
         ('trusted_bots = "dependabot[bot]"', r"gate\.trusted_bots"),
         ("max_light_files = 0", r"gate\.max_light_files"),

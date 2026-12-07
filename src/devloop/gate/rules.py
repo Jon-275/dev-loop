@@ -16,6 +16,10 @@ Invariants:
 4. A strict pull request passes only when every needed signal passed. A signal that is
    missing is waited for, never a pass.
 5. A change to a control file by an author who is not trusted never passes.
+6. A check bound to its workflow (``gate.checks`` with ``workflow``) counts only from
+   the default branch's run for this pull request (:func:`judged_for`); its run for
+   another pull request on the same head is left aside, and any other check run of its
+   name fails it in both lanes (decision 0032).
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from pathlib import PurePosixPath
+from types import MappingProxyType
 from typing import Any
 
 from devloop.config import Config, Gate, GateCheck
@@ -263,8 +268,17 @@ def _line(start: str, names: Sequence[str]) -> str:
     return f"{start} {len(names)} reviews (the run's log names each)"
 
 
+#: No bound check.
+_NO_SIGNALS: Mapping[str, Signal] = MappingProxyType({})
+
+
 def decide(
-    found: Lane, *, trusted: bool, needed: Mapping[str, Signal], blocking: Mapping[str, Signal]
+    found: Lane,
+    *,
+    trusted: bool,
+    needed: Mapping[str, Signal],
+    blocking: Mapping[str, Signal],
+    bound: Mapping[str, Signal] = _NO_SIGNALS,
 ) -> Verdict:
     """Return the verdict for a pull request in lane ``found``.
 
@@ -275,6 +289,8 @@ def decide(
             ``gate.checks``), by name.
         blocking: The ``gate.light_blocks`` statuses, by name: a failed one fails the
             light lane too.
+        bound: The checks bound to their workflow, by name (also in ``needed``): a failed
+            one fails the light lane too, and one waited for keeps it pending.
 
     """
     if found.control and not trusted:
@@ -282,9 +298,13 @@ def decide(
             "failure", f"Not judged ({found.reason}): a maintainer re-opens it from a branch here"
         )
     if found.light:
-        failed = [name for name, signal in blocking.items() if signal is Signal.FAILED]
+        signals = {**blocking, **bound}
+        failed = [name for name, signal in signals.items() if signal is Signal.FAILED]
         if failed:
             return Verdict("failure", _line("Light lane: failed:", failed))
+        waiting = [name for name, signal in bound.items() if signal is Signal.WAITING]
+        if waiting:
+            return Verdict("pending", _line("Light lane: waiting for", waiting))
         return Verdict("success", "Light lane (documents only): no outside review needed")
     failed = [name for name, signal in needed.items() if signal is Signal.FAILED]
     if failed:
@@ -356,6 +376,134 @@ def check_signal(runs: Sequence[Mapping[str, Any]], check: GateCheck, *, trusted
     if conclusion in ("neutral", "skipped"):
         return Signal.PASSED if trusted else Signal.WAITING
     return Signal.FAILED
+
+
+@dataclass(frozen=True)
+class CheckRun:
+    """One check run on the head, as the gate read it.
+
+    Attributes:
+        id: Its id; a higher one is newer.
+        name: Its name.
+        app: The id of the app that made it.
+        head_sha: The commit it is on.
+        suite: The id of its check suite: for a workflow's job, that run's suite.
+        status: ``queued``, ``in_progress`` or ``completed``.
+        conclusion: How it ended, or None while it has not.
+
+    """
+
+    id: int
+    name: str
+    app: int
+    head_sha: str
+    suite: int
+    status: str
+    conclusion: str | None
+
+
+@dataclass(frozen=True)
+class WorkflowRun:
+    """One workflow run on the head, as the gate read it.
+
+    Attributes:
+        suite: The id of its check suite.
+        path: The workflow file it ran.
+        event: The event that started it.
+        head_sha: The commit it ran for.
+        title: Its ``display_title``: what its ``run-name`` says.
+        refs: The ref of each workflow it called.
+        status: ``queued``, ``in_progress`` or ``completed``.
+
+    """
+
+    suite: int
+    path: str
+    event: str
+    head_sha: str
+    title: str
+    refs: tuple[str, ...]
+    status: str = "completed"
+
+
+#: What :func:`judged_for` answers for a run that is the default branch's in every way it
+#: can yet tell, but is still going and lists no called workflow: no pull request has
+#: number 0.
+NOT_YET = 0
+#: The number a bound workflow's ``run-name`` ends with: ``#`` and a pull request's number.
+_NUMBER = re.compile(r"#([1-9][0-9]*)", re.ASCII)
+
+
+def judged_for(
+    found: CheckRun, runs: Sequence[WorkflowRun], check: GateCheck, *, head: str, default: str
+) -> int | None:
+    """Return the pull request a run of ``check``'s workflow on the default branch judged.
+
+    None when ``found`` is not such a run, and :data:`NOT_YET` for one that would be but
+    is still going and lists no called workflow yet. It must be the check's app's, on ``head``, and
+    its check suite exactly one workflow run: started by ``pull_request_target`` (GitHub
+    runs that event from the default branch, for a pull request into any branch), of the
+    configured file exactly, on ``head``, every workflow it calls (at least one) taken
+    from the default branch, and its ``run-name`` ``"<title> #<number>"``.
+    """
+    mine = [run for run in runs if run.suite == found.suite]
+    if found.app != check.app or found.head_sha != head or len(mine) != 1:
+        return None
+    run = mine[0]
+    prefix = f"{check.title} "
+    number = _NUMBER.fullmatch(run.title[len(prefix) :]) if run.title.startswith(prefix) else None
+    trusted = (
+        run.event == "pull_request_target"
+        and of_workflow(run.path, f".github/workflows/{check.workflow}")
+        and run.head_sha == head
+        and all(ref == f"refs/heads/{default}" for ref in run.refs)
+    )
+    if not trusted or not number:
+        return None
+    if not run.refs:
+        return NOT_YET if run.status != "completed" else None
+    return int(number.group(1))
+
+
+def origin_signal(
+    found: Sequence[CheckRun],
+    runs: Sequence[WorkflowRun],
+    check: GateCheck,
+    *,
+    head: str,
+    number: int,
+    default: str,
+) -> tuple[Signal, str]:
+    """Return the signal of a check bound to its workflow, and why, in a few words.
+
+    Any check run of the check's name that is not the default branch's run
+    (:func:`judged_for`) fails it, whatever it concluded. The default branch's run for
+    another pull request on the same head is left aside: anyone can open one, so it
+    neither passes nor fails this one. With no failure, this pull request's newest run
+    decides: waiting while there is none or it has not ended, a pass only for
+    ``success``. A skipped or neutral run fails, even for a trusted author: it measured
+    nothing.
+    """
+    named = [run for run in found if run.name == check.name]
+    judged = {run.id: judged_for(run, runs, check, head=head, default=default) for run in named}
+    foreign = [run for run in named if judged[run.id] is None]
+    ours = [run for run in named if judged[run.id] == number]
+    early = [run for run in named if judged[run.id] == NOT_YET]
+    if foreign:
+        first = min(foreign, key=lambda run: run.id)
+        made = [run for run in runs if run.suite == first.suite]
+        source = f"{made[0].path} {made[0].event}" if len(made) == 1 else f"app {first.app}"
+        return Signal.FAILED, f"a check run from {source}"
+    if early:
+        return Signal.WAITING, "a run has not yet listed the workflows it calls"
+    if not ours:
+        return Signal.WAITING, "no run yet"
+    newest = max(ours, key=lambda run: run.id)
+    if newest.status != "completed":
+        return Signal.WAITING, "running"
+    if newest.conclusion == "success":
+        return Signal.PASSED, "passed"
+    return Signal.FAILED, f"{newest.conclusion or 'no conclusion'}"
 
 
 #: How many runs for one pull request, head and tree may be started before the gate

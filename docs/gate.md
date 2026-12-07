@@ -104,6 +104,21 @@ a commit to it.
   newest one counts.
 - A check counts only under its name and from the app whose id `gate.checks` gives. A
   check of the same name from another app does not count.
+- A check bound to its workflow (`workflow` and `title` in `gate.checks`) counts only
+  from a run of that file that GitHub started on `pull_request_target`, on this head,
+  whose `run-name` is exactly `<title> #<number>` for this pull request, and whose every
+  called workflow comes from the default branch (at least one: call the gate last).
+  The gate then lists the workflow runs on the head, so its job needs `actions: read`,
+  which `gate.yml` does not ask for; without it the gate fails as could not check and
+  says so. dev-loop calls `gate-bound.yml`, `gate.yml` with that one scope added.
+  The default branch's run for another pull request on the same head (its `run-name`
+  names another number) is left aside: it neither passes nor fails this one, since
+  anyone can open such a pull request. Any other check run of that name, from any app,
+  fails the gate in both lanes, and
+  the light lane waits for the check too. Only a success passes; a skipped run fails. A run still going that lists no called
+  workflow yet keeps the check waiting.
+  A workflow the pull request adds, with a job of the same name, is caught this way
+  ([decision 0032](decisions/0032-dev-loop-checks-from-the-default-branch.md)).
 - The changed files are read by the two commits (base and head), not by the pull
   request's number. The list must cover as many commits and files as the pull request
   reports. A list that cannot be read whole counts as a control change: strict, never light.

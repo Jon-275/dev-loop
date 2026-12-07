@@ -13,6 +13,8 @@ from runner_shell import runner_argv
 from workflow_install import FLAGS, WRITE
 from workflow_retry import GH_API
 
+from devloop.config import load_config
+
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 FILES = sorted(WORKFLOWS.glob("*.yml"))
 #: owner/repo, or owner/repo/sub-action (actions/cache/restore), at a full commit sha.
@@ -256,8 +258,6 @@ def test_dev_loop_reviews_itself_on_pull_request_target_from_the_base_branch() -
     assert keyed == ["gemini"] and re.findall(r"secrets\.\w+", text) == ["secrets.GEMINI_API_KEY"]
     # The labels check and the merge gate wait for exactly the reviews that run: a name no
     # job posts would leave them pending for ever, and no name would pass before a review.
-    from devloop.config import load_config
-
     config = load_config(WORKFLOWS.parents[1] / "devloop.toml")
     assert config.labels.wait_for == tuple(f"{name.capitalize()} review" for name in keyed)
     labels = caller["jobs"]["labels"]
@@ -672,8 +672,31 @@ GATE_PERMISSIONS = {
 }
 
 
+def _bound_checks() -> list[Any]:
+    """Return the checks dev-loop's own devloop.toml binds to a workflow file."""
+    config = load_config(WORKFLOWS.parents[1] / "devloop.toml")
+    return [check for check in config.gate.checks if check.workflow]
+
+
+def test_every_own_check_is_bound_to_its_workflow_and_named_like_its_job() -> None:
+    """A renamed job or file would leave the gate waiting for, or trusting, the wrong run."""
+    bound = {check.name: check for check in _bound_checks()}
+    assert set(bound) == {"Changes from base", "Changelog from base", "PR size"}
+    for check in bound.values():
+        assert check.app == 15368, check.name
+        names = [job.get("name") for job in _check_jobs(check.workflow).values()]
+        assert check.name in names, check.name
+
+
+def test_each_own_check_workflow_names_its_pull_request_in_its_run_name() -> None:
+    """The gate reads the pull request a run judged from its run-name, exactly."""
+    for check in _bound_checks():
+        run_name = _load(check.workflow)["run-name"]
+        assert run_name == f"{check.title} #${{{{ github.event.pull_request.number }}}}"
+
+
 def test_each_own_check_workflow_ends_by_waking_the_default_branch_s_gate() -> None:
-    """Last, after every check job whatever it did, so the gate judges with their results."""
+    """Last, after every check job whatever it did; its call is the gate's proof of the ref."""
     for name in OWN_CHECKS:
         jobs = _load(name)["jobs"]
         assert list(jobs)[-1] == "gate", name
