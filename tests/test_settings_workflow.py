@@ -249,7 +249,7 @@ def test_the_actions_and_versions_are_those_of_the_other_shared_workflows() -> N
     ]
 
 
-def test_dev_loop_calls_it_weekly_and_by_hand_with_the_default_token() -> None:
+def test_dev_loop_calls_it_weekly_and_by_hand_with_its_settings_read_token() -> None:
     caller = _load("settings-weekly.yml")
     assert _on(caller) == {"schedule": [{"cron": "45 6 * * 1"}], "workflow_dispatch": None}
     assert caller["permissions"] == {"contents": "read"}
@@ -258,6 +258,7 @@ def test_dev_loop_calls_it_weekly_and_by_hand_with_the_default_token() -> None:
             "uses": "./.github/workflows/settings-check.yml",
             "permissions": PERMISSIONS,
             "with": {"devloop": "."},
+            "secrets": {"token": "${{ secrets.SETTINGS_READ_TOKEN }}"},
         }
     }
 
