@@ -11,7 +11,7 @@ they do. Each rule names the failure it prevents.
 | `Merge gate` | `gate.yml`, `devloop gate` | [Merge gate](gate.md) |
 | `<Name> review`, such as `Gemini review` | `review.yml`, `devloop review` | [Model reviews](review.md#in-ci) |
 | `Review labels` | `labels.yml`, `devloop labels` | [Model reviews](review.md#labels-and-feedback) |
-| `Council review` | `council.yml`, `devloop council report --post` | [The council](council.md#the-council-review-status) |
+| `Council review` | `council.yml`, `devloop council report --post` (in dev-loop, `council-verdict.yml`) | [The council](council.md#the-council-review-status) |
 | `Base check` | `base.yml`, `devloop base` | [Base check](base-check.md) |
 | `Full checks` | `full-checks.yml` | [Quick and full checks](checks.md#the-full-run) |
 
