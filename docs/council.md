@@ -300,8 +300,7 @@ devloop cannot tell a `base` written at review time from one added afterwards: a
 given a base from a plan run after a retarget passes for the new base. The skill says
 never to do that.
 No status is written for a pull request that was open before the workflow existed, until
-its next push; for one whose base branch does not have the workflow; or for a fork's pull
-request on a commit that a branch here heads.
+its next push, or for a fork's pull request on a commit that a branch here heads.
 
 ## Drift warnings
 

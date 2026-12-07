@@ -374,8 +374,8 @@ def test_the_docs_say_what_a_pending_council_status_does_not_mean() -> None:
         "nothing; and where the tier needs no council the status is a pass whatever a posted "
         'report says, a "not safe" one included.',
         "No status is written for a pull request that was open before the workflow existed, "
-        "until its next push; for one whose base branch does not have the workflow; or for a "
-        "fork's pull request on a commit that a branch here heads.",
+        "until its next push, or for a fork's pull request on a commit that a branch here "
+        "heads.",
     ]:
         assert sentence in section, sentence
     assert "not proof of the review: read the report." in " ".join(text.split())

@@ -51,7 +51,7 @@ push that only merges the base branch is not reviewed again.
 
 Call [`review.yml`][review] from a workflow on `pull_request_target`, one job per
 reviewer (the full caller is under [outside pull requests](#outside-pull-requests)).
-`devloop`, `devloop.toml`, the lenses and `review.feedback` come from the base branch. The
+`devloop`, `devloop.toml`, the lenses and `review.feedback` come from the default branch. The
 pull request is read only through git, so its code never runs while the key is present.
 Because the job holds a secret, its `devloop` input must be a release pin
 (`dev-loop==X.Y.Z --hash=sha256:<64 hex digits>`), a URL requirement (`git+https://...`)

@@ -183,8 +183,8 @@ first time it is wrong, including the one that fixes it. For the gate, see
   this.
 - **A job skipped by a condition reports success**, and satisfies a required check. Never
   skip a required job on some events to save a run.
-- **`pull_request_target` runs the base branch's workflow.** A new trusted workflow does
-  not run on the pull request that adds it. Require its status only after it has reported
+- **`pull_request_target` runs the default branch's workflow**, whatever the pull
+  request's base. A new trusted workflow does not run on the pull request that adds it. Require its status only after it has reported
   on a later pull request (rule 10).
 - **A review or reply event on a fork's pull request carries a read-only token.** A job
   started by `pull_request_review` or `pull_request_review_comment` cannot write a status
