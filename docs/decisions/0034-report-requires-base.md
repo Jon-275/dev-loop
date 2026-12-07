@@ -46,8 +46,9 @@ reading, which can change without a new decision:
   ("safe: base not named, …" or "not safe: base not named, …") is no council's verdict
   now. CI judges that head again (pending where a council is needed) and says why on the
   run. `devloop run` reads it the same way.
-- The `council-review` skill writes `pr`, `head` and `base` into the report right after
-  planning, so `base` is on disk before the review starts.
+- The `council-review` skill writes `head` and `base` into the report right after
+  planning, so `base` is on disk before the review starts, and `pr` once the pull
+  request exists.
 
 Not covered:
 
