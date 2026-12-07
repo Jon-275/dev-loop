@@ -17,9 +17,21 @@ def _page(name: str) -> str:
     return (ROOT / "docs" / name).read_text(encoding="utf-8")
 
 
+def _entries(nav: list[object]) -> list[object]:
+    """Return every entry of the site navigation, with each section's entries too."""
+    found: list[object] = []
+    for entry in nav:
+        found.append(entry)
+        if isinstance(entry, dict):
+            for value in entry.values():
+                if isinstance(value, list):
+                    found += _entries(value)
+    return found
+
+
 def test_the_page_is_in_the_site_navigation() -> None:
     nav = yaml.safe_load((ROOT / "mkdocs.yml").read_text(encoding="utf-8"))["nav"]
-    assert {"GitHub settings": PAGE} in nav
+    assert {"GitHub settings": PAGE} in _entries(nav)
 
 
 def test_adoption_and_the_security_model_link_the_page() -> None:
