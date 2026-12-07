@@ -49,7 +49,8 @@ council, which can change without a new decision:
 - Missing, pending, another pull request's, recorded at another base, a failure with
   no record, a mark, or a tip that cannot be read: never a pass ([decision 0003](0003-fail-closed.md)).
 - On, `Base check` may not also be in `gate.statuses` or `gate.light_blocks`, where it
-  would be read as a bare status.
+  would be read as a bare status, nor name a check in `gate.checks`, whose result the
+  status's would overwrite.
 - Requiring `Base check` on `main` is a later change to branch protection, made by hand
   with the owner once this has run clean, as the option said.
 - Accepted residual: anyone with push access can post a `Base check` status as the

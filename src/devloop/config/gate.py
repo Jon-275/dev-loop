@@ -136,7 +136,8 @@ def _base_check(table: Mapping[str, Any], checks: tuple[GateCheck, ...], read: l
     (``workflow`` and ``title``): only then are a newer run still waiting and another pull
     request's run on the same head told apart from this one's. ``Base check`` is not
     also read as a plain status (``read``: the statuses and light blocks), which would
-    take another pull request's status on the same head for this one's.
+    take another pull request's status on the same head for this one's, nor named as a
+    check, whose result its own would overwrite.
     """
     on = _bool(table.get("base_check", False), "gate.base_check")
     if not on:
@@ -153,10 +154,10 @@ def _base_check(table: Mapping[str, Any], checks: tuple[GateCheck, ...], read: l
             "gate.base_check needs the base job bound to its caller: add workflow and title, "
             'such as workflow = "base-trusted.yml", title = "Base status" (docs/gate.md)'
         )
-    if "base check" in {name.casefold() for name in read}:
+    if "base check" in {name.casefold() for name in [*read, *(c.name for c in checks)]}:
         raise ConfigError(
             "gate.base_check reads Base check for this pull request itself: remove it from "
-            "gate.statuses and gate.light_blocks"
+            "gate.statuses, gate.light_blocks and gate.checks"
         )
     return True
 

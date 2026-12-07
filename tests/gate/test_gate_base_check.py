@@ -208,11 +208,16 @@ def test_it_is_off_by_default_and_reads_as_set() -> None:
         ),
         (
             f'checks = [{JOB_ENTRY}]\nstatuses = ["Base check"]\nbase_check = true',
-            r"remove it from gate\.statuses and gate\.light_blocks",
+            r"remove it from gate\.statuses, gate\.light_blocks and gate\.checks",
         ),
         (
             f'checks = [{JOB_ENTRY}]\nlight_blocks = ["base check"]\nbase_check = true',
-            r"remove it from gate\.statuses and gate\.light_blocks",
+            r"remove it from gate\.statuses, gate\.light_blocks and gate\.checks",
+        ),
+        # A check of that name would share the status's result and be overwritten by it.
+        (
+            f'checks = [{JOB_ENTRY}, {{ name = "BASE CHECK", app = 1 }}]\nbase_check = true',
+            r"remove it from gate\.statuses, gate\.light_blocks and gate\.checks",
         ),
     ],
 )
