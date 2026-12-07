@@ -323,7 +323,7 @@ def test_dev_loops_own_council_caller_is_exactly_this() -> None:
     assert "secrets" not in (WORKFLOWS / "council-trusted.yml").read_text(encoding="utf-8")
 
 
-def test_only_one_workflow_calls_the_council_and_only_the_reviews_hold_keys() -> None:
+def test_only_one_workflow_calls_the_council_and_only_two_jobs_hold_secrets() -> None:
     """However the call is written: by path or by ``owner/repo@ref``, in either suffix."""
     callers, keyed = [], []
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
