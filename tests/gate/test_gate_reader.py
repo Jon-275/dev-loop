@@ -1740,15 +1740,36 @@ def test_a_run_that_starts_while_the_gate_reads_is_never_could_not_check() -> No
 
 
 class Refused(Hub):
-    """A hub whose token may not read workflow runs: GitHub answers 403."""
+    """A hub that refuses the workflow runs read with HTTP ``status`` (403: no scope)."""
+
+    status = 403
 
     def get(self, path: str) -> object:
-        """Answer one read; the workflow runs are refused as a token without the scope is."""
+        """Answer one read; the workflow runs are refused with ``status``."""
         if "/actions/runs?" in path:
-            refused = fb.FeedbackError(f"GitHub refused GET {path} (403)")
-            refused.status = 403
+            refused = fb.FeedbackError(f"GitHub refused GET {path} ({self.status})")
+            refused.status = self.status
             raise refused
         return super().get(path)
+
+
+class Broken(Refused):
+    """A hub on which the workflow runs read fails with a server error."""
+
+    status = 500
+
+
+def test_only_a_403_on_the_runs_read_names_actions_read(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Another failure is could not check with its own reason, not a missing scope."""
+    hub = Broken([CORE])
+    hub.statuses = [_status("Review labels", "success")]
+    hub.bound, hub.runs = [_bound_check()], [_trusted_run()]
+    assert hub.run(BOUND) == 1
+    assert hub.last[0] == "failure"
+    err = capsys.readouterr().err
+    assert "(500)" in err and "actions: read" not in err
 
 
 def test_runs_refused_for_want_of_actions_read_are_could_not_check_and_say_so(

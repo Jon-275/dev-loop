@@ -130,6 +130,9 @@ def test_a_run_that_has_not_yet_listed_what_it_calls_is_waited_for() -> None:
     # Any other rule broken is still a forgery, even while it runs.
     forged = _run(1, refs=(), status="in_progress", event="pull_request")
     assert _signal([_check(1)], [forged]) is FAILED
+    # A forgery beside an early run fails at once: it does not wait for the early one.
+    beside = [early, _run(2, event="pull_request")]
+    assert _signal([_check(1), _check(2)], beside) is FAILED
 
 
 def test_the_failure_names_where_the_forged_run_came_from() -> None:
