@@ -112,7 +112,8 @@ a commit to it.
   names another number) is left aside: it neither passes nor fails this one, since
   anyone can open such a pull request. Any other check run of that name, from any app,
   fails the gate in both lanes, and
-  the light lane waits for the check too. Only a success passes; a skipped run fails.
+  the light lane waits for the check too. Only a success passes; a skipped run fails. A run still going that lists no called
+  workflow yet keeps the check waiting.
   A workflow the pull request adds, with a job of the same name, is caught this way
   ([decision 0032](decisions/0032-dev-loop-checks-from-the-default-branch.md)).
 - The changed files are read by the two commits (base and head), not by the pull

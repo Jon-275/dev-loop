@@ -116,6 +116,22 @@ def test_the_default_branch_s_run_for_another_pull_request_neither_passes_nor_fa
     assert _signal([_check(1), theirs], [_run(1), *pulled]) is FAILED
 
 
+def test_a_run_that_has_not_yet_listed_what_it_calls_is_waited_for() -> None:
+    """A run still going with no called workflow listed yet is not a forgery, nor a pass.
+
+    Whether GitHub lists ``referenced_workflows`` before a run ends was not seen live, so
+    an otherwise trusted run still in progress with none listed keeps the check waiting.
+    Once it has ended, an empty list fails (rule 7).
+    """
+    early = _run(1, refs=(), status="in_progress")
+    assert _signal([_check(1)], [early]) is WAITING
+    assert _signal([_check(1), _check(2)], [early, _run(2)]) is WAITING
+    assert _signal([_check(1)], [_run(1, refs=())]) is FAILED
+    # Any other rule broken is still a forgery, even while it runs.
+    forged = _run(1, refs=(), status="in_progress", event="pull_request")
+    assert _signal([_check(1)], [forged]) is FAILED
+
+
 def test_the_failure_names_where_the_forged_run_came_from() -> None:
     """The log says which file and event, or which app, made it."""
     forged = _check(2)

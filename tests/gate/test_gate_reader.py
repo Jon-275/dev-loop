@@ -1649,6 +1649,7 @@ def _trusted_run(n: int = 1) -> dict[str, Any]:
         "event": "pull_request_target",
         "head_sha": HEAD,
         "display_title": "Repository PR size #7",
+        "status": "completed",
         "referenced_workflows": [
             {"path": "o/r/.github/workflows/gate.yml@x", "ref": "refs/heads/main"}
         ],
@@ -1711,6 +1712,33 @@ def test_workflow_runs_short_of_their_total_count_are_could_not_check() -> None:
     assert hub.last == ("failure", "The merge gate could not check this head; re-run it")
 
 
+class Starting(Hub):
+    """A hub on which a new run of the workflow starts as soon as the runs are listed."""
+
+    def get(self, path: str) -> object:
+        """Answer one read; after the workflow runs are listed, run 2 and its check appear."""
+        answer = super().get(path)
+        if "/actions/runs?" in path and len(self.runs) == 1:
+            self.runs.append(_trusted_run(2))
+            self.bound.append({**_bound_check(2), "status": "in_progress", "conclusion": None})
+        return answer
+
+
+def test_a_run_that_starts_while_the_gate_reads_is_never_could_not_check() -> None:
+    """Check runs are read before workflow runs, so every check run read has its run.
+
+    A run started between the two reads would otherwise show a check run whose suite
+    has no workflow run, and the gate would fail the head as could not check.
+    """
+    hub = Starting([CORE])
+    hub.statuses = [_status("Review labels", "success")]
+    hub.bound, hub.runs = [_bound_check()], [_trusted_run()]
+    assert hub.run(BOUND) == 0
+    # The first pass judged before run 2 started; the second waits for it.
+    assert hub.states == ["pending", "success", "pending"]
+    assert hub.last[1].endswith("waiting for PR size")
+
+
 def test_a_check_run_whose_suite_has_no_run_is_could_not_check() -> None:
     """The Actions app's check run with no workflow run on the head is not judged."""
     hub = _measured()
@@ -1720,7 +1748,7 @@ def test_a_check_run_whose_suite_has_no_run_is_could_not_check() -> None:
 
 
 @pytest.mark.parametrize(
-    "missing", ["path", "event", "head_sha", "display_title", "referenced_workflows"]
+    "missing", ["path", "event", "head_sha", "display_title", "referenced_workflows", "status"]
 )
 def test_a_run_missing_a_field_is_could_not_check(missing: str) -> None:
     """Never a pass, and never a guess about what the run was."""

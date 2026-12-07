@@ -413,6 +413,7 @@ class WorkflowRun:
         head_sha: The commit it ran for.
         title: Its ``display_title``: what its ``run-name`` says.
         refs: The ref of each workflow it called.
+        status: ``queued``, ``in_progress`` or ``completed``.
 
     """
 
@@ -422,8 +423,13 @@ class WorkflowRun:
     head_sha: str
     title: str
     refs: tuple[str, ...]
+    status: str = "completed"
 
 
+#: What :func:`judged_for` answers for a run that is the default branch's in every way it
+#: can yet tell, but is still going and lists no called workflow: no pull request has
+#: number 0.
+NOT_YET = 0
 #: The number a bound workflow's ``run-name`` ends with: ``#`` and a pull request's number.
 _NUMBER = re.compile(r"#([1-9][0-9]*)", re.ASCII)
 
@@ -433,7 +439,8 @@ def judged_for(
 ) -> int | None:
     """Return the pull request a run of ``check``'s workflow on the default branch judged.
 
-    None when ``found`` is not such a run. It must be the check's app's, on ``head``, and
+    None when ``found`` is not such a run, and :data:`NOT_YET` for one that would be but
+    is still going and lists no called workflow yet. It must be the check's app's, on ``head``, and
     its check suite exactly one workflow run: started by ``pull_request_target`` (GitHub
     runs that event from the default branch, for a pull request into any branch), of the
     configured file exactly, on ``head``, every workflow it calls (at least one) taken
@@ -449,10 +456,13 @@ def judged_for(
         run.event == "pull_request_target"
         and of_workflow(run.path, f".github/workflows/{check.workflow}")
         and run.head_sha == head
-        and bool(run.refs)
         and all(ref == f"refs/heads/{default}" for ref in run.refs)
     )
-    return int(number.group(1)) if trusted and number else None
+    if not trusted or not number:
+        return None
+    if not run.refs:
+        return NOT_YET if run.status != "completed" else None
+    return int(number.group(1))
 
 
 def origin_signal(
@@ -478,11 +488,14 @@ def origin_signal(
     judged = {run.id: judged_for(run, runs, check, head=head, default=default) for run in named}
     foreign = [run for run in named if judged[run.id] is None]
     ours = [run for run in named if judged[run.id] == number]
+    early = [run for run in named if judged[run.id] == NOT_YET]
     if foreign:
         first = min(foreign, key=lambda run: run.id)
         made = [run for run in runs if run.suite == first.suite]
         source = f"{made[0].path} {made[0].event}" if len(made) == 1 else f"app {first.app}"
         return Signal.FAILED, f"a check run from {source}"
+    if early:
+        return Signal.WAITING, "a run has not yet listed the workflows it calls"
     if not ours:
         return Signal.WAITING, "no run yet"
     newest = max(ours, key=lambda run: run.id)

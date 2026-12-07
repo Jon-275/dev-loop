@@ -458,6 +458,7 @@ def _workflow_run(record: Mapping[str, Any]) -> rules.WorkflowRun:
     """Return one workflow run of the API as the gate reads it; raises when a field is missing."""
     called = _records(record.get("referenced_workflows"))
     return rules.WorkflowRun(
+        status=_text(record.get("status"), "a workflow run's status"),
         suite=_whole(record.get("check_suite_id"), "a workflow run's suite"),
         path=_text(record.get("path"), "a workflow run's file"),
         event=_text(record.get("event"), "a workflow run's event"),
@@ -467,23 +468,26 @@ def _workflow_run(record: Mapping[str, Any]) -> rules.WorkflowRun:
     )
 
 
+def _bound_check_runs(hub: GitHub, repo: str, sha: str, check: GateCheck) -> list[rules.CheckRun]:
+    """Return every check run of ``check``'s name on ``sha``, from any app and of every attempt."""
+    query = f"check_name={quote(check.name, safe='')}&filter=all"
+    listed = _pages(hub, f"repos/{repo}/commits/{sha}/check-runs?{query}", "check_runs")
+    return [_check_run(record) for record in listed]
+
+
 def _origin(
-    hub: GitHub,
-    repo: str,
     pull: Mapping[str, Any],
     check: GateCheck,
+    found: Sequence[rules.CheckRun],
     on_head: Sequence[Mapping[str, Any]],
 ) -> tuple[rules.Signal, str]:
     """Return the signal of ``check``, bound to its workflow, on the head of ``pull``.
 
-    Every check run of the check's name is read, from any app and of every attempt
-    (``filter=all``), with the workflow runs on the head (``on_head``). The check's app's
-    run whose suite names no workflow run read is could not check, never a pass.
+    ``found`` are its check runs, read before the workflow runs on the head (``on_head``),
+    so a run that starts between the two reads has its workflow run listed. The check's
+    app's run whose suite names no workflow run read is could not check, never a pass.
     """
     sha = str(_field(pull, "head", "sha"))
-    query = f"check_name={quote(check.name, safe='')}&filter=all"
-    listed = _pages(hub, f"repos/{repo}/commits/{sha}/check-runs?{query}", "check_runs")
-    found = [_check_run(record) for record in listed]
     suites = {run.suite for run in found if run.app == check.app}
     runs = [_workflow_run(record) for record in on_head if record.get("check_suite_id") in suites]
     if suites - {run.suite for run in runs}:
@@ -518,14 +522,21 @@ def _verdict(
     needed = {context: rules.status_signal(statuses, context) for context in gate.statuses}
     bound: dict[str, rules.Signal] = {}
     why: dict[str, str] = {}
+    # The check runs first, then the workflow runs: a check run's workflow run exists
+    # before the check run does, so every check run read has its run in the later read.
+    checked = {
+        check.name: _bound_check_runs(hub, repo, sha, check)
+        for check in gate.checks
+        if check.workflow
+    }
     on_head: list[dict[str, Any]] = []
-    if any(check.workflow for check in gate.checks):
+    if checked:
         # Every workflow run on the head, read whole: a full last page is could not check.
         path = f"repos/{repo}/actions/runs?head_sha={sha}"
         on_head = _pages(hub, path, "workflow_runs", counted=True)
     for check in gate.checks:
         if check.workflow:
-            signal, why[check.name] = _origin(hub, repo, pull, check, on_head)
+            signal, why[check.name] = _origin(pull, check, checked[check.name], on_head)
             needed[check.name] = bound[check.name] = signal
             continue
         query = f"check_name={quote(check.name, safe='')}&app_id={check.app}"
