@@ -10,12 +10,16 @@ from __future__ import annotations
 import argparse
 import fcntl
 import os
+import signal
 import sys
-from collections.abc import Mapping, Sequence
+import threading
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 
 from devloop.cli_args import add_root
 from devloop.config import CONFIG_FILE, ConfigError, Run, load_config
 from devloop.git import GitTimeout
+from devloop.run.api import raise_stopped
 from devloop.run.github import for_clone
 from devloop.run.ledger import Ledger, LedgerError
 from devloop.run.local import Clone
@@ -126,7 +130,8 @@ def _run(clone: Clone, base: str, ledger: Ledger) -> int:
         return _fail(f"run.base at {trusted[:12]} is {run.base!r}, not {base!r}")
     print(f"{ISOLATION} {authority(run)}")
     world = Real(clone, github, run, rules.gate.context)
-    stop = Machine(run, rules.tiers, rules.council.require_status, world, ledger).loop()
+    with stops_raise():
+        stop = Machine(run, rules.tiers, rules.council.require_status, world, ledger).loop()
     print(f"devloop run stopped ({stop.kind}): {printable(stop.reason)}")
     for wait in stop.waiting:
         print(f"  waiting for you: {printable(wait)}")
@@ -134,6 +139,31 @@ def _run(clone: Clone, base: str, ledger: Ledger) -> int:
         if problem:
             print(f"devloop run: {printable(problem)}", file=sys.stderr)
     return EXIT[stop.kind]
+
+
+@contextmanager
+def stops_raise() -> Iterator[None]:
+    """Make SIGTERM and a hangup raise Stopped while the loop runs, as Ctrl-C raises.
+
+    The loop then records the stop, not judged, and the run exits 3, instead of the
+    process dying with nothing written. Only a signal at its default is taken: one the
+    caller ignores stays ignored (a hangup under ``nohup``), and a caller's own handler
+    keeps it. Judging and sessions still take the signal from this handler, kill their
+    process group, and only then stop the run. The handlers are put back after. Off the
+    main thread nothing is installed.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    before = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGHUP)}
+    for number, handler in before.items():
+        if handler == signal.SIG_DFL:
+            signal.signal(number, raise_stopped)
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
 
 
 def _owner(ledger: Ledger, accept: str | None, release: str | None) -> int:

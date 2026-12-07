@@ -44,10 +44,12 @@ from devloop.run.api import (
     SessionOutcome,
     Status,
     Stop,
+    Stopped,
     Unfinished,
     UnknownCommit,
     World,
     WorldError,
+    holding,
 )
 from devloop.run.ledger import Ledger, LedgerError
 from devloop.run.tiers import effective_tier, protected
@@ -99,17 +101,35 @@ class Machine:
         """Work until a stop rule fires; write the stop to the ledger, then a note.
 
         A stop that cannot be written is said in the stop itself, never hidden. A git
-        that did not answer (GitTimeout) is not judged, as a WorldError is. Any other
-        error still writes a stop and a note, and is raised again.
+        that did not answer (GitTimeout) is not judged, as a WorldError is. Ctrl-C,
+        SIGTERM or a hangup at any step (KeyboardInterrupt, or :class:`Stopped` under
+        ``devloop run``'s handlers) is not judged too: "interrupted by" the signal, as
+        when it stops the judge. Any other error still writes a stop and a note, and is
+        raised again. While the stop is written, a stopping signal is noted and dropped
+        (:func:`~devloop.run.api.holding`), so the stop already decided is written whole.
         """
         failure: BaseException | None = None
         try:
             stop = self._turns()
         except (WorldError, LedgerError, GitTimeout) as error:  # a stall is never an answer
             stop = Stop("not_judged", f"not judged: {error}")
+        except (KeyboardInterrupt, Stopped) as error:  # the owner stopped the run: no bug
+            by = "interrupted by SIGINT" if isinstance(error, KeyboardInterrupt) else str(error)
+            stop = Stop("not_judged", f"not judged: {by}")
         except Exception as error:
             failure = error
             stop = Stop("not_judged", f"not judged: {type(error).__name__}: {error}")
+        with holding(deliver=False):  # the run is stopping already
+            stop = self._written(stop)
+        if failure is not None:
+            raise failure
+        return stop
+
+    def _written(self, stop: Stop) -> Stop:
+        """Write ``stop``, with the tasks that wait, to the ledger and to a note; return it.
+
+        A write that fails is said in the stop returned, never hidden.
+        """
         try:
             aside = self._aside()
             waiting = tuple(f"{t}: {self._said(t, why)}" for t, why in sorted(aside.items()))
@@ -124,8 +144,6 @@ class Machine:
             self.world.note(stop.task, stop)
         except WorldError as error:
             stop = replace(stop, note_error=str(error))
-        if failure is not None:
-            raise failure
         return stop
 
     def _turns(self) -> Stop:

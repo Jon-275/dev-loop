@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import signal
 import stat
 from collections.abc import Sequence
 from pathlib import Path
@@ -12,16 +13,19 @@ from pathlib import Path
 import pytest
 from conftest import git
 
+from devloop import cli as devloop_cli
 from devloop.cli import main
 from devloop.config import Run
 from devloop.run import agent
 from devloop.run import cli as run_cli
+from devloop.run.api import Stopped
 from devloop.run.github import GitHub
 from devloop.run.ledger import Ledger
 from devloop.run.local import Clone
 from devloop.run.machine import Answer, Machine, PullRequest, Stop, WorldError
 from devloop.run.world import Real
 from devloop.task_file import Task
+from devloop.task_records import TaskFile
 from devloop.task_store import read_records
 
 ACCEPT = "test -f src/done"
@@ -143,6 +147,48 @@ def test_a_run_whose_tasks_are_merged_is_done_and_says_so(
     assert "Sessions are not isolated" in out and "type yes" in out
     assert "devloop run stopped (done): every task is merged" in out
     assert "every task is merged" in (root / ".devloop" / "notes" / "main.md").read_text()
+
+
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM], ids=["SIGINT", "SIGTERM"])
+def test_a_run_stopped_between_steps_says_so_writes_the_stop_and_exits_3(
+    number: int,
+    root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    stops_at_default: None,
+) -> None:
+    monkeypatch.setattr(run_cli, "for_clone", lambda *_: GitHub("main", "o/r", FakeGitHub(root)))
+    _merged(root)
+    read = Real.tasks
+
+    def stopped(self: Real, trusted: str) -> TaskFile:
+        """Read the tasks as the run does, after a stop arrives."""
+        signal.raise_signal(number)
+        return read(self, trusted)
+
+    monkeypatch.setattr(Real, "tasks", stopped)
+    assert main(["run", "--root", str(root)]) == 3
+    reason = f"not judged: interrupted by {signal.Signals(number).name}"
+    assert f"devloop run stopped (not_judged): {reason}" in capsys.readouterr().out
+    events = Ledger(Clone(root, "main").home / "ledger.jsonl").events()
+    assert [e["reason"] for e in events if e["event"] == "stop"] == [reason]
+    assert reason in (root / ".devloop" / "notes" / "main.md").read_text()
+    assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP], ids=["SIGTERM", "SIGHUP"])
+def test_a_stop_that_escapes_the_loop_exits_as_a_signal_with_no_traceback(
+    number: int, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Outside the loop's hold a Stopped can still escape: 128 + its number, not a bug."""
+
+    def stopped(argv: Sequence[str]) -> int:
+        """Stop as a signal would, outside the loop."""
+        raise Stopped(number)
+
+    monkeypatch.setattr(devloop_cli, "main", stopped)
+    assert devloop_cli.entry(["run"]) == 128 + number
+    assert "Traceback" not in capsys.readouterr().err
 
 
 def test_a_second_run_in_the_same_clone_is_refused(root: Path) -> None:

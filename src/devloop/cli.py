@@ -25,6 +25,7 @@ from devloop.git import GitTimeout, failure
 from devloop.init import CALLERS, from_flags
 from devloop.merge_rev import PR_EVENTS, merge_doubt
 from devloop.rules import base_config
+from devloop.run.api import Stopped
 from devloop.size import run as run_size
 from devloop.sync import Change, SyncError, apply
 
@@ -578,7 +579,8 @@ def entry(argv: list[str] | None = None, environ: Mapping[str, str] | None = Non
     an error's traceback and an exit's message included, so text from a pull request
     cannot reach the job log as a workflow command. The exit codes are ``main``'s own;
     a git that did not answer is 2 with git's command named (never a traceback), any
-    other uncaught error 1 and an interrupt 130.
+    other uncaught error 1, an interrupt 130, and SIGTERM or a hangup that ``devloop
+    run`` did not record 128 plus the signal's number.
     """
     with job_log.guard(os.environ if environ is None else environ):
         try:
@@ -591,6 +593,9 @@ def entry(argv: list[str] | None = None, environ: Mapping[str, str] | None = Non
         except KeyboardInterrupt:
             traceback.print_exc()
             return 130
+        except Stopped as stop:  # SIGTERM or a hangup, outside where devloop run records it
+            print(f"devloop: {stop}", file=sys.stderr)
+            return 128 + stop.number
         except GitTimeout as error:  # an error, never an answer: plain, like the others
             print(f"devloop: {error}", file=sys.stderr)
             return 2

@@ -7,9 +7,13 @@ this, so they are tested with fakes; ``devloop.run.world`` is the real one.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import signal
+import threading
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from types import FrameType
+from typing import Literal, NoReturn, Protocol
 
 from devloop.task_file import Task
 from devloop.task_records import TaskFile
@@ -43,6 +47,62 @@ class Unfinished(WorldError):
     The loop sets that task aside for the owner, with the message (what to do), and
     goes on with the others.
     """
+
+
+#: The signals that stop a run: Ctrl-C, SIGTERM and a hangup.
+STOPPING = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+class Stopped(BaseException):
+    """SIGTERM or a hangup stopped the run (Ctrl-C raises KeyboardInterrupt): ``number``.
+
+    A BaseException, never an Exception or a WorldError: no ``except WorldError`` or
+    ``except Exception`` on the way can read a stop as a step that failed (or one that
+    may have worked), so nothing goes on after it. Only :meth:`Machine.loop
+    <devloop.run.machine.Machine.loop>` catches it, and stops the run not judged.
+    """
+
+    def __init__(self, number: int) -> None:
+        """Keep the signal's number."""
+        super().__init__(f"interrupted by {signal.Signals(number).name}")
+        self.number = number
+
+
+def raise_stopped(number: int, frame: FrameType | None) -> NoReturn:
+    """Raise :class:`Stopped`: ``devloop run``'s handler for SIGTERM and a hangup."""
+    raise Stopped(number)
+
+
+@contextmanager
+def holding(deliver: bool) -> Iterator[None]:
+    """Hold Ctrl-C, SIGTERM and a hangup while the block runs, so it is never cut short.
+
+    Only a default handler (SIG_DFL, Python's Ctrl-C handler, or :func:`raise_stopped`)
+    is replaced, by one that notes the signal: a signal the caller ignores stays ignored,
+    and a caller's own handler keeps it. The handlers are put back after; then, when
+    ``deliver``, the first signal noted goes to its handler, as if it came just then.
+    Off the main thread nothing is installed.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    noted: list[int] = []
+
+    def note(number: int, frame: FrameType | None) -> None:
+        """Note the signal; it is delivered, or dropped, once the block is done."""
+        noted.append(number)
+
+    before = {number: signal.getsignal(number) for number in STOPPING}
+    for number, handler in before.items():
+        if handler in (signal.SIG_DFL, signal.default_int_handler, raise_stopped):
+            signal.signal(number, note)
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+        if deliver and noted:
+            signal.raise_signal(noted[0])
 
 
 @dataclass(frozen=True)

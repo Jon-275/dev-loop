@@ -31,6 +31,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeGuard
 
+from devloop.run.api import holding
+
 VERSION = 1
 EVENTS = ("start", "end", "stop", "accept-unknown", "wait", "release", "posted", "dropped", "box")
 #: A box's id, its kinds, and the states a ``box`` event records (``devloop.run.box``).
@@ -289,7 +291,10 @@ class Ledger:
             os.close(folder)
 
     def append(self, event: str, task: str | None, **fields: object) -> None:
-        """Append one event and flush it, and its seal, to disk before returning."""
+        """Append one event and flush it, and its seal, to disk before returning.
+
+        Ctrl-C, SIGTERM or a hangup during the write is delivered once it is done.
+        """
         if event not in EVENTS:
             raise ValueError(f"unknown run event {event!r}")
         record = {"v": VERSION, "event": event, "task": task, **fields}
@@ -299,18 +304,21 @@ class Ledger:
         data = line.encode("ascii") + b"\n"
         before = self._current()
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            created = not self.path.exists()
-            self._seal_as(before, data)
-            handle = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-            with open(handle, "ab", buffering=0) as out:  # one unbuffered write
-                if out.write(data) != len(data):
-                    raise LedgerError(f"{self.path}: an event was cut short")
-                os.fsync(out.fileno())
-            if created:  # the new file's name is durable only once its folder is
-                self._sync_folder()
-            self._seen = before + data
-            self._seal_as(self._seen, None)
+            # A stop between the write and ``_seen`` would make the next append read
+            # this event as a byte the loop did not write: it is held until both agree.
+            with holding(deliver=True):
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                created = not self.path.exists()
+                self._seal_as(before, data)
+                handle = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+                with open(handle, "ab", buffering=0) as out:  # one unbuffered write
+                    if out.write(data) != len(data):
+                        raise LedgerError(f"{self.path}: an event was cut short")
+                    os.fsync(out.fileno())
+                if created:  # the new file's name is durable only once its folder is
+                    self._sync_folder()
+                self._seen = before + data
+                self._seal_as(self._seen, None)
         except OSError as error:
             raise LedgerError(f"the run ledger {self.path} cannot be written: {error}") from error
 

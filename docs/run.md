@@ -47,10 +47,15 @@ devloop run --accept-unknown-tokens <task>   # accept sessions whose tokens are 
 - **Answer.** When a pull request is ready, the loop asks on the terminal and lists the
   first 20 paths the change touches. Only `yes`, typed after the question, merges.
   Anything typed earlier is thrown away.
-- **Stop.** Ctrl-C, SIGTERM or a hangup during a session or while the loop judges kills
-  the running process group and stops the run *not judged*. At any other moment the
-  process ends at once. Either way, the next run carries on from the ledger, the task
-  records and GitHub.
+- **Stop.** Ctrl-C, SIGTERM or a hangup at any step stops the run *not judged*: it
+  writes `not judged: interrupted by <signal>` to the ledger and to the note, and exits
+  3. During a session or while the loop judges, it first kills the running process
+  group. A signal while a ledger event is written takes effect once it is written. One
+  while the stop is written is dropped, so a second Ctrl-C does not end the run then:
+  the note's git commands can take up to 60 s each, and only Ctrl-\ or SIGKILL ends it
+  sooner. If a Ctrl-C at the terminal also stops the note's git, the note is not
+  written and the run says so. A hangup ignored under `nohup` stays ignored. The next
+  run carries on from the ledger, the task records and GitHub.
 - **End.** It prints `devloop run stopped (<kind>): <reason>` and a line
   `waiting for you: <task>: <why>` for each task that waits. It writes the stop to the
   ledger and to the task's notes, with what to do next.
@@ -203,7 +208,7 @@ each long wait, so a block you set during a run takes effect at the next step.
 - a session was interrupted, or the agent could not start;
 - merged work could not be checked on the base;
 - the pull request could not be opened, or merged at the judged head;
-- you stopped the run while it judged (Ctrl-C, SIGTERM or a hangup);
+- you stopped the run (Ctrl-C, SIGTERM or a hangup);
 - an error the loop did not expect (it is also raised).
 
 Fix what the reason names and run `devloop run` again.
