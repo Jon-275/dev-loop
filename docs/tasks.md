@@ -116,8 +116,7 @@ two full reads per task. Nothing is judged when:
   `core.excludesFile`, an uncommitted `.gitignore`). A tool cache with its own
   `.gitignore` of `*` (pytest, mypy, ruff, uv) is such a file: commit a line for it to
   the project's `.gitignore` (`.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`);
-- the file system has no file modes (`core.fileMode` false), so every executable reads
-  as changed;
+- a tracked file's mode differs from `HEAD`, even when `core.fileMode` is false;
 - git's work tree is not the project root (`core.worktree` elsewhere, or a bare clone).
 
 Files ignored by the committed `.gitignore` files (`.venv`, `.env`) are not looked at.
@@ -138,15 +137,15 @@ could not run; 128 and over: killed) is not judged.
 | `regressed` | It had passed with this text (or is merged and had passed), and now fails. | Back to `in_progress` (a merged task stays `merged`), with the failing commit. |
 | `failed` | It never passed with this text: unfinished work. | Nothing. |
 | `not judged` | It could not be judged; the cause is printed. | Nothing. |
-| `not run` | The task is `blocked`, or an earlier task stopped the run. | Nothing. |
+| `not run` | The task is `blocked`. | Nothing. |
 
 Not judged is never a pass and never a fail. Besides the clean-commit causes above, a task
 is not judged when a git command failed, the command timed out or was interrupted, the
 pass it would contradict is on another branch's history, or a record changed while the
 command ran. The command can write the records file as well as you can, so verify reads
 every record before and after each run. If another task's record changed, the run is not
-judged, the ids are named, the rest are not run, and the changed records are kept as they
-are.
+judged, the ids are named, and the changed records are kept as they are. The tasks after
+it are then skipped: each is `not judged`, with a cause that starts `not run:`.
 
 | Exit | Meaning |
 |---|---|
@@ -167,7 +166,9 @@ escapes the kill at the timeout.
 
 ## Which task is next
 
-`devloop status` and `devloop run` choose the next task in this order:
+`devloop status`, and `devloop run` when it picks new work, choose the next task in this
+order. (`devloop run` first takes a task with an open pull request to its review: see
+[what one turn does](run.md#what-one-turn-does).)
 
 1. a task that passed and now fails (a regression);
 2. a `stale` task, to verify again;

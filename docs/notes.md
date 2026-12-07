@@ -70,7 +70,9 @@ its whole branch, and a read returns only the notes of the branch asked for.
 
 The command stops with exit code 2 when:
 
-- the branch's file name would be over 255 bytes (each `/` is three: `%2F`);
+- the branch's file name would be over 255 bytes (each `/` is three: `%2F`): `add` exits
+  2; `show` returns no notes while the notes folder does not exist, and exits 2 once it
+  does;
 - the repository is bare, so its worktrees have no main checkout;
 - it runs on Windows;
 - git is older than 2.36: "not a git repository, or git is older than 2.36".
