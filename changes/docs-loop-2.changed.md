@@ -1,0 +1,1 @@
+- **Benchmark and status docs rewritten.** The benchmark page matches the 0.15.0 scorecard (trials, hidden tests, tokens by kind, Gemini CLI, `trial-<n>/` folders), and both pages are shorter and plainer.
