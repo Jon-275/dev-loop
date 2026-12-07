@@ -1,0 +1,159 @@
+# dev-loop's own "Merge gate": gate.yml word for word, with actions: read added to the
+# gate job, so the gate may list the workflow runs on the head: the merge gate's check of
+# where dev-loop's own checks came from needs them (decision 0032). Until that check is
+# configured it runs exactly as gate.yml does. Adopters keep gate.yml, which asks for no actions scope; nothing here
+# grants actions: write. tests/test_gate_workflow.py keeps the two the same.
+#
+# Called only by dev-loop's own workflows (review-trusted.yml, labels-replies.yml,
+# repository-pr-checks.yml, repository-pr-size.yml), never from another repository.
+name: Merge gate, bound checks
+
+on:
+  workflow_call:
+    inputs:
+      devloop:
+        description: Where to install devloop from (a uv requirement, or . in dev-loop itself)
+        required: true
+        type: string
+      pr:
+        description: The pull request number, when the event does not name one
+        required: false
+        type: string
+        default: ""
+      context:
+        description: >-
+          The status's name, the same as gate.context in devloop.toml. A run that breaks
+          before devloop starts reports under it, and runs queue per name, so a second
+          gate can be reported beside another one.
+        required: false
+        type: string
+        default: Merge gate
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Merge gate run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    # One evaluation of a pull request at a time, in whichever workflow called this:
+    # devloop reads, then posts, so two runs at once could leave the older answer over
+    # the newer one. A run is never stopped part-way; while one runs, only the newest
+    # waiting run is kept, and it reads last.
+    concurrency:
+      group: merge-gate-${{ github.repository }}-${{ inputs.context }}-${{ github.event.pull_request.number || inputs.pr }}
+      cancel-in-progress: false
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      GH_TOKEN: ${{ github.token }}
+      PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Find the head commit
+        id: head
+        run: |
+          gh_api() {  # gh api; tried again after 2 s, then 4 s, on HTTP 429, a 5xx or a lost connection
+            local try out err
+            err="$(mktemp)"
+            for try in 1 2 3; do
+              if out="$(gh api "$@" 2>"$err")"; then
+                if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+                return 0
+              fi
+              case "$(<"$err")" in
+                *"HTTP 429"* | *"HTTP 5"[0-9][0-9]* | *"error connecting to"* | *' "https://'*'": '*) ;;
+                *) break ;;
+              esac
+              if [ "$try" -lt 3 ]; then sleep "$((try * 2))"; fi
+            done
+            { printf '%s\n' "$out"; cat "$err"; } >&2
+            return 1
+          }
+          case "$PR_NUMBER" in
+            ''|*[!0-9]*) echo "::error title=Merge gate::PR_NUMBER must be a number"; exit 1 ;;
+          esac
+          # The head as it is now, not as the event saw it: a run that waited its turn
+          # judges the current head, and a failure must be reported on that commit.
+          sha="$(gh_api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .head.sha)"
+          case "$sha" in
+            *[!0-9a-f]*|'') echo "::error title=Merge gate::no head commit"; exit 1 ;;
+          esac
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the default branch (the code and settings that run)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.7"
+          python-version: "3.12.14"
+          enable-cache: false
+
+      - name: Install devloop
+        env:
+          DEVLOOP: ${{ inputs.devloop }}
+        run: |
+          constraints="$RUNNER_TEMP/devloop-build-constraints.txt"
+          cat > "$constraints" <<'CONSTRAINTS'
+          hatchling==1.33.0 --hash=sha256:415290b84f464d2884303fca8974d38e7b85579069fab02a15db0828fbb1446d
+          packaging==26.4 --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+          pathspec==1.1.1 --hash=sha256:a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189
+          pluggy==1.7.0 --hash=sha256:7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec
+          tomlkit==0.15.3 --hash=sha256:a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1
+          trove-classifiers==2026.9.21.13 --hash=sha256:8b1ff4f9c191b1040b71c37f1e445ab99732911e3cd91de52838453a854d7a17
+          CONSTRAINTS
+          uv tool install --build-constraints "$constraints" --require-build-hashes "$DEVLOOP"
+
+      - name: Decide and post the status
+        id: gate
+        timeout-minutes: 5 # a hung step fails, so the step below still reports it
+        env:
+          GATE_CONTEXT: ${{ inputs.context }}
+        # --context: devloop refuses to start when devloop.toml names another status,
+        # so the name this workflow reports a broken run under is the name devloop posts.
+        run: >-
+          devloop gate --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --run-url "$RUN_URL"
+          --context="$GATE_CONTEXT"
+
+      - name: Report a run that could not check
+        # devloop's exit code is not its verdict: it fails only when it could not check.
+        # The name is this workflow's context input, which devloop has checked against
+        # gate.context, so a run that broke at any point reports under the right name.
+        # It reports on the head devloop judged (its sha output, written as soon as it
+        # knows the head), else on the head the first step found.
+        if: >-
+          failure() && (steps.gate.outputs.sha != '' || steps.head.outputs.sha != '')
+        env:
+          SHA: ${{ steps.gate.outputs.sha || steps.head.outputs.sha }}
+          CONTEXT: ${{ inputs.context }}
+        run: |
+          gh_api() {  # gh api; tried again after 2 s, then 4 s, on HTTP 429, a 5xx or a lost connection
+            local try out err
+            err="$(mktemp)"
+            for try in 1 2 3; do
+              if out="$(gh api "$@" 2>"$err")"; then
+                if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+                return 0
+              fi
+              case "$(<"$err")" in
+                *"HTTP 429"* | *"HTTP 5"[0-9][0-9]* | *"error connecting to"* | *' "https://'*'": '*) ;;
+                *) break ;;
+              esac
+              if [ "$try" -lt 3 ]; then sleep "$((try * 2))"; fi
+            done
+            { printf '%s\n' "$out"; cat "$err"; } >&2
+            return 1
+          }
+          gh_api "repos/${GITHUB_REPOSITORY}/statuses/${SHA}" -f state=failure \
+            -f "context=${CONTEXT}" -f "description=The merge gate could not run; re-run it" \
+            -f "target_url=${RUN_URL}"
