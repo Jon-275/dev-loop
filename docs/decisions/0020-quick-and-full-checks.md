@@ -20,6 +20,9 @@ Later the same day the owner answered four questions that arose while building i
 - Whether dev-loop's own CI should fold the changelog check into the required
   `hygiene / devloop doctor` job, so an invalid fragment blocks the merge: "Fold it in
   (Recommended)".
+  Since [decision 0032](0032-dev-loop-checks-from-the-default-branch.md) the changelog
+  check runs from the default branch as its own required check, `Changelog from base`,
+  and that job runs only `devloop doctor --check`.
 - Whether the shared council caller template for every project should skip drafts and
   edits that keep the base, as dev-loop's own caller does: "Yes, separate PR
   (Recommended)".

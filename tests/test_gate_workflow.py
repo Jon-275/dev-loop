@@ -23,7 +23,7 @@ from devloop.gate import rules
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 GATE = "./.github/workflows/gate.yml"
-#: dev-loop's own callers judge checks bound to their workflow, which reads workflow runs:
+#: dev-loop's own callers: its gate may read workflow runs (decision 0032), so they call
 #: gate.yml's copy with actions: read, so adopters' gate.yml asks for no actions scope.
 OWN_GATE = "./.github/workflows/gate-bound.yml"
 PERMISSIONS = {
@@ -289,7 +289,7 @@ def test_dev_loop_s_gate_copy_is_gate_yml_with_actions_read_and_nothing_else() -
     """A change to gate.yml that the copy does not follow fails here, and the other way round.
 
     The copy differs only in its description, its name and one ``actions: read`` line in
-    the gate job's permissions, which the checks bound to their workflow need.
+    the gate job's permissions, so the gate may read workflow runs.
     """
     copy = _body("gate-bound.yml")
     added = [i for i, line in enumerate(copy) if line == "      actions: read"]

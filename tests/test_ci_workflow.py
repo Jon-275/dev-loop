@@ -1,9 +1,8 @@
 """dev-loop's own CI: fewer runner slots and faster steps, with the same required checks.
 
 What must hold: every required check ci.yml produces keeps its name and runs on every
-event (never skipped into success); the folded hygiene job runs what the shared
-``pr-validation.yml`` runs; no job restores or saves a cache; and the tests run in
-parallel.
+event (never skipped into success); the hygiene job runs only ``devloop doctor --check``;
+no job restores or saves a cache; and the tests run in parallel.
 """
 
 from __future__ import annotations
@@ -18,7 +17,6 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 #: The required checks this workflow produces (branch protection on main names them).
 REQUIRED = {"check": "check", "hygiene": "hygiene / devloop doctor"}
-PR_ONLY = "${{ github.event_name == 'pull_request' }}"
 
 
 def _load(name: str) -> dict[Any, Any]:
@@ -49,30 +47,24 @@ def test_every_required_check_keeps_its_name_and_runs_on_every_event() -> None:
     assert len(names) == len(set(names))  # no second job can report a required name
 
 
-def test_the_folded_hygiene_job_runs_what_the_shared_workflow_runs() -> None:
-    """The documents-only answer, the layout check and the changelog, with the same flags.
+def test_ci_hygiene_runs_only_doctor() -> None:
+    """The hygiene job runs only the layout check, on the pull request's own tree.
 
-    One job, the required one: an invalid changelog fragment blocks the merge (the
-    owner's answer of 2026-12-03, "Fold it in (Recommended)").
+    The changes and changelog checks run from the default branch in
+    ``repository-pr-checks.yml`` (decision 0032); a copy here would let a pull request
+    edit the check that judges it, and nothing reads this job's outputs.
     """
-    shared = _load("pr-validation.yml")["jobs"]
+    text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    assert "devloop changes" not in text
+    assert "changelog check" not in text
     jobs = _load("ci.yml")["jobs"]
-    want = [
-        f".venv/bin/{run}"
-        for name in ("changes", "doctor", "changelog")
-        for run in _runs(shared[name])
-        if run.startswith("devloop ")
-    ]
     hygiene = jobs["hygiene"]
-    assert [run for run in _runs(hygiene) if run.startswith(".venv/bin/devloop")] == want
-    assert hygiene["outputs"] == shared["changes"]["outputs"]
-    assert hygiene["steps"][0]["with"]["fetch-depth"] == 2  # HEAD^1 is the base
-    (doctor,) = [step for step in hygiene["steps"] if "doctor" in str(step.get("run"))]
-    (changelog,) = [step for step in hygiene["steps"] if "changelog" in str(step.get("run"))]
-    # Each runs whatever the step before did, so one push shows every verdict.
-    assert doctor["if"] == "${{ !cancelled() }}"
-    assert changelog["if"] == "${{ !cancelled() && github.event_name == 'pull_request' }}"
-    assert set(jobs) == {"check", "hygiene", "main-health"}  # one slot for all three
+    assert [run for run in _runs(hygiene) if "devloop" in run] == [
+        ".venv/bin/devloop doctor --check"
+    ]
+    assert "outputs" not in hygiene
+    assert "needs.hygiene.outputs" not in text
+    assert set(jobs) == {"check", "hygiene", "main-health"}
 
 
 def test_the_tests_run_in_parallel_with_work_stealing() -> None:

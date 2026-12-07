@@ -660,9 +660,9 @@ def test_the_fetch_step_leaves_the_working_tree_alone(
     assert not (clone / "evil.py").exists() and not (clone / ".gitattributes").exists()
 
 
-# The merge gate checks where these checks came from (decision 0032) ------------------
+# dev-loop's own checks wake the merge gate when they end --------------------------------
 
-#: The gate's read of a bound check's origin: the permissions gate.yml's job asks for.
+#: The permissions gate-bound.yml's job asks for.
 GATE_PERMISSIONS = {
     "actions": "read",
     "checks": "read",
@@ -719,7 +719,7 @@ OWN_GATE_CALLERS = {
 
 
 def test_dev_loop_s_gate_callers_use_the_copy_that_may_read_workflow_runs() -> None:
-    """dev-loop binds checks to their workflow, so its gate reads runs: actions: read, no more.
+    """dev-loop's gate may read workflow runs (decision 0032): actions: read, no more.
 
     Adopters keep gate.yml, which asks for no actions scope; nothing grants actions: write.
     """

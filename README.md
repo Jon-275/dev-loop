@@ -131,8 +131,8 @@ Shared workflows run the checks, so every project's CI calls the same code:
   full-run requirement (`[gate] full_workflow`): it reads the full-checks runs and starts
   one when due ([quick and full checks](docs/checks.md)).
 - [`gate-bound.yml`](.github/workflows/gate-bound.yml): `gate.yml` word for word with
-  `actions: read`, for dev-loop's own callers only: its gate reads the workflow runs of
-  the checks it binds to their workflow (decision 0032). Adopters keep `gate.yml`.
+  `actions: read`, for dev-loop's own callers only: its gate may read workflow runs, to
+  check where dev-loop's own checks came from (decision 0032). Adopters keep `gate.yml`.
 - [`gate-wake.yml`](.github/workflows/gate-wake.yml): the last job of a full-checks
   caller, with `gate-full.yml`: starts the gate again once the full run has reported.
 - [`gate-refresh.yml`](.github/workflows/gate-refresh.yml): on a push to the default
@@ -164,7 +164,7 @@ callers show each one:
 
 | `--callers` name | Calls | This repository's caller |
 |---|---|---|
-| `validation` | `pr-validation.yml` | [`ci.yml`](.github/workflows/ci.yml) runs the same checks in its own `hygiene` job |
+| `validation` | `pr-validation.yml` | [`ci.yml`](.github/workflows/ci.yml)'s `hygiene` job runs the layout check; [`repository-pr-checks.yml`](.github/workflows/repository-pr-checks.yml) runs the documents-only answer and the changelog check on `pull_request_target`, from the default branch ([decision 0032](docs/decisions/0032-dev-loop-checks-from-the-default-branch.md)) |
 | `size` | `pr-size.yml` | [`repository-pr-size.yml`](.github/workflows/repository-pr-size.yml) runs the same check on `pull_request_target`, from the default branch ([decision 0032](docs/decisions/0032-dev-loop-checks-from-the-default-branch.md)) |
 | `drift` | `drift-check.yml` | [`repository-drift.yml`](.github/workflows/repository-drift.yml) |
 | `council` | `council.yml` | [`council-trusted.yml`](.github/workflows/council-trusted.yml) |

@@ -117,24 +117,27 @@ Done on 6 December 2026:
    required status checks of `main`, each bound to GitHub Actions (`app_id` 15368),
    beside the five already there (`check`, `hygiene / devloop doctor`,
    `Gemini review`, `Council review`, `Review labels`).
+4. The follow-up merged (#291): `ci.yml`'s `hygiene` job now runs only
+   `devloop doctor --check` and has no outputs. Open pull requests not pushed since #289
+   merged lack the new checks until a push, or a close and reopen.
 
 Still to do:
 
-4. Merge the merge gate's origin rule. Then confirm, on an open pull request's head,
+5. Merge the merge gate's origin rule. Then confirm, on an open pull request's head,
    that the three checks reported success
    (`gh api repos/Jon-275/dev-loop/commits/<head>/check-runs`) and that the trailing
    `gate` job of their workflows wrote a `Merge gate` success
    (`gh api repos/Jon-275/dev-loop/commits/<head>/statuses`).
-5. With the owner's yes, add `Merge gate` to `main`'s required status checks by hand,
+6. With the owner's yes, add `Merge gate` to `main`'s required status checks by hand,
    bound to GitHub Actions (`app_id` 15368), keeping the eight there. Until then the
    origin rule protects nothing: branch protection does not read the gate.
-6. Merge the follow-up that leaves only `devloop doctor --check` in `ci.yml`'s
-   `hygiene` job. Open pull requests not pushed since #289 merged lack the new checks
-   until a push, or a close and reopen; those whose heads were checked by the older
-   `pull_request` copies fail the gate until they are pushed again.
+   Open pull requests whose heads were checked by the older `pull_request` copies of
+   the three checks fail the gate until they are pushed again.
 
-Rollback: remove `Merge gate` and the three contexts from the required checks first,
-then revert the changes.
+Rollback, in this order so a changelog gate is required at every point: first remove
+`Merge gate` from the required checks and revert the origin rule; then revert the
+step 4 follow-up, which puts the changes and changelog steps back in `hygiene`; then
+remove the three contexts; then revert the change.
 
 ## Scope
 
