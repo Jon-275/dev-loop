@@ -7,9 +7,11 @@ this, so they are tested with fakes; ``devloop.run.world`` is the real one.
 
 from __future__ import annotations
 
+import signal
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from types import FrameType
+from typing import Literal, NoReturn, Protocol
 
 from devloop.task_file import Task
 from devloop.task_records import TaskFile
@@ -43,6 +45,30 @@ class Unfinished(WorldError):
     The loop sets that task aside for the owner, with the message (what to do), and
     goes on with the others.
     """
+
+
+#: The signals that stop a run: Ctrl-C, SIGTERM and a hangup.
+STOPPING = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+class Stopped(BaseException):
+    """SIGTERM or a hangup stopped the run (Ctrl-C raises KeyboardInterrupt): ``number``.
+
+    A BaseException, never an Exception or a WorldError: no ``except WorldError`` or
+    ``except Exception`` on the way can read a stop as a step that failed (or one that
+    may have worked), so nothing goes on after it. Only :meth:`Machine.loop
+    <devloop.run.machine.Machine.loop>` catches it, and stops the run not judged.
+    """
+
+    def __init__(self, number: int) -> None:
+        """Keep the signal's number."""
+        super().__init__(f"interrupted by {signal.Signals(number).name}")
+        self.number = number
+
+
+def raise_stopped(number: int, frame: FrameType | None) -> NoReturn:
+    """Raise :class:`Stopped`: ``devloop run``'s handler for SIGTERM and a hangup."""
+    raise Stopped(number)
 
 
 @dataclass(frozen=True)

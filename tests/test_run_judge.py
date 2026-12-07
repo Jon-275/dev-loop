@@ -8,16 +8,15 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator
+from contextlib import nullcontext
 from pathlib import Path
-from types import FrameType
-from typing import Any
 
 import pytest
 from conftest import git
 
 from devloop.git import GitTimeout, failure
 from devloop.run.api import WorldError
+from devloop.run.cli import stops_raise
 from devloop.run.judge import Interrupted, fresh, judge, stoppable
 from devloop.task_file import Task
 from devloop.task_store import read_records
@@ -381,25 +380,6 @@ def test_a_stop_during_a_gate_kills_the_gate_and_its_child(
                 os.kill(int(text), signal.SIGKILL)
 
 
-@pytest.fixture
-def stops_at_default() -> Iterator[None]:
-    """Put SIGTERM, SIGHUP and Ctrl-C at their defaults, as in a terminal; then back.
-
-    Under ``nohup`` this process ignores a hangup itself, which the judge leaves alone.
-    """
-    defaults: dict[signal.Signals, signal.Handlers | Callable[[int, FrameType | None], Any]] = {
-        signal.SIGTERM: signal.SIG_DFL,
-        signal.SIGHUP: signal.SIG_DFL,
-        signal.SIGINT: signal.default_int_handler,
-    }
-    before = {number: signal.signal(number, handler) for number, handler in defaults.items()}
-    try:
-        yield
-    finally:
-        for number, handler in before.items():
-            signal.signal(number, handler)
-
-
 def _plan(repo: Repo, acceptance: str) -> None:
     """Give the task ``acceptance`` as its command, at a new trusted commit."""
     plan = {"id": "a", "title": "A", "tier": 2, "files": ["done"], "acceptance": acceptance}
@@ -410,19 +390,25 @@ def _plan(repo: Repo, acceptance: str) -> None:
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
 @pytest.mark.parametrize("where", ["acceptance", "gate"])
+@pytest.mark.parametrize("in_run", [False, True], ids=["alone", "in-run"])
 def test_a_stop_while_a_command_runs_interrupts_the_judge(
-    repo: Repo, where: str, number: int, stops_at_default: None
+    repo: Repo, where: str, number: int, in_run: bool, stops_at_default: None
 ) -> None:
     """Never "not judged" (None), which would start another session: the run must stop.
 
-    The command signals the judge itself (its parent), then waits to be killed.
+    The command signals the judge itself (its parent), then waits to be killed. In a run
+    (``devloop run``'s own handlers set), the judge still takes the signal: it kills the
+    command and raises Interrupted, never the run's Stopped.
     """
     stop = f"kill -{signal.Signals(number).name.removeprefix('SIG')} $PPID; sleep 30"
     _plan(repo, stop if where == "acceptance" else "test -f done")
     head = repo.commit("done")
     started = time.monotonic()
-    with pytest.raises(Interrupted, match=signal.Signals(number).name):
-        repo.judge(head, *([stop] if where == "gate" else []))
+    with stops_raise() if in_run else nullcontext():
+        before = signal.getsignal(number)
+        with pytest.raises(Interrupted, match=signal.Signals(number).name):
+            repo.judge(head, *([stop] if where == "gate" else []))
+        assert signal.getsignal(number) is before
     assert time.monotonic() - started < 20  # the command was killed, not waited for
     assert signal.getsignal(number) in (signal.SIG_DFL, signal.default_int_handler)
     # The stop is forgotten: the next command runs, and the next judging is whole.

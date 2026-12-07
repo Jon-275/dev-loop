@@ -3,9 +3,12 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import FrameType
+from typing import Any
 
 import pytest
 
@@ -200,3 +203,22 @@ def pr_event(
     path = Path(git(repo, "rev-parse", "--absolute-git-dir").strip()) / "devloop-event.json"
     path.write_text(json.dumps({"pull_request": pr}), encoding="utf-8")
     return str(path)
+
+
+@pytest.fixture
+def stops_at_default() -> Iterator[None]:
+    """Put SIGTERM, SIGHUP and Ctrl-C at their defaults, as in a terminal; then back.
+
+    Under ``nohup`` this process ignores a hangup itself, which the judge leaves alone.
+    """
+    defaults: dict[signal.Signals, signal.Handlers | Callable[[int, FrameType | None], Any]] = {
+        signal.SIGTERM: signal.SIG_DFL,
+        signal.SIGHUP: signal.SIG_DFL,
+        signal.SIGINT: signal.default_int_handler,
+    }
+    before = {number: signal.signal(number, handler) for number, handler in defaults.items()}
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)

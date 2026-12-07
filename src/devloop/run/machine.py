@@ -27,15 +27,20 @@ cannot be taken back.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+import signal
+import threading
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
+from types import FrameType
 from typing import Literal
 
 from devloop.config import Run
 from devloop.git import GitTimeout
 from devloop.run.api import (
     EXIT,
+    STOPPING,
     Answer,
     Changes,
     Checks,
@@ -44,10 +49,12 @@ from devloop.run.api import (
     SessionOutcome,
     Status,
     Stop,
+    Stopped,
     Unfinished,
     UnknownCommit,
     World,
     WorldError,
+    raise_stopped,
 )
 from devloop.run.ledger import Ledger, LedgerError
 from devloop.run.tiers import effective_tier, protected
@@ -99,17 +106,35 @@ class Machine:
         """Work until a stop rule fires; write the stop to the ledger, then a note.
 
         A stop that cannot be written is said in the stop itself, never hidden. A git
-        that did not answer (GitTimeout) is not judged, as a WorldError is. Any other
-        error still writes a stop and a note, and is raised again.
+        that did not answer (GitTimeout) is not judged, as a WorldError is. Ctrl-C,
+        SIGTERM or a hangup at any step (KeyboardInterrupt, or :class:`Stopped` under
+        ``devloop run``'s handlers) is not judged too: "interrupted by" the signal, as
+        when it stops the judge. Any other error still writes a stop and a note, and is
+        raised again. While the stop is written, a stopping signal is noted and dropped
+        (:func:`_held`), so the stop already decided is written whole.
         """
         failure: BaseException | None = None
         try:
             stop = self._turns()
         except (WorldError, LedgerError, GitTimeout) as error:  # a stall is never an answer
             stop = Stop("not_judged", f"not judged: {error}")
+        except (KeyboardInterrupt, Stopped) as error:  # the owner stopped the run: no bug
+            by = "interrupted by SIGINT" if isinstance(error, KeyboardInterrupt) else str(error)
+            stop = Stop("not_judged", f"not judged: {by}")
         except Exception as error:
             failure = error
             stop = Stop("not_judged", f"not judged: {type(error).__name__}: {error}")
+        with _held():
+            stop = self._written(stop)
+        if failure is not None:
+            raise failure
+        return stop
+
+    def _written(self, stop: Stop) -> Stop:
+        """Write ``stop``, with the tasks that wait, to the ledger and to a note; return it.
+
+        A write that fails is said in the stop returned, never hidden.
+        """
         try:
             aside = self._aside()
             waiting = tuple(f"{t}: {self._said(t, why)}" for t, why in sorted(aside.items()))
@@ -124,8 +149,6 @@ class Machine:
             self.world.note(stop.task, stop)
         except WorldError as error:
             stop = replace(stop, note_error=str(error))
-        if failure is not None:
-            raise failure
         return stop
 
     def _turns(self) -> Stop:
@@ -677,3 +700,31 @@ class Machine:
             return Stop("not_judged", f"#{pr.number} did not merge at {head[:12]}", task.id)
         self.world.record(task, pr.number, merged=True)
         return None
+
+
+@contextmanager
+def _held() -> Iterator[None]:
+    """Drop Ctrl-C, SIGTERM and a hangup while the stop is written.
+
+    The run is stopping already: a signal then must not cut the ledger's stop or the
+    note in half, so the stop decided is written whole and returned. Only a default
+    handler (SIG_DFL, Python's Ctrl-C handler, or ``devloop run``'s that raises) is
+    replaced: a signal the caller ignores stays ignored, and a caller's own handler keeps
+    it. Everything is put back after. Off the main thread nothing is installed.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def drop(number: int, frame: FrameType | None) -> None:
+        """Drop the signal: the stop being written ends the run."""
+
+    before = {number: signal.getsignal(number) for number in STOPPING}
+    for number, handler in before.items():
+        if handler in (signal.SIG_DFL, signal.default_int_handler, raise_stopped):
+            signal.signal(number, drop)
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)

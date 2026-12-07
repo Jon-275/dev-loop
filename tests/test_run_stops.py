@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import random
+import signal
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import FrameType
 
 import pytest
 from run_fakes import CONFIG, TIERS, Crash, FakePR, FakeWorld
 
 from devloop.config import Run
 from devloop.run import machine
-from devloop.run.api import Unfinished, UnknownCommit
+from devloop.run.api import EXIT, Unfinished, UnknownCommit
+from devloop.run.cli import stops_raise
 from devloop.run.ledger import Ledger
 from devloop.run.machine import (
     Answer,
@@ -891,3 +894,172 @@ def test_a_wait_that_names_the_replies_adds_no_held_clause(
     stop = _run(world, tmp_path)
     assert "a waits for you" in stop.reason and "are held" not in stop.reason
     assert not any("are held" in wait for wait in stop.waiting)
+
+
+#: The signals that stop a run, and the moments of a run a test sends one at.
+SIGNALS = [signal.SIGINT, signal.SIGTERM, signal.SIGHUP]
+MOMENTS = ["wait", "checks", "find_pr", "session", "confirm"]
+
+
+@dataclass
+class Signalled(Scripted):
+    """The scripted world, sending itself ``number`` at each moment in ``at``, in order."""
+
+    at: list[str] = field(default_factory=list)
+    number: int = signal.SIGINT
+
+    def _send(self, name: str) -> None:
+        """Send the signal for real when the loop reaches the next moment the test named."""
+        if self.at and self.at[0] == name:
+            self.at.pop(0)
+            signal.raise_signal(self.number)
+
+    def wait(self, seconds: float) -> None:
+        """Wait between polls; the signal may come now."""
+        self._send("wait")
+        super().wait(seconds)
+
+    def checks(self, pr: PullRequest, head: str, tier: int) -> Checks:
+        """Read the statuses; the signal may come now."""
+        self._send("checks")
+        return super().checks(pr, head, tier)
+
+    def find_pr(self, task: Task) -> PullRequest | None:
+        """Find the pull request; the signal may come now."""
+        self._send("find_pr")
+        return super().find_pr(task)
+
+    def session(self, task: Task, kind: str, number: int, pr: int | None) -> SessionOutcome:
+        """Run a session; the signal may come now, as ``session.launch`` delivers it."""
+        self._send("session")
+        return super().session(task, kind, number, pr)
+
+    def confirm(
+        self, task: Task, pr: PullRequest, head: str, tier: int, paths: Sequence[str]
+    ) -> Answer:
+        """Ask the owner; the signal may come now."""
+        self._send("confirm")
+        return super().confirm(task, pr, head, tier, paths)
+
+    def note(self, task: str | None, stop: Stop) -> None:
+        """Write the note; the signal may come now, while the stop is written."""
+        self._send("note")
+        super().note(task, stop)
+
+
+class SignalledLedger(Ledger):
+    """A ledger that sends ``number`` (0: none) once, halfway through writing the stop."""
+
+    def __init__(self, path: Path, number: int) -> None:
+        """Keep the signal to send."""
+        super().__init__(path)
+        self.number = number
+        self.writing = False
+
+    def append(self, event: str, task: str | None, **fields: object) -> None:
+        """Append; the stop's append sends the signal after its seal, before its line."""
+        self.writing = event == "stop"
+        super().append(event, task, **fields)
+
+    def _seal_as(self, now: bytes, pending: bytes | None) -> None:
+        """Write the seal, then send the signal once, mid-write."""
+        super()._seal_as(now, pending)
+        if self.writing:
+            self.writing = False
+            if self.number:
+                signal.raise_signal(self.number)
+
+
+def _signalled(at: list[str], number: int) -> Signalled:
+    """Return a scripted world with one tier-2 task that signals at ``at``."""
+    world = Signalled(random.Random(0), (_task(),), frozenset({"a"}), at=at, number=number)
+    world.crashes = False
+    world.gate = "pending" if "wait" in at else "success"
+    return world
+
+
+def _stops(tmp: Path) -> list[object]:
+    """Return the reasons of the ``stop`` events in the ledger in ``tmp``."""
+    return [e["reason"] for e in Ledger(tmp / "ledger.jsonl").events() if e["event"] == "stop"]
+
+
+def _notes(world: Scripted) -> list[object]:
+    """Return the reasons of the notes the world was given."""
+    return [entry[3] for entry in world.log if entry[0] == "note"]
+
+
+def _handlers() -> dict[int, object]:
+    """Return the handlers of the stopping signals now."""
+    return {number: signal.getsignal(number) for number in SIGNALS}
+
+
+def _name(number: int) -> str:
+    """Return the signal's name, for test ids."""
+    return signal.Signals(number).name
+
+
+@pytest.mark.parametrize("number", SIGNALS, ids=_name)
+@pytest.mark.parametrize("at", MOMENTS)
+def test_a_signal_at_any_step_stops_the_run_not_judged_and_writes_the_stop(
+    number: int, at: str, tmp_path: Path, stops_at_default: None
+) -> None:
+    """Ctrl-C, SIGTERM or a hangup between steps or in a session: one stop, written, exit 3."""
+    world = _signalled([at], number)
+    before = _handlers()
+    with stops_raise():
+        stop = _run(world, tmp_path)
+    reason = f"not judged: interrupted by {_name(number)}"
+    assert (stop.kind, stop.reason, EXIT[stop.kind]) == ("not_judged", reason, 3)
+    assert world.at == [], "the signal was never sent"
+    assert _stops(tmp_path) == [reason] and _notes(world) == [reason]
+    assert _handlers() == before
+
+
+@pytest.mark.parametrize("number", SIGNALS, ids=_name)
+@pytest.mark.parametrize("where", ["ledger", "note"])
+@pytest.mark.parametrize("first", [[], ["session"]], ids=["done", "stopped"])
+def test_a_signal_while_the_stop_is_written_leaves_it_whole(
+    number: int, where: str, first: list[str], tmp_path: Path, stops_at_default: None
+) -> None:
+    """A signal mid-write is noted and dropped: the stop decided is written once, whole.
+
+    The run is either done, or already stopped by a first signal in its session.
+    """
+    world = _signalled([*first, *(["note"] if where == "note" else [])], number)
+    ledger = SignalledLedger(tmp_path / "ledger.jsonl", number if where == "ledger" else 0)
+    before = _handlers()
+    with stops_raise():
+        world.run_id += 1
+        stop = Machine(CONFIG, TIERS, (1,), world, ledger).loop()
+    reason = f"not judged: interrupted by {_name(number)}" if first else "every task is merged"
+    assert stop.reason == reason and not stop.ledger_error and not stop.note_error
+    assert world.at == [] and not ledger.writing
+    assert _stops(tmp_path) == [reason] and _notes(world) == [reason]
+    assert _handlers() == before
+
+
+def test_a_hangup_the_caller_ignores_stays_ignored_and_the_run_goes_on(
+    tmp_path: Path, stops_at_default: None
+) -> None:
+    """Under ``nohup`` a hangup is ignored, between steps as while judging."""
+    world = _signalled(["session", "confirm"], signal.SIGHUP)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    with stops_raise():
+        assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+        assert _run(world, tmp_path) == Stop("done", "every task is merged")
+    assert world.at == [] and signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+
+
+def test_a_caller_s_own_handler_keeps_its_signal(tmp_path: Path, stops_at_default: None) -> None:
+    """A handler the caller set is kept: it gets the signal, and the run goes on."""
+    got: list[int] = []
+
+    def own(number: int, frame: FrameType | None) -> None:
+        """Note the signal, as the caller's own handler."""
+        got.append(number)
+
+    signal.signal(signal.SIGTERM, own)
+    world = _signalled(["session"], signal.SIGTERM)
+    with stops_raise():
+        assert _run(world, tmp_path) == Stop("done", "every task is merged")
+    assert got == [signal.SIGTERM] and signal.getsignal(signal.SIGTERM) is own

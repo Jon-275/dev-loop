@@ -36,7 +36,7 @@ from pathlib import Path
 from types import FrameType
 
 from devloop.git import failure
-from devloop.run.api import WorldError
+from devloop.run.api import WorldError, raise_stopped
 from devloop.task_file import Task
 from devloop.task_store import StoreError, plain_git
 from devloop.task_verify import (
@@ -84,6 +84,8 @@ def stoppable[T](work: Callable[[], T]) -> T:
     nothing more): it never raises in the middle of starting or killing a command. Only
     a signal still at its default is taken: one the caller ignores stays ignored (under
     ``nohup``, a hangup does not stop the judge), and a caller's own handler keeps it.
+    ``devloop run``'s own handler (:func:`~devloop.run.api.raise_stopped`) counts as a
+    default: it raises, so the judge takes the signal from it and kills the command first.
     """
     if threading.current_thread() is not threading.main_thread():
         return work()  # only the main thread can set handlers
@@ -95,9 +97,8 @@ def stoppable[T](work: Callable[[], T]) -> T:
         note_stop(number)
 
     before = {number: signal.getsignal(number) for number in STOPPING}
-    default = {signal.SIGINT: signal.default_int_handler}
     for number, handler in before.items():
-        if handler is default.get(number, signal.SIG_DFL):
+        if _default(number, handler):
             signal.signal(number, note)
     try:
         try:
@@ -112,6 +113,16 @@ def stoppable[T](work: Callable[[], T]) -> T:
     if noted:
         raise Interrupted(noted[0])
     return result
+
+
+def _default(number: int, handler: object) -> bool:
+    """Return whether ``handler`` is a default for ``number``, which :func:`stoppable` takes.
+
+    SIG_DFL, Python's own Ctrl-C handler, and ``devloop run``'s handler that raises.
+    """
+    if number == signal.SIGINT:
+        return handler is signal.default_int_handler
+    return handler is signal.SIG_DFL or handler is raise_stopped
 
 
 #: What :func:`safe_python` sets while the commands run.

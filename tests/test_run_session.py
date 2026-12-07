@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import stat
+import time
 from pathlib import Path
 
 import pytest
@@ -12,7 +14,8 @@ import pytest
 from devloop import session
 from devloop.config import Run
 from devloop.run import agent
-from devloop.run.api import SessionOutcome, WorldError
+from devloop.run.api import SessionOutcome, Stopped, WorldError
+from devloop.run.cli import stops_raise
 from devloop.task_file import Task
 
 TASK = Task("parse", "Parse the header", 2, ("src/h.py",), "pytest tests/test_h.py")
@@ -138,3 +141,22 @@ def test_a_session_request_out_of_bounds_cannot_start(
     monkeypatch.setattr(session, "launch", refuse)
     with pytest.raises(WorldError, match="cannot start: timeout out of range"):
         _start(tmp_path, Run(session_minutes=20, idle_minutes=10))
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+def test_a_stop_during_a_session_in_a_run_kills_the_agent_then_stops_the_run(
+    number: int, tool: Path, tmp_path: Path, stops_at_default: None
+) -> None:
+    """In ``devloop run`` a signal during a session kills its group first, then stops the run.
+
+    The process is never killed by the signal: the run's own exception comes out of the
+    session, once its record says ``interrupted``.
+    """
+    name = signal.Signals(number).name
+    _write(tool, f"kill -{name.removeprefix('SIG')} {os.getpid()}; sleep 30\n")
+    started = time.monotonic()
+    with stops_raise(), pytest.raises(KeyboardInterrupt if number == signal.SIGINT else Stopped):
+        _start(tmp_path, Run(session_minutes=20, idle_minutes=10))
+    assert time.monotonic() - started < 20  # the agent was killed, not waited for
+    record = json.loads((tmp_path / "out" / "1" / "session.json").read_text())
+    assert record["state"] == "interrupted"
