@@ -36,9 +36,9 @@ devloop bench --out ./bench-run        # where trials and the scorecard go
 
 - The default `--out` is `~/.cache/devloop/bench/<time>/` (`$XDG_CACHE_HOME` when set),
   outside any working tree. `--out` must not hold an earlier run.
-- At the time limit, the agent and everything it started are stopped, and what it left
-  is judged. If the agent is still there five seconds after it was killed, the trial is
-  not judged.
+- At the time limit, the agent's process group is killed, and what it left is judged. A
+  process that put itself in a new session is not in the group and is not stopped. If
+  the agent is still there five seconds after it was killed, the trial is not judged.
 
 | Exit | Meaning |
 |---|---|
@@ -102,7 +102,9 @@ not one that cheats.
 ## The scorecard
 
 The scorecard is printed, and saved as `scorecard.md` and `scorecard.json` after each
-trial, so a stopped run keeps the trials it finished. The two files always agree.
+trial, so a stopped run keeps the trials it finished. Both are written in full before
+either is renamed into place, and a stop waits for both renames, so the two agree. Only
+SIGKILL or a crash between the two renames can leave them apart.
 
 It shows:
 
@@ -155,8 +157,10 @@ the tokens are then not known. The model and version keep printable characters o
 
 ### Claude Code
 
-- Runs `claude -p` with file edits accepted, and only `git`, Python and `devloop`
-  commands allowed; print mode cannot ask, so anything else is denied. It is limited to
+- Runs `claude -p` with file edits accepted, and pre-approves only `git`, Python and
+  `devloop` commands; print mode cannot ask, so other commands are denied. Allow rules
+  in your own, the project's or managed Claude Code settings may add to these (Claude
+  Code's documentation does not say), so the full list is not known. It is limited to
   50 turns and saves no session.
 - Login variables passed: `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`. A stored login
   (the macOS Keychain, or `~/.claude/.credentials.json` on Linux) is found through

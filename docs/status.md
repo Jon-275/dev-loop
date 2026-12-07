@@ -85,7 +85,8 @@ request may merge.
 - Status has its own budget for GitHub's failures: 1 retry and 45 seconds. Each socket
   operation times out after 14 seconds. The retry comes after a 15-second wait, and only
   when the first attempt failed within 16 seconds. With no network the pull request is
-  marked not read after about 43 seconds, and threads and checks are not asked. A
+  marked not read after about 43 seconds when both attempts time out, or about 15
+  seconds when both fail at once. Threads and checks are then not asked. A
   response that trickles in slowly is not bounded (decision 0012, Scope).
 - Status says on standard error when it starts reading GitHub.
 
