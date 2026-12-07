@@ -124,8 +124,9 @@ def test_a_rendering_grants_and_passes_exactly_what_the_shared_workflow_asks(nam
 
 #: The one place dev-loop's own callers differ from what ``devloop init`` writes. dev-loop's
 #: gate may read workflow runs, to check where its own checks came from (decision 0032), so
-#: its callers call gate-bound.yml, gate.yml with ``actions: read``. Adopters keep gate.yml with no actions scope, so the rendering is compared with
-#: dev-loop's caller mapped back: the copy's name to gate.yml, and that one scope dropped.
+#: its callers call gate-bound.yml, gate.yml with ``actions: read``. Adopters keep gate.yml
+#: with no actions scope, so the rendering is compared with dev-loop's caller mapped back:
+#: the copy's name to gate.yml, and that one scope dropped.
 OWN_GATE_TO_ADOPTERS = (
     ("uses: ./.github/workflows/gate-bound.yml\n", "uses: ./.github/workflows/gate.yml\n"),
     (
