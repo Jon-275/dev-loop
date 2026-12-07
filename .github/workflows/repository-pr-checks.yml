@@ -87,3 +87,18 @@ jobs:
           uv tool install --build-constraints "$constraints" --require-build-hashes "$DEVLOOP"
       - name: Check the changelog
         run: devloop changelog check --pr --merge refs/devloop/pr --config-from refs/devloop/pr^1
+
+  # Last: wakes the default branch's merge gate once the checks above have ended, so a
+  # gate that reads them (`[gate] checks` in devloop.toml) judges with their results.
+  gate:
+    needs: [changes, changelog]
+    if: always()
+    uses: ./.github/workflows/gate-bound.yml
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    with:
+      devloop: "."

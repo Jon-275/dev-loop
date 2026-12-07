@@ -23,6 +23,9 @@ from devloop.gate import rules
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 GATE = "./.github/workflows/gate.yml"
+#: dev-loop's own callers: its gate may read workflow runs, so they call
+#: gate.yml's copy with actions: read, so adopters' gate.yml asks for no actions scope.
+OWN_GATE = "./.github/workflows/gate-bound.yml"
 PERMISSIONS = {
     "checks": "read",
     "contents": "read",
@@ -170,7 +173,7 @@ def test_only_the_gate_workflow_posts_the_gates_status() -> None:
         for path in WORKFLOWS.glob("*.y*ml")
         if "Merge gate" in path.read_text(encoding="utf-8")
     )
-    assert named == ["gate-full.yml", "gate-refresh.yml", "gate.yml"]
+    assert named == ["gate-bound.yml", "gate-full.yml", "gate-refresh.yml", "gate.yml"]
     full = _workflow("gate-full.yml")["jobs"]["gate"]
     assert full["steps"] == GATE_JOB["steps"]
     assert "-f state=" not in (WORKFLOWS / "gate-refresh.yml").read_text(encoding="utf-8")
@@ -183,8 +186,8 @@ def test_the_model_reviews_run_the_gate_last() -> None:
     assert workflow["jobs"]["merge-gate"] == {
         "needs": ["labels"],
         "if": "always()",
-        "uses": GATE,
-        "permissions": PERMISSIONS,
+        "uses": OWN_GATE,
+        "permissions": {"actions": "read", **PERMISSIONS},
         "with": {"devloop": "."},
     }
     assert not [job for job in workflow["jobs"].values() if "merge-gate" in job.get("needs", [])]
@@ -198,8 +201,8 @@ def test_replies_run_the_gate_after_the_labels_check_but_not_for_a_fork() -> Non
     condition = " ".join(gate.pop("if").split())
     assert gate == {
         "needs": ["labels"],
-        "uses": GATE,
-        "permissions": PERMISSIONS,
+        "uses": OWN_GATE,
+        "permissions": {"actions": "read", **PERMISSIONS},
         "with": {"devloop": "."},
     }
     assert condition == (
@@ -272,3 +275,29 @@ def test_a_head_that_cannot_be_read_is_a_failed_job_with_no_output(tmp_path: Pat
     """No head, no status: the last step has nothing to report on."""
     code, output, _ = _find_head(tmp_path, "7", gh)
     assert code != 0 and output == ""
+
+
+def _body(name: str) -> list[str]:
+    """Return a workflow's lines without its leading comment block and its ``name:`` line."""
+    lines = (WORKFLOWS / name).read_text(encoding="utf-8").splitlines()
+    while lines and (lines[0].startswith("#") or not lines[0].strip()):
+        lines.pop(0)
+    return [line for line in lines if not line.startswith("name: ")]
+
+
+def test_dev_loop_s_gate_copy_is_gate_yml_with_actions_read_and_nothing_else() -> None:
+    """A change to gate.yml that the copy does not follow fails here, and the other way round.
+
+    The copy differs only in its description, its name and one ``actions: read`` line in
+    the gate job's permissions, so the gate may read workflow runs.
+    """
+    copy = _body("gate-bound.yml")
+    added = [i for i, line in enumerate(copy) if line == "      actions: read"]
+    assert len(added) == 1
+    assert copy[added[0] + 1] == "      checks: read"
+    del copy[added[0]]
+    assert copy == _body("gate.yml")
+    assert _workflow("gate-bound.yml")["jobs"]["gate"]["permissions"] == {
+        "actions": "read",
+        **PERMISSIONS,
+    }

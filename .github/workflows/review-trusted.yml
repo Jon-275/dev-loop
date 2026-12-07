@@ -48,12 +48,13 @@ jobs:
     with:
       devloop: "."
 
-  # Last, so it reads the newest result of everything above (gate.yml, docs/gate.md).
+  # Last, so it reads the newest result of everything above (gate-bound.yml, docs/gate.md).
   merge-gate:
     needs: [labels]
     if: always()
-    uses: ./.github/workflows/gate.yml
+    uses: ./.github/workflows/gate-bound.yml
     permissions:
+      actions: read
       checks: read
       contents: read
       pull-requests: read
