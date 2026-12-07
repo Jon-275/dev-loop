@@ -70,6 +70,7 @@ FORGED: dict[str, tuple[CheckRun, list[WorkflowRun]]] = {
     "4 a prefix": (_check(2), [_run(2, path=".github/workflows/repository-pr-size")]),
     "5 another head on the run": (_check(2), [_run(2, head_sha=OTHER)]),
     "6 another title": (_check(2), [_run(2, title="Repository PR checks #7")]),
+    "6 another title of the same length": (_check(2), [_run(2, title="Repository PR sizz #7")]),
     "6 no number": (_check(2), [_run(2, title="Repository PR size #")]),
     "6 not a number": (_check(2), [_run(2, title="Repository PR size #7x")]),
     "6 a leading zero": (_check(2), [_run(2, title="Repository PR size #07")]),
