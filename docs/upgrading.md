@@ -76,7 +76,8 @@ Fix `framework.version` first, then move the pins.
   `"latest"` does not load: every command that reads `devloop.toml` exits 2. In CI the
   review, labels, merge gate and council jobs post a failure, and the hygiene, size and
   drift jobs fail. The review, labels, merge gate and council jobs read the default
-  branch's `devloop.toml` and the others read the pull request's base, so fix the value on
+  branch's `devloop.toml`, the changes, size and changelog checks the pull request's base,
+  and the doctor and drift jobs the pull request's own file, so fix the value on
   the default branch first, in its own pull request, while the old release is still
   pinned. If the pins moved first, that pull request fails too: an administrator merges
   it past the required statuses. `Base check` is not affected: `devloop base` reads no
