@@ -1,0 +1,1 @@
+- **The agent permissions and GitHub settings pages are rewritten for 0.15.0.** `docs/github-settings.md` now names the required checks, the default-branch ruleset and the `pull_request_target` Actions policy.
