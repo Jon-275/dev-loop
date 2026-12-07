@@ -27,3 +27,11 @@ def test_every_heading_of_the_upgrading_notes_is_placed() -> None:
     text = (Path(__file__).resolve().parents[1] / "docs/upgrading.md").read_text("utf-8")
     assert sections(text, "0.0", "99.0")[1] == []
     assert notes_text() == text
+
+
+def test_the_notes_from_0_13_to_0_15_hold_both_steps() -> None:
+    text = (Path(__file__).resolve().parents[1] / "docs/upgrading.md").read_text("utf-8")
+    found, unplaced = sections(text, "0.13", "0.15")
+    heads = [part.split("\n", 1)[0] for part in found]
+    assert sorted(heads) == ["## From 0.13 to 0.14", "## From 0.14 to 0.15"]
+    assert unplaced == []

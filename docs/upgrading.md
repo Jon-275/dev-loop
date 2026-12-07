@@ -131,4 +131,65 @@ Fix `framework.version` first (the third item), then move the pins.
   `repository` input and reads it with the `REPLAY_READ_TOKEN` secret. Create that secret
   before the next replay. `scripts/replay.py` takes `--source` in place of `--gtm`.
 
-Older versions' notes are in the [changelog](https://github.com/Jon-275/dev-loop/blob/main/CHANGELOG.md).
+## From 0.13 to 0.14
+
+Sync and doctor refuse some linked layouts. Each refusal names the link, and nothing
+changes until you act ([where sync writes](security.md)):
+
+- **Linked folders.** Sync writes and deletes through no linked folder. A skills target
+  in `agents.skills_targets` that links to another folder still works. Any other link at
+  a skills target, on the way to a file below one, or at `.gemini` in a project that uses
+  Gemini, is refused: make it a real folder, move in the files you keep, then sync. Files
+  written through the link before stay where they are.
+- **Linked adapters.** `AGENTS.md`, `CLAUDE.md` or `.gemini/settings.json` linked to a
+  file outside the project, or inside `.git`, is refused; a link inside the project is
+  written through. A `CLAUDE.md` linked to `AGENTS.md` is left alone. Two other adapters
+  that are one file with different contents are refused.
+- **`.devloop`.** `.devloop` or `.devloop/tmp` reached through a link is refused, and so
+  is a linked `.devloop/sync.lock` when sync has something to do.
+
+The workflows:
+
+- **`council.yml`.** Move its ref and its `devloop` input in the same commit: the new
+  workflow with an older devloop fails every run. Add `edited` to the caller's
+  `pull_request_target` types, so a change of base is judged at once; doctor warns
+  without it. If GitHub moves a pull request's base itself and no run starts, re-run
+  the job.
+- **`Council review` verdicts posted before the upgrade** go back to pending the next
+  time the job runs on that head with no new push (a re-run, a reopen, ready for review,
+  an edit). Post the report again with the new release; whoever posts reports needs it
+  installed too ([council](council.md)).
+- **`Base check`, optional.** Nothing changes until you call `base.yml`
+  ([base check](base-check.md)). Report it only; do not require it. Open pull requests
+  stay pending until pushed to. It needs `queue: max` (github.com and Enterprise Cloud).
+- **Installing by hash, optional.** A release's notes end with its wheel pin,
+  `dev-loop==X.Y.Z --hash=sha256:...` ([security](security.md)). To use it, in the pull
+  request that moves the refs:
+    1. set `devloop:` to the pin, in quotes, only in the jobs that call `review.yml` and
+       `settings-check.yml`;
+    2. check the pin against the release job's run, or by rebuilding the tag;
+    3. leave `git+https://...@<commit>` in every other job: the other workflows fail on
+       a pin.
+
+  A reviewer that needs `dev-loop[anthropic]` keeps the URL form. Releases up to 0.13.0
+  have no wheel. To go back, revert the pull request.
+- **`review.yml` and `settings-check.yml` refuse a package-index requirement.** A
+  `devloop` input that is not a pin, not `.` and has no `://` (`dev-loop`,
+  `dev-loop==X.Y.Z` with no hash, `./`) fails the step. Use the URL form or a pin.
+
+GitHub:
+
+- **GitHub Enterprise Server is not supported**
+  ([decision 0012](decisions/0012-github-budget.md)). devloop sends its token to
+  `https://api.github.com/` whatever `GITHUB_API_URL` names, so take devloop's shared
+  workflows out of a GHES repository. `devloop size` sends nothing when `GITHUB_API_URL`
+  names another host, and uses the event's labels.
+- **`pull_request_target` needs an Actions policy** in a public repository. Allow it for
+  these callers only: the `review.yml` caller (`devloop-reviews.yml`), the `council.yml`
+  caller (`devloop-council.yml`), the `base.yml` caller (`devloop-base.yml`), and a
+  `labels.yml` caller written like the example in `labels.yml`
+  (`devloop-review-replies.yml` does not need it). `devloop doctor --repo OWNER/NAME`
+  names any that no policy allows ([GitHub settings](github-settings.md)).
+- **`.devloop/.gitignore` gains `tmp/` and `sync.lock`** on the first sync. Nothing to do.
+
+Notes for 0.12 and older are in the [changelog](https://github.com/Jon-275/dev-loop/blob/main/CHANGELOG.md).
