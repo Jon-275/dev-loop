@@ -74,9 +74,10 @@ operations, claims, domain) and two for tier 2 (core, security).
 The `council-review` skill writes its report to `review-pr<N>.md` in the notes folder. Its
 frontmatter records what was judged: the pull request, the full `head` commit, the `tier`,
 the `reviewers` that ran, the `verdict` (`"safe"` or `"not safe"`), the `findings` per
-severity, and optionally `base`, the merge base `devloop council plan` prints. Plan with
-the pull request's own base branch (`--base origin/<branch>`), or the merge base is not
-the one GitHub compares.
+severity, and `base`, the merge base `devloop council plan` prints on its `Merge base:`
+line ([decision 0034](decisions/0034-report-requires-base.md)). Plan with the pull
+request's own base branch (`--base origin/<branch>`), or the merge base is not the one
+GitHub compares.
 
 `devloop council report --report <file>` judges it for the checkout's head. It exits 0
 for success, 1 for pending or failure, and 2 when it could not judge.
@@ -87,6 +88,8 @@ for success, 1 for pending or failure, and 2 when it could not judge.
 | None for this head | pending: `no council report for <head> (tier <n>)` |
 | For another pull request | pending: `the report is for #<n>, not #<m>` |
 | For another commit | pending: `the report judged <commit>, not the head <head>: run a delta check` |
+| Names no `base` | pending: `` the report names no `base`, so it cannot be posted. `` and where to find it |
+| Judged with `--paths`, which compares no merge base | pending: `--paths names no merge base, so the report's base <commit> was not checked: run without --paths to judge it` |
 | For another merge base than the `base` it names | pending: `the report judged against base <commit>, not <commit>: run a delta check` |
 | At a less risky tier | pending: `reviewed as tier <n>, but the change is tier <m>` |
 | Missing a summoned reviewer | pending: `not reviewed by: <reviewers>` |
@@ -94,8 +97,12 @@ for success, 1 for pending or failure, and 2 when it could not judge.
 | Safe, no P0 or P1 | success: `safe: P0 0, P1 0, P2 <n>, P3 <n>` |
 
 Pending is never a pass. A report on an older commit judged that commit, so a new push
-needs a delta check and a new report. A report that names no `base` is not held to one,
-and its verdict says `base not named`.
+needs a delta check and a new report. `--post` refuses a report that names no `base`
+(exit 2) before it reads the pull request, and posts nothing, even where the tier needs
+no council. The refusal says where `base` comes from: the plan the review followed, or
+notes written then, never a plan run afterwards. A `Council review` that an older
+devloop posted from such a report ("safe: base not named, …") is no longer kept: CI
+judges that head again, and it goes back to pending.
 
 ### Proof blocks
 
@@ -227,6 +234,9 @@ it names; a role card changed at the same tier does not drop a verdict; two pull
 on one commit share the status, and each one's run replaces the other's verdict with its
 own status; a run that times out or is cancelled writes nothing; and where the tier needs
 no council the status is a pass whatever a posted report says, a "not safe" one included.
+devloop cannot tell a `base` written at review time from one added afterwards: a report
+given a base from a plan run after a retarget passes for the new base. The skill says
+never to do that.
 No status is written for a pull request that was open before the workflow existed, until
 its next push, or for a fork's pull request on a commit that a branch here heads.
 

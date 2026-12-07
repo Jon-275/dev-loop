@@ -323,7 +323,7 @@ def test_dev_loops_own_council_caller_is_exactly_this() -> None:
     assert "secrets" not in (WORKFLOWS / "council-trusted.yml").read_text(encoding="utf-8")
 
 
-def test_only_one_workflow_calls_the_council_and_only_the_reviews_hold_keys() -> None:
+def test_only_one_workflow_calls_the_council_and_only_two_jobs_hold_secrets() -> None:
     """However the call is written: by path or by ``owner/repo@ref``, in either suffix."""
     callers, keyed = [], []
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
@@ -334,7 +334,9 @@ def test_only_one_workflow_calls_the_council_and_only_the_reviews_hold_keys() ->
             if "secrets" in job:
                 keyed.append(f"{path.name}:{name}")
     assert callers == ["council-trusted.yml"]
-    assert keyed == ["review-trusted.yml:gemini"]
+    # The weekly settings check holds a read-only Administration token, used only for
+    # the report's GET calls (settings-check.yml); no other job holds a secret.
+    assert keyed == ["review-trusted.yml:gemini", "settings-weekly.yml:settings"]
     assert "/council.y" in "Jon-275/dev-loop/.github/workflows/council.yml@main"
 
 

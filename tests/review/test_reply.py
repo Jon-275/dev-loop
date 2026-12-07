@@ -456,3 +456,24 @@ def test_a_line_below_one_is_read_as_the_first_line(
     assert [(m.prefix, m.line) for m in markers.findings(comment["body"])] == [
         (PROVIDER.marker_prefix, "1")
     ]
+
+
+#: A finding whose line is over Python's 4,300-digit int-string limit: ``json.loads``
+#: raises a plain ``ValueError``, not ``JSONDecodeError``.
+HUGE_LINE = _reply({**_finding(), "line": 1}).replace('"line": 1', '"line": ' + "9" * 5_000)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        HUGE_LINE,
+        "[" * 100_000 + "]" * 100_000,  # nested too deeply: a RecursionError
+        "[" * 100_000,  # unclosed, and still too deep before the end is seen
+        '{"a": ' * 100_000 + "1" + "}" * 100_000,
+    ],
+    ids=["5000-digit-line", "deep-arrays", "deep-unclosed", "deep-objects"],
+)
+def test_a_reply_json_cannot_read_fails_the_check_naming_the_reviewer(text: str) -> None:
+    """Every reply either parses or fails the check; nothing else escapes to crash the run."""
+    with pytest.raises(ReviewError, match=rf"^{PROVIDER.name}'s reply is not JSON"):
+        reply.parse_review(PROVIDER, text)

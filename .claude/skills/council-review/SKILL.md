@@ -22,6 +22,10 @@ skill.
    name is the pull request's base branch. If it says the base's rules are missing or invalid,
    stop and tell the owner: they are fixed on the base first. `--rules worktree` is a
    preview, never the plan a review follows.
+   Then, before reviewing, start the report file (see Report) with `head` and `base`
+   filled in: `base` is the commit on the plan's `Merge base:` line. Written now, it
+   stays on disk for a later session; a report without it cannot be posted. Fill in `pr`
+   now if the pull request exists, otherwise once it is opened.
 2. Read each summoned role's card: its mandate, checks, severity anchors, proof methods,
    the decisions it enforces, what is out of scope and its known false positives. Read
    it at the commit the `Rules:` line names (`git show <commit>:<card path>`), not in
@@ -74,11 +78,13 @@ base: "<the full commit on the Merge base line of devloop council plan>"
 
 `verdict` is `"safe"` or `"not safe"`, and it is the verdict that counts: keep the prose
 in step with it. `findings` gives a count for every severity, zero included; `reviewers`
-lists every reviewer that ran. `base` is the merge base you read the change against:
-the commit on the `Merge base:` line when you planned the review. Always write it: a
-report without it is not held to a base, and its verdict says "base not named". A report
-passes only for that exact head, so after a new push run a delta check and write a new
-report. It passes only for that merge base too.
+lists every reviewer that ran. `base` is required: the merge base you read the change
+against, the commit on the `Merge base:` line when you planned the review. A report
+without it cannot be posted, and `devloop council report` answers pending. Take it only
+from the plan you reviewed by, or from notes written then; never from a plan run after
+the review, which may print another base. A report passes only for that exact head, so
+after a new push run a delta check and write a new report. It passes only for that merge
+base too.
 
 If the status answers "the report judged against base…", the change's merge base is not
 the one in the report:
@@ -101,7 +107,9 @@ judged this pull request, merge base and tier: an older devloop posted it, or th
 or the tier changed. When your report names `base` and `devloop council plan` still
 prints that merge base and the tier you reviewed, post the same report again with the
 current devloop. Otherwise, and whenever the report names no `base` and your notes do
-not show which one you read, treat the base as changed and follow the list above.
+not show which one you read, treat the base as changed and follow the list above. A
+run notice that says the verdict "was posted from a report that named no `base`" means
+the same: an older devloop posted it, and it no longer counts.
 
 Run `devloop council report --base <the base you planned with> --report <file>` to see
 the verdict, and add `--post --pr <N>` to post it as the `Council review` status. `--post` judges by the
