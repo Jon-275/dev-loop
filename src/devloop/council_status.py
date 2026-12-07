@@ -66,6 +66,7 @@ from devloop.council_report import (
     bound,
     judge,
     read_report,
+    require_base,
 )
 from devloop.git import FULL_ID, git
 from devloop.github_client import GITHUB_API
@@ -89,11 +90,12 @@ JUDGED_AGAIN = (
     "(#{pr}, merge base {base}, tier {tier}), so it was judged again. If a council "
     "reviewed this change, post its report again with a devloop later than 0.13.0"
 )
-#: The log line for a posted report that does not say what it was read against.
-NO_BASE = (
-    "The report names no `base` (the merge base the council read), so it was not held "
-    'to this change\'s ({base}), and the status says "base not named". A report written '
-    "with `base` at review time is held to it; do not add it to this report afterwards"
+#: The notice for a verdict an older devloop posted from a report that named no base.
+JUDGED_AGAIN_UNNAMED = (
+    "The {state} that stood on this head was posted from a report that named no `base`, "
+    "so it is no council's verdict for this change (decision 0034) and was judged again. "
+    "Write a report that names the merge base the council read (council-review skill, "
+    "Report) and post it"
 )
 #: Words of CI's own statuses, which need no such notice when they are judged again.
 OWN = (NOT_REQUIRED, "could not")
@@ -209,12 +211,15 @@ def _verdict_for(standing: Verdict | None, number: int) -> Binding | None:
     """Return what a council's verdict for pull request ``number`` says it judged, or None.
 
     None unless ``standing`` is a success that starts "safe:" or a failure that starts
-    "not safe:" and ends with a binding that names this pull request.
+    "not safe:" and ends with a binding that names this pull request. One an older devloop
+    posted from a report that named no base ("safe: base not named, ...") is None too: such
+    a report cannot be posted now (decision 0034), so its status is judged again.
     """
     if standing is None or standing.state not in VERDICT_STARTS:
         return None
     read = bound(standing.description)
-    if read is None or not read[0].startswith(VERDICT_STARTS[standing.state]):
+    start = VERDICT_STARTS[standing.state]
+    if read is None or not read[0].startswith(start) or read[0].startswith(start + UNNAMED):
         return None
     return read[1] if read[1].pr == number else None
 
@@ -365,8 +370,12 @@ def publish(
     so a status that is not due costs no read, and rules that cannot be read are reported
     on the head like a change that cannot be read. Its rules line is printed.
 
+    A ``report`` that names no ``base`` is refused before anything is read or posted,
+    whatever the tier (decision 0034).
+
     Raises:
-        FeedbackError, CouncilError, ReportError: GitHub or the rules could not be read,
+        FeedbackError, CouncilError, ReportError: the report names no base, GitHub or the
+            rules could not be read,
             a reply could not be judged, or what was judged cannot be written in a status.
             Before the head is known nothing is posted. After it,
             CI posts a failure that says
@@ -376,6 +385,8 @@ def publish(
             run fails either way.
 
     """
+    if report is not None:  # before anything is read: it cannot be posted (decision 0034)
+        require_base(report)
     pull = api.pull(number)
     head = pull.head.sha
     write_outputs(outputs, sha=head)
@@ -405,8 +416,6 @@ def publish(
         judged = Binding(number, base, tier)
         required = found.config.council.require_status
         verdict = judge(report, head, chosen, required, pr=number, base=base)
-        if UNNAMED in verdict.description:  # only where the status says it too
-            print(NO_BASE.format(base=base[:12]))
         if not change.complete:
             print(TOO_LARGE.format(tier=chosen.tier, reviewers=", ".join(chosen.reviewers)))
             if report is None and verdict.state == "pending":
@@ -425,9 +434,13 @@ def publish(
             return Verdict(standing.state, "kept the verdict already on this head")
         # What it says is not echoed: anyone may have written it.
         if standing.state in VERDICT_STARTS and not any(w in standing.description for w in OWN):
-            said = JUDGED_AGAIN.format(
-                state=standing.state, pr=number, base=judged.base[:12], tier=judged.tier
-            )
+            start = VERDICT_STARTS[standing.state] + UNNAMED
+            if standing.description.startswith(start):
+                said = JUDGED_AGAIN_UNNAMED.format(state=standing.state)
+            else:
+                said = JUDGED_AGAIN.format(
+                    state=standing.state, pr=number, base=judged.base[:12], tier=judged.tier
+                )
             print(job_log.notice(CONTEXT, said))
     if standing == verdict:
         print("Nothing posted: the head already says this")
@@ -484,7 +497,8 @@ def _gh(*args: str) -> str:
 def cli(args: argparse.Namespace, root: Path) -> int:
     """Run ``devloop council report --post``: 0 success, 1 pending or failure, 2 not judged.
 
-    2 covers every run that could not judge: missing settings, an unreadable report, a
+    2 covers every run that could not judge: missing settings, an unreadable report or
+    one that names no ``base`` (refused before GitHub is asked anything), a
     GitHub read that failed, or a status that could not be posted (after a failed read
     CI leaves a failure on the head that says so, or the verdict that stood; a
     maintainer's post leaves nothing). A status that is not due (a fork's pull request
@@ -494,6 +508,14 @@ def cli(args: argparse.Namespace, root: Path) -> int:
     """
     if args.pr is None:
         print("devloop council report: --post needs --pr", file=sys.stderr)
+        return 2
+    try:  # first: a report that cannot be posted is refused before GitHub is asked anything
+        proof = "required" if getattr(args, "require_proof", False) else None
+        report = read_report(args.report, proof) if args.report else None  # the one posted
+        if report is not None:
+            require_base(report)
+    except (ReportError, OSError, UnicodeDecodeError) as error:
+        print(f"devloop council report: {error}", file=sys.stderr)
         return 2
     try:
         token = os.environ.get("GITHUB_TOKEN") or _gh("auth", "token")
@@ -513,8 +535,6 @@ def cli(args: argparse.Namespace, root: Path) -> int:
         )
         return 2
     try:
-        proof = "required" if getattr(args, "require_proof", False) else None
-        report = read_report(args.report, proof) if args.report else None  # the one posted
         outputs = os.environ.get("GITHUB_OUTPUT", "")
         api = Api(token, repo)
         # Only CI's own status may rest on a checkout behind the tip; a report's never.

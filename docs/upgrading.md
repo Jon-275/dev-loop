@@ -68,6 +68,25 @@ It reads nothing from the network. It does not install devloop, commit, or updat
 wheel pin: copy the pin from the release notes. If it stops part-way, run it again: it
 keeps the old release in `.devloop/upgrade.json` until it has printed the steps.
 
+## From 0.15 to 0.16
+
+- **A council report must name `base`.** `devloop council report --post` exits 2 for a
+  report with no `base` and posts nothing, whatever the tier
+  ([decision 0034](decisions/0034-report-requires-base.md)). Add `base` only if the plan
+  output or notes from the review show the merge base the council read. Otherwise run
+  `devloop council plan` again, review the files your review did not read, and write a
+  new report. Never take `base` from a plan run after the review.
+- **Old "base not named" verdicts are judged again.** A `Council review` that an older
+  devloop posted from a report with no `base` ("safe: base not named, …") goes back to
+  pending the next time CI runs on that head. It stays until then: after moving the
+  `council.yml` pin, re-run the council job on each open pull request whose status says
+  `base not named`, then post a report that names `base`.
+- **`devloop council report` without `--post` never passes such a report.** A report
+  with no `base` is pending (exit 1), and so is any report judged with `--paths`, which
+  compares no merge base. Run it without `--paths` to judge.
+- Move the `council.yml` pin and the devloop you post with together: an older CI keeps
+  "base not named" verdicts.
+
 ## From 0.14 to 0.15
 
 Fix `framework.version` first, then move the pins.

@@ -321,7 +321,9 @@ def test_a_change_to_a_card_is_named_in_plan_and_in_report(
     assert main(_plan(root)) == 0
     assert capsys.readouterr().out.splitlines()[-1].startswith("This change edits the rules;")
     report = tmp_path / "review-pr12.md"
-    report.write_text(_text(head=f'"{head}"', reviewers='["core"]'), encoding="utf-8")
+    base = git(root, "merge-base", "main", head).strip()
+    text = _text(head=f'"{head}"', reviewers='["core"]', base=f'"{base}"')
+    report.write_text(text, encoding="utf-8")
     assert main(["report", "--root", str(root), "--base", "main", "--report", str(report)]) == 0
     files, _merge, rules, edits, _proof, verdict = capsys.readouterr().out.splitlines()
     assert files.startswith("Files: ") and rules.startswith("Rules: devloop.toml and 1 role")
