@@ -1,0 +1,1 @@
+- **Task file and notes docs rewritten.** The task file and hand-off notes pages say what 0.15.0 does, in plain words and shorter.
