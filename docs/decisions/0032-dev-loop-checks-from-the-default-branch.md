@@ -80,8 +80,12 @@ run:
 5. Merge the follow-up that leaves only `devloop doctor --check` in `ci.yml`'s
    `hygiene` job. Open pull requests not pushed since step 2 lack the new checks until
    a push, or a close and reopen.
+   Done: `ci.yml`'s `hygiene` job now runs only `devloop doctor --check` and has no
+   outputs.
 
-Rollback: remove the three contexts first, then revert the change.
+Rollback, in this order so a changelog gate is required at every point: first revert
+the step 5 follow-up, which puts the changes and changelog steps back in `hygiene`;
+then remove the three contexts; then revert the change.
 
 ## Scope
 
