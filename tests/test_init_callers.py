@@ -122,9 +122,30 @@ def test_a_rendering_grants_and_passes_exactly_what_the_shared_workflow_asks(nam
         assert job["permissions"] == asked
 
 
+#: The one place dev-loop's own callers differ from what ``devloop init`` writes. dev-loop
+#: binds its own checks to their workflow (decision 0032), so its gate reads workflow runs
+#: and its callers call gate-bound.yml, gate.yml with ``actions: read``. Adopters bind
+#: nothing and keep gate.yml with no actions scope, so the rendering is compared with
+#: dev-loop's caller mapped back: the copy's name to gate.yml, and that one scope dropped.
+OWN_GATE_TO_ADOPTERS = (
+    ("uses: ./.github/workflows/gate-bound.yml\n", "uses: ./.github/workflows/gate.yml\n"),
+    (
+        "    permissions:\n      actions: read\n      checks: read\n",
+        "    permissions:\n      checks: read\n",
+    ),
+)
+
+
+def _as_adopters(own: str) -> str:
+    """Return dev-loop's own caller as an adopter's would be: on gate.yml, no actions scope."""
+    for before, after in OWN_GATE_TO_ADOPTERS:
+        own = own.replace(before, after)
+    return own
+
+
 @pytest.mark.parametrize("name", OWN)
 def test_a_rendering_is_dev_loops_own_caller_with_the_call_pinned(name: str) -> None:
-    own = (SHARED / OWN[name]).read_text("utf-8")
+    own = _as_adopters((SHARED / OWN[name]).read_text("utf-8"))
     own = own.replace("uses: ./.github", "uses: Jon-275/dev-loop/.github").replace(
         ".yml\n", f".yml@{NEW}\n"
     )
@@ -726,3 +747,15 @@ def test_the_command_line_writes_reports_and_notes(
     (tmp_path / caller_path("drift")).write_text("name: ours\n", "utf-8")
     assert main(args) == 2
     assert "Nothing was written" in capsys.readouterr().err
+
+
+def test_only_the_gate_differs_between_dev_loop_s_callers_and_an_adopter_s() -> None:
+    """The mapping does what it says, for the two callers that run the gate, and no more."""
+    for name in ("reviews", "review-replies"):
+        own = (SHARED / OWN[name]).read_text("utf-8")
+        assert "gate-bound.yml" in own and "actions: read" in own
+        mapped = _as_adopters(own)
+        assert "/gate-bound.yml" not in mapped and "actions: read" not in mapped
+        assert "uses: ./.github/workflows/gate.yml" in mapped
+        rendered = render(name, NEW, "main", GEMINI).decode("utf-8")
+        assert "gate-bound.yml" not in rendered and "actions:" not in rendered

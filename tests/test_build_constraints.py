@@ -48,7 +48,7 @@ INSTALLS = re.compile(
 #: File names that only look like one.
 NOT_COMMANDS = re.compile(r"\b(uv\.lock|uv\.toml|pip\.conf)\b")
 #: The only texts a step that names an installer may have.
-BUILD_STEPS = {INSTALL: 18, INSTALL_KEYED: 2, BUILD_HERE: 1, DRIFT_CHECK: 1, REPLAY: 1}
+BUILD_STEPS = {INSTALL: 19, INSTALL_KEYED: 2, BUILD_HERE: 1, DRIFT_CHECK: 1, REPLAY: 1}
 #: Steps that run an installer without the constraints, each with why that is accepted.
 NOT_BUILDS = {
     # dev-loop's own CI: no secret, a read-only token, and it runs the pull request's
@@ -185,12 +185,12 @@ def test_the_renewal_script_updates_every_copy(tmp_path: Path) -> None:
         (flows / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
     new = PIN.replace("hatchling==1.33.0", "hatchling==9.9.9")
     changed = renew.replace_copies(PIN, new, tmp_path)
-    assert len(changed) == 18 and "ci.yml" not in changed
+    assert len(changed) == 19 and "ci.yml" not in changed
     assert "            hatchling==9.9.9 " in (flows / "deeper.yml").read_text()
     for path in WORKFLOWS:
         before, after = path.read_text(encoding="utf-8"), (flows / path.name).read_text()
         assert after == before.replace("hatchling==1.33.0", "hatchling==9.9.9")
-    assert sum((flows / p.name).read_text().count("hatchling==9.9.9") for p in WORKFLOWS) == 23
+    assert sum((flows / p.name).read_text().count("hatchling==9.9.9") for p in WORKFLOWS) == 24
     assert renew.stale_copies(new, tmp_path) == []
     gate = flows / "gate.yml"
     gate.write_text(gate.read_text().replace("pluggy==", "pluggy== "))

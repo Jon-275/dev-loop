@@ -96,7 +96,9 @@ reading, which can change without a new decision:
   workflow (at least one) is `refs/heads/<default>`. Such a run whose `run-name` names
   another pull request (anyone can open one on the same head, into any branch) is left
   aside: it neither passes nor fails this one. Any other check run of the name, from
-  any app, fails the gate in both lanes; only the newest trusted run's success passes. Both workflows end with a `gate` job that calls `gate.yml`: it wakes the gate
+  any app, fails the gate in both lanes; only the newest trusted run's success passes. Both workflows end with a `gate` job that calls `gate-bound.yml` (`gate.yml` word for word with `actions: read`, so the gate can
+  list the workflow runs; all four of dev-loop's gate callers use it, and adopters keep
+  `gate.yml` with no actions scope): it wakes the gate
   once the checks end, and its call is the ref the rule reads.
 - The threat model, each part with its test, is in the
   [security model](../security.md#in-dev-loop-the-pull-requests-code-does-not-run-these-checks).

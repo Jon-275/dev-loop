@@ -107,7 +107,10 @@ a commit to it.
 - A check bound to its workflow (`workflow` and `title` in `gate.checks`) counts only
   from a run of that file that GitHub started on `pull_request_target`, on this head,
   whose `run-name` is exactly `<title> #<number>` for this pull request, and whose every
-  called workflow comes from the default branch (at least one: call `gate.yml` last).
+  called workflow comes from the default branch (at least one: call the gate last).
+  The gate then lists the workflow runs on the head, so its job needs `actions: read`,
+  which `gate.yml` does not ask for; without it the gate fails as could not check and
+  says so. dev-loop calls `gate-bound.yml`, `gate.yml` with that one scope added.
   The default branch's run for another pull request on the same head (its `run-name`
   names another number) is left aside: it neither passes nor fails this one, since
   anyone can open such a pull request. Any other check run of that name, from any app,

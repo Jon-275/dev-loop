@@ -664,6 +664,7 @@ def test_the_fetch_step_leaves_the_working_tree_alone(
 
 #: The gate's read of a bound check's origin: the permissions gate.yml's job asks for.
 GATE_PERMISSIONS = {
+    "actions": "read",
     "checks": "read",
     "contents": "read",
     "pull-requests": "read",
@@ -700,9 +701,38 @@ def test_each_own_check_workflow_ends_by_waking_the_default_branch_s_gate() -> N
         jobs = _load(name)["jobs"]
         assert list(jobs)[-1] == "gate", name
         gate = jobs["gate"]
-        assert gate["uses"] == "./.github/workflows/gate.yml", name
+        assert gate["uses"] == "./.github/workflows/gate-bound.yml", name
         assert gate["needs"] == list(_check_jobs(name)), name
         assert gate["if"] == "always()", name
         assert gate["permissions"] == GATE_PERMISSIONS, name
         assert gate["with"] == {"devloop": "."}, name
         assert set(gate) == {"needs", "if", "uses", "permissions", "with"}, name
+
+
+#: dev-loop's workflows that run the merge gate on its own pull requests, and their gate job.
+OWN_GATE_CALLERS = {
+    "review-trusted.yml": "merge-gate",
+    "labels-replies.yml": "merge-gate",
+    "repository-pr-checks.yml": "gate",
+    "repository-pr-size.yml": "gate",
+}
+
+
+def test_dev_loop_s_gate_callers_use_the_copy_that_may_read_workflow_runs() -> None:
+    """dev-loop binds checks to their workflow, so its gate reads runs: actions: read, no more.
+
+    Adopters keep gate.yml, which asks for no actions scope; nothing grants actions: write.
+    """
+    callers = {
+        path.name
+        for path in FILES
+        if any(
+            str(job.get("uses", "")).endswith(("/gate.yml", "/gate-bound.yml"))
+            for job in _load(path.name)["jobs"].values()
+        )
+    }
+    assert callers == set(OWN_GATE_CALLERS)
+    for name, job_id in OWN_GATE_CALLERS.items():
+        job = _load(name)["jobs"][job_id]
+        assert job["uses"] == "./.github/workflows/gate-bound.yml", name
+        assert job["permissions"]["actions"] == "read", name

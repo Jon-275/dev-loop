@@ -130,6 +130,9 @@ Shared workflows run the checks, so every project's CI calls the same code:
 - [`gate-full.yml`](.github/workflows/gate-full.yml): `gate.yml`'s gate with the
   full-run requirement (`[gate] full_workflow`): it reads the full-checks runs and starts
   one when due ([quick and full checks](docs/checks.md)).
+- [`gate-bound.yml`](.github/workflows/gate-bound.yml): `gate.yml` word for word with
+  `actions: read`, for dev-loop's own callers only: its gate reads the workflow runs of
+  the checks it binds to their workflow (decision 0032). Adopters keep `gate.yml`.
 - [`gate-wake.yml`](.github/workflows/gate-wake.yml): the last job of a full-checks
   caller, with `gate-full.yml`: starts the gate again once the full run has reported.
 - [`gate-refresh.yml`](.github/workflows/gate-refresh.yml): on a push to the default

@@ -33,6 +33,7 @@ the job to copy. The two workflows that take a secret, `review.yml` and
 | `pr-hygiene.yml` | `pull_request` | combined advisory hygiene for existing callers |
 | `full-checks.yml` | a `workflow_dispatch` caller on the default branch | every check once on a pull request's head and test merge ([quick and full checks](checks.md)) |
 | `gate-full.yml` | in place of `gate.yml`, once `[gate] full_workflow` is set | the merge gate, with one verified full run on the head and test merge ([quick and full checks](checks.md)) |
+| `gate-bound.yml` | dev-loop's own callers only; adopters use `gate.yml` | `gate.yml` with `actions: read`, for checks bound to their workflow ([decision 0032](decisions/0032-dev-loop-checks-from-the-default-branch.md)) |
 | `gate-wake.yml` | the last job of the `full-checks.yml` caller, with `gate-full.yml` | starts the gate again once the full run has reported |
 | `gate-refresh.yml` | `push` to the default branch | starts the gate again where a full run's tree may have changed |
 | `drift-check.yml` | separate `pull_request` workflow on code and review lifecycle events | repository drift verdict for branch protection |
