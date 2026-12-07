@@ -38,7 +38,7 @@ from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-from devloop import council, notes
+from devloop import council, notes, stops
 from devloop import git as gitmod
 from devloop.council import CouncilError, Rules
 from devloop.git import GitTimeout
@@ -109,9 +109,7 @@ def _bounded(
     """
     seconds = gitmod.NETWORK_TIMEOUT if network else gitmod.LOCAL_TIMEOUT
     try:
-        return subprocess.run(
-            argv, capture_output=True, check=False, env=env, cwd=cwd, timeout=seconds
-        )
+        return stops.run(argv, capture_output=True, check=False, env=env, cwd=cwd, timeout=seconds)
     except subprocess.TimeoutExpired:
         raise GitTimeout(argv[1:], seconds) from None
 

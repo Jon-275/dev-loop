@@ -36,7 +36,8 @@ from pathlib import Path
 from types import FrameType
 
 from devloop.git import failure
-from devloop.run.api import WorldError, raise_stopped
+from devloop.run.api import WorldError
+from devloop.stops import raise_stopped
 from devloop.task_file import Task
 from devloop.task_store import StoreError, plain_git
 from devloop.task_verify import (

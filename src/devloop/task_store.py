@@ -26,6 +26,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from devloop import git as gitmod
+from devloop import stops
 from devloop import task_file as tf
 from devloop import task_records as tr
 from devloop.atomic import NotFlushed, replace_file
@@ -63,7 +64,7 @@ def git_bytes(root: Path, *args: str, extra: Mapping[str, str] | None = None) ->
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     seconds = gitmod.LOCAL_TIMEOUT
     try:
-        done = subprocess.run(
+        done = stops.run(
             ["git", "-C", str(root), "--no-replace-objects", *args],
             env={**env, "GIT_GRAFT_FILE": os.devnull, **(extra or {})},
             check=False,

@@ -231,7 +231,7 @@ def test_a_checkout_that_times_out_is_not_judged_and_says_git_timed_out(
         assert isinstance(env, dict)
         return real(argv, env=env, capture_output=True, check=False)
 
-    monkeypatch.setattr("devloop.task_store.subprocess.run", run)
+    monkeypatch.setattr("devloop.stops.run", run)
     head = repo.commit("done")
     with pytest.raises(WorldError) as caught:
         fresh(repo.root, tmp_path / "j" / "a", repo.task, repo.trusted, head, [], 30, repo.logs)

@@ -25,8 +25,8 @@ from devloop.git import GitTimeout, failure
 from devloop.init import CALLERS, from_flags
 from devloop.merge_rev import PR_EVENTS, merge_doubt
 from devloop.rules import base_config
-from devloop.run.api import Stopped
 from devloop.size import run as run_size
+from devloop.stops import Stopped
 from devloop.sync import Change, SyncError, apply
 
 #: What ``--merge`` does on ``changes`` and ``changelog check``.

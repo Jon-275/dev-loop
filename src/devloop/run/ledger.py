@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeGuard
 
-from devloop.run.api import holding
+from devloop.stops import holding
 
 VERSION = 1
 EVENTS = ("start", "end", "stop", "accept-unknown", "wait", "release", "posted", "dropped", "box")

@@ -18,7 +18,7 @@ from fsize_helpers import fail_folder_flush
 from test_task_records import random_record, task
 
 from devloop import git as gitmod
-from devloop import task_file
+from devloop import stops, task_file
 from devloop import task_records as tr
 from devloop import task_store as store
 from devloop.task_records import PassedAt, Record, Regressed
@@ -496,5 +496,6 @@ def test_asking_for_a_commit_reads_git_untranslated(
 
     monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
     monkeypatch.setattr(subprocess, "run", spy)
+    monkeypatch.setattr(stops, "run", spy)
     assert store.known(repo, "HEAD")
     assert seen[-1]["LC_ALL"] == "C"

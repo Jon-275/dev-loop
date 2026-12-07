@@ -44,15 +44,14 @@ from devloop.run.api import (
     SessionOutcome,
     Status,
     Stop,
-    Stopped,
     Unfinished,
     UnknownCommit,
     World,
     WorldError,
-    holding,
 )
 from devloop.run.ledger import Ledger, LedgerError
 from devloop.run.tiers import effective_tier, protected
+from devloop.stops import Stopped, holding
 from devloop.task_file import Task
 from devloop.task_records import Choice, Done, Stuck, TaskFile, UnknownTask, blocked, next_task
 

@@ -516,6 +516,7 @@ def test_the_settings_are_read_with_git_s_messages_in_english(
 
     monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
     monkeypatch.setattr("devloop.run.local.subprocess.run", spy)
+    monkeypatch.setattr("devloop.stops.run", spy)
     clone.snapshot()
     assert seen and all(env["LC_ALL"] == "C" for env in seen[:2])
 

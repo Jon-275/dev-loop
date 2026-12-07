@@ -24,7 +24,7 @@ from test_status import run as run_local
 from test_status_github import run as run_status
 from test_task_verify import IDS, World
 
-from devloop import ci_time, cli, size, status
+from devloop import ci_time, cli, size, status, stops
 from devloop import git as gitmod
 from devloop import task_store as store
 from devloop import task_verify as tv
@@ -90,6 +90,7 @@ def stall(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Stall:
         return run(argv, **cast("dict[str, Any]", kwargs))
 
     monkeypatch.setattr(subprocess, "run", bounded)
+    monkeypatch.setattr(stops, "run", bounded)  # the git calls start through it
     return stalled
 
 
@@ -130,6 +131,7 @@ def test_the_bound_is_read_when_git_is_called(
         return subprocess.CompletedProcess(argv, 0, b"x\n", b"")
 
     monkeypatch.setattr(subprocess, "run", record)
+    monkeypatch.setattr(stops, "run", record)
     monkeypatch.setattr(gitmod, "LOCAL_TIMEOUT", 77.0)
     assert store.plain_git(tmp_path, "rev-parse", "HEAD") == "x\n"
     assert seen == [77.0]
