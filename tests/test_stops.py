@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import signal
 import subprocess
@@ -10,6 +11,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from types import FrameType
+from typing import TYPE_CHECKING
 
 import pytest
 from conftest import git as plain_git
@@ -19,6 +21,9 @@ from devloop import stops, task_store
 from devloop.run import github, local
 from devloop.run.cli import stops_raise
 from devloop.stops import Stopped, holding
+
+if TYPE_CHECKING:
+    from _typeshed import TraceFunction
 
 #: Each way the loop starts git or gh, given the folder of a repository.
 CALLS: dict[str, Callable[[Path], object]] = {
@@ -369,3 +374,67 @@ def test_a_stop_during_the_cleanup_after_a_timeout_is_raised_not_lost(
     monkeypatch.setattr(subprocess, "Popen", type("Stopping", (original,), {"kill": kill}))
     with stops_raise(), pytest.raises(Stopped):
         stops.run(["sleep", "30"], capture_output=True, timeout=0.2)
+
+
+class _Twice(_Pending):
+    """``signal`` for :mod:`devloop.stops`: two stops run at the first handler put back."""
+
+    def __init__(self) -> None:
+        """Raise twice, at the first restore and at its retry."""
+        super().__init__()
+        self.left = 2
+
+    def signal(
+        self, number: int, handler: signal.Handlers | Callable[[int, FrameType | None], object]
+    ) -> object:
+        """Raise ``KeyboardInterrupt`` before setting, twice."""
+        restoring = handler in (stops.raise_stopped, signal.default_int_handler, signal.SIG_DFL)
+        if restoring and self.left:
+            self.left -= 1
+            self.sent = True
+            raise KeyboardInterrupt
+        return signal.signal(number, handler)
+
+
+def test_two_stops_at_one_handler_put_back_still_leave_it_back(
+    monkeypatch: pytest.MonkeyPatch, stops_at_default: None
+) -> None:
+    """The handler is set again until it takes: one stop comes out, every handler is back."""
+    with stops_raise():
+        before = _handlers()
+        twice = _Twice()
+        monkeypatch.setattr(stops, "signal", twice)
+        with pytest.raises(KeyboardInterrupt), holding(deliver=False):
+            pass
+        monkeypatch.setattr(stops, "signal", signal)
+        assert twice.left == 0 and _handlers() == before
+
+
+def test_a_stop_between_two_handlers_put_back_leaves_no_signal_blocked(
+    stops_at_default: None,
+) -> None:
+    """A stop's handler run between two calls cuts the loop short: the mask is still back."""
+    lines, start = inspect.getsourcelines(stops._put_back)
+    line = start + next(i for i, text in enumerate(lines) if "put = " in text)
+    seen: list[int] = []
+
+    def local(frame: FrameType, event: str, arg: object) -> TraceFunction:
+        """Raise ``KeyboardInterrupt`` at the second handler, as a stop's handler would."""
+        if event == "line" and frame.f_lineno == line:
+            seen.append(line)
+            if len(seen) == 2:
+                raise KeyboardInterrupt
+        return local
+
+    def calls(frame: FrameType, event: str, arg: object) -> TraceFunction | None:
+        """Trace only ``_put_back``."""
+        return local if frame.f_code is stops._put_back.__code__ else None
+
+    sys.settrace(calls)
+    try:
+        with pytest.raises(KeyboardInterrupt), holding(deliver=False):
+            pass
+    finally:
+        sys.settrace(None)
+    assert len(seen) == 2
+    assert signal.pthread_sigmask(signal.SIG_BLOCK, []) == set()

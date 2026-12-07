@@ -82,23 +82,26 @@ def _put_back(before: Mapping[signal.Signals, _Handler]) -> None:
 
     A stop that comes while they are put back waits until all of them are, then goes to
     its own handler. The mask holds for the main thread only, so a stop sent to another
-    thread can still run at a ``signal.signal`` call here, before it sets anything: that
-    handler is set again and the rest are put back too, then the stop is raised. The
-    first error is raised once every handler was tried and the mask is back.
+    thread can still run its handler here. When it runs at a ``signal.signal`` call,
+    before that call sets anything, the handler is set again until it takes (each stop
+    runs once, so this ends) and the rest are put back too. Between two calls it cuts
+    the loop short, a gap no loop can close. The mask is put back in every case, and the
+    first error is raised last.
     """
     blocked = signal.pthread_sigmask(signal.SIG_BLOCK, STOPPING)
     first: BaseException | None = None
     try:
         for number, handler in before.items():
             put = signal.SIG_DFL if handler is None else handler
-            try:
-                signal.signal(number, put)
-            except BaseException as error:  # a stop's handler ran first: set it again
-                first = error if first is None else first
+            while True:
                 try:
                     signal.signal(number, put)
-                except BaseException:  # failed again: the first error says why
-                    pass
+                except (KeyboardInterrupt, Stopped) as error:  # a stop ran first: again
+                    first = error if first is None else first
+                    continue
+                except BaseException as error:  # it cannot be set: go on with the rest
+                    first = error if first is None else first
+                break
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
     if first is not None:
