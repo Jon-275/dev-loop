@@ -222,6 +222,16 @@ def test_a_continuation_line_that_is_not_indented_stays_with_its_entry(tmp_path:
     assert changelog.build(root, LOG) == once
 
 
+@pytest.mark.parametrize("text", ["- \n  detail\n- real\n", "- \n", "- real\n-\n"])
+def test_a_fragment_with_a_bare_dash_is_refused_and_kept(tmp_path: Path, text: str) -> None:
+    root = _repo(tmp_path, {"a.added.md": text})
+    assert any("a.added.md" in error for error in changelog.check(root, LOG))
+    with pytest.raises(ValueError, match="a.added.md"):
+        changelog.build(root, LOG)
+    assert _log(root) == CHANGELOG
+    assert (root / "changes" / "a.added.md").read_text(encoding="utf-8") == text
+
+
 def test_identical_fragments_in_one_build_insert_one_entry(tmp_path: Path) -> None:
     root = _repo(tmp_path, {"a.added.md": "- same\n", "b.added.md": "- same\n"})
     assert changelog.build(root, LOG).count("- same\n") == 1

@@ -93,7 +93,7 @@ def listed(
 
 
 def check(root: Path, log: Changelog, rev: str | None = None) -> list[str]:
-    """Return one error per bad fragment name, unknown section or empty fragment."""
+    """Return one error per bad fragment name, unknown section, empty fragment or empty entry."""
     errors: list[str] = []
     for name, link, read in listed(root, log, rev):
         match = NAME.fullmatch(name)
@@ -106,8 +106,12 @@ def check(root: Path, log: Changelog, rev: str | None = None) -> list[str]:
                 f"{name}: unknown section {match['section']!r}; "
                 f"use one of {', '.join(log.sections)}"
             )
-        elif not read().strip():
-            errors.append(f"{name}: empty fragment")
+        else:
+            text = read()
+            if not text.strip():
+                errors.append(f"{name}: empty fragment")
+            elif any(line.strip() == "-" for line in text.splitlines()):
+                errors.append(f"{name}: a line holds only '-', an entry with no text")
     return errors
 
 
@@ -183,7 +187,8 @@ def present(text: str, fragment: Fragment, log: Changelog) -> bool:
     if span is None:
         return False
     known = entries_in(lines[span[0] : span[1]])
-    return all(entry in known for entry in fragment.entries)
+    entries = fragment.entries
+    return bool(entries) and all(entry in known for entry in entries)
 
 
 def insert(text: str, fragments: Sequence[Fragment], log: Changelog) -> str:
