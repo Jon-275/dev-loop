@@ -1,0 +1,178 @@
+# dev-loop's council verdicts, posted from CI (decision 0035). `main` requires the
+# `Council review` status bound to GitHub Actions, so a status a maintainer posts with
+# their own token does not count: the verdict is posted here, with GITHUB_TOKEN.
+#
+# A maintainer (or an agent acting as one) posts the council's report as a comment on the
+# pull request, then dispatches this workflow on the default branch with the pull
+# request, its head, the comment's id and the SHA-256 of the comment's text
+# (docs/council.md, "Posting the verdict from CI"). Only people with write access can
+# dispatch. The run posts nothing unless all of these hold, read from one copy of the
+# comment: it was dispatched on the default branch; the comment is on that pull request,
+# written by the person who dispatched the run; its text, with carriage returns removed,
+# has the hash given (so an edit after the dispatch is refused); and the pull request's
+# head is the one given. Then devloop, installed from the default branch's checkout,
+# judges the report exactly as `devloop council report --post` does: a report for
+# another head, merge base, tier or pull request is posted as pending, never as a pass.
+#
+# A refused or broken run fails and posts nothing, so whatever stands on the head (CI's
+# pending, or an earlier verdict) stays. It shares council.yml's concurrency group, so it
+# never runs beside the Council status run of the same pull request. No pull request code
+# is checked out or run, and the job holds no secret.
+#
+# A dispatch can name another branch, and then that branch's copy of this file runs: the
+# ref check stops a mistake, not a writer, who is trusted (decision 0032).
+name: Council verdict
+
+'on':
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: The pull request number
+        required: true
+        type: string
+      head:
+        description: The pull request's head commit the report judged (40 hex)
+        required: true
+        type: string
+      comment:
+        description: The id of your comment on the pull request that holds the report
+        required: true
+        type: string
+      sha256:
+        description: SHA-256 of the comment's text, carriage returns removed (64 hex)
+        required: true
+        type: string
+
+run-name: "Council verdict: PR ${{ inputs.pr }} comment ${{ inputs.comment }}"
+
+permissions: {}
+
+jobs:
+  verdict:
+    name: Council verdict post
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    # council.yml's group: one evaluation of a pull request at a time, never stopped.
+    concurrency:
+      group: devloop-council-${{ github.repository }}-${{ inputs.pr }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+      PR_NUMBER: ${{ inputs.pr }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Check the request
+        id: request
+        env:
+          HEAD: ${{ inputs.head }}
+          COMMENT: ${{ inputs.comment }}
+          SHA256: ${{ inputs.sha256 }}
+          REF: ${{ github.ref }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          gh_api() {  # gh api; tried again after 2 s, then 4 s, on HTTP 429, a 5xx or a lost connection
+            local try out err
+            err="$(mktemp)"
+            for try in 1 2 3; do
+              if out="$(gh api "$@" 2>"$err")"; then
+                if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+                return 0
+              fi
+              case "$(<"$err")" in
+                *"HTTP 429"* | *"HTTP 5"[0-9][0-9]* | *"error connecting to"* | *' "https://'*'": '*) ;;
+                *) break ;;
+              esac
+              if [ "$try" -lt 3 ]; then sleep "$((try * 2))"; fi
+            done
+            { printf '%s\n' "$out"; cat "$err"; } >&2
+            return 1
+          }
+          refuse() {
+            echo "::error title=Council verdict::$1; nothing was posted"
+            exit 1
+          }
+          [ "$REF" = "refs/heads/${DEFAULT}" ] || refuse "dispatched on ${REF}, not the default branch"
+          case "$PR_NUMBER" in ''|*[!0-9]*) refuse "pr must be a number" ;; esac
+          case "$COMMENT" in ''|*[!0-9]*) refuse "comment must be a number" ;; esac
+          case "$HEAD" in *[!0-9a-f]*) refuse "head must be 40 lowercase hex" ;; esac
+          [ "${#HEAD}" -eq 40 ] || refuse "head must be 40 lowercase hex"
+          case "$SHA256" in *[!0-9a-f]*) refuse "sha256 must be 64 lowercase hex" ;; esac
+          [ "${#SHA256}" -eq 64 ] || refuse "sha256 must be 64 lowercase hex"
+          # One read of the comment: who wrote it, where, and its text come from one copy.
+          comment="$RUNNER_TEMP/council-comment.json"
+          gh_api "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT}" > "$comment" \
+            || refuse "comment ${COMMENT} could not be read"
+          kind="$(jq -r '.user.type' "$comment")"
+          author="$(jq -r '.user.login' "$comment")"
+          [ "$kind" = "User" ] && [ "$author" = "$ACTOR" ] \
+            || refuse "comment ${COMMENT} was not written by ${ACTOR}, who dispatched this run"
+          case "$(jq -r '.issue_url' "$comment")" in
+            */"repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}") ;;
+            *) refuse "comment ${COMMENT} is not on #${PR_NUMBER}" ;;
+          esac
+          [ "$(jq -r '.body | type' "$comment")" = "string" ] \
+            || refuse "comment ${COMMENT} has no text"
+          report="$RUNNER_TEMP/council-report.md"
+          jq -r '.body' "$comment" | tr -d '\r' > "$report"
+          got="$(sha256sum "$report" | cut -d ' ' -f 1)"
+          [ "$got" = "$SHA256" ] \
+            || refuse "comment ${COMMENT} hashes to ${got}, not ${SHA256}: it changed, or the hash was taken another way"
+          now="$(gh_api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .head.sha)" \
+            || refuse "#${PR_NUMBER} could not be read"
+          [ "$now" = "$HEAD" ] || refuse "#${PR_NUMBER}'s head is no longer ${HEAD}: review the new head"
+          echo "report=${report}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the default branch (the settings and role cards that judge)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.7"
+          python-version: "3.12.14"
+          enable-cache: false
+
+      - name: Install devloop
+        env:
+          DEVLOOP: "."
+        run: |
+          constraints="$RUNNER_TEMP/devloop-build-constraints.txt"
+          cat > "$constraints" <<'CONSTRAINTS'
+          hatchling==1.33.0 --hash=sha256:415290b84f464d2884303fca8974d38e7b85579069fab02a15db0828fbb1446d
+          packaging==26.4 --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+          pathspec==1.1.1 --hash=sha256:a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189
+          pluggy==1.7.0 --hash=sha256:7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec
+          tomlkit==0.15.3 --hash=sha256:a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1
+          trove-classifiers==2026.9.21.13 --hash=sha256:8b1ff4f9c191b1040b71c37f1e445ab99732911e3cd91de52838453a854d7a17
+          CONSTRAINTS
+          uv tool install --build-constraints "$constraints" --require-build-hashes "$DEVLOOP"
+
+      - name: Post the council's verdict
+        timeout-minutes: 5
+        env:
+          REPORT: ${{ steps.request.outputs.report }}
+        # As in council.yml, the job passes on devloop's word (result), not its exit code:
+        # 1 with a result is a status posted (a "not safe" verdict, or pending for a report
+        # that does not fit the change); a crash exits 1 with none.
+        run: |
+          set +e
+          devloop council report --post --pr "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+            --report "$REPORT" --run-url "$RUN_URL"
+          code=$?
+          set -e
+          result="$(sed -n 's/^result=//p' "$GITHUB_OUTPUT" | tail -n 1)"
+          case "${code}:${result}" in
+            0:posted | 0:kept | 1:posted | 1:kept) ;;
+            *)
+              echo "::error title=Council verdict::no verdict was posted (exit ${code}, result '${result}')"
+              exit 1
+              ;;
+          esac

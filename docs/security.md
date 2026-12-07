@@ -157,7 +157,10 @@ a pull request cannot add a workflow that posts a fake pass. With one maintainer
 review cannot be required ([GitHub settings](github-settings.md)). The merge gate's
 bound checks stop a fork's author
 ([in dev-loop](#in-dev-loop-the-pull-requests-code-does-not-run-these-checks)); a writer
-is trusted.
+is trusted. Binding a required status to GitHub Actions shuts out tokens and other apps,
+not workflows: in dev-loop, `Council review` is bound so and its verdicts are posted from
+CI ([decision 0035](decisions/0035-council-verdict-from-ci.md)), and a writer's own
+workflow could still post one.
 
 ## A status belongs to a commit
 
