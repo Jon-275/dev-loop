@@ -1,0 +1,1 @@
+- **The council page is shorter and lists every `Council review` text.** Each text says what to do, beside the exit codes of `devloop council report`.
