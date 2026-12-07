@@ -148,8 +148,12 @@ the merge method) are one table, each with its reason: [GitHub settings](github-
 1. Branch: `git checkout -b feat/<name>`.
 2. Make the change. Add a changelog fragment, `changes/<slug>.<section>.md`, when it
    touches `[changelog] code` paths.
-3. Run `devloop verify`: every local gate, the way CI runs it.
-4. Run `devloop review --local` and fix what it finds ([model reviews](review.md)).
+3. Run `devloop verify`: the built-in gates plus the project's own commands, the way
+   CI runs them. List your lint, type and test commands in `[verify] commands` first
+   ([configuration](configuration.md)); while it is empty, `verify` exits 3.
+4. Run `devloop review --provider gemini --local` and fix what it finds. The provider's
+   API key must be set in your shell; the repository secret is only for CI
+   ([model reviews](review.md)).
 5. Push and open the pull request. The pre-push hook refuses a branch whose pull request
    already merged or closed.
 6. Wait for every reviewer, then reply to each finding thread with `accepted:` or
