@@ -288,3 +288,84 @@ def test_a_stop_held_at_its_default_kills_the_child_before_it_ends_the_process(
     assert done.returncode == -signal.SIGTERM
     with pytest.raises(ProcessLookupError):  # killed and reaped before the process ended
         os.kill(int(pid.read_text()), 0)
+
+
+class _Pending:
+    """``signal`` for :mod:`devloop.stops`: a pending Ctrl-C runs at the first handler put back.
+
+    CPython runs a pending signal's handler at the start of ``signal.signal``, before it
+    sets anything, as a stop sent to another thread would reach the main thread.
+    """
+
+    def __init__(self) -> None:
+        """Raise once, at the first restore."""
+        self.sent = False
+
+    def __getattr__(self, name: str) -> object:
+        """Be ``signal`` for everything else."""
+        return getattr(signal, name)
+
+    def signal(
+        self, number: int, handler: signal.Handlers | Callable[[int, FrameType | None], object]
+    ) -> object:
+        """Raise ``KeyboardInterrupt`` before setting the first handler put back."""
+        restoring = handler in (stops.raise_stopped, signal.default_int_handler, signal.SIG_DFL)
+        if restoring and not self.sent:
+            self.sent = True
+            raise KeyboardInterrupt
+        return signal.signal(number, handler)
+
+
+def test_a_stop_that_runs_while_the_handlers_are_put_back_still_leaves_every_one_back(
+    monkeypatch: pytest.MonkeyPatch, stops_at_default: None
+) -> None:
+    """Even a stop that gets past the mask: the stop comes out, and every handler is back."""
+    with stops_raise():
+        before = _handlers()
+        pending = _Pending()
+        monkeypatch.setattr(stops, "signal", pending)
+        with pytest.raises(KeyboardInterrupt), holding(deliver=False):
+            pass
+        monkeypatch.setattr(stops, "signal", signal)
+        assert pending.sent and _handlers() == before
+    assert signal.pthread_sigmask(signal.SIG_BLOCK, []) == set()
+
+
+class _FailingBack(_Failing):
+    """``signal`` for :mod:`devloop.stops`, failing on the first handler put back."""
+
+    def signal(
+        self, number: int, handler: signal.Handlers | Callable[[int, FrameType | None], object]
+    ) -> object:
+        """Set the handler, except the fourth one (the first put back), which fails."""
+        self.set += 1
+        if self.set == 4:
+            raise ValueError("signal number out of range")
+        return signal.signal(number, handler)
+
+
+def test_a_handler_that_cannot_be_put_back_leaves_no_signal_blocked(
+    monkeypatch: pytest.MonkeyPatch, stops_at_default: None
+) -> None:
+    """The mask is put back even when putting a handler back fails: no child inherits it."""
+    monkeypatch.setattr(stops, "signal", _FailingBack())
+    with pytest.raises(ValueError, match="out of range"), holding(deliver=False):
+        pass
+    monkeypatch.undo()
+    assert signal.pthread_sigmask(signal.SIG_BLOCK, []) == set()
+
+
+def test_a_stop_during_the_cleanup_after_a_timeout_is_raised_not_lost(
+    monkeypatch: pytest.MonkeyPatch, stops_at_default: None
+) -> None:
+    """A call that timed out and is stopped while its child is killed: the stop comes out."""
+    original = subprocess.Popen
+
+    def kill(self: subprocess.Popen[bytes]) -> None:
+        """Get a SIGTERM as the child is killed after the timeout."""
+        signal.raise_signal(signal.SIGTERM)
+        original.kill(self)
+
+    monkeypatch.setattr(subprocess, "Popen", type("Stopping", (original,), {"kill": kill}))
+    with stops_raise(), pytest.raises(Stopped):
+        stops.run(["sleep", "30"], capture_output=True, timeout=0.2)
