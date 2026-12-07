@@ -533,7 +533,15 @@ def _verdict(
     if checked:
         # Every workflow run on the head, read whole: a full last page is could not check.
         path = f"repos/{repo}/actions/runs?head_sha={sha}"
-        on_head = _pages(hub, path, "workflow_runs", counted=True)
+        try:
+            on_head = _pages(hub, path, "workflow_runs", counted=True)
+        except fb.FeedbackError as error:
+            if error.status != 403:
+                raise
+            raise fb.FeedbackError(
+                "GitHub refused to list the workflow runs (403): a check bound to its "
+                "workflow needs the gate job to hold actions: read"
+            ) from error
     for check in gate.checks:
         if check.workflow:
             signal, why[check.name] = _origin(pull, check, checked[check.name], on_head)

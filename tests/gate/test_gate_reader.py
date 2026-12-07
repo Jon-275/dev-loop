@@ -1739,6 +1739,30 @@ def test_a_run_that_starts_while_the_gate_reads_is_never_could_not_check() -> No
     assert hub.last[1].endswith("waiting for PR size")
 
 
+class Refused(Hub):
+    """A hub whose token may not read workflow runs: GitHub answers 403."""
+
+    def get(self, path: str) -> object:
+        """Answer one read; the workflow runs are refused as a token without the scope is."""
+        if "/actions/runs?" in path:
+            refused = fb.FeedbackError(f"GitHub refused GET {path} (403)")
+            refused.status = 403
+            raise refused
+        return super().get(path)
+
+
+def test_runs_refused_for_want_of_actions_read_are_could_not_check_and_say_so(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A caller that grants no ``actions: read`` learns what to grant; never a pass."""
+    hub = Refused([CORE])
+    hub.statuses = [_status("Review labels", "success")]
+    hub.bound, hub.runs = [_bound_check()], [_trusted_run()]
+    assert hub.run(BOUND) == 1
+    assert hub.last == ("failure", "The merge gate could not check this head; re-run it")
+    assert "actions: read" in capsys.readouterr().err
+
+
 def test_a_check_run_whose_suite_has_no_run_is_could_not_check() -> None:
     """The Actions app's check run with no workflow run on the head is not judged."""
     hub = _measured()
