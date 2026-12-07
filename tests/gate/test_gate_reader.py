@@ -1703,6 +1703,14 @@ def test_workflow_runs_that_do_not_end_are_could_not_check() -> None:
     assert hub.last == ("failure", "The merge gate could not check this head; re-run it")
 
 
+def test_workflow_runs_short_of_their_total_count_are_could_not_check() -> None:
+    """A last page that ends early may hide a run: the read is whole or could not check."""
+    hub = _measured()
+    hub.answers["/actions/runs?"] = {"workflow_runs": [_trusted_run()], "total_count": 2}
+    assert hub.run(BOUND) == 1
+    assert hub.last == ("failure", "The merge gate could not check this head; re-run it")
+
+
 def test_a_check_run_whose_suite_has_no_run_is_could_not_check() -> None:
     """The Actions app's check run with no workflow run on the head is not judged."""
     hub = _measured()

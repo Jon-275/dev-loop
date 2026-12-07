@@ -16,9 +16,10 @@ Invariants:
 4. A strict pull request passes only when every needed signal passed. A signal that is
    missing is waited for, never a pass.
 5. A change to a control file by an author who is not trusted never passes.
-6. A check bound to its workflow (``gate.checks`` with ``workflow``) counts only from a
-   check run :func:`from_default_branch` trusts; any other check run of its name fails
-   it in both lanes (decision 0032).
+6. A check bound to its workflow (``gate.checks`` with ``workflow``) counts only from
+   the default branch's run for this pull request (:func:`judged_for`); its run for
+   another pull request on the same head is left aside, and any other check run of its
+   name fails it in both lanes (decision 0032).
 """
 
 from __future__ import annotations
@@ -423,36 +424,35 @@ class WorkflowRun:
     refs: tuple[str, ...]
 
 
-def from_default_branch(
-    found: CheckRun,
-    runs: Sequence[WorkflowRun],
-    check: GateCheck,
-    *,
-    head: str,
-    number: int,
-    default: str,
-) -> bool:
-    """Return whether ``found`` is a run of ``check``'s workflow on the default branch.
+#: The number a bound workflow's ``run-name`` ends with: ``#`` and a pull request's number.
+_NUMBER = re.compile(r"#([1-9][0-9]*)", re.ASCII)
 
-    It must be the check's app's, on ``head``, and its check suite exactly one workflow
-    run: started by ``pull_request_target`` (GitHub runs that event from the default
-    branch), of the configured file exactly, on ``head``, whose ``run-name`` names this
-    pull request, and every workflow it calls (at least one) taken from the default
-    branch. A run of the same file for another pull request on the same head, which
-    judged another merge, does not count.
+
+def judged_for(
+    found: CheckRun, runs: Sequence[WorkflowRun], check: GateCheck, *, head: str, default: str
+) -> int | None:
+    """Return the pull request a run of ``check``'s workflow on the default branch judged.
+
+    None when ``found`` is not such a run. It must be the check's app's, on ``head``, and
+    its check suite exactly one workflow run: started by ``pull_request_target`` (GitHub
+    runs that event from the default branch, for a pull request into any branch), of the
+    configured file exactly, on ``head``, every workflow it calls (at least one) taken
+    from the default branch, and its ``run-name`` ``"<title> #<number>"``.
     """
     mine = [run for run in runs if run.suite == found.suite]
     if found.app != check.app or found.head_sha != head or len(mine) != 1:
-        return False
+        return None
     run = mine[0]
-    return (
+    prefix = f"{check.title} "
+    number = _NUMBER.fullmatch(run.title[len(prefix) :]) if run.title.startswith(prefix) else None
+    trusted = (
         run.event == "pull_request_target"
         and of_workflow(run.path, f".github/workflows/{check.workflow}")
         and run.head_sha == head
-        and run.title == f"{check.title} #{number}"
         and bool(run.refs)
         and all(ref == f"refs/heads/{default}" for ref in run.refs)
     )
+    return int(number.group(1)) if trusted and number else None
 
 
 def origin_signal(
@@ -466,17 +466,18 @@ def origin_signal(
 ) -> tuple[Signal, str]:
     """Return the signal of a check bound to its workflow, and why, in a few words.
 
-    Any check run of the check's name that :func:`from_default_branch` does not trust
-    fails it, whatever it concluded. With none, the newest trusted run decides: waiting
-    while there is none or it has not ended, a pass only for ``success``. A skipped or
-    neutral run fails, even for a trusted author: it measured nothing.
+    Any check run of the check's name that is not the default branch's run
+    (:func:`judged_for`) fails it, whatever it concluded. The default branch's run for
+    another pull request on the same head is left aside: anyone can open one, so it
+    neither passes nor fails this one. With no failure, this pull request's newest run
+    decides: waiting while there is none or it has not ended, a pass only for
+    ``success``. A skipped or neutral run fails, even for a trusted author: it measured
+    nothing.
     """
-    ours = [run for run in found if run.name == check.name]
-    foreign = [
-        run
-        for run in ours
-        if not from_default_branch(run, runs, check, head=head, number=number, default=default)
-    ]
+    named = [run for run in found if run.name == check.name]
+    judged = {run.id: judged_for(run, runs, check, head=head, default=default) for run in named}
+    foreign = [run for run in named if judged[run.id] is None]
+    ours = [run for run in named if judged[run.id] == number]
     if foreign:
         first = min(foreign, key=lambda run: run.id)
         made = [run for run in runs if run.suite == first.suite]

@@ -69,9 +69,10 @@ FORGED: dict[str, tuple[CheckRun, list[WorkflowRun]]] = {
     "4 a suffix": (_check(2), [_run(2, path=f"{TRUSTED_RUN.path}.bak")]),
     "4 a prefix": (_check(2), [_run(2, path=".github/workflows/repository-pr-size")]),
     "5 another head on the run": (_check(2), [_run(2, head_sha=OTHER)]),
-    "6 another pull request": (_check(2), [_run(2, title="Repository PR size #287")]),
-    "6 a number that starts the same": (_check(2), [_run(2, title="Repository PR size #70")]),
     "6 another title": (_check(2), [_run(2, title="Repository PR checks #7")]),
+    "6 no number": (_check(2), [_run(2, title="Repository PR size #")]),
+    "6 not a number": (_check(2), [_run(2, title="Repository PR size #7x")]),
+    "6 a leading zero": (_check(2), [_run(2, title="Repository PR size #07")]),
     "7 the pull request's merge": (_check(2), [_run(2, refs=("refs/pull/7/merge",))]),
     "7 one ref of two": (_check(2), [_run(2, refs=("refs/heads/main", "refs/pull/7/merge"))]),
     "7 another branch": (_check(2), [_run(2, refs=("refs/heads/trial/base",))]),
@@ -91,6 +92,27 @@ def test_a_forged_run_fails_the_check_whatever_it_concluded(conclusion: str | No
     """A forged failure or a forged run still in progress is still a forgery."""
     forged = _check(2, conclusion, app=7)
     assert _signal([_check(1), forged], [_run(1)]) is FAILED
+
+
+@pytest.mark.parametrize("other", [8, 70, 287])
+def test_the_default_branch_s_run_for_another_pull_request_neither_passes_nor_fails(
+    other: int,
+) -> None:
+    """Anyone can open a second pull request on the same head; its honest runs are ignored.
+
+    Main's workflow runs on ``pull_request_target`` for a pull request into any branch,
+    so a fork that pushes this head and opens one into another branch gets real runs
+    titled with its own number. They must not block this pull request, and they never
+    stand in for its own run.
+    """
+    theirs = _check(2)
+    runs = [_run(1), _run(2, title=f"Repository PR size #{other}")]
+    assert _signal([_check(1), theirs], runs) is PASSED
+    assert _signal([_check(1, "failure"), theirs], runs) is FAILED
+    assert _signal([theirs], runs[1:]) is WAITING
+    # Only every other rule makes it the default branch's run: else it is a forgery.
+    pulled = [_run(2, title=f"Repository PR size #{other}", event="pull_request")]
+    assert _signal([_check(1), theirs], [_run(1), *pulled]) is FAILED
 
 
 def test_the_failure_names_where_the_forged_run_came_from() -> None:

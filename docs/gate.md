@@ -108,7 +108,10 @@ a commit to it.
   from a run of that file that GitHub started on `pull_request_target`, on this head,
   whose `run-name` is exactly `<title> #<number>` for this pull request, and whose every
   called workflow comes from the default branch (at least one: call `gate.yml` last).
-  Any other check run of that name, from any app, fails the gate in both lanes, and
+  The default branch's run for another pull request on the same head (its `run-name`
+  names another number) is left aside: it neither passes nor fails this one, since
+  anyone can open such a pull request. Any other check run of that name, from any app,
+  fails the gate in both lanes, and
   the light lane waits for the check too. Only a success passes; a skipped run fails.
   A workflow the pull request adds, with a job of the same name, is caught this way
   ([decision 0032](decisions/0032-dev-loop-checks-from-the-default-branch.md)).

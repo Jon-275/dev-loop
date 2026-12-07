@@ -93,9 +93,10 @@ reading, which can change without a new decision:
   only when it is the Actions app's (15368) on the head, and its check suite is exactly
   one workflow run of that file, started by `pull_request_target`, on the head, whose
   `run-name` is `<title> #<number>` for this pull request, and whose every called
-  workflow (at least one) is `refs/heads/<default>`. Any other check run of the name,
-  from any app, fails the gate in both lanes; only the newest trusted run's success
-  passes. Both workflows end with a `gate` job that calls `gate.yml`: it wakes the gate
+  workflow (at least one) is `refs/heads/<default>`. Such a run whose `run-name` names
+  another pull request (anyone can open one on the same head, into any branch) is left
+  aside: it neither passes nor fails this one. Any other check run of the name, from
+  any app, fails the gate in both lanes; only the newest trusted run's success passes. Both workflows end with a `gate` job that calls `gate.yml`: it wakes the gate
   once the checks end, and its call is the ref the rule reads.
 - The threat model, each part with its test, is in the
   [security model](../security.md#in-dev-loop-the-pull-requests-code-does-not-run-these-checks).
