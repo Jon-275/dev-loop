@@ -245,6 +245,16 @@ def test_a_fragment_with_a_bare_dash_is_refused_and_kept(tmp_path: Path, text: s
     assert (root / "changes" / "a.added.md").read_text(encoding="utf-8") == text
 
 
+@pytest.mark.parametrize("text", ["  \n- item\n", "\r\n- item\r\n", "\t\n- item\n \n"])
+def test_blank_lines_around_a_fragment_are_dropped(tmp_path: Path, text: str) -> None:
+    root = _repo(tmp_path, {"a.added.md": text})
+    once = changelog.build(root, LOG)
+    assert "### Added\n\n- item\n- old added\n" in once
+    assert not (root / "changes" / "a.added.md").exists()
+    (root / "changes" / "a.added.md").write_text(text, encoding="utf-8")
+    assert changelog.build(root, LOG) == once
+
+
 def test_identical_fragments_in_one_build_insert_one_entry(tmp_path: Path) -> None:
     root = _repo(tmp_path, {"a.added.md": "- same\n", "b.added.md": "- same\n"})
     assert changelog.build(root, LOG).count("- same\n") == 1

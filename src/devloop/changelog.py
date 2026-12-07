@@ -43,7 +43,7 @@ class Fragment:
     @property
     def entry(self) -> list[str]:
         """Return the fragment as list-item lines, adding ``- `` when the file omits it."""
-        lines = self.text.strip("\n").splitlines()
+        lines = _lines(self.text)
         if lines[0].startswith("- "):
             return [line.rstrip() for line in lines]
         return ["- " + lines[0].rstrip(), *[f"  {line}".rstrip() for line in lines[1:]]]
@@ -54,9 +54,19 @@ class Fragment:
         return list_items(self.entry)
 
 
+def _lines(text: str) -> list[str]:
+    """Return ``text``'s lines without the blank (or whitespace-only) lines around them."""
+    lines = text.splitlines()
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return lines
+
+
 def _outside(text: str) -> bool:
     """Return whether a ``- `` fragment has a line in no entry: not blank, indented or ``- ``."""
-    lines = text.strip("\n").splitlines()
+    lines = _lines(text)
     return lines[0].startswith("- ") and any(
         line.strip() and not line.startswith((" ", "- ")) for line in lines[1:]
     )
