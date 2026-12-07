@@ -1,28 +1,48 @@
 # dev-loop
 
-A standard review and delivery loop across coding agents. The rules every agent follows
-come from one source, and git hooks and CI enforce them, so no agent can skip them.
+dev-loop gives every coding agent in a project the same rules and the same review loop.
+The rules live in `AGENTS.md` and the skills; `devloop sync` copies them to where each
+tool reads them, and git hooks and CI enforce them, so no agent can skip them. Install
+it with `uv tool install git+https://github.com/Jon-275/dev-loop@v0.15.0`.
 
-It works with Claude Code, Codex, Gemini CLI, Antigravity CLI, Cursor and Copilot.
+## Get started
 
-## The four layers
+- [Concepts](concepts.md): the ideas every other page relies on.
+- [Adoption](adoption.md): set dev-loop up in a project, up to its first pull request.
+- [Upgrading](upgrading.md): move a project to a new release.
 
-1. **Instructions.** `AGENTS.md` and the skills say how work is done here. `devloop sync`
-   copies them to where each tool reads them ([tool matrix](tool-matrix.md)).
-2. **Gates.** Git hooks and CI check what must hold: size, changelog, doctor, model
-   reviews, labelled replies. A failing gate is fixed, never bypassed.
-3. **Feedback.** Labelled replies to review findings become the review's examples and the
-   lessons every agent reads first.
-4. **Measurement.** A weekly report shows the loop's figures, per authoring tool.
+## Configure
 
-## Five-minute adoption
+- [Configuration](configuration.md): every key of `devloop.toml`.
+- [Permissions](permissions.md): what an agent may run, reach and write.
+- [GitHub settings](github-settings.md): the repository settings dev-loop needs, and how to check them.
 
-```bash
-uv tool install git+https://github.com/Jon-275/dev-loop@v0.15.0
-cd your-project
-devloop init              # write devloop.toml, AGENTS.md, skills and adapters
-devloop doctor --check    # nothing has drifted; run this in CI too
-```
+## Pull request checks
 
-Then call the shared workflows from CI and make their statuses required:
-[adoption](adoption.md).
+- [Model reviews](review.md): `devloop review`, in CI and locally.
+- [Council](council.md): role cards and the `Council review` status.
+- [Merge gate](gate.md): the one `Merge gate` status.
+- [Base check](base-check.md): whether a head's checks ran against the current base.
+- [Quick and full checks](checks.md): test selection on each push, every test once before merge.
+- [Status checks](status-checks.md): rules for writing a status check of your own.
+
+## The loop
+
+- [Run](run.md): `devloop run` works through the task file to merged pull requests.
+- [Isolation](isolation.md): the invariants that will keep an agent session apart from you (not built yet).
+- [Task file](tasks.md): `.devloop/tasks.json` and its acceptance commands.
+- [Status](status.md): `devloop status`, one screen to start a session.
+- [Notes](notes.md): hand-off notes between sessions.
+
+## Reference
+
+- [Skills](skills.md): the skills devloop ships and how to add your own.
+- [Tool matrix](tool-matrix.md): where each coding tool reads rules and skills.
+- [Security](security.md): what devloop trusts, and why.
+- [Cost](cost.md): what a push costs in reviews and CI time.
+- [Benchmark](benchmark.md): `devloop bench`, the local conformance benchmark.
+
+## Decisions
+
+The [decision records](decisions/0001-enforce-in-git-and-ci.md) say what was decided, why,
+and how to apply it. Code and reviews follow them.

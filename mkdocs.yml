@@ -9,28 +9,33 @@ validation:
   anchors: warn
 nav:
   - Home: index.md
-  - Concepts: concepts.md
-  - Adoption: adoption.md
-  - Configuration: configuration.md
-  - Quick and full checks: checks.md
-  - Skills: skills.md
-  - Council: council.md
-  - Hand-off notes: notes.md
-  - Security model: security.md
-  - Agent permissions: permissions.md
-  - Session isolation: isolation.md
-  - GitHub settings: github-settings.md
-  - Cost model: cost.md
-  - Upgrading: upgrading.md
-  - Model reviews: review.md
-  - Merge gate: gate.md
-  - Base check: base-check.md
-  - Writing a status check: status-checks.md
-  - Tool matrix: tool-matrix.md
-  - Task file: tasks.md
-  - The loop: run.md
-  - Session status: status.md
-  - Conformance benchmark: benchmark.md
+  - Get started:
+      - Concepts: concepts.md
+      - Adoption: adoption.md
+      - Upgrading: upgrading.md
+  - Configure:
+      - Configuration: configuration.md
+      - Permissions: permissions.md
+      - GitHub settings: github-settings.md
+  - Pull request checks:
+      - Model reviews: review.md
+      - Council: council.md
+      - Merge gate: gate.md
+      - Base check: base-check.md
+      - Quick and full checks: checks.md
+      - Status checks: status-checks.md
+  - The loop:
+      - Run: run.md
+      - Isolation: isolation.md
+      - Task file: tasks.md
+      - Status: status.md
+      - Notes: notes.md
+  - Reference:
+      - Skills: skills.md
+      - Tool matrix: tool-matrix.md
+      - Security: security.md
+      - Cost: cost.md
+      - Benchmark: benchmark.md
   - Decisions:
       - Enforce in git and CI: decisions/0001-enforce-in-git-and-ci.md
       - Model reviews: decisions/0002-model-reviews.md
