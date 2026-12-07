@@ -105,7 +105,7 @@ class Machine:
         ``devloop run``'s handlers) is not judged too: "interrupted by" the signal, as
         when it stops the judge. Any other error still writes a stop and a note, and is
         raised again. While the stop is written, a stopping signal is noted and dropped
-        (:func:`~devloop.run.api.holding`), so the stop already decided is written whole.
+        (:func:`~devloop.stops.holding`), so the stop already decided is written whole.
         """
         failure: BaseException | None = None
         try:

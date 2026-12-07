@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -125,3 +126,110 @@ def test_a_stop_during_a_long_call_comes_at_once_and_kills_the_child(
     child = int(pid.read_text())
     with pytest.raises(ChildProcessError):  # killed and reaped: no child of ours is left
         os.waitpid(child, os.WNOHANG)
+
+
+class _Restoring:
+    """``signal`` for :mod:`devloop.stops`: ``number`` comes just as its handler is put back."""
+
+    def __init__(self, number: int) -> None:
+        """Send ``number`` once, right after the hold puts back the run's handler for it."""
+        self.number, self.sent = number, False
+
+    def __getattr__(self, name: str) -> object:
+        """Be ``signal`` for everything else."""
+        return getattr(signal, name)
+
+    def signal(
+        self, number: int, handler: signal.Handlers | Callable[[int, FrameType | None], object]
+    ) -> object:
+        """Set the handler; when it is the run's own, back for ``number``, the signal comes."""
+        before = signal.signal(number, handler)
+        if number == self.number and handler is stops.raise_stopped and not self.sent:
+            self.sent = True
+            signal.raise_signal(number)
+        return before
+
+
+def _sleeper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Put first on ``PATH`` a git that runs for 30 s; return where its pid is written."""
+    pid = tmp_path / "pid"
+    tools = tmp_path / "sleeper"
+    tools.mkdir()
+    (tools / "git").write_text(f"#!/bin/sh\necho $$ > {pid}\nexec sleep 30\n", encoding="utf-8")
+    (tools / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    return pid
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP], ids=["SIGTERM", "SIGHUP"])
+def test_a_stop_while_the_hold_puts_its_handlers_back_still_kills_the_child(
+    number: int, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stops_at_default: None
+) -> None:
+    """After ``Popen`` returned and before the call waits: the child is still reaped."""
+    started: list[int] = []
+    original = subprocess.Popen
+    start = vars(original)["_execute_child"]
+
+    def execute_child(self: subprocess.Popen[bytes], *args: object, **kwargs: object) -> None:
+        """Start the child as Popen does, and note its id."""
+        start(self, *args, **kwargs)
+        started.append(self.pid)
+
+    monkeypatch.setattr(
+        subprocess, "Popen", type("Noting", (original,), {"_execute_child": execute_child})
+    )
+    _sleeper(tmp_path, monkeypatch)
+    restoring = _Restoring(number)
+    with stops_raise():
+        monkeypatch.setattr(stops, "signal", restoring)
+        with pytest.raises(Stopped):
+            gitmod.git(repo, "status")
+        monkeypatch.setattr(stops, "signal", signal)
+    assert restoring.sent and len(started) == 1
+    with pytest.raises(ChildProcessError):  # killed and reaped
+        os.waitpid(started[0], os.WNOHANG)
+
+
+def test_a_stop_held_while_a_child_fails_to_start_is_raised_not_lost(
+    monkeypatch: pytest.MonkeyPatch, stops_at_default: None
+) -> None:
+    """A start that fails while a stop is held: the stop comes out, never only the error."""
+
+    def execute_child(self: subprocess.Popen[bytes], *args: object, **kwargs: object) -> None:
+        """Get the stop, then fail to start, as a missing git would."""
+        signal.raise_signal(signal.SIGTERM)
+        raise FileNotFoundError("git")
+
+    original = subprocess.Popen
+    monkeypatch.setattr(
+        subprocess, "Popen", type("Failing", (original,), {"_execute_child": execute_child})
+    )
+    with stops_raise(), pytest.raises(Stopped):
+        stops.run(["git", "status"], capture_output=True)
+
+
+#: In a process of its own, SIGTERM at its default: a stop held during the start kills it.
+AT_DEFAULT = """
+import signal, subprocess, sys
+from devloop import stops
+original = subprocess.Popen
+start = vars(original)["_execute_child"]
+def execute_child(self, *args, **kwargs):
+    start(self, *args, **kwargs)
+    open(sys.argv[1], "w").write(str(self.pid))
+    signal.raise_signal(signal.SIGTERM)
+subprocess.Popen = type("Signalling", (original,), {"_execute_child": execute_child})
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+stops.run(["sleep", "30"], capture_output=True)
+"""
+
+
+def test_a_stop_held_at_its_default_kills_the_child_before_it_ends_the_process(
+    tmp_path: Path,
+) -> None:
+    """Outside ``devloop run`` SIGTERM ends the process: its child is not left behind."""
+    pid = tmp_path / "pid"
+    done = subprocess.run([sys.executable, "-c", AT_DEFAULT, str(pid)], timeout=20, check=False)
+    assert done.returncode == -signal.SIGTERM
+    with pytest.raises(ProcessLookupError):  # killed and reaped before the process ended
+        os.kill(int(pid.read_text()), 0)

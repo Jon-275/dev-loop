@@ -2,8 +2,8 @@
 
 :func:`holding` holds them while a block runs. :func:`run`, which the loop's git and gh
 calls use, holds them only while ``Popen`` starts the child: a stop raised inside
-``Popen`` would leave the child just started running and unreaped. A stop held then is
-raised as soon as the child is known, and the child is killed and reaped.
+``Popen`` would leave the child just started running and unreaped. Once the child is
+known, a stop kills and reaps it before it goes on.
 """
 
 from __future__ import annotations
@@ -114,16 +114,20 @@ def run(
 ) -> subprocess.CompletedProcess[Any]:
     """Run ``args`` as ``subprocess.run`` does, with stopping signals held only at the start.
 
-    A stop while ``Popen`` starts the child is raised once the child is known; a stop
-    after that is raised at once. On any exception after the start (a stop, or the
-    timeout) the child is killed and reaped, as ``subprocess.run`` does. Raises
-    ``subprocess.TimeoutExpired`` after ``timeout`` seconds and, when ``check``,
-    ``subprocess.CalledProcessError`` for a non-zero exit.
+    A stop while ``Popen`` starts the child is held; once the child is known it is
+    killed and reaped, then the stop goes to its handler (so even a SIGTERM at its
+    default, which ends the process, leaves no child behind). A stop after that is
+    raised at once. On any exception once the child is known (a stop, also one while the
+    hold puts its handlers back, or the timeout) the child is killed and reaped. A stop
+    held while the start fails is raised, not lost. Raises ``subprocess.TimeoutExpired``
+    after ``timeout`` seconds and, when ``check``, ``subprocess.CalledProcessError`` for a
+    non-zero exit.
     """
     pipe = subprocess.PIPE if capture_output else None
-    noted: list[int] = []
+    child: subprocess.Popen[Any] | None = None
+    held: list[int] = []
     try:
-        with holding(deliver=False) as noted:
+        with holding(deliver=False) as held:
             child = subprocess.Popen(
                 args,
                 stdin=subprocess.PIPE if input is not None else None,
@@ -133,23 +137,28 @@ def run(
                 env=env,
                 cwd=cwd,
             )
-    except BaseException:
-        if noted:  # no child to reap: a stop held while it failed to start goes out now
-            signal.raise_signal(noted[0])
-        raise
-    try:
-        if noted:  # held while the child started; it is known now, so it can be reaped
-            signal.raise_signal(noted[0])
+        if held:  # the stop held while the child started: the child goes first
+            _reap(child)
+            signal.raise_signal(held.pop(0))
         stdout, stderr = child.communicate(input, timeout=timeout)
     except BaseException:
-        child.kill()
-        child.wait()
+        if child is not None:
+            _reap(child)
+        if held:  # held while the start failed: the stop goes out, not only the error
+            signal.raise_signal(held.pop(0))
         raise
     finally:
-        for stream in (child.stdin, child.stdout, child.stderr):
-            if stream is not None:
-                stream.close()
+        if child is not None:
+            for stream in (child.stdin, child.stdout, child.stderr):
+                if stream is not None:
+                    stream.close()
     done = subprocess.CompletedProcess(child.args, child.returncode, stdout, stderr)
     if check:
         done.check_returncode()
     return done
+
+
+def _reap(child: subprocess.Popen[Any]) -> None:
+    """Kill ``child`` and wait for it, so it is neither left running nor a zombie."""
+    child.kill()
+    child.wait()

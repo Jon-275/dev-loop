@@ -85,7 +85,7 @@ def stoppable[T](work: Callable[[], T]) -> T:
     nothing more): it never raises in the middle of starting or killing a command. Only
     a signal still at its default is taken: one the caller ignores stays ignored (under
     ``nohup``, a hangup does not stop the judge), and a caller's own handler keeps it.
-    ``devloop run``'s own handler (:func:`~devloop.run.api.raise_stopped`) counts as a
+    ``devloop run``'s own handler (:func:`~devloop.stops.raise_stopped`) counts as a
     default: it raises, so the judge takes the signal from it and kills the command first.
     """
     if threading.current_thread() is not threading.main_thread():
