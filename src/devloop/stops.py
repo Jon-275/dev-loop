@@ -3,7 +3,8 @@
 :func:`holding` holds them while a block runs. :func:`run`, which the loop's git and gh
 calls use, holds them only while ``Popen`` starts the child: a stop raised inside
 ``Popen`` would leave the child just started running and unreaped. Once the child is
-known, a stop kills and reaps it before it goes on.
+known, a stop kills and reaps it before it goes on, and another stop meanwhile waits
+until the child is reaped.
 """
 
 from __future__ import annotations
@@ -11,11 +12,14 @@ from __future__ import annotations
 import signal
 import subprocess
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from types import FrameType
 from typing import Any, Literal, NoReturn, overload
+
+#: A signal's handler, as ``signal.getsignal`` returns it.
+_Handler = Callable[[int, FrameType | None], Any] | int | None
 
 #: The signals that stop a run: Ctrl-C, SIGTERM and a hangup.
 STOPPING = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -68,10 +72,23 @@ def holding(deliver: bool) -> Iterator[list[int]]:
                 signal.signal(number, note)
         yield noted
     finally:
-        for number, handler in before.items():
-            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+        _put_back(before)
         if deliver and noted:
             signal.raise_signal(noted[0])
+
+
+def _put_back(before: Mapping[signal.Signals, _Handler]) -> None:
+    """Put back every handler in ``before``, with the stopping signals blocked meanwhile.
+
+    A stop that comes while they are put back waits until all of them are, then goes to
+    its own handler: it never cuts the loop short and leaves a hold's handler in place.
+    """
+    blocked = signal.pthread_sigmask(signal.SIG_BLOCK, STOPPING)
+    try:
+        for number, handler in before.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
 
 
 @overload
@@ -159,6 +176,11 @@ def run(
 
 
 def _reap(child: subprocess.Popen[Any]) -> None:
-    """Kill ``child`` and wait for it, so it is neither left running nor a zombie."""
-    child.kill()
-    child.wait()
+    """Kill ``child`` and wait for it, so it is neither left running nor a zombie.
+
+    Stopping signals are held meanwhile, and the first one comes once the child is
+    reaped: another stop never cuts the kill or the wait short.
+    """
+    with holding(deliver=True):
+        child.kill()
+        child.wait()

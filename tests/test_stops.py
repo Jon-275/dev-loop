@@ -142,9 +142,10 @@ class _Restoring:
     def signal(
         self, number: int, handler: signal.Handlers | Callable[[int, FrameType | None], object]
     ) -> object:
-        """Set the handler; when it is the run's own, back for ``number``, the signal comes."""
+        """Set the handler; when it is put back for ``number``, the signal comes, once."""
         before = signal.signal(number, handler)
-        if number == self.number and handler is stops.raise_stopped and not self.sent:
+        restoring = handler in (stops.raise_stopped, signal.default_int_handler, signal.SIG_DFL)
+        if number == self.number and restoring and not self.sent:
             self.sent = True
             signal.raise_signal(number)
         return before
@@ -161,11 +162,18 @@ def _sleeper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return pid
 
 
-@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP], ids=["SIGTERM", "SIGHUP"])
+ALL = [signal.SIGINT, signal.SIGTERM, signal.SIGHUP]
+
+
+@pytest.mark.parametrize("number", ALL, ids=["SIGINT", "SIGTERM", "SIGHUP"])
 def test_a_stop_while_the_hold_puts_its_handlers_back_still_kills_the_child(
     number: int, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stops_at_default: None
 ) -> None:
-    """After ``Popen`` returned and before the call waits: the child is still reaped."""
+    """After ``Popen`` returned and before the call waits: the child is still reaped.
+
+    Every handler is back too: the stop comes only once all of them are, never with the
+    hold's own handler left on a signal not yet put back.
+    """
     started: list[int] = []
     original = subprocess.Popen
     start = vars(original)["_execute_child"]
@@ -181,13 +189,60 @@ def test_a_stop_while_the_hold_puts_its_handlers_back_still_kills_the_child(
     _sleeper(tmp_path, monkeypatch)
     restoring = _Restoring(number)
     with stops_raise():
+        before = _handlers()
         monkeypatch.setattr(stops, "signal", restoring)
-        with pytest.raises(Stopped):
+        with pytest.raises((Stopped, KeyboardInterrupt)):
             gitmod.git(repo, "status")
         monkeypatch.setattr(stops, "signal", signal)
+        assert _handlers() == before
     assert restoring.sent and len(started) == 1
     with pytest.raises(ChildProcessError):  # killed and reaped
         os.waitpid(started[0], os.WNOHANG)
+
+
+@pytest.mark.parametrize("at", ["kill", "wait"])
+def test_another_stop_during_the_cleanup_still_kills_and_reaps_the_child(
+    at: str, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stops_at_default: None
+) -> None:
+    """A second SIGTERM while a stopped call kills or waits for its child: no child is left."""
+    pid = tmp_path / "pid"
+    tools = tmp_path / "bin"
+    (tools / "git").write_text(  # it signals this process, then waits to be killed
+        f"#!/bin/sh\necho $$ > {pid}\nkill -TERM {os.getpid()}\nexec sleep 30\n",
+        encoding="utf-8",
+    )
+    (tools / "git").chmod(0o755)
+    killed: list[bool] = []
+    sent: list[bool] = []
+    original = subprocess.Popen
+
+    def again() -> None:
+        """Send the second SIGTERM, once."""
+        if not sent:
+            sent.append(True)
+            signal.raise_signal(signal.SIGTERM)
+
+    def kill(self: subprocess.Popen[bytes]) -> None:
+        """Get the second stop first when it comes at ``kill``, then kill."""
+        if at == "kill":
+            again()
+        killed.append(True)
+        original.kill(self)
+
+    def wait(self: subprocess.Popen[bytes], timeout: float | None = None) -> int:
+        """Get the second stop first when it comes at the wait after the kill, then wait."""
+        if at == "wait" and killed:
+            again()
+        return original.wait(self, timeout)
+
+    monkeypatch.setattr(
+        subprocess, "Popen", type("Reaping", (original,), {"kill": kill, "wait": wait})
+    )
+    with stops_raise(), pytest.raises(Stopped):
+        gitmod.git(repo, "status")
+    assert sent and killed
+    with pytest.raises(ChildProcessError):  # killed and reaped: no child of ours is left
+        os.waitpid(int(pid.read_text()), os.WNOHANG)
 
 
 def test_a_stop_held_while_a_child_fails_to_start_is_raised_not_lost(
