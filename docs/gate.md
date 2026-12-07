@@ -82,8 +82,8 @@ change` or `the list of changed files is not complete`. When the names do not fi
 status, the text gives their number and the run's log names each one.
 
 `devloop gate` exits 0 when it posted a verdict or no status was due, 1 when it could not
-check, and 2 when it cannot start: for example `GITHUB_TOKEN`, `--repo` or `--pr` is
-missing or wrong, `devloop.toml` cannot be read, its `gate.context` differs from the
+check, and 2 when it cannot start: `GITHUB_TOKEN` is missing, `--repo` is not
+`owner/name`, `--pr` is missing or not positive, `devloop.toml` cannot be read, its `gate.context` differs from the
 workflow's `context` input, or `GITHUB_OUTPUT` cannot be written.
 
 The gate posts nothing for a closed pull request, one into a branch other than the
