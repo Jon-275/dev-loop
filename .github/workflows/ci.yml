@@ -38,38 +38,25 @@ jobs:
       - run: .venv/bin/python -m pytest -n auto --dist worksteal
       - run: .venv/bin/mkdocs build --strict --site-dir "$RUNNER_TEMP/site"
 
-  # dev-loop's own hygiene, in one runner slot in place of the shared pr-validation.yml's
-  # three (adopters call that one, and its job names stay theirs): the documents-only
-  # answer, the layout check and, on a pull request, the changelog fragments. Its name
-  # is the required check's, so an invalid fragment blocks the merge (owner, 2026-12-03).
+  # dev-loop's own layout check, on the pull request's own tree on purpose: the layout
+  # must match its own devloop.toml. The documents-only answer and the changelog run
+  # from the default branch in repository-pr-checks.yml (decision 0032). Its name is
+  # the required check's.
   hygiene:
     name: hygiene / devloop doctor
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    outputs:
-      code: ${{ steps.changes.outputs.code }}
-      doc_tests: ${{ steps.changes.outputs.doc_tests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          fetch-depth: 2 # the merge ref and its first parent: HEAD^1..HEAD is the PR
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.7"
           python-version: "3.12"
           enable-cache: false
       - run: uv sync --locked
-      # A failure here (git, or unreadable rules) fails this required job: fail closed.
-      - id: changes
-        run: .venv/bin/devloop changes --event "$GITHUB_EVENT_NAME" --config-from HEAD^1
-      # Reads the pull request's own devloop.toml on purpose: the layout must match it.
-      # Each check runs even when the one before failed, so one push shows every verdict.
-      - if: ${{ !cancelled() }}
-        run: .venv/bin/devloop doctor --check
-      # Invalid changelog fragments fail; code with no fragment gets a note.
-      - if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        run: .venv/bin/devloop changelog check --pr --config-from HEAD^1
+      - run: .venv/bin/devloop doctor --check
 
   main-health:
     needs: [check, hygiene]
