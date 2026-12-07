@@ -1,0 +1,1 @@
+- **The configuration and cost pages are rewritten for 0.15.0.** `docs/configuration.md` gives every `devloop.toml` key with its type and default; `docs/cost.md` is shorter.
