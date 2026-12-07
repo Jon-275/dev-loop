@@ -331,3 +331,37 @@ def test_a_release_with_no_wait_about_replies_keeps_them_due(tmp_path: Path) -> 
     ledger.append("wait", "a", reason="tier 1")
     ledger.append("release", "a")
     assert ledger.unposted("a") is not None and ledger.released_replies("a") is None
+
+
+def test_replies_a_wait_holds_without_naming_them_are_held_until_it_is_released(
+    tmp_path: Path,
+) -> None:
+    """Held: due, and the task's open wait does not name their session (posted on release)."""
+    path = tmp_path / "ledger.jsonl"
+    ledger = Ledger(path)
+    first = _review(ledger, "a")
+    assert ledger.held("a") is None  # no wait: due, posted by the next run
+    ledger.append("wait", "a", reason="its branch conflicts with the base")
+    due = Pending(first, 7, frozenset({"T1", "T2"}), "h1", True)
+    assert Ledger(path).held("a") == due and ledger.unposted("a") == due
+    ledger.append("release", "a")
+    assert ledger.held("a") is None and ledger.unposted("a") == due
+    ledger.append("wait", "a", reason="its replies", n=first)  # names them: a release drops
+    assert ledger.held("a") is None
+    ledger.append("release", "a")
+    ledger.append("dropped", "a", n=first, pr=7)
+    second = _review(ledger, "a")  # a later session supersedes: the newest's replies
+    ledger.append("wait", "a", reason="tier 1")
+    assert ledger.held("a") == Pending(second, 7, frozenset({"T1", "T2"}), f"h{second}", True)
+    assert ledger.held("b") is None
+
+
+def test_a_wait_that_names_the_replies_then_another_wait_holds_none(tmp_path: Path) -> None:
+    """The first wait still names them: a release drops them, as ``released_replies`` says."""
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    number = _review(ledger, "a")
+    ledger.append("wait", "a", reason="its replies", n=number)
+    ledger.append("wait", "a", reason="tier 1")
+    assert ledger.held("a") is None
+    ledger.append("release", "a")
+    assert ledger.released_replies("a") is not None and ledger.held("a") is None

@@ -372,27 +372,35 @@ class Ledger:
                 last = event["event"]
         return last == "release"
 
-    def _replies(self, task: str) -> tuple[Pending | None, Pending | None]:
-        """Return the task's newest session's replies: due, and released but not dropped.
+    def _replies(self, task: str) -> tuple[Pending | None, Pending | None, Pending | None]:
+        """Return the task's newest session's replies: due, released but not dropped, held.
 
         Only the newest session counts: a later session supersedes an earlier one's
         replies. A ``wait`` naming a session (``n``) is about its replies; a ``release``
         after it lets the owner go on without them, and they stay due until a
-        ``dropped`` event records it. A ``posted`` or ``dropped`` event for a session
-        whose ``end`` holds no replies makes the ledger unreadable, never "nothing due".
+        ``dropped`` event records it. Due replies are also held when the task has an open
+        wait (a ``wait`` with no ``release`` since) that does not name their session:
+        they are posted once the owner releases it. A ``posted`` or ``dropped`` event for
+        a session whose ``end`` holds no replies makes the ledger unreadable, never
+        "nothing due".
         """
         newest: int | None = None
         replies: dict[int, Pending] = {}
         done: set[int] = set()  # posted or dropped
         released: set[int] = set()
         waiting_on: int | None = None
+        open_wait = False
         for event in self.events():
             number, found, kind = event.get("n"), event.get("replies"), event["event"]
             if event["task"] != task:
                 continue
-            if kind == "release" and waiting_on is not None:
-                released.add(waiting_on)
-                waiting_on = None
+            if kind == "release":
+                open_wait = False
+                if waiting_on is not None:
+                    released.add(waiting_on)
+                    waiting_on = None
+            elif kind == "wait":
+                open_wait = True
             if not isinstance(number, int):
                 continue
             if kind == "start":
@@ -410,10 +418,11 @@ class Ledger:
             elif kind == "wait":
                 waiting_on = number
         if newest is None or newest not in replies or newest in done:
-            return None, None
+            return None, None, None
         if newest in released:
-            return None, replies[newest]
-        return replies[newest], None
+            return None, replies[newest], None
+        held = open_wait and waiting_on != newest
+        return replies[newest], None, replies[newest] if held else None
 
     def unposted(self, task: str) -> Pending | None:
         """Return the replies of the task's newest session, if they are due and not posted."""
@@ -422,6 +431,14 @@ class Ledger:
     def released_replies(self, task: str) -> Pending | None:
         """Return the replies the owner released the task from, not yet recorded dropped."""
         return self._replies(task)[1]
+
+    def held(self, task: str) -> Pending | None:
+        """Return replies due that the task's open wait holds without naming them.
+
+        They are posted once the owner releases it. A wait that names their session is
+        about them: its release drops them, so they are not held.
+        """
+        return self._replies(task)[2]
 
     def boxes(self) -> dict[str, BoxSeen]:
         """Return each box the ledger names, with its newest state.

@@ -15,9 +15,11 @@ and GitHub.
 A task that waits for the owner is set aside with every task that depends on it, and
 the others go on (decision 0017). A wait about its pull request is written to the ledger
 and lasts until ``devloop run --release <id>``; a missing design is looked at again by
-the next run. A task the owner blocked in its record is left as it is, with its pull
-request and its replies, and holds the tasks that depend on it; its record is read again
-after each long wait, before the next step that cannot be taken back.
+the next run. Replies a wait holds without naming them are posted once it is released,
+and the stop says so. A task the owner blocked in its record is left as it is, with its
+pull request and its replies, and holds the tasks that depend on it; its record is read
+again after each long wait and each pending status read, before the next step that
+cannot be taken back.
 
 ``tests/test_run_machine.py`` checks the loop's invariants over random runs.
 """
@@ -28,6 +30,7 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
+from typing import Literal
 
 from devloop.config import Run
 from devloop.git import GitTimeout
@@ -109,9 +112,10 @@ class Machine:
             stop = Stop("not_judged", f"not judged: {type(error).__name__}: {error}")
         try:
             aside = self._aside()
+            waiting = tuple(f"{t}: {self._said(t, why)}" for t, why in sorted(aside.items()))
         except LedgerError:
-            aside = dict(self.waiting)
-        stop = replace(stop, waiting=tuple(f"{t}: {why}" for t, why in sorted(aside.items())))
+            waiting = tuple(f"{t}: {why}" for t, why in sorted(self.waiting.items()))
+        stop = replace(stop, waiting=waiting)
         try:
             self.ledger.append("stop", stop.task, kind=stop.kind, reason=stop.reason)
         except LedgerError as error:
@@ -152,7 +156,8 @@ class Machine:
         leaves them in the ledger; they are posted here, before anything else can start a
         session on the task or merge it. Not for a task that waits for the owner: the wait
         holds them until the owner's ``--release``, which drops them when the wait names
-        their session; after any other wait they are posted once it is released.
+        their session; after any other wait they are posted once it is released, and the
+        stop says so.
         """
         trusted = self.world.trusted()
         waits = self.ledger.waiting()
@@ -173,6 +178,20 @@ class Machine:
     def _aside(self) -> dict[str, str]:
         """Return every task set aside: this run's, and the ledger's waits."""
         return {**self.ledger.waiting(), **self.waiting}
+
+    def _said(self, task: str, why: str) -> str:
+        """Return ``why`` the task waits, saying the replies the wait holds, if any.
+
+        Raises:
+            LedgerError: the ledger cannot be read; never read as "none held".
+
+        """
+        held = self.ledger.held(task)
+        if held is None:
+            return why
+        replies = f"its session {held.n}'s replies to #{held.pr}"
+        when = f"while #{held.pr} is open and {task} is not blocked"  # as _resume and _post
+        return f"{why}; {replies} are held, and posted once you release it, {when}"
 
     def _hold(self, task: Task, reason: str, durable: bool, replies: int | None = None) -> None:
         """Set ``task`` aside for the owner; a durable wait is written to the ledger.
@@ -245,7 +264,8 @@ class Machine:
                 pr = "" if record.pr is None else f", and #{record.pr} is left as it is"
                 held[task.id] = f"{task.id} is blocked in its record{pr}"
         parts = [
-            f"{task} waits for you: {why}" + (f", and {held.pop(task)}" if task in held else "")
+            f"{task} waits for you: {self._said(task, why)}"
+            + (f", and {held.pop(task)}" if task in held else "")
             for task, why in sorted(aside.items())
         ]
         parts += held.values()
@@ -262,7 +282,8 @@ class Machine:
         """Read the task's record again: True, said once per run, when the owner blocked it.
 
         Called after each long wait (a session, the judge, the wait for checks, the
-        owner's yes) and before the next step that cannot be taken back, so a block made
+        owner's yes), and after each pending status read, and before the next step that
+        cannot be taken back, so a block made
         meanwhile ends the task's turn there. The task loses this process's pass: once
         unblocked, it is judged again before any merge. A failed read raises
         :class:`WorldError`, so the run stops not judged; so does a base that no longer
@@ -524,12 +545,12 @@ class Machine:
         """Wait for the reviewers on ``head``, then merge, set aside or start a round."""
         changes = self.world.changes(trusted, head)
         tier = self._tier(task, trusted, head, changes)
-        checks = self._wait(pr, head, tier)
-        if checks is None:
-            if self._halted(task, trusted):  # blocked during the wait: set aside, not a stop
-                why = f"#{pr.number}'s reviewers had not finished: {task.id} is judged again"
-                self.world.warn(f"{why} once unblocked")
-                return None
+        checks = self._wait(task, trusted, pr, head, tier)
+        if checks == "blocked":  # blocked during the wait: set aside, not a stop
+            why = f"#{pr.number}'s reviewers had not finished: {task.id} is judged again"
+            self.world.warn(f"{why} once unblocked")
+            return None
+        if checks is None:  # the read that found it not blocked decided (no second read)
             minutes = self.run.review_wait_minutes
             why = f"the reviewers of #{pr.number} did not finish within {minutes} minutes"
             return Stop("not_judged", why, task.id)
@@ -584,13 +605,21 @@ class Machine:
             return Stop("not_judged", f"{task.id}'s pull request could not be opened", task.id)
         return found
 
-    def _wait(self, pr: PullRequest, head: str, tier: int) -> Checks | None:
-        """Look at the statuses at most ``ceil(wait / poll)`` times; None if still pending."""
+    def _wait(
+        self, task: Task, trusted: str, pr: PullRequest, head: str, tier: int
+    ) -> Checks | Literal["blocked"] | None:
+        """Look at the statuses at most ``ceil(wait / poll)`` times; None if still pending.
+
+        After each pending look the task's record is read again: "blocked" when the owner
+        blocked it, so the wait ends at once. A failed read raises, as :meth:`_halted` says.
+        """
         polls = math.ceil(self.run.review_wait_minutes * 60 / self.run.poll_seconds)
         for poll in range(polls):
             checks = self.world.checks(pr, head, tier)
             if checks.gate != "pending":
                 return checks
+            if self._halted(task, trusted):
+                return "blocked"
             if poll + 1 < polls:
                 self.world.wait(self.run.poll_seconds)
         return None
