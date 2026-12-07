@@ -7,9 +7,9 @@ maps ``<section>`` to its ``###`` heading under ``## [Unreleased]``.
 ``check`` validates every fragment's name and section and that it is not empty. With
 ``rev`` (``--merge REV``) it reads the fragments from that commit's git objects, never
 the working tree (decision 0032).
-``build`` inserts each fragment at the top of its section, in file name order, and
-deletes it; an entry already there is not inserted again, so a second run changes
-nothing.
+``build`` inserts each fragment's entries at the top of its section, in file name order,
+and deletes it once every one of them is there; an entry already there is not inserted
+again, so a second run changes nothing. A fragment may hold several entries.
 """
 
 from __future__ import annotations
@@ -42,11 +42,34 @@ class Fragment:
 
     @property
     def entry(self) -> list[str]:
-        """Return the entry as list-item lines, adding ``- `` when the file omits it."""
-        lines = self.text.strip("\n").splitlines()
+        """Return the fragment as list-item lines, adding ``- `` when the file omits it."""
+        lines = _lines(self.text)
         if lines[0].startswith("- "):
             return [line.rstrip() for line in lines]
         return ["- " + lines[0].rstrip(), *[f"  {line}".rstrip() for line in lines[1:]]]
+
+    @property
+    def entries(self) -> list[tuple[str, ...]]:
+        """Return the fragment's list items in order: one per top-level ``- `` line."""
+        return list_items(self.entry)
+
+
+def _lines(text: str) -> list[str]:
+    """Return ``text``'s lines without the blank (or whitespace-only) lines around them."""
+    lines = text.splitlines()
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return lines
+
+
+def _outside(text: str) -> bool:
+    """Return whether a ``- `` fragment has a line in no entry: not blank, indented or ``- ``."""
+    lines = _lines(text)
+    return lines[0].startswith("- ") and any(
+        line.strip() and not line.startswith((" ", "- ")) for line in lines[1:]
+    )
 
 
 def fragment_files(root: Path, log: Changelog) -> list[Path]:
@@ -78,7 +101,7 @@ def listed(
 
 
 def check(root: Path, log: Changelog, rev: str | None = None) -> list[str]:
-    """Return one error per bad fragment name, unknown section or empty fragment."""
+    """Return one error per bad fragment name, unknown section, empty or stray line."""
     errors: list[str] = []
     for name, link, read in listed(root, log, rev):
         match = NAME.fullmatch(name)
@@ -91,8 +114,14 @@ def check(root: Path, log: Changelog, rev: str | None = None) -> list[str]:
                 f"{name}: unknown section {match['section']!r}; "
                 f"use one of {', '.join(log.sections)}"
             )
-        elif not read().strip():
-            errors.append(f"{name}: empty fragment")
+        else:
+            text = read()
+            if not text.strip():
+                errors.append(f"{name}: empty fragment")
+            elif any(line.strip() == "-" for line in text.splitlines()):
+                errors.append(f"{name}: a line holds only '-', an entry with no text")
+            elif _outside(text):
+                errors.append(f"{name}: a line is in no entry; indent it under its '- ' line")
     return errors
 
 
@@ -108,13 +137,13 @@ def load(root: Path, log: Changelog) -> list[Fragment]:
     return fragments
 
 
-def entries_in(lines: Sequence[str]) -> set[tuple[str, ...]]:
-    """Return the whole list items in ``lines``: a ``- `` line and its indented lines.
+def list_items(lines: Sequence[str]) -> list[tuple[str, ...]]:
+    """Return the whole list items in ``lines``, in order: a ``- `` line and its indented lines.
 
     Blank lines inside an item belong to it; it ends at the next top-level ``- `` line
     or an unindented line such as a heading.
     """
-    found: set[tuple[str, ...]] = set()
+    found: list[tuple[str, ...]] = []
     current: list[str] | None = None
 
     def close() -> None:
@@ -122,7 +151,7 @@ def entries_in(lines: Sequence[str]) -> set[tuple[str, ...]]:
         if current is not None:
             while current and current[-1] == "":
                 current.pop()
-            found.add(tuple(current))
+            found.append(tuple(current))
 
     for line in lines:
         if line.startswith("- "):
@@ -135,6 +164,11 @@ def entries_in(lines: Sequence[str]) -> set[tuple[str, ...]]:
             current = None
     close()
     return found
+
+
+def entries_in(lines: Sequence[str]) -> set[tuple[str, ...]]:
+    """Return the set of whole list items in ``lines`` (see ``list_items``)."""
+    return set(list_items(lines))
 
 
 def _unreleased(lines: Sequence[str]) -> tuple[int, int]:
@@ -157,10 +191,14 @@ def _section(lines: Sequence[str], heading: str) -> tuple[int, int] | None:
 
 
 def present(text: str, fragment: Fragment, log: Changelog) -> bool:
-    """Return whether ``fragment``'s whole entry is in its Unreleased section."""
+    """Return whether every one of ``fragment``'s entries is whole in its Unreleased section."""
     lines = text.splitlines()
     span = _section(lines, f"### {log.sections[fragment.section]}")
-    return span is not None and tuple(fragment.entry) in entries_in(lines[span[0] : span[1]])
+    if span is None:
+        return False
+    known = entries_in(lines[span[0] : span[1]])
+    entries = fragment.entries
+    return bool(entries) and all(entry in known for entry in entries)
 
 
 def insert(text: str, fragments: Sequence[Fragment], log: Changelog) -> str:
@@ -168,7 +206,7 @@ def insert(text: str, fragments: Sequence[Fragment], log: Changelog) -> str:
     lines = text.splitlines()
     _unreleased(lines)
     for section, title in log.sections.items():
-        entries = [f.entry for f in fragments if f.section == section]
+        entries = [entry for f in fragments if f.section == section for entry in f.entries]
         heading = f"### {title}"
         span = _section(lines, heading)
         if span is None:
@@ -181,8 +219,8 @@ def insert(text: str, fragments: Sequence[Fragment], log: Changelog) -> str:
         known = entries_in(lines[at:stop])
         new = []
         for entry in entries:
-            if tuple(entry) not in known:
-                known.add(tuple(entry))
+            if entry not in known:
+                known.add(entry)
                 new.append(entry)
         if not new:
             continue

@@ -191,6 +191,70 @@ def test_a_two_paragraph_fragment_is_inserted_once(tmp_path: Path) -> None:
     assert changelog.build(root, LOG) == once
 
 
+def test_a_fragment_of_several_entries_is_deleted_and_never_inserted_twice(
+    tmp_path: Path,
+) -> None:
+    text = "- first\n  more\n- second\n\n- third\n"
+    root = _repo(tmp_path, {"a.fixed.md": text})
+    once = changelog.build(root, LOG)
+    assert "### Fixed\n\n- first\n  more\n- second\n- third\n- old fixed\n" in once
+    assert not (root / "changes" / "a.fixed.md").exists()
+    (root / "changes" / "a.fixed.md").write_text(text, encoding="utf-8")
+    assert changelog.build(root, LOG) == once  # a leftover is not inserted twice
+    assert not (root / "changes" / "a.fixed.md").exists()
+
+
+def test_only_the_entries_of_a_fragment_not_there_yet_are_inserted(tmp_path: Path) -> None:
+    root = _repo(tmp_path, {"a.fixed.md": "- old fixed\n- brand new\n"})
+    result = changelog.build(root, LOG)
+    assert "### Fixed\n\n- brand new\n- old fixed\n\n" in result
+    assert result.count("- old fixed\n") == 1
+    assert not (root / "changes" / "a.fixed.md").exists()
+
+
+@pytest.mark.parametrize("text", ["- lazy\nwrapped line\n", "- item\n---\n", "- a\n## b\n"])
+def test_a_line_in_no_entry_is_refused_and_kept(tmp_path: Path, text: str) -> None:
+    root = _repo(tmp_path, {"a.added.md": text})
+    assert any("in no entry" in error for error in changelog.check(root, LOG))
+    with pytest.raises(ValueError, match="a.added.md"):
+        changelog.build(root, LOG)
+    assert _log(root) == CHANGELOG
+    assert (root / "changes" / "a.added.md").exists()
+
+
+def test_a_fragment_is_present_only_when_every_entry_is_whole_in_its_section(
+    tmp_path: Path,
+) -> None:
+    fragment = changelog.Fragment(tmp_path / "a.fixed.md", "fixed", "- old fixed\n- new\n")
+    assert not changelog.present(CHANGELOG, fragment, LOG)  # "- new" is missing
+    both = CHANGELOG.replace("- old fixed\n", "- new\n- old fixed\n")
+    assert changelog.present(both, fragment, LOG)
+    elsewhere = CHANGELOG.replace("- old added\n", "- new\n- old added\n")
+    assert not changelog.present(elsewhere, fragment, LOG)  # in another section
+    empty = changelog.Fragment(tmp_path / "b.fixed.md", "fixed", "- \n")
+    assert not changelog.present(CHANGELOG, empty, LOG)  # no entry is never present
+
+
+@pytest.mark.parametrize("text", ["- \n  detail\n- real\n", "- \n", "- real\n-\n"])
+def test_a_fragment_with_a_bare_dash_is_refused_and_kept(tmp_path: Path, text: str) -> None:
+    root = _repo(tmp_path, {"a.added.md": text})
+    assert any("a.added.md" in error for error in changelog.check(root, LOG))
+    with pytest.raises(ValueError, match="a.added.md"):
+        changelog.build(root, LOG)
+    assert _log(root) == CHANGELOG
+    assert (root / "changes" / "a.added.md").read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize("text", ["  \n- item\n", "\r\n- item\r\n", "\t\n- item\n \n"])
+def test_blank_lines_around_a_fragment_are_dropped(tmp_path: Path, text: str) -> None:
+    root = _repo(tmp_path, {"a.added.md": text})
+    once = changelog.build(root, LOG)
+    assert "### Added\n\n- item\n- old added\n" in once
+    assert not (root / "changes" / "a.added.md").exists()
+    (root / "changes" / "a.added.md").write_text(text, encoding="utf-8")
+    assert changelog.build(root, LOG) == once
+
+
 def test_identical_fragments_in_one_build_insert_one_entry(tmp_path: Path) -> None:
     root = _repo(tmp_path, {"a.added.md": "- same\n", "b.added.md": "- same\n"})
     assert changelog.build(root, LOG).count("- same\n") == 1
