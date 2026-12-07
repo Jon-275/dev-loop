@@ -370,3 +370,120 @@ def test_a_git_that_does_not_answer_while_checking_the_clone_is_a_plain_error(
     monkeypatch.setattr(Clone, "dirty", stalled)
     assert main(["run", "--root", str(root)]) == 2
     assert capsys.readouterr().err == "devloop run: git status did not answer within 60s\n"
+
+
+def _authority_case(
+    root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, rules: str
+) -> str:
+    """Push ``[run]`` to origin's main, run the loop on merged work, and return stdout."""
+    monkeypatch.setattr(run_cli, "for_clone", lambda *_: GitHub("main", "o/r", FakeGitHub(root)))
+    text = f'[framework]\nversion = "0.14"\n[run]\n{rules}'
+    (root / "devloop.toml").write_text(text, encoding="utf-8")
+    git(root, "commit", "-qam", "run rules")
+    git(root, "push", "-q", "origin", "main")
+    _merged(root)
+    assert main(["run", "--root", str(root)]) == 0
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("rules", "said", "not_said"),
+    [
+        (
+            "",
+            ["Tier 2 and 3 merges wait for you to type yes here", "you merge tier 1 yourself"],
+            ["Every merge", "no typed yes"],
+        ),
+        (
+            "confirm_tiers = [1]\n",
+            ["No merge waits for a typed yes", "tier 2 and 3 merges need no typed yes"],
+            ["Every merge", "type yes here"],
+        ),
+        (
+            "confirm_tiers = [3]\n",
+            ["Tier 3 merges wait for you to type yes here", "tier 2 merges need no typed yes"],
+            ["Every merge"],
+        ),
+        (
+            'tier1 = "merge"\nmerge_tiers = [1, 2, 3]\nconfirm_tiers = [1, 2, 3]\n',
+            ["Every merge, tiers 1, 2 and 3, waits for you to type yes here"],
+            ["yourself", "no typed yes"],
+        ),
+        (
+            "merge_tiers = []\n",
+            ["The loop merges nothing: you merge tiers 1, 2 and 3 yourself"],
+            ["type yes", "typed yes"],
+        ),
+    ],
+)
+def test_the_start_line_says_which_merges_wait_for_a_typed_yes(
+    root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    rules: str,
+    said: list[str],
+    not_said: list[str],
+) -> None:
+    out = _authority_case(root, capsys, monkeypatch, rules)
+    start = out.splitlines()[0]
+    assert start.startswith("Sessions are not isolated")
+    for text in said:
+        assert text in start
+    for text in not_said:
+        assert text not in start
+
+
+def test_the_start_line_reads_the_merge_rules_at_the_trusted_commit(
+    root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_cli, "for_clone", lambda *_: GitHub("main", "o/r", FakeGitHub(root)))
+    _merged(root)
+    text = '[framework]\nversion = "0.14"\n[run]\nconfirm_tiers = [1]\n'
+    (root / "devloop.toml").write_text(text, encoding="utf-8")
+    git(root, "commit", "-qam", "local only, not on origin")
+    assert main(["run", "--root", str(root)]) == 0
+    start = capsys.readouterr().out.splitlines()[0]
+    assert "Tier 2 and 3 merges wait for you to type yes here" in start
+    assert "no typed yes" not in start
+
+
+def _subsets() -> list[tuple[int, ...]]:
+    """Return every subset of the tiers 1, 2 and 3, each sorted."""
+    return [tuple(t for t in (1, 2, 3) if mask >> (t - 1) & 1) for mask in range(8)]
+
+
+_CLAUSES = {
+    "asked": "for you to type yes here",
+    "unasked": "need no typed yes",
+    "yours": "yourself",
+}
+
+
+@pytest.mark.parametrize("merge", _subsets())
+@pytest.mark.parametrize("confirm", _subsets())
+def test_the_start_line_names_each_tier_once_in_the_set_the_loop_puts_it_in(
+    merge: tuple[int, ...], confirm: tuple[int, ...]
+) -> None:
+    for tier1 in ("pr", "hold", "merge"):
+        if (1 in merge) != (tier1 == "merge"):
+            continue  # run.merge_tiers names tier 1 exactly when run.tier1 is "merge"
+        run = Run(tier1=tier1, merge_tiers=merge, confirm_tiers=confirm)
+        line = run_cli.authority(run)
+        expected = {
+            "asked": {t for t in merge if t in confirm},
+            "unasked": set(run.unconfirmed()),
+            "yours": {1, 2, 3} - set(merge),
+        }
+        found: dict[str, set[int]] = {key: set() for key in _CLAUSES}
+        named: list[int] = []
+        for clause in line.rstrip(".").split("; "):
+            tiers = [int(c) for c in clause if c.isdigit()]
+            named.extend(tiers)
+            keys = [key for key, words in _CLAUSES.items() if words in clause]
+            assert len(keys) == 1, clause
+            found[keys[0]].update(tiers)
+        assert sorted(named) == [1, 2, 3], line
+        assert found == expected, line
+        assert ("Every merge" in line) == (expected["asked"] == {1, 2, 3}), line
+        if not expected["asked"] and expected["unasked"]:
+            assert line.startswith("No merge waits for a typed yes"), line
