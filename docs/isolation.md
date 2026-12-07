@@ -68,9 +68,11 @@ the backends will keep, in `src/devloop/run/box.py` and `src/devloop/run/imports
   caps. It then moves `run/<task>` by compare-and-set, in one ref transaction with
   `refs/devloop/import/<task>/<n>`. A refused bundle writes no ref; its objects stay in
   the object store, unreachable, until gc prunes them. If the transaction fails or times
-  out, the loop reads the refs back: when both refs name the head, the import stands;
-  when the import ref does not, the bundle is refused; otherwise the import is unsettled
-  and the loop reads `run/<task>` again.
+  out, or its record cannot be kept, the loop reads the refs back. When both refs name
+  the head, the import stands and its record is kept. When the import ref does not, the
+  bundle is refused. The import is unsettled, and the loop reads `run/<task>` again,
+  when the read fails, when the record cannot be placed (even with both refs on the
+  head), or when only the import ref names the head.
 - **The `Plain` backend**, which is not isolated. A box is a folder under
   `<git common dir>/devloop/run/boxes/`, run as you: the work can change anything you
   can, and a process that leaves the box's process group lives on. Every start says so.
