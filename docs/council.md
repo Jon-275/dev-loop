@@ -228,8 +228,7 @@ on one commit share the status, and each one's run replaces the other's verdict 
 own status; a run that times out or is cancelled writes nothing; and where the tier needs
 no council the status is a pass whatever a posted report says, a "not safe" one included.
 No status is written for a pull request that was open before the workflow existed, until
-its next push; for one whose base branch does not have the workflow; or for a fork's pull
-request on a commit that a branch here heads.
+its next push, or for a fork's pull request on a commit that a branch here heads.
 
 ## Drift warnings
 
