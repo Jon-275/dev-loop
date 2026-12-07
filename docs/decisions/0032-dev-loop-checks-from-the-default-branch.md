@@ -28,6 +28,10 @@ The owner answered:
 
 > Merge gate verifies (Recommended)
 
+The option said:
+
+> A follow-up PR: dev-loop's required Merge gate checks that each of the three checks came from the trusted workflow file on pull_request_target, and fails otherwise. Works now, in your user-owned repo.
+
 Then the owner was asked:
 
 > (1) 'Merge gate' is not a required check on main today, so the new verification would protect nothing unless it's required. (2) The gate itself can be faked the same way by anyone with push access: a PR can post a 'Merge gate' status from its own workflow. Fully closing that needs a dedicated GitHub App that alone posts the gate, plus branch protection tied to that App. Only you and agents acting as you have push access today. What should I do?
@@ -96,31 +100,38 @@ reading, which can change without a new decision:
 - The threat model, each part with its test, is in the
   [security model](../security.md#in-dev-loop-the-pull-requests-code-does-not-run-these-checks).
 
-The required checks change by hand after the merge, in this order, so the changelog
-gate is never required zero times and no pull request waits for a check that cannot
-run:
+The required checks change by hand, in this order, so the changelog gate is never
+required zero times and no pull request waits for a check that cannot run.
 
-1. Allow both workflow files in the repository's Actions policy for
-   `pull_request_target` (today it names only the three trusted callers); GitHub does
-   not start them otherwise. `devloop doctor --repo` reports it as
-   `pull_request_target_allowed`.
-2. Merge the change. `ci.yml` still runs changes and changelog inside
+Done on 6 December 2026:
+
+1. The repository's Actions policy allows both workflow files for
+   `pull_request_target`; GitHub does not start them otherwise. `devloop doctor --repo`
+   reports it as `pull_request_target_allowed`.
+2. The change merged (#289). `ci.yml` still runs changes and changelog inside
    `hygiene / devloop doctor`, so the gate is never missing.
-3. Confirm that `Changes from base`, `Changelog from base` and `PR size` reported
-   success on an open pull request's head
-   (`gh api repos/Jon-275/dev-loop/commits/<head>/check-runs`), and that the trailing
-   `gate` job of those workflows wrote a `Merge gate` success on that head
-   (`gh api repos/Jon-275/dev-loop/commits/<head>/statuses`).
-4. With the owner's yes, add the four contexts `Changes from base`,
-   `Changelog from base`, `PR size` and `Merge gate` to `main`'s required status
-   checks by hand, keeping the five there (`check`, `hygiene / devloop doctor`,
-   `Gemini review`, `Council review`, `Review labels`), each bound to GitHub Actions
-   (`app_id` 15368).
-5. Merge the follow-up that leaves only `devloop doctor --check` in `ci.yml`'s
-   `hygiene` job. Open pull requests not pushed since step 2 lack the new checks until
-   a push, or a close and reopen.
+3. With the owner's yes, `Changes from base`, `Changelog from base` and `PR size` became
+   required status checks of `main`, each bound to GitHub Actions (`app_id` 15368),
+   beside the five already there (`check`, `hygiene / devloop doctor`,
+   `Gemini review`, `Council review`, `Review labels`).
 
-Rollback: remove the four contexts first, then revert the change.
+Still to do:
+
+4. Merge the merge gate's origin rule. Then confirm, on an open pull request's head,
+   that the three checks reported success
+   (`gh api repos/Jon-275/dev-loop/commits/<head>/check-runs`) and that the trailing
+   `gate` job of their workflows wrote a `Merge gate` success
+   (`gh api repos/Jon-275/dev-loop/commits/<head>/statuses`).
+5. With the owner's yes, add `Merge gate` to `main`'s required status checks by hand,
+   bound to GitHub Actions (`app_id` 15368), keeping the eight there. Until then the
+   origin rule protects nothing: branch protection does not read the gate.
+6. Merge the follow-up that leaves only `devloop doctor --check` in `ci.yml`'s
+   `hygiene` job. Open pull requests not pushed since #289 merged lack the new checks
+   until a push, or a close and reopen; those whose heads were checked by the older
+   `pull_request` copies fail the gate until they are pushed again.
+
+Rollback: remove `Merge gate` and the three contexts from the required checks first,
+then revert the changes.
 
 ## Scope
 
