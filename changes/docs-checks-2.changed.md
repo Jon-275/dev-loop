@@ -1,0 +1,1 @@
+- **Review and test-selection docs are shorter and list every status text.** `review.md` lists the texts of each reviewer's status and of `Review labels`, and `checks.md` the exit codes of `devloop changes` and the texts of `Full checks`.
