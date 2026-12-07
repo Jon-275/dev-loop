@@ -45,7 +45,8 @@ Most commands use these exit codes; each command's page lists its own:
 | 1 | failed: a problem was found |
 | 2 | could not run: bad arguments, a `devloop.toml` that does not load, or git or the file system failed |
 | 3 | not judged: the command ran, but could not decide |
-| 130 | interrupted |
+| 130 | interrupted by Ctrl-C |
+| 143, 129 | stopped by SIGTERM or a hangup (128 plus the signal's number) |
 
 ## Risk tiers and the council
 

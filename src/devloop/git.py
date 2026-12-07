@@ -12,6 +12,8 @@ import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from devloop import stops
+
 #: How long a local git read may take: far above a slow read of a large repository, far
 #: below any job's limit. It bounds a git that hangs (a held lock, a prompt), not speed.
 LOCAL_TIMEOUT = 60.0
@@ -115,7 +117,7 @@ def git(
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(extra_env or {})
     try:
-        done = subprocess.run(
+        done = stops.run(
             ["git", "-C", str(root), *args],
             env=env,
             check=True,
@@ -167,7 +169,7 @@ def git_raw(root: Path, *args: str) -> bytes:
     seconds = LOCAL_TIMEOUT
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     try:
-        done = subprocess.run(
+        done = stops.run(
             ["git", "-C", str(root), *args],
             env=env,
             check=False,

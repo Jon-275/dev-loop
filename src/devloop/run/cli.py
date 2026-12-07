@@ -19,12 +19,12 @@ from contextlib import contextmanager
 from devloop.cli_args import add_root
 from devloop.config import CONFIG_FILE, ConfigError, Run, load_config
 from devloop.git import GitTimeout
-from devloop.run.api import raise_stopped
 from devloop.run.github import for_clone
 from devloop.run.ledger import Ledger, LedgerError
 from devloop.run.local import Clone
 from devloop.run.machine import EXIT, Machine, WorldError
 from devloop.run.world import Real, printable
+from devloop.stops import raise_stopped
 
 ISOLATION = "Sessions are not isolated: an agent runs as you, with your files and your gh login."
 

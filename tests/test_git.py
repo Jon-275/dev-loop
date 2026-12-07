@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from devloop import cli, council
+from devloop import cli, council, stops
 from devloop import git as gitmod
 from devloop.bench import checks
 from devloop.git import GitTimeout, file_at, git
@@ -86,6 +86,7 @@ def test_a_timeout_is_given_to_every_call(tmp_path: Path, monkeypatch: pytest.Mo
         return subprocess.CompletedProcess([], 0, "", "")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(stops, "run", fake_run)
     monkeypatch.setattr(gitmod, "LOCAL_TIMEOUT", 7.0)
     git(tmp_path, "status")
     git(tmp_path, "ls-remote", timeout=gitmod.NETWORK_TIMEOUT)

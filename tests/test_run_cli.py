@@ -18,12 +18,12 @@ from devloop.cli import main
 from devloop.config import Run
 from devloop.run import agent
 from devloop.run import cli as run_cli
-from devloop.run.api import Stopped
 from devloop.run.github import GitHub
 from devloop.run.ledger import Ledger
 from devloop.run.local import Clone
 from devloop.run.machine import Answer, Machine, PullRequest, Stop, WorldError
 from devloop.run.world import Real
+from devloop.stops import Stopped
 from devloop.task_file import Task
 from devloop.task_records import TaskFile
 from devloop.task_store import read_records

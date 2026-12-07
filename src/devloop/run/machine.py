@@ -44,15 +44,14 @@ from devloop.run.api import (
     SessionOutcome,
     Status,
     Stop,
-    Stopped,
     Unfinished,
     UnknownCommit,
     World,
     WorldError,
-    holding,
 )
 from devloop.run.ledger import Ledger, LedgerError
 from devloop.run.tiers import effective_tier, protected
+from devloop.stops import Stopped, holding
 from devloop.task_file import Task
 from devloop.task_records import Choice, Done, Stuck, TaskFile, UnknownTask, blocked, next_task
 
@@ -106,7 +105,7 @@ class Machine:
         ``devloop run``'s handlers) is not judged too: "interrupted by" the signal, as
         when it stops the judge. Any other error still writes a stop and a note, and is
         raised again. While the stop is written, a stopping signal is noted and dropped
-        (:func:`~devloop.run.api.holding`), so the stop already decided is written whole.
+        (:func:`~devloop.stops.holding`), so the stop already decided is written whole.
         """
         failure: BaseException | None = None
         try:

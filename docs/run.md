@@ -50,7 +50,9 @@ devloop run --accept-unknown-tokens <task>   # accept sessions whose tokens are 
 - **Stop.** Ctrl-C, SIGTERM or a hangup at any step stops the run *not judged*: it
   writes `not judged: interrupted by <signal>` to the ledger and to the note, and exits
   3. During a session or while the loop judges, it first kills the running process
-  group. A signal while a ledger event is written takes effect once it is written. One
+  group. During one of the loop's git or `gh` calls, it kills that call first; a signal
+  while the call is being started takes effect as soon as it has started. A signal
+  while a ledger event is written takes effect once it is written. One
   while the stop is written is dropped, so a second Ctrl-C does not end the run then:
   the note's git commands can take up to 60 s each, and only Ctrl-\ or SIGKILL ends it
   sooner. If a Ctrl-C at the terminal also stops the note's git, the note is not
@@ -197,6 +199,7 @@ each long wait, so a block you set during a run takes effect at the next step.
 | `owner` | 3 | Nothing more can be done: every task left is merged, waits, is blocked or depends on one that does. Also: a pull request is ready but there is no terminal to ask on; a session's tokens are not known; the clone's git settings or hooks changed during a session. |
 | `not_judged` | 3 | The loop could not judge, so it decided nothing (see below). |
 | | 2 | It could not start (see [Start, watch and stop](#start-watch-and-stop)). |
+| | 130, 143, 129 | Ctrl-C (130), SIGTERM (143) or a hangup (129) came before the loop started, after it ended, or in the instant between its last step and writing its stop: no stop is written, and the next run reads the ledger as after a crash. |
 
 **Not judged** never means healthy or failed. It stops the run when:
 

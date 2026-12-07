@@ -24,6 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
+from devloop import stops
 from devloop.council_report import Verdict
 from devloop.council_status import covers
 from devloop.pr_open import HostUnresolved, Runner, repo_from_url
@@ -64,7 +65,7 @@ RESOLVE = """mutation($thread: ID!) { resolveReviewThread(input: {threadId: $thr
 def gh(args: Sequence[str], cwd: Path | None = None) -> str:
     """Run ``gh`` with ``args`` in ``cwd`` and the owner's own login; return its output."""
     try:
-        done = subprocess.run(
+        done = stops.run(
             ["gh", *args], capture_output=True, text=True, check=False, timeout=120, cwd=cwd
         )
     except (OSError, subprocess.TimeoutExpired) as error:

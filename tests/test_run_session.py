@@ -14,8 +14,9 @@ import pytest
 from devloop import session
 from devloop.config import Run
 from devloop.run import agent
-from devloop.run.api import SessionOutcome, Stopped, WorldError
+from devloop.run.api import SessionOutcome, WorldError
 from devloop.run.cli import stops_raise
+from devloop.stops import Stopped
 from devloop.task_file import Task
 
 TASK = Task("parse", "Parse the header", 2, ("src/h.py",), "pytest tests/test_h.py")
