@@ -66,6 +66,7 @@ These are the texts of the `<Name> review` status:
 | success | `Reviewed; resolve any finding threads before merge` | fix or answer each thread |
 | success | `Reviewed changes since <commit> (incremental); resolve any threads` | the same |
 | success | `No reviewed changes since <commit>; nothing new to review` | nothing |
+| success | `No new changes since <commit>; merge of the base branch only` | nothing |
 | success | `Not routed: tier <n> pull requests get no <name> review` | nothing |
 | success | `Not reviewed: no reviewed file types changed` | nothing |
 | failure | `Incomplete: <n> of <m> changed files not reviewed; see the comment` | the posted review names the files; re-run, or split the pull request |
@@ -224,9 +225,9 @@ posts the `Review labels` status:
 | failure | `Too many review threads or comments to read; see the run for the limit` | see the run |
 | failure | `The labels check could not run; re-run it` | posted by the workflow when the run broke: re-run the job |
 
-`devloop labels` exits 0 when it posted, 1 when GitHub could not be read, and 2 when it
-cannot start. So the `Review labels run` job is green whenever the status was posted, pass
-or fail.
+`devloop labels` exits 0 when it completed the check, 1 when GitHub could not be read, and
+2 when it cannot start. So the `Review labels run` job is green even when threads need
+replies, and red after a failed read, even though that read posted its failure status.
 
 `devloop feedback` collects the labelled threads of recently merged pull requests into
 `review.feedback`. Recent decisions become prompt examples, and a finding rejected three
