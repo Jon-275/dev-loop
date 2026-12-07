@@ -1,0 +1,1 @@
+- **The weekly settings check reads admin settings.** dev-loop's `settings-weekly.yml` passes the `SETTINGS_READ_TOKEN` secret, a fine-grained token with read access to Administration, so branch protection and required checks are judged instead of reported as not judged (#132).

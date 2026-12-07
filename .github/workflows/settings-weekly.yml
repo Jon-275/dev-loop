@@ -1,6 +1,8 @@
 # dev-loop's own weekly check of its repository settings, through its shared
-# settings-check.yml, with the workflow's own token: what that token cannot read is
-# reported as "not judged".
+# settings-check.yml. The SETTINGS_READ_TOKEN secret is a fine-grained token with read
+# access to Administration, used only for the report's GET calls; the issue is written
+# with the workflow's own token. pull_request_target_allowed needs Administration write,
+# so that line stays informational (docs/github-settings.md).
 name: Weekly settings check
 
 'on':
@@ -19,3 +21,5 @@ jobs:
       issues: write
     with:
       devloop: "."
+    secrets:
+      token: ${{ secrets.SETTINGS_READ_TOKEN }}
