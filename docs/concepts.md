@@ -12,9 +12,10 @@ locally, and opens a pull request. From there CI decides, not the agent:
 2. **Model reviews:** each reviewer posts its blocking findings as threads and a status
    ([model reviews](review.md)).
 3. **Review labels:** every finding thread needs a member's reply that starts with a
-   label word, `accepted:` or `rejected:`.
-4. **Merge gate:** one status that stands for the reviews and the labels. A pull request
-   of documents only waits for no reviewer ([merge gate](gate.md)).
+   label word: `accepted:` (the finding was right; say what changed) or `rejected:` (it
+   was wrong; say why). `[labels] prefixes` sets the words.
+4. **Merge gate** (optional): one status that stands for the reviews and the labels. A
+   pull request of documents only waits for no reviewer ([merge gate](gate.md)).
 5. **Merge,** once every required status passes and every thread is resolved.
 
 `devloop run` can drive this loop for a list of tasks, on your own machine
@@ -42,8 +43,9 @@ Most commands use these exit codes; each command's page lists its own:
 |---|---|
 | 0 | passed |
 | 1 | failed: a problem was found |
-| 2 | could not run: bad arguments, or a `devloop.toml` that does not load |
+| 2 | could not run: bad arguments, a `devloop.toml` that does not load, or git or the file system failed |
 | 3 | not judged: the command ran, but could not decide |
+| 130 | interrupted |
 
 ## Risk tiers and the council
 
@@ -56,23 +58,24 @@ Each changed file has a tier, set by the `[tiers]` globs in `devloop.toml`
 | 2 | everything else | the reviewers routed to tier 2, and a smaller council |
 | 3 | a `3` glob, such as docs | the fewest reviews |
 
-`review.providers` routes reviewers per tier, and `council.max_reviewers` caps the council
-per tier. The council is a set of expert roles that each project designs from devloop's
-role library. It reviews tier-1 and tier-2 changes, and every P0 or P1 finding comes with
-a command that was run ([the council](council.md)).
+`review.providers` routes reviewers per tier. The council is a set of expert roles each
+project designs from devloop's role library; every P0 or P1 finding it makes comes with a
+command that was run. By default only tier 1 waits for its `Council review` status
+([the council](council.md)).
 
 ## Quick and full checks
 
-Each push runs quick checks: static checks and the tests the change can reach. Once the
-reviews are done, the full checks run every test once on the exact head that merges. The
-merge gate can require that full run ([quick and full checks](checks.md)).
+With `[checks]` set, each push runs only the tests the change can reach, and a full run
+of every test on the exact head can be required before merge
+([quick and full checks](checks.md)).
 
 ## Labels and lessons
 
 The label on a finding's reply feeds two things:
 
 - `devloop feedback` collects labelled, resolved threads. Each reviewer learns from them,
-  and a finding rejected three times is no longer posted as a thread (never a P1).
+  and a finding rejected three times goes in the review's summary instead of a thread
+  (never a P1).
 - `devloop lessons` ranks the bug classes of accepted findings and writes the top ones
   into `AGENTS.md`, so every agent reads them before it changes code.
 

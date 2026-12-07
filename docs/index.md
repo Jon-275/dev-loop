@@ -29,7 +29,7 @@ it with `uv tool install git+https://github.com/Jon-275/dev-loop@v0.15.0`.
 ## The loop
 
 - [Run](run.md): `devloop run` works through the task file to merged pull requests.
-- [Isolation](isolation.md): the invariants that keep an agent session apart from you, and what is built so far.
+- [Isolation](isolation.md): the invariants that will keep an agent session apart from you (not built yet).
 - [Task file](tasks.md): `.devloop/tasks.json` and its acceptance commands.
 - [Status](status.md): `devloop status`, one screen to start a session.
 - [Notes](notes.md): hand-off notes between sessions.

@@ -24,7 +24,8 @@ git add -A && git commit -m "chore: adopt devloop"
 ```
 
 `init` writes `devloop.toml`, the managed blocks of `AGENTS.md`, `CLAUDE.md`,
-`.gemini/settings.json`, a copy of each skill for each tool, and `.devloop/`. Edit
+`.gemini/settings.json`, a copy of each skill for each tool, and `.devloop/manifest.json`,
+the list of files devloop wrote, so it never touches yours. Edit
 `devloop.toml` and your own skills in `devloop/skills/`, then run `devloop sync`; never
 edit a copy. Next, call the shared workflows from CI and require their statuses:
 [adoption](docs/adoption.md).
@@ -37,6 +38,12 @@ edit a copy. Next, call the shared workflows from CI and require their statuses:
   ([upgrading](docs/upgrading.md)).
 - **Before a push:** `devloop verify`, `devloop size --base origin/main`,
   `devloop pr-open`, `devloop review --local` ([model reviews](docs/review.md)).
+  `devloop verify` runs every local gate the way CI does; in a stack, pass `--base` the
+  branch below. It exits 0 when every gate ran and passed, 1 when one failed, 2 when
+  `devloop.toml` cannot be read, 3 when none failed but one was not judged or skipped
+  (so `--quick` exits 3 whenever it skips a gate), and 130 when interrupted. The
+  pre-push hook `devloop pr-open` refuses a branch whose pull request merged or closed;
+  `ALLOW_PUSH_TO_FINISHED_PR=1` pushes anyway.
 - **Pull request checks in CI:** `devloop changes` ([quick and full checks](docs/checks.md)),
   `devloop changelog check|build`, `devloop labels`, `devloop gate`
   ([merge gate](docs/gate.md)), `devloop base` ([base check](docs/base-check.md)),
@@ -49,14 +56,16 @@ edit a copy. Next, call the shared workflows from CI and require their statuses:
 - **Agents:** `devloop hook pre-tool` ([permissions](docs/permissions.md)),
   `devloop agent --install` (the `Agent:` commit trailer), `devloop bench`
   ([benchmark](docs/benchmark.md)).
-- **Releases:** `devloop release-notes`, `devloop release-due`, `devloop release-wheel`.
+- **Releases:** `devloop release-notes` (a version's changelog section), `devloop release-due`
+  (in CI, whether a push to main is a new version), `devloop release-wheel`.
 
 ## In CI
 
 Shared workflows run the checks, so every project's CI runs the same code.
-`devloop init --callers` writes the files that call them ([adoption](docs/adoption.md)).
+`devloop init --callers` writes the callers for most of them
+([adoption](docs/adoption.md#let-devloop-init-write-the-callers)).
 
-- [`pr-validation.yml`](.github/workflows/pr-validation.yml): doctor, changelog and the documents-only answer.
+- [`pr-validation.yml`](.github/workflows/pr-validation.yml): doctor, changelog, and whether only documents changed, so the code checks can be skipped.
 - [`pr-size.yml`](.github/workflows/pr-size.yml): the size limit.
 - [`pr-hygiene.yml`](.github/workflows/pr-hygiene.yml): the two above in one workflow.
 - [`drift-check.yml`](.github/workflows/drift-check.yml): doctor alone, for branch protection.
