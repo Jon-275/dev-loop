@@ -150,7 +150,8 @@ shows the finding. Without `--require-proof` the body is not read, and a line
 
 `devloop council report --post --pr <N> --report <file>` posts the verdict as the
 `Council review` status on the pull request's head, with `GITHUB_TOKEN` or
-`gh auth token`. Without `--report` it posts what CI knows: pending while the head's tier
+`gh auth token`; where the status is bound to GitHub Actions, post it
+[from CI](#posting-the-verdict-from-ci) instead. Without `--report` it posts what CI knows: pending while the head's tier
 needs a council, success where none is required.
 
 Every pending, pass and verdict devloop posts here ends with what was judged:
@@ -206,13 +207,70 @@ goes at a time, and none is cancelled. A draft gets no status until `ready_for_r
 judges its head; `devloop doctor` warns about a caller that skips drafts without that
 event.
 
+### Posting the verdict from CI
+
+Where `Council review` is bound to GitHub Actions, as in dev-loop
+([decision 0035](decisions/0035-council-verdict-from-ci.md)), a status you post with
+your own token does not count: a workflow run posts the verdict. dev-loop's is
+[`council-verdict.yml`](https://github.com/Jon-275/dev-loop/blob/main/.github/workflows/council-verdict.yml).
+Check the report, post it as a comment on the pull request, and dispatch the workflow
+on the default branch with the comment's id and the hash of its text:
+
+```bash
+devloop council report --base origin/main --report review-pr12.md  # the verdict, not posted
+id="$(gh api repos/OWNER/NAME/issues/12/comments -F body=@review-pr12.md --jq .id)"
+sha="$(gh api "repos/OWNER/NAME/issues/comments/$id" --jq .body | tr -d '\r' | sha256sum | cut -d ' ' -f 1)"
+head="$(gh pr view 12 --json headRefOid --jq .headRefOid)"
+gh workflow run council-verdict.yml --ref main -f pr=12 -f head="$head" -f comment="$id" -f sha256="$sha"
+```
+
+The run is called `Council verdict: PR 12 comment <id>`; follow it with
+`gh run list --workflow council-verdict.yml` and `gh run watch <run id>`. It reads the
+comment once and posts nothing, failing with the reason, when:
+
+- it was dispatched on another branch;
+- an input is not a number, or not lowercase hex of the right length;
+- the comment cannot be read, is on another pull request, or was not written by the
+  person who dispatched the run;
+- the comment's text, carriage returns removed, does not have the hash given: it was
+  edited, or the hash was taken another way. Post the report as a new comment;
+- the pull request's head is not the one given: review the new head;
+- the default branch moved while the run started (devloop says its tip "is not in this
+  clone"): dispatch again.
+
+Then devloop judges the report as `devloop council report --post` does and posts the
+status, linked to the run; the log names the comment and the hash it checked. The run
+passes when a status was posted; read it on
+the head: only a description that starts `safe:` or `not safe:` is the verdict, and
+pending says why the report does not fit the change. A run that fails posts nothing, so
+what stood on the head stays.
+
+The run shares one queue with the Council status run of the same pull request, and
+GitHub keeps only the newest waiting run of a queue. So either can replace the other
+while it waits, and the replaced run shows as cancelled:
+
+- a verdict run replaced by a Council status run (a push): dispatch again, for the new
+  head;
+- a Council status run replaced by a verdict run: the new head may have no
+  `Council review` status at all. Re-run the cancelled "Council status" run, or push
+  again.
+
+This is kept rather than giving the two runs separate queues: run side by side, CI's
+pending could land over the verdict just posted.
+
+Another project can copy the workflow, with the devloop release it pins in place of
+`DEVLOOP: "."`.
+
 ## What the status proves
 
 A `Council review` success says one of two things, and its text says which: the change's
 tier needs no council, or a report was posted that says a council found this pull
 request, head and merge base safe. It is a record that someone with write access posted,
 not proof of the review: read the report. Anyone who can write statuses can post one, so
-require it alongside branch protection that limits who can push.
+require it alongside branch protection that limits who can push. Bound to GitHub
+Actions, the check counts only statuses a workflow run here wrote, but any workflow
+with `statuses: write` can write one, a same-repository pull request's own included
+([the security model](security.md#statuses-any-workflow-can-post)).
 
 ## In dev-loop itself
 
@@ -220,7 +278,11 @@ dev-loop calls `council.yml` on its own pull requests, on each push and each cha
 base
 ([`council-trusted.yml`](https://github.com/Jon-275/dev-loop/blob/main/.github/workflows/council-trusted.yml)).
 A pending `Council review` means a council review is owed on this head and none is
-recorded. It blocks the merge: `main` requires the status (decision 0010).
+recorded. It blocks the merge: `main` requires the status (decision 0010). Verdicts are
+posted only through `council-verdict.yml`
+([decision 0035](decisions/0035-council-verdict-from-ci.md)), so that the check can be
+bound to GitHub Actions; the job named "Council verdict post" passing means a status
+was posted, not that it is a pass.
 `Merge gate` does not count it. The job named "Council review run" passing means the
 status was written, not that a council reviewed anything. Only a success whose
 description starts "safe:" is a council's verdict.

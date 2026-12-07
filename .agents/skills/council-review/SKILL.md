@@ -119,7 +119,24 @@ or "not reviewed by…", the rules moved: run `devloop council plan` again after
 fetch, run the reviewers it adds and write a new report; never edit the frontmatter to
 match. If the run's log says GitHub did not list every file, the rules did not move:
 it names the reviewers to run, and `devloop council plan` will not add them; run
-those, or split the pull request. Then each
+those, or split the pull request.
+
+Where the project binds `Council review` to GitHub Actions (dev-loop does, decision 0035),
+a status posted with your own token does not count: never `--post` there. Post the
+report as a comment on the pull request and dispatch the project's verdict workflow on
+the default branch (dev-loop's is `council-verdict.yml`; see "Posting the verdict from
+CI" in the project's council docs):
+
+```bash
+id="$(gh api repos/OWNER/NAME/issues/<N>/comments -F body=@<file> --jq .id)"
+sha="$(gh api "repos/OWNER/NAME/issues/comments/$id" --jq .body | tr -d '\r' | sha256sum | cut -d ' ' -f 1)"
+head="$(gh pr view <N> --json headRefOid --jq .headRefOid)"
+gh workflow run council-verdict.yml --ref main -f pr=<N> -f head="$head" -f comment="$id" -f sha256="$sha"
+```
+
+Watch the run (`gh run list --workflow council-verdict.yml`, `gh run watch`) and read
+the status on the head: a failed run posted nothing and says why; a cancelled one was
+replaced while it waited, so dispatch again. Then each
 finding: location (`file:line`), proof (command and output), impact, expected fix; in
 severity order. Then what was checked and held, so the next delta check knows what to
 re-run. Write the full notes to `review-pr<number>.md` in the notes folder, where

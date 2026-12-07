@@ -37,6 +37,8 @@ author's choices, checked by the council, which can change without a new decisio
   not.
 - Not covered, and said in `docs/council.md`: anyone with write access can post a
   status that says what it likes; two pull requests on one commit share the status.
+  In dev-loop the status is bound to GitHub Actions and verdicts are posted from CI
+  ([decision 0035](0035-council-verdict-from-ci.md)).
 
 ## Scope
 

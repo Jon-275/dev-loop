@@ -19,7 +19,9 @@ Require these on the default branch only:
   ([the council](council.md#the-council-review-status)).
 
 Bind each check to the app that posts it (GitHub Actions for devloop's), never "any
-source". List the same names in `github.required_checks` so `devloop doctor --repo`
+source". A council's verdict posted with `devloop council report --post` and your own
+token is not from GitHub Actions: bind `Council review` only once verdicts are posted
+from a workflow ([posting the verdict from CI](council.md#posting-the-verdict-from-ci)). List the same names in `github.required_checks` so `devloop doctor --repo`
 checks them.
 
 ## A ruleset for the default branch
