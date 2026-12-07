@@ -128,6 +128,7 @@ def _comment(**changes: object) -> dict[str, Any]:
         "id": 99,
         "user": {"login": "alice", "type": "User"},
         "issue_url": "https://api.github.com/repos/o/r/issues/7",
+        "html_url": "https://github.com/o/r/pull/7#issuecomment-99",
         "body": BODY,
     }
     comment.update(changes)
@@ -179,11 +180,12 @@ def test_a_report_vouched_for_by_its_dispatcher_is_handed_to_devloop_as_written(
 ) -> None:
     code, output, log, asked = _request(tmp_path)
     report = tmp_path / "runner" / "council-report.md"
-    assert (code, log) == (0, "")
+    assert code == 0
     assert output == f"report={report}\n"
     assert report.read_text(encoding="utf-8") == BODY.replace("\r", "") + "\n"
     assert not (tmp_path / "pwned").exists() and not (tmp_path / "pwned2").exists()
     assert asked == "api repos/o/r/issues/comments/99\napi repos/o/r/pulls/7 --jq .head.sha\n"
+    assert log == f"Report: https://github.com/o/r/pull/7#issuecomment-99 (text sha256 {SHA})\n"
 
 
 @pytest.mark.parametrize(
@@ -275,8 +277,8 @@ def _post(tmp_path: Path, code: int, written: str) -> tuple[int, str, str]:
     return done.returncode, done.stdout, argv.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize(("code", "result"), [(0, "posted"), (0, "kept"), (1, "posted")])
-def test_the_job_passes_when_devloop_posted_or_kept_a_status(
+@pytest.mark.parametrize(("code", "result"), [(0, "posted"), (1, "posted")])
+def test_the_job_passes_when_devloop_posted_a_status(
     tmp_path: Path, code: int, result: str
 ) -> None:
     status, log, argv = _post(tmp_path, code, f"result={result}\\n")
@@ -288,10 +290,21 @@ def test_the_job_passes_when_devloop_posted_or_kept_a_status(
 
 @pytest.mark.parametrize(
     ("code", "written"),
-    [(1, ""), (0, ""), (2, ""), (2, "result=could-not-check\\n"), (0, "result=not-due\\n")],
+    [
+        (1, ""),
+        (0, ""),
+        (2, ""),
+        (2, "result=could-not-check\\n"),
+        (0, "result=not-due\\n"),
+        (0, "result=kept\\n"),
+        (1, "result=kept\\n"),
+    ],
 )
 def test_the_job_fails_when_devloop_did_not_post(tmp_path: Path, code: int, written: str) -> None:
-    """Not due (a fork's pull request on a branch's head) posted nothing: no verdict stands."""
+    """Not due (a fork's pull request on a branch's head) posted nothing: no verdict stands.
+
+    With a report devloop never keeps a status, so "kept" would be a word it did not say.
+    """
     status, log, _ = _post(tmp_path, code, written)
     assert status == 1
     assert "::error title=Council verdict::no verdict was posted" in log

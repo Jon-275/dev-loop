@@ -227,15 +227,29 @@ comment once and posts nothing, failing with the reason, when:
   person who dispatched the run;
 - the comment's text, carriage returns removed, does not have the hash given: it was
   edited, or the hash was taken another way. Post the report as a new comment;
-- the pull request's head is not the one given: review the new head.
+- the pull request's head is not the one given: review the new head;
+- the default branch moved while the run started (devloop says its tip "is not in this
+  clone"): dispatch again.
 
 Then devloop judges the report as `devloop council report --post` does and posts the
-status, linked to the run. The run passes when a status was posted or kept; read it on
+status, linked to the run; the log names the comment and the hash it checked. The run
+passes when a status was posted; read it on
 the head: only a description that starts `safe:` or `not safe:` is the verdict, and
 pending says why the report does not fit the change. A run that fails posts nothing, so
-what stood on the head stays. The run waits for the Council status run of the same pull
-request; a newer one that starts while it waits can replace it, and the run shows as
-cancelled: dispatch again.
+what stood on the head stays.
+
+The run shares one queue with the Council status run of the same pull request, and
+GitHub keeps only the newest waiting run of a queue. So either can replace the other
+while it waits, and the replaced run shows as cancelled:
+
+- a verdict run replaced by a Council status run (a push): dispatch again, for the new
+  head;
+- a Council status run replaced by a verdict run: the new head may have no
+  `Council review` status at all. Re-run the cancelled "Council status" run, or push
+  again.
+
+This is kept rather than giving the two runs separate queues: run side by side, CI's
+pending could land over the verdict just posted.
 
 Another project can copy the workflow, with the devloop release it pins in place of
 `DEVLOOP: "."`.
@@ -261,7 +275,7 @@ recorded. It blocks the merge: `main` requires the status (decision 0010). Verdi
 posted only through `council-verdict.yml`
 ([decision 0035](decisions/0035-council-verdict-from-ci.md)), so that the check can be
 bound to GitHub Actions; the job named "Council verdict post" passing means a status
-was posted or kept, not that it is a pass.
+was posted, not that it is a pass.
 `Merge gate` does not count it. The job named "Council review run" passing means the
 status was written, not that a council reviewed anything. Only a success whose
 description starts "safe:" is a council's verdict.

@@ -16,7 +16,9 @@
 #
 # A refused or broken run fails and posts nothing, so whatever stands on the head (CI's
 # pending, or an earlier verdict) stays. It shares council.yml's concurrency group, so it
-# never runs beside the Council status run of the same pull request. No pull request code
+# never runs beside the Council status run of the same pull request; GitHub keeps only
+# the newest waiting run of a group, so either can replace the other while it waits
+# (docs/council.md says how to recover). No pull request code
 # is checked out or run, and the job holds no secret.
 #
 # A dispatch can name another branch, and then that branch's copy of this file runs: the
@@ -126,6 +128,8 @@ jobs:
           now="$(gh_api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .head.sha)" \
             || refuse "#${PR_NUMBER} could not be read"
           [ "$now" = "$HEAD" ] || refuse "#${PR_NUMBER}'s head is no longer ${HEAD}: review the new head"
+          # The record of what was judged, in the run the status links to.
+          echo "Report: $(jq -r '.html_url' "$comment") (text sha256 ${got})"
           echo "report=${report}" >> "$GITHUB_OUTPUT"
 
       - name: Check out the default branch (the settings and role cards that judge)
@@ -161,7 +165,8 @@ jobs:
           REPORT: ${{ steps.request.outputs.report }}
         # As in council.yml, the job passes on devloop's word (result), not its exit code:
         # 1 with a result is a status posted (a "not safe" verdict, or pending for a report
-        # that does not fit the change); a crash exits 1 with none.
+        # that does not fit the change); a crash exits 1 with none. With a report devloop
+        # never keeps a status, so only "posted" passes.
         run: |
           set +e
           devloop council report --post --pr "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
@@ -170,7 +175,7 @@ jobs:
           set -e
           result="$(sed -n 's/^result=//p' "$GITHUB_OUTPUT" | tail -n 1)"
           case "${code}:${result}" in
-            0:posted | 0:kept | 1:posted | 1:kept) ;;
+            0:posted | 1:posted) ;;
             *)
               echo "::error title=Council verdict::no verdict was posted (exit ${code}, result '${result}')"
               exit 1

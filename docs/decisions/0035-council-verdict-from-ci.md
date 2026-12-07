@@ -8,6 +8,20 @@ On 7 December 2026 the owner said:
 
 > Council review on dev-loop should be bound to GitHub Actions with verdicts posted only from CI
 
+Later that day the owner was asked whether CI, which keeps a council's verdict bound to
+the change whoever posted it, should count only verdicts written by GitHub Actions, and
+answered:
+
+> Only where bound
+
+That is: where the check is bound to GitHub Actions, CI counts only a verdict GitHub
+Actions wrote. It is a follow-up change, not part of this one.
+
+Asked whether the workflow should be dev-loop's own or a shared workflow other projects
+call, the owner answered:
+
+> dev-loop's own for now
+
 So in dev-loop's own repository the council's verdict on a pull request is posted by a
 workflow run with the Actions token, never with a maintainer's own token, and `main`'s
 required `Council review` check is bound to GitHub Actions (`app_id` 15368). A status
@@ -49,8 +63,8 @@ reading, which can change without a new decision:
   concurrency group. A refused or broken run posts nothing, so the status standing on
   the head stays.
 - `--require-proof` is not used: dev-loop's council status does not use it either.
-- The workflow is dev-loop's own. Another project can copy it, with its own devloop
-  release in place of `.`.
+- The workflow is dev-loop's own ("dev-loop's own for now", above). Another project can
+  copy it, with its own devloop release in place of `.`.
 
 **What the binding proves.** That a workflow run in this repository wrote the status. It
 does not prove that `council-verdict.yml` wrote it, that a council ran, or that the
@@ -60,9 +74,11 @@ changed copy of `council-verdict.yml` from a branch. People with push access are
 ([decision 0032](0032-dev-loop-checks-from-the-default-branch.md)); a dedicated GitHub
 App waits for the move to the organisation at public launch.
 
-**Not covered.** CI keeps a verdict bound to the change whoever posted it. Once the
-check is bound, a status posted with a personal token after the run's verdict shows on
-the head but is not the one branch protection reads.
+**Decided, to follow.** Until the follow-up lands, CI keeps a verdict bound to the
+change whoever posted it, so once the check is bound, a status posted with a personal
+token after the run's verdict shows on the head but is not the one branch protection
+reads. The follow-up ("Only where bound", above) makes CI count only a verdict GitHub
+Actions wrote where the check is bound.
 
 The check is bound by hand, in this order, so no verdict is lost:
 
@@ -86,4 +102,4 @@ they need a workflow like this one.
 
 ## Date and source
 
-7 December 2026, the owner's instruction, quoted above.
+7 December 2026, the owner's instruction and answers, quoted above.
