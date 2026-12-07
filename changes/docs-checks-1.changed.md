@@ -1,0 +1,1 @@
+- **Status check docs are shorter and list every status text.** `status-checks.md` owns the shared fail-closed rules; `gate.md` and `base-check.md` list each status text with what to do, the exit codes and the workflow they need.
