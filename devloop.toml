@@ -55,4 +55,6 @@ checks = [
     { name = "Changes from base", app = 15368, workflow = "repository-pr-checks.yml", title = "Repository PR checks" },
     { name = "Changelog from base", app = 15368, workflow = "repository-pr-checks.yml", title = "Repository PR checks" },
     { name = "PR size", app = 15368, workflow = "repository-pr-size.yml", title = "Repository PR size" },
+    { name = "base / Base check run", app = 15368, workflow = "base-trusted.yml", title = "Base status" },
 ]
+base_check = true   # Base check must stand for this pull request at main's tip (decision 0033)

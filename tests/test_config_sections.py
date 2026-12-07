@@ -358,11 +358,12 @@ context = "May merge"
 light = ["guide/**"]
 control = ["tools/**"]
 statuses = ["Mine review"]
-checks = [{ name = "Outside Review", app = 4242 }]
+checks = [{ name = "Outside Review", app = 4242 }, { name = "base / Base check run", app = 15368 }]
 light_blocks = []
 trusted_bots = []
 max_light_files = 5
 full_workflow = "pr-full-checks.yml"
+base_check = true
 
 [github]
 required_checks = ["check"]
@@ -475,11 +476,12 @@ EVERY_KEY_READ = Config(
         light=("guide/**",),
         control=("tools/**",),
         statuses=("Mine review",),
-        checks=(GateCheck("Outside Review", 4242),),
+        checks=(GateCheck("Outside Review", 4242), GateCheck("base / Base check run", 15368)),
         light_blocks=(),
         trusted_bots=(),
         max_light_files=5,
         full_workflow="pr-full-checks.yml",
+        base_check=True,
     ),
     github=GitHub(
         required_checks=("check",),

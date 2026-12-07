@@ -35,7 +35,8 @@
 # Report the status before requiring it. A pull request that was open before the caller
 # existed is pending until it is pushed to. Do not require the bare status on its own:
 # what gates on it must also fail when this job did not succeed, since a run that never
-# started leaves what stood. Keep the caller in a file of its own.
+# started leaves what stood; the merge gate does both with gate.base_check
+# (docs/gate.md). Keep the caller in a file of its own.
 #
 # The `devloop` input and this workflow must be the same release.
 name: Base check

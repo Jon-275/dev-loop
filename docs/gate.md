@@ -121,6 +121,40 @@ Any workflow on a branch of the repository can post a status as the workflow acc
 ([statuses any workflow can post](security.md#statuses-any-workflow-can-post)). Protect
 `.github/workflows/` with a code-owner review.
 
+## Base check
+
+With `gate.base_check = true`, both lanes also need the pull request's
+[`Base check`](base-check.md): the checks on the head must stand for the base it would
+merge into ([decision 0033](decisions/0033-gate-reads-base-check.md)). It is off by
+default, so a project without a `base.yml` caller is unchanged. On, the gate needs both:
+
+- **The base job passed.** `gate.checks` must name the base job once: its check run is
+  `<caller job> / Base check run`, such as `base / Base check run`. Bind it to the caller
+  (`workflow`, `title`, a `run-name` of `<title> #<number>` and a last job that calls the
+  gate), as dev-loop does, so only the default branch's run for this pull request
+  counts. Its newest run must have succeeded, and none of that file's runs for this pull
+  request may be waiting with no check run of the job yet. A
+  skipped run never passes, whoever the author is.
+- **The status stands for this base.** Of the `Base check` statuses the workflow
+  account posted on the head, the newest (by id) that is this pull request's, or that
+  carries no record, decides. Another pull request's is left aside. It passes only as a
+  success whose record names the default branch's tip, which the gate reads last in
+  each pass. A success recorded at another tip judged an older base: the gate waits.
+  At 1,000 `Base check` statuses on the head, from any account, GitHub takes no more, so
+  the gate fails.
+
+| The gate's log says | What to do |
+|---|---|
+| `Base check: waiting (no Base check for this pull request yet)` | wait for the base job; if none runs, push |
+| `Base check: waiting (Base check judged base <a>, the base is now <b>: re-run Base status)` | the default branch moved since the base job ran: re-run that run's jobs (its last job runs the gate again), or push |
+| `Base check: failed (Base check failed: see its status)` | do what the status says ([base check](base-check.md#what-it-says)) |
+| `Base check: failed (1,000 statuses on this head: push a new commit)` | push |
+| `<caller job> / Base check run: waiting (a newer run has not started it)` | wait for that run of the caller to start its job |
+
+Nothing runs the base job when the default branch moves, so a gate woken then (by a
+review, or by `gate-refresh.yml`) waits until the base job runs again. Call the gate as
+the last job of the base caller, or the gate is not run again when the base job ends.
+
 ## Full checks
 
 With `gate.full_workflow` set and `gate-full.yml` called in place of `gate.yml`, the

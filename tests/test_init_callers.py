@@ -162,6 +162,11 @@ def test_a_rendering_is_dev_loops_own_caller_with_the_call_pinned(name: str) -> 
         "permissions", {"contents": "read"}
     )
     del expected["name"], got["name"]
+    if name == "base":
+        # dev-loop turns gate.base_check on (decision 0033): its caller names the pull
+        # request for the gate and wakes it last. An adopter's, with the setting off by
+        # default, does neither; docs/gate.md says what to add to turn it on.
+        del expected["run-name"], expected["jobs"]["gate"]
     assert got == expected
 
 

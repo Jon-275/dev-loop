@@ -103,9 +103,12 @@ The workflow and the `devloop` input must be the same release. `devloop doctor` 
 about a caller that leaves out one of the seven events. Runs for one pull request queue
 (`queue: max`, up to 100) and none is cancelled.
 
-Report the status only. The merge gate does not read it, and the bare status must not be
-required on its own: a run that never started leaves what stood, so what gates on it must
-also fail when the job did not succeed.
+Do not require the bare status on its own: a run that never started leaves what stood,
+so what gates on it must also fail when the job did not succeed. The merge gate does both
+with `gate.base_check = true` ([Base check in the gate](gate.md#base-check)): it reads
+the status for its own pull request at the default branch's tip, and needs the base
+job's newest run to have passed. Call the gate as the caller's last job, as dev-loop's
+own caller does, so the gate runs again when the status is posted.
 
 ## Before you require it
 

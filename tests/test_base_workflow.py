@@ -173,10 +173,18 @@ def test_the_base_job_is_exactly_the_job_written_above() -> None:
 
 
 def test_dev_loops_own_caller_is_exactly_this_and_nothing_else_names_the_status() -> None:
-    """Every event that runs a check, and ``edited``; no secret; no other job; not yet gated."""
+    """Every event that runs a check, and ``edited``; no secret; the gate last, bound by name.
+
+    The run-name names only the pull request's number: the merge gate binds the base
+    job's check run to this file and number through it (decision 0033), and the last job's
+    call of gate-bound.yml is what shows the run is the default branch's.
+    """
     asked = BASE_JOB["permissions"]
-    assert _flow("base-trusted.yml") == {
+    flow = _flow("base-trusted.yml")
+    assert list(flow["jobs"]) == ["base", "gate"]
+    assert flow == {
         "name": "Base status",
+        "run-name": "Base status #${{ github.event.pull_request.number }}",
         "on": {"pull_request_target": {"types": EVENTS}},
         "permissions": {"contents": "read"},
         "jobs": {
@@ -184,7 +192,20 @@ def test_dev_loops_own_caller_is_exactly_this_and_nothing_else_names_the_status(
                 "uses": "./.github/workflows/base.yml",
                 "permissions": asked,
                 "with": {"devloop": "."},
-            }
+            },
+            "gate": {
+                "needs": ["base"],
+                "if": "always()",
+                "uses": "./.github/workflows/gate-bound.yml",
+                "permissions": {
+                    "actions": "read",
+                    "checks": "read",
+                    "contents": "read",
+                    "pull-requests": "read",
+                    "statuses": "write",
+                },
+                "with": {"devloop": "."},
+            },
         },
     }
     assert sorted(EVENTS) == sorted(bc.EVENTS)  # the command knows exactly the events sent

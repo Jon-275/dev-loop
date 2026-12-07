@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from devloop.config.review import BUILT_IN_REVIEWERS, Reviewer
-from devloop.config.values import ConfigError, _pos_int, _str, _strs
+from devloop.config.values import ConfigError, _bool, _pos_int, _str, _strs
 from devloop.full_run import CONTEXT as FULL_CHECKS
 
 #: What a file under ``docs/`` may end with to be a document for the merge gate.
@@ -21,6 +21,10 @@ def gate_light(changelog_dir: str = "changes") -> tuple[str, ...]:
     """Return the gate's default documents: docs, changelog fragments and the front pages."""
     docs = tuple(f"docs/**/*.{kind}" for kind in GATE_DOCUMENTS)
     return (*docs, f"{changelog_dir}/*.md", *GATE_FRONT_PAGES)
+
+
+#: The name of base.yml's job: its check run is named ``<caller job> / <this>``.
+BASE_JOB = "Base check run"
 
 
 @dataclass(frozen=True)
@@ -37,6 +41,11 @@ class GateCheck:
     app: int
     workflow: str = ""
     title: str = ""
+
+    @property
+    def base_job(self) -> bool:
+        """Return whether this is base.yml's job: the last `` / `` part of its name is it."""
+        return self.name.rsplit(" / ", 1)[-1] == BASE_JOB
 
 
 @dataclass(frozen=True)
@@ -57,6 +66,9 @@ class Gate:
     max_light_files: int = 100
     #: The workflow file (on the default branch) that runs full checks; empty: none.
     full_workflow: str = ""
+    #: Both lanes also need this pull request's ``Base check`` to stand for the base the
+    #: gate reads, and the base job in ``checks`` to have passed (decision 0033).
+    base_check: bool = False
 
 
 _GATE_KEYS = {
@@ -69,6 +81,7 @@ _GATE_KEYS = {
     "trusted_bots",
     "max_light_files",
     "full_workflow",
+    "base_check",
 }
 _WORKFLOW_FILE = re.compile(r"[A-Za-z0-9._-]{1,100}\.ya?ml")
 #: The keys of a ``gate.checks`` entry: a check, or a check bound to its workflow.
@@ -113,6 +126,31 @@ def _gate_checks(value: object) -> tuple[GateCheck, ...]:
                 raise ConfigError(f"{where}[{i}].title must be one line of at most 100 characters")
         checks.append(GateCheck(name, app, workflow, title))
     return tuple(checks)
+
+
+def _base_check(table: Mapping[str, Any], checks: tuple[GateCheck, ...], read: list[str]) -> bool:
+    """Validate ``gate.base_check``: off, or on with the base job in ``gate.checks``.
+
+    The bare status is never gated on alone: a run that never started leaves what stood
+    (devloop.base_check). So, on, the base job is needed once, and ``Base check`` is not
+    also read as a plain status (``read``: the statuses and light blocks), which would
+    take another pull request's status on the same head for this one's.
+    """
+    on = _bool(table.get("base_check", False), "gate.base_check")
+    if not on:
+        return False
+    jobs = [check for check in checks if check.base_job]
+    if len(jobs) != 1:
+        raise ConfigError(
+            f"gate.base_check needs the base job in gate.checks exactly once, such as "
+            f'{{ name = "base / {BASE_JOB}", app = 15368 }}; found {len(jobs)}'
+        )
+    if "base check" in {name.casefold() for name in read}:
+        raise ConfigError(
+            "gate.base_check reads Base check for this pull request itself: remove it from "
+            "gate.statuses and gate.light_blocks"
+        )
+    return True
 
 
 #: Statuses other devloop jobs post, whatever the configuration.
@@ -184,4 +222,5 @@ def _gate(
             table.get("max_light_files", d.max_light_files), "gate.max_light_files"
         ),
         full_workflow=full_workflow,
+        base_check=_base_check(table, checks, [*statuses, *light_blocks]),
     )

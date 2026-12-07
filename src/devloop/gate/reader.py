@@ -23,6 +23,9 @@ Invariants:
    app and every attempt, and the workflow runs on the head, all read whole. The Actions
    app's check run whose suite has no workflow run there, or a run missing a field the
    rule needs, is could not check.
+6. With ``gate.base_check``, the default branch's tip is read after every other read of
+   a pass, and one that cannot be read, or names another branch or no commit, is could
+   not check.
 """
 
 from __future__ import annotations
@@ -37,6 +40,8 @@ from typing import Any, Protocol
 from urllib.parse import quote
 
 from devloop import full_run
+from devloop.base_marks import COMMIT
+from devloop.base_marks import CONTEXT as BASE_CHECK
 from devloop.config import CONFIG_FILE, ConfigError, Gate, GateCheck, load_config
 from devloop.gate import rules
 from devloop.github_client import GITHUB_API, Http, JobBudget, http, job_budget
@@ -507,6 +512,46 @@ def _origin(
     )
 
 
+def _tip(hub: GitHub, repo: str, branch: str) -> str:
+    """Return the commit ``branch`` is at now; raises when the answer is not that branch's."""
+    answer = hub.get(f"repos/{repo}/branches/{quote(branch, safe='')}")
+    sha = _field(answer, "commit", "sha")
+    if _field(answer, "name") != branch or not isinstance(sha, str) or not COMMIT.fullmatch(sha):
+        raise fb.FeedbackError("the default branch's tip could not be read")
+    return sha
+
+
+def _running(
+    pull: Mapping[str, Any],
+    check: GateCheck,
+    found: Sequence[rules.CheckRun],
+    on_head: Sequence[Mapping[str, Any]],
+) -> bool:
+    """Return whether a run of the base job's bound workflow for ``pull`` has no job yet.
+
+    ``found`` are the job's check runs. Only the runs of that workflow file are read as
+    runs: one missing a field the rule needs is could not check.
+    """
+    path = f".github/workflows/{check.workflow}"
+    runs = [_workflow_run(record) for record in on_head if record.get("path") == path]
+    number = _whole(pull.get("number"), "the pull request's number")
+    head = str(_field(pull, "head", "sha"))
+    seen = {run.suite for run in found}
+    return rules.running(runs, check, head=head, number=number, seen=seen)
+
+
+def _base(
+    hub: GitHub, repo: str, pull: Mapping[str, Any], statuses: Sequence[Mapping[str, Any]]
+) -> tuple[rules.Signal, str]:
+    """Return what Base check says for ``pull`` at the default branch's tip, read now.
+
+    Read after the statuses, so a tip that matches the record is no older than they are.
+    """
+    default = str(_field(pull, "base", "repo", "default_branch"))
+    number = _whole(pull.get("number"), "the pull request's number")
+    return rules.base_signal(statuses, number, _tip(hub, repo, default))
+
+
 def _verdict(
     hub: GitHub,
     repo: str,
@@ -548,13 +593,23 @@ def _verdict(
                 "workflow needs the gate job to hold actions: read"
             ) from error
     for check in gate.checks:
+        job = gate.base_check and check.base_job
         if check.workflow:
             signal, why[check.name] = _origin(pull, check, checked[check.name], on_head)
+            ran = checked[check.name]
+            if job and signal is rules.Signal.PASSED and _running(pull, check, ran, on_head):
+                signal, why[check.name] = rules.Signal.WAITING, "a newer run has not started it"
             needed[check.name] = bound[check.name] = signal
             continue
         query = f"check_name={quote(check.name, safe='')}&app_id={check.app}"
         runs = _pages(hub, f"repos/{repo}/commits/{sha}/check-runs?{query}", "check_runs")
-        needed[check.name] = rules.check_signal(runs, check, trusted=trusted)
+        # The base job skipped measured nothing: never a pass, whoever the author is.
+        needed[check.name] = rules.check_signal(runs, check, trusted=trusted and not job)
+        if job:
+            bound[check.name] = needed[check.name]
+    if gate.base_check:
+        signal, why[BASE_CHECK] = _base(hub, repo, pull, statuses)
+        needed[BASE_CHECK] = bound[BASE_CHECK] = signal
     blocking = {context: rules.status_signal(statuses, context) for context in gate.light_blocks}
     lines = [
         f"- {name}: {signal.value}" + (f" ({why[name]})" if name in why else "")

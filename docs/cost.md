@@ -82,6 +82,8 @@ What changes the counts:
 - each further page of 100 threads: 1 GraphQL read per pass;
 - each name in `labels.wait_for_checks`: 2 reads for `devloop labels`;
 - each check in `gate.checks`: 2 of the gate's reads (with none, 8 reads);
+- `gate.base_check`: 2 reads (the default branch's tip, once per pass), besides the base
+  job's own check in `gate.checks`;
 - a fork's pull request: 1 read (the status guard);
 - a verdict that changed while it was posted: 1 write;
 - `gate.yml` reads the head once before devloop starts: 1 REST read;

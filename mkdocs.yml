@@ -69,3 +69,4 @@ nav:
       - Size fails closed on git: decisions/0030-size-fails-closed-on-git.md
       - Size counts every file: decisions/0031-size-counts-every-file.md
       - dev-loop's checks from the default branch: decisions/0032-dev-loop-checks-from-the-default-branch.md
+      - The gate reads Base check: decisions/0033-gate-reads-base-check.md
