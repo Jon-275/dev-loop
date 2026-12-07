@@ -38,11 +38,13 @@ CONFIG = Config.default(version="0.6")
 TIERED = replace(CONFIG, tiers={1: ("src/*",), 3: ("docs/*",)})
 
 
-def _report(pr: int = 7, head: str = HEAD, verdict: str = "safe") -> str:
-    """Return a report's text."""
+def _report(pr: int = 7, head: str = HEAD, verdict: str = "safe", base: str = MERGE) -> str:
+    """Return a report's text; ``base`` empty leaves the key out, as older reports did."""
+    named = f'base: "{base}"\n' if base else ""
     return (
         f'---\npr: {pr}\nhead: "{head}"\ntier: 1\nreviewers: ["core"]\n'
-        f'verdict: "{verdict}"\nfindings: {{"P0": 0, "P1": 0, "P2": 0, "P3": 0}}\n---\n'
+        f'verdict: "{verdict}"\nfindings: {{"P0": 0, "P1": 0, "P2": 0, "P3": 0}}\n'
+        f"{named}---\n"
     )
 
 
@@ -389,6 +391,35 @@ def test_posting_needs_the_pull_request_and_a_token(
     assert "GITHUB_TOKEN" in capsys.readouterr().err
     assert main(["report", "--root", str(root), "--paths", "a.py"]) == 2
     assert "--report is needed" in capsys.readouterr().err
+
+
+def test_a_post_of_a_report_with_no_base_asks_github_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Refused first: no token or repository lookup, no Api, nothing posted (decision 0034)."""
+    import argparse
+
+    from devloop import council_status
+
+    asked: list[object] = []
+
+    def ask(*args: object, **kwargs: object) -> str:
+        """Record a lookup or an Api made: none may be."""
+        asked.append(args)
+        return "x/y"
+
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
+    monkeypatch.setattr(council_status, "_gh", ask)
+    monkeypatch.setattr(council_status, "Api", ask)
+    report = tmp_path / "review-pr7.md"
+    report.write_text(_report(base=""), encoding="utf-8")
+    args = argparse.Namespace(pr=7, repo=None, report=report, run_url="")
+    assert council_status.cli(args, tmp_path) == 2
+    err = capsys.readouterr().err
+    assert "the report names no `base`, so it cannot be posted" in err
+    assert "do not take it from a plan run now" in err
+    assert asked == []
 
 
 def test_a_failed_github_read_fails_the_run_so_it_is_seen(

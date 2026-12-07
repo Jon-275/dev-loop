@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from conftest import git
+from test_council_report import MB
 from test_council_report import _repo as repo
 
 from devloop import council_report
@@ -78,7 +79,7 @@ def test_a_counted_p0_or_p1_with_its_proof_is_judged_and_fails(severity: str) ->
     """With its proof the report is read, and a P0 or P1 is still a failure."""
     report = parse_report(_text(_block(severity, "open", "F1"), **{severity: 1}), "required")
     assert report.proofs == (Proof("F1", severity, True, 12),)
-    verdict = judge(report, HEAD, PLAN, required=(1,))
+    verdict = judge(replace(report, base=MB), HEAD, PLAN, required=(1,), base=MB)
     assert verdict.state == "failure"
     assert SECRET not in verdict.description
 
@@ -115,7 +116,7 @@ def test_fixed_findings_are_counted_and_named_but_not_in_the_counts() -> None:
     body = _block("P1", "fixed", "F1") + "\nprose\n\n" + _block("P3", "open", "n-2")
     report = parse_report(_text(body, P3=4), "required")
     assert report.proofs == (Proof("F1", "P1", False, 12), Proof("n-2", "P3", True, 19))
-    assert judge(report, HEAD, PLAN, required=(1,)).state == "success"
+    assert judge(replace(report, base=MB), HEAD, PLAN, required=(1,), base=MB).state == "success"
     line = proof_line(report)
     assert line == "Proof: 2 block(s), form checked, no command run: open P3 n-2; fixed P1 F1."
 
@@ -344,15 +345,28 @@ def _repo(tmp_path: Path) -> tuple[Path, str]:
     return root, git(root, "rev-parse", "HEAD").strip()
 
 
+def _branch(tmp_path: Path) -> tuple[Path, str, str]:
+    """Return a repository checked out on a tier-1 change, its head and its merge base."""
+    root, first = _repo(tmp_path)
+    git(root, "checkout", "-q", "-b", "feature")
+    (root / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    git(root, "-c", "commit.gpgsign=false", "commit", "-q", "-am", "change")
+    return root, git(root, "rev-parse", "HEAD").strip(), first
+
+
+def _based(text: str, base: str) -> str:
+    """Return the report ``text`` naming ``base``, the merge base the council read."""
+    return text.replace("tier: 1\n", f'tier: 1\nbase: "{base}"\n', 1)
+
+
 def test_the_command_refuses_a_report_with_no_proof_only_when_asked(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """``--require-proof``: exit 2 and no verdict line; without it, the old failure."""
-    root, head = _repo(tmp_path)
+    root, head, first = _branch(tmp_path)
     report = tmp_path / "review-pr12.md"
     argv = ["report", "--root", str(root), "--report", str(report), "--base", "main"]
-    argv += ["--paths", "src/app.py"]
-    report.write_text(_text("Proof: prose.\n", head, P1=1), encoding="utf-8")
+    report.write_text(_based(_text("Proof: prose.\n", head, P1=1), first), encoding="utf-8")
     assert main(argv) == 1
     out = capsys.readouterr().out
     assert "Proof: not checked" in out and out.splitlines()[-1].startswith(
@@ -362,13 +376,13 @@ def test_the_command_refuses_a_report_with_no_proof_only_when_asked(
     said = capsys.readouterr()
     assert "Council review" not in said.out
     assert "the counts say P1 1, and the report has 0 open P1" in said.err
-    report.write_text(_text(_block("P1", "open", "F1"), head, P1=1), encoding="utf-8")
+    report.write_text(_based(_text(_block("P1", "open", "F1"), head, P1=1), first), "utf-8")
     assert main([*argv, "--require-proof"]) == 1
     lines = capsys.readouterr().out.splitlines()
     assert lines[-2] == "Proof: 1 block(s), form checked, no command run: open P1 F1."
     assert lines[-1].startswith("Council review: failure: not safe: ")  # the verdict stays last
     assert SECRET not in "\n".join(lines)
-    report.write_text(_text(_block("P1", "fixed", "F1"), head), encoding="utf-8")
+    report.write_text(_based(_text(_block("P1", "fixed", "F1"), head), first), "utf-8")
     assert main([*argv, "--require-proof"]) == 0
 
 
@@ -424,6 +438,7 @@ def test_a_lone_return_on_disk_is_refused_and_the_post_reads_the_checked_report(
     assert council_status.cli(args, root) == 2  # refused before an Api exists
     assert "the counts say P1 1" in capsys.readouterr().err
     del args.require_proof  # a caller that never heard of the flag: the default, off
+    report.write_text(_based(_text("Proof: prose.\n", head, P1=1), head), encoding="utf-8")
     monkeypatch.setattr(council_status, "Api", lambda *a: (_ for _ in ()).throw(OSError("asked")))
     assert council_status.cli(args, root) == 2 and "asked" in capsys.readouterr().err
 

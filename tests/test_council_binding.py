@@ -27,7 +27,7 @@ from devloop.council_report import (
     bound,
     parse_report,
 )
-from devloop.council_status import COULD_NOT_CHECK, UNLISTED, Api, publish
+from devloop.council_status import COULD_NOT_CHECK, UNLISTED, Api, covers, publish
 from devloop.github_client import Reply
 from devloop.review import feedback as fb
 
@@ -300,43 +300,64 @@ def test_a_pass_that_is_not_required_is_posted_when_the_statuses_cannot_be_read(
 
 
 @pytest.mark.parametrize(
-    ("line", "state", "noted"),
-    [
-        (f'base: "{MERGE}"\n', "success", False),
-        (f'base: "{"e" * 40}"\n', "pending", False),
-        ("", "success", True),
-    ],
-    ids=["this-base", "another-base", "no-base"],
+    ("base", "state"),
+    [(MERGE, "success"), ("e" * 40, "pending")],
+    ids=["this-base", "another-base"],
 )
-def test_a_posted_report_is_held_to_the_merge_base_it_names(
-    line: str, state: str, noted: bool, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_a_posted_report_is_held_to_the_merge_base_it_names(base: str, state: str) -> None:
     """A report read against a parent branch is not a verdict for the change against main."""
     fake = Fake(["src/app.py"])
-    assert _publish(fake, _report().replace("tier: 1\n", f"tier: 1\n{line}")) == state
+    assert _publish(fake, _report(base=base)) == state
     read = bound(fake.posted[0]["description"])
     assert read is not None and read[1] == J
     if state == "pending":
         assert read[0] == "the report judged against base eeeeeee, not ddddddd: run a delta check"
     else:
-        assert read[0] == SAFE.replace("safe: ", "safe: " + noted * "base not named, ")
-    out = capsys.readouterr().out
-    assert ("names no `base`" in out and "this change's (dddddddddddd)" in out) == noted
+        assert read[0] == SAFE
 
 
 @pytest.mark.parametrize(
-    ("files", "pr", "state"),
-    [(["src/app.py"], 8, "pending"), (["docs/a.md"], 7, "success")],
-    ids=["another-pull-request", "no-council-needed"],
+    ("files", "pr"),
+    [(["src/app.py"], 7), (["src/app.py"], 8), (["docs/a.md"], 7)],
+    ids=["this-change", "another-pull-request", "no-council-needed"],
 )
-def test_a_report_that_is_no_verdict_gets_no_note_about_its_base(
-    files: list[str], pr: int, state: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The note says the status carries the words: it is printed only where it does."""
+def test_a_report_that_names_no_base_is_never_posted(files: list[str], pr: int) -> None:
+    """Refused before anything is read from GitHub, whatever the tier (decision 0034)."""
     fake = Fake(files)
-    assert _publish(fake, _report(pr=pr)) == state
-    assert "base not named" not in fake.posted[0]["description"]
-    assert "names no `base`" not in capsys.readouterr().out
+    with pytest.raises(ReportError, match="the report names no `base`, so it cannot be posted"):
+        _publish(fake, _report(pr=pr, base=""))
+    assert fake.posted == [] and fake.gets == []
+
+
+#: What devloop 0.15 posted for a safe report that named no base, written out as it was.
+LEGACY = "safe: base not named, P0 0, P1 0, P2 0, P3 0" + TAIL
+
+
+@pytest.mark.parametrize("state", ["success", "failure"])
+def test_a_verdict_posted_from_a_report_with_no_base_is_judged_again(
+    state: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An older devloop's verdict for a base-less report is never kept: pending, with why."""
+    said = ("not " if state == "failure" else "") + LEGACY
+    fake = Fake(["src/app.py"], current=state, said=said)
+    assert _publish(fake, None) == "pending"
+    assert fake.posted[0]["description"].startswith("no council report for")
+    out = capsys.readouterr().out
+    assert "posted from a report that named no `base`" in out
+    assert not covers(Verdict(state, said), 7, MERGE, 1)
+    assert not covers(Verdict(state, said), 7, None, None)
+    # The same text without the words is a council's verdict for this change: kept.
+    kept = Fake(["src/app.py"], current=state, said=said.replace("base not named, ", ""))
+    assert _publish(kept, None) == state
+    assert kept.posted == []
+
+
+def test_a_run_that_cannot_check_does_not_leave_a_verdict_for_a_report_with_no_base() -> None:
+    """After a failed read, only a council's verdict is left: an old base-less one is not."""
+    fake = Fake(["src/app.py"], current="success", said=LEGACY, fail="/compare/")
+    with pytest.raises(fb.FeedbackError):
+        _publish(fake, None)
+    assert [p["description"] for p in fake.posted] == [COULD_NOT_CHECK]
 
 
 class World:
