@@ -12,7 +12,7 @@ Later that day the owner was asked whether CI, which keeps a council's verdict b
 the change whoever posted it, should count only verdicts written by GitHub Actions, and
 answered:
 
-> Only where bound
+> Only where bound (Recommended)
 
 That is: where the check is bound to GitHub Actions, CI counts only a verdict GitHub
 Actions wrote. It is a follow-up change, not part of this one.
@@ -20,7 +20,7 @@ Actions wrote. It is a follow-up change, not part of this one.
 Asked whether the workflow should be dev-loop's own or a shared workflow other projects
 call, the owner answered:
 
-> dev-loop's own for now
+> dev-loop's own for now (Recommended)
 
 So in dev-loop's own repository the council's verdict on a pull request is posted by a
 workflow run with the Actions token, never with a maintainer's own token, and `main`'s
