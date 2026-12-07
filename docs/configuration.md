@@ -53,8 +53,8 @@ The model reviewers ([model reviews](review.md)).
 | `lenses_dir` | string | `"devloop/lenses"` | Folder of extra review instructions, one Markdown file per reviewer. |
 | `files` | list | `*.py`, `*.pyi`, `*.toml`, `*.yml`, `*.yaml`, `*.sh`, `*.sql`, Dockerfiles | Globs of the files a model reviews. May not be empty. |
 | `high_effort` | list | `["*"]` | Globs that make a pull request reviewed at high effort. |
-| `feedback` | string | `""` | The feedback store `devloop feedback` writes and the prompt learns from. Empty: none. |
-| `lessons` | string | `""` | The patterns file `devloop lessons` writes and every reviewer checks first. Empty: none. |
+| `feedback` | string | absent | The feedback store `devloop feedback` writes and the prompt learns from. Absent: none. To turn it off, remove the key; `""` is refused. |
+| `lessons` | string | absent | The patterns file `devloop lessons` writes and every reviewer checks first. Absent: none. To turn it off, remove the key; `""` is refused. |
 | `reviewers` | table | `{}` | One `[review.reviewers.NAME]` table per reviewer (below). |
 | `secret_scan` | bool | `true` | Refuse to send a diff or file that holds a likely secret ([secrets are not sent](review.md#secrets-are-not-sent)). |
 | `secret_allow` | list | `[]` | Globs of files the secret scan skips. |
