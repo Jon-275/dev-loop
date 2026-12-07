@@ -358,7 +358,10 @@ context = "May merge"
 light = ["guide/**"]
 control = ["tools/**"]
 statuses = ["Mine review"]
-checks = [{ name = "Outside Review", app = 4242 }, { name = "base / Base check run", app = 15368 }]
+checks = [
+  { name = "Outside Review", app = 4242 },
+  { name = "base / Base check run", app = 15368, workflow = "base.yml", title = "Base" },
+]
 light_blocks = []
 trusted_bots = []
 max_light_files = 5
@@ -476,7 +479,10 @@ EVERY_KEY_READ = Config(
         light=("guide/**",),
         control=("tools/**",),
         statuses=("Mine review",),
-        checks=(GateCheck("Outside Review", 4242), GateCheck("base / Base check run", 15368)),
+        checks=(
+            GateCheck("Outside Review", 4242),
+            GateCheck("base / Base check run", 15368, "base.yml", "Base"),
+        ),
         light_blocks=(),
         trusted_bots=(),
         max_light_files=5,

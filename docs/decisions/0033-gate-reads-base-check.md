@@ -34,7 +34,8 @@ council, which can change without a new decision:
 - On, both lanes need, besides what they needed before:
   - the base job's newest run for this pull request to have passed, with none of its
     caller's runs for this pull request still going. `gate.checks` must name the job once
-    (`<caller job> / Base check run`); dev-loop binds it to `base-trusted.yml`
+    (`<caller job> / Base check run`), bound with `workflow` and `title`: unbound, a
+    newer run still waiting is not seen. dev-loop binds it to `base-trusted.yml`
     ([decision 0032](0032-dev-loop-checks-from-the-default-branch.md)), whose `run-name`
     is `Base status #<number>` and whose last job wakes the gate. A skipped run never
     passes;

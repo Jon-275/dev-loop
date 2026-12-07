@@ -129,10 +129,12 @@ def _gate_checks(value: object) -> tuple[GateCheck, ...]:
 
 
 def _base_check(table: Mapping[str, Any], checks: tuple[GateCheck, ...], read: list[str]) -> bool:
-    """Validate ``gate.base_check``: off, or on with the base job in ``gate.checks``.
+    """Validate ``gate.base_check``: off, or on with the base job bound in ``gate.checks``.
 
     The bare status is never gated on alone: a run that never started leaves what stood
-    (devloop.base_check). So, on, the base job is needed once, and ``Base check`` is not
+    (devloop.base_check). So, on, the base job is needed once, bound to its caller
+    (``workflow`` and ``title``): only then are a newer run still waiting and another pull
+    request's run on the same head told apart from this one's. ``Base check`` is not
     also read as a plain status (``read``: the statuses and light blocks), which would
     take another pull request's status on the same head for this one's.
     """
@@ -143,7 +145,13 @@ def _base_check(table: Mapping[str, Any], checks: tuple[GateCheck, ...], read: l
     if len(jobs) != 1:
         raise ConfigError(
             f"gate.base_check needs the base job in gate.checks exactly once, such as "
-            f'{{ name = "base / {BASE_JOB}", app = 15368 }}; found {len(jobs)}'
+            f'{{ name = "base / {BASE_JOB}", app = 15368, workflow = "base-trusted.yml", '
+            f'title = "Base status" }}; found {len(jobs)}'
+        )
+    if not jobs[0].workflow:
+        raise ConfigError(
+            "gate.base_check needs the base job bound to its caller: add workflow and title, "
+            'such as workflow = "base-trusted.yml", title = "Base status" (docs/gate.md)'
         )
     if "base check" in {name.casefold() for name in read}:
         raise ConfigError(

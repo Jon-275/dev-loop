@@ -603,10 +603,8 @@ def _verdict(
             continue
         query = f"check_name={quote(check.name, safe='')}&app_id={check.app}"
         runs = _pages(hub, f"repos/{repo}/commits/{sha}/check-runs?{query}", "check_runs")
-        # The base job skipped measured nothing: never a pass, whoever the author is.
-        needed[check.name] = rules.check_signal(runs, check, trusted=trusted and not job)
-        if job:
-            bound[check.name] = needed[check.name]
+        # gate.base_check refuses an unbound base job (devloop.config), so none is here.
+        needed[check.name] = rules.check_signal(runs, check, trusted=trusted)
     if gate.base_check:
         signal, why[BASE_CHECK] = _base(hub, repo, pull, statuses)
         needed[BASE_CHECK] = bound[BASE_CHECK] = signal

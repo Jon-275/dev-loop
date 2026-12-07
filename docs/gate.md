@@ -129,10 +129,11 @@ merge into ([decision 0033](decisions/0033-gate-reads-base-check.md)). It is off
 default, so a project without a `base.yml` caller is unchanged. On, the gate needs both:
 
 - **The base job passed.** `gate.checks` must name the base job once: its check run is
-  `<caller job> / Base check run`, such as `base / Base check run`. Bind it to the caller
+  `<caller job> / Base check run`, such as `base / Base check run`, bound to the caller
   (`workflow`, `title`, a `run-name` of `<title> #<number>` and a last job that calls the
   gate), as dev-loop does, so only the default branch's run for this pull request
-  counts. Its newest run must have succeeded, and none of that file's runs for this pull
+  counts. An unbound entry is refused: by name alone, a newer run still waiting is not
+  seen, and another pull request's run on the same head could decide. Its newest run must have succeeded, and none of that file's runs for this pull
   request may be waiting with no check run of the job yet. A
   skipped run never passes, whoever the author is.
 - **The status stands for this base.** Of the `Base check` statuses the workflow

@@ -176,7 +176,10 @@ def test_a_going_run_whose_job_has_a_check_run_is_left_to_that_check_run() -> No
 # --- the setting ------------------------------------------------------------------------
 
 BASE = '[framework]\nversion = "0.1"\n[gate]\n'
-JOB_ENTRY = '{ name = "base / Base check run", app = 15368 }'
+JOB_ENTRY = (
+    '{ name = "base / Base check run", app = 15368, workflow = "base-trusted.yml", '
+    'title = "Base status" }'
+)
 
 
 def test_it_is_off_by_default_and_reads_as_set() -> None:
@@ -192,6 +195,12 @@ def test_it_is_off_by_default_and_reads_as_set() -> None:
         ('base_check = "yes"', r"gate\.base_check must be true or false"),
         # The bare status alone is never gated on: the job must have passed too.
         ("base_check = true", r"the base job in gate\.checks exactly once.*found 0"),
+        # Unbound, a newer run still waiting is invisible and another pull request's
+        # check run on the same head could decide: only a bound job is read.
+        (
+            'checks = [{ name = "base / Base check run", app = 15368 }]\nbase_check = true',
+            r"gate\.base_check needs the base job bound to its caller: add workflow and title",
+        ),
         (
             f'checks = [{JOB_ENTRY}, {{ name = "x / Base check run", app = 1 }}]\n'
             "base_check = true",

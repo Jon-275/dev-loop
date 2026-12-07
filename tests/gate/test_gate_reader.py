@@ -1829,12 +1829,6 @@ BASE_GATE = rules.rules(
         'title = "Base status" }]\n'
     )
 )
-UNBOUND_GATE = rules.rules(
-    parse_config(
-        '[framework]\nversion = "0.1"\n[gate]\nbase_check = true\n'
-        f'checks = [{{ name = "{BASE_JOB_NAME}", app = 15368 }}]\n'
-    )
-)
 JOB_RUNS = f"/commits/{HEAD}/check-runs?check_name=base%20%2F%20Base%20check%20run"
 BRANCH = "repos/o/r/branches/main"
 
@@ -1948,16 +1942,13 @@ def test_the_run_whose_last_job_is_this_gate_does_not_keep_it_waiting() -> None:
     assert hub.last[0] == "success"
 
 
-@pytest.mark.parametrize(("conclusion", "state"), [("skipped", "pending"), ("failure", "failure")])
-def test_an_unbound_base_job_passes_only_on_success_even_for_a_trusted_author(
-    conclusion: str, state: str
+@pytest.mark.parametrize("conclusion", ["skipped", "failure"])
+def test_a_base_job_that_did_not_succeed_fails_either_lane_even_for_a_trusted_author(
+    conclusion: str,
 ) -> None:
-    """A skipped base job measured nothing, whoever wrote the pull request: in either lane."""
+    """A skipped base job measured nothing, whoever wrote the pull request."""
     for files in ([CORE], [_file()]):
         hub = BaseHub(files)
-        hub.job_checks = [{**_bound_check(conclusion=conclusion), "name": BASE_JOB_NAME}]
-        assert hub.run(UNBOUND_GATE) == 0
-        assert hub.last[0] == state, files
-    hub.job_checks = [{**_bound_check(), "name": BASE_JOB_NAME}]
-    hub.posted.clear()
-    assert hub.run(UNBOUND_GATE) == 0 and hub.last[0] == "success"
+        hub.job = [{**_bound_check(conclusion=conclusion), "name": BASE_JOB_NAME}]
+        assert hub.run(BASE_GATE) == 0
+        assert hub.last[0] == "failure", files
