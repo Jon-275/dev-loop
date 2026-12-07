@@ -469,9 +469,14 @@ def _workflow_run(record: Mapping[str, Any]) -> rules.WorkflowRun:
 
 
 def _bound_check_runs(hub: GitHub, repo: str, sha: str, check: GateCheck) -> list[rules.CheckRun]:
-    """Return every check run of ``check``'s name on ``sha``, from any app and of every attempt."""
+    """Return every check run of ``check``'s name on ``sha``, from any app and of every attempt.
+
+    Read whole: a last page short of ``total_count`` may hide a forged run, so it is
+    could not check.
+    """
     query = f"check_name={quote(check.name, safe='')}&filter=all"
-    listed = _pages(hub, f"repos/{repo}/commits/{sha}/check-runs?{query}", "check_runs")
+    path = f"repos/{repo}/commits/{sha}/check-runs?{query}"
+    listed = _pages(hub, path, "check_runs", counted=True)
     return [_check_run(record) for record in listed]
 
 

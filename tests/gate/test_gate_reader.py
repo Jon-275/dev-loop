@@ -1784,6 +1784,17 @@ def test_runs_refused_for_want_of_actions_read_are_could_not_check_and_say_so(
     assert "actions: read" in capsys.readouterr().err
 
 
+def test_check_runs_short_of_their_total_count_are_could_not_check() -> None:
+    """A short last page of check runs may hide a forged one: whole, or could not check."""
+    hub = _measured()
+    hub.answers["/check-runs?check_name=PR%20size"] = {
+        "check_runs": [_bound_check()],
+        "total_count": 2,
+    }
+    assert hub.run(BOUND) == 1
+    assert hub.last == ("failure", "The merge gate could not check this head; re-run it")
+
+
 def test_a_check_run_whose_suite_has_no_run_is_could_not_check() -> None:
     """The Actions app's check run with no workflow run on the head is not judged."""
     hub = _measured()
