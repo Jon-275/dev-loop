@@ -39,7 +39,7 @@ from types import MappingProxyType
 from typing import Any
 
 from devloop.base_marks import CONTEXT as BASE_CHECK
-from devloop.base_marks import ours, read
+from devloop.base_marks import ours
 from devloop.config import Config, Gate, GateCheck
 from devloop.review.model import BOT_LOGIN, TRUSTED_ASSOCIATIONS
 
@@ -625,10 +625,11 @@ def base_signal(statuses: Sequence[Mapping[str, Any]], number: int, tip: str) ->
 
     Every ``Base check`` status on the head, from any account, counts toward
     :data:`MAX_STATUSES`: at that many, FAILED. Then the newest (by id) that the workflow
-    account posted and that is this pull request's (:func:`devloop.base_marks.ours`) or
-    carries no record or mark at all decides; another pull request's is left aside. Only
-    a success whose record is ``tip`` passes. A success at another tip waits: it judged an
-    older base. A bare status or a mark follows its state, and is never a pass.
+    account posted and that is this pull request's (:func:`devloop.base_marks.ours`)
+    decides; another pull request's, or one that names none, is left aside (decision
+    0032). Only a success whose record is ``tip`` passes. A success at another tip waits:
+    it judged an older base. A ``none`` status or a mark follows its state, and is never a
+    pass.
     """
     named = [status for status in statuses if status.get("context") == BASE_CHECK]
     if len(named) >= MAX_STATUSES:
@@ -637,7 +638,7 @@ def base_signal(statuses: Sequence[Mapping[str, Any]], number: int, tip: str) ->
         status
         for status in named
         if (status.get("creator") or {}).get("login") == BOT_LOGIN
-        and (ours(status, number) is not None or read(str(status.get("description") or "")) is None)
+        and ours(status, number) is not None
     ]
     if not own:
         return Signal.WAITING, "no Base check for this pull request yet"

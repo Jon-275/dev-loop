@@ -13,6 +13,10 @@ A status can also end ``[#<number> at <40 hex>]``: a check ran on an event whose
 branch could not be read. The 40 characters are a digest of that event's base commit
 and base branch name (:func:`digest`), so only a run that knows both can settle it.
 
+A status with no base to name ends ``[#<number> none <40 zeros>]``: it says only whose
+status it is, so that the merge gate reads it for that pull request alone. It is neither
+a record nor a mark.
+
 A record or a mark counts only when the workflow account posted it for this pull
 request, whatever the status's state (so no other text of this status may end that
 way), and both are looked for through every ``Base check`` status on the commit,
@@ -151,7 +155,7 @@ class Api(PullReader):
                 )
                 top = top or said
                 mine = ours(found, number)
-                if mine is None:
+                if mine is None or mine.kind == "none":
                     continue
                 if mine.kind == "tip":
                     return top, mine, tuple(reversed(marks))

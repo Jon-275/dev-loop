@@ -53,7 +53,8 @@ REPORT = (
     'case "$PR_NUMBER" in\n'
     "  ''|*[!0-9]*) echo \"::error title=Base check::PR_NUMBER must be a number\"; exit 1 ;;\n"
     "esac\n"
-    'text="Base check could not check this head; see the run"\n'
+    'text="Base check could not check this head; see the run [#${PR_NUMBER} none '
+    '0000000000000000000000000000000000000000]"\n'
     'on="${SHA:-$HEAD_SHA}"\n'
     'case "$EVENT" in\n'
     "  opened | synchronize | reopened | ready_for_review | labeled | unlabeled)\n"
@@ -176,8 +177,9 @@ def test_dev_loops_own_caller_is_exactly_this_and_nothing_else_names_the_status(
     """Every event that runs a check, and ``edited``; no secret; the gate last, bound by name.
 
     The run-name names only the pull request's number: the merge gate binds the base
-    job's check run to this file and number through it (decision 0033), and the last job's
-    call of gate-bound.yml is what shows the run is the default branch's.
+    job's check run to this file and number through it (decision 0033). The last job
+    wakes the gate once the status is posted; the base.yml call is what shows the run is
+    the default branch's.
     """
     asked = BASE_JOB["permissions"]
     flow = _flow("base-trusted.yml")
@@ -304,14 +306,17 @@ def _posted(on: str, text: str) -> str:
 def test_the_last_step_posts_what_devloop_s_fallback_says(
     tmp_path: Path, event: str, base: str
 ) -> None:
-    """The mark on the event's own head where a check ran; the bare failure on the head named."""
+    """A mark on the event's own head where a check ran; else could not check, on the head named.
+
+    That failure names only the pull request (``none``).
+    """
     marked = event != "edited" and base == BASE
     for ref in ("main", "release/1.x", "a#b$(touch x);`id`&z=1", "-x"):  # the author's choice
-        text = bc.fallback(7, event, base, ref) if marked else bc.COULD_NOT
+        text = bc.fallback(7, event, base, ref) if marked else bc.unrecorded(bc.COULD_NOT, 7)
         code, _, asked = _report(tmp_path, EVENT=event, BASE_SHA=base, BASE_REF=ref)
         assert (code, asked) == (0, _posted(HEAD if marked else NAMED, text)), ref
         assert ref not in asked or ref == "main"  # the name itself is never written
-    text = bc.fallback(7, event, base, "main") if marked else bc.COULD_NOT
+    text = bc.fallback(7, event, base, "main") if marked else bc.unrecorded(bc.COULD_NOT, 7)
     assert _report(tmp_path, EVENT=event, BASE_SHA=base, SHA="")[2] == _posted(HEAD, text)
     assert not (tmp_path / "x").exists() and not Path("x").exists()  # nothing in the name ran
 

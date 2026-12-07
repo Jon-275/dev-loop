@@ -136,8 +136,8 @@ default, so a project without a `base.yml` caller is unchanged. On, the gate nee
   request may be waiting with no check run of the job yet. A
   skipped run never passes, whoever the author is.
 - **The status stands for this base.** Of the `Base check` statuses the workflow
-  account posted on the head, the newest (by id) that is this pull request's, or that
-  carries no record, decides. Another pull request's is left aside. It passes only as a
+  account posted on the head, the newest (by id) that is this pull request's decides.
+  Another pull request's, or one that names none, is left aside. It passes only as a
   success whose record names the default branch's tip, which the gate reads last in
   each pass. A success recorded at another tip judged an older base: the gate waits.
   At 1,000 `Base check` statuses on the head, from any account, GitHub takes no more, so

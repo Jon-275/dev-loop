@@ -34,6 +34,9 @@ def test_devloop_s_own_texts_fit_beside_the_record() -> None:
     for text in texts:
         rec = Record(9_999_999, "d" * 40, "ran" if text in texts[5:] else "tip")
         assert read(write(text, rec)) == (text, rec), text
+    for text in (bc.COULD_NOT, bc.NO_RECORD):  # no record to name: this pull request's still
+        said = bc.unrecorded(text, 9_999_999)
+        assert read(said) == (text, Record(9_999_999, NONE, "none")), text
 
 
 #: The events on which some check that depends on the base runs: not taken from the code.
@@ -442,7 +445,7 @@ def test_another_pull_request_on_the_head_does_not_erase_the_record() -> None:
     world = _start()
     _mixed(world)
     assert world.event("edited", number=8) == "posted"
-    assert world.said() == ("pending", bc.NO_RECORD)
+    assert world.said() == ("pending", bc.unrecorded(bc.NO_RECORD, 8))
     world.run(*world.events[0])  # a re-run of #7's first job
     world.retarget("main")
     assert world.said() == ("failure", write(MIXED, Record(7, NONE)))
@@ -453,7 +456,10 @@ def test_no_record_is_pending_whoever_else_wrote_one() -> None:
     world.grow("main", **{"app.py": "1"})
     world.head, world.base_sha = world.commit(world.branches["main"], **{"app.py": "m"}), ""
     world.base_sha = world.branches["main"]
-    assert world.event("edited") == "posted" and world.said() == ("pending", bc.NO_RECORD)
+    assert world.event("edited") == "posted" and world.said() == (
+        "pending",
+        bc.unrecorded(bc.NO_RECORD, 7),
+    )
     forged: dict[str, object] = {"context": CONTEXT, "state": "success"}
     forged["creator"] = {"login": "someone"}
     forged["description"] = write(bc.CONTAINED, Record(7, world.base_sha))
@@ -461,7 +467,7 @@ def test_no_record_is_pending_whoever_else_wrote_one() -> None:
     world.event("labeled")  # a check ran, but nothing says what the others ran against
     assert world.said() == ("pending", write(bc.NO_RECORD, Record(7, world.base_sha, "ran")))
     assert world.event("reopened") == "posted"  # not a push: it gives the head no record
-    assert world.said() == ("pending", bc.NO_RECORD)
+    assert world.said() == ("pending", bc.unrecorded(bc.NO_RECORD, 7))
 
 
 def test_a_fork_s_pull_request_on_a_commit_a_branch_here_heads_gets_no_status(
@@ -487,7 +493,10 @@ def test_a_comparison_that_fails_is_a_failure_and_a_check_that_ran_is_not_forgot
         world.event(action)
     world.fail = ""
     mark = write(bc.UNSETTLED, Record(7, world.base_sha, "ran"))
-    assert world.said() == ("failure", bc.COULD_NOT if action == "edited" else mark)
+    assert world.said() == (
+        "failure",
+        bc.unrecorded(bc.COULD_NOT, 7) if action == "edited" else mark,
+    )
     world.retarget("main")
     if action == "edited":  # no check ran at the other base: the record still holds
         assert world.said()[0] == "success"
@@ -554,7 +563,7 @@ def test_a_late_job_for_an_earlier_head_that_fails_marks_nothing_on_this_one() -
     with pytest.raises(fb.FeedbackError):
         world.run(*stale)
     world.fail = ""
-    assert world.said() == ("failure", bc.COULD_NOT)
+    assert world.said() == ("failure", bc.unrecorded(bc.COULD_NOT, 7))
     assert world.event("edited") == "posted" and world.said()[0] == "success"
 
 
@@ -568,7 +577,7 @@ def test_what_the_workflow_posts_when_the_command_posted_nothing_keeps_the_mark(
     world = _start()
     world.branches["side"] = world.commit(world.parents[world.base_sha][0], **{"s.py": "1"})
     side = world.branches["side"]
-    assert bc.fallback(7, "edited", side, "side") == bc.COULD_NOT
+    assert bc.fallback(7, "edited", side, "side") == bc.unrecorded(bc.COULD_NOT, 7)
     said = bc.fallback(7, "labeled", side, "side")
     assert said == write(bc.UNSETTLED, Record(7, digest(side, "side"), "at"))
     world.stamps[world.head].add(side)  # the review ran there; the job posted nothing
@@ -1051,7 +1060,7 @@ def test_a_log_that_lags_or_cannot_be_read_keeps_the_event_until_its_job_runs_ag
     mark = Record(7, digest(opened[2], "parent", gone=True), "at")
     assert world.said() == ("failure", write(bc.UNSETTLED, mark))
     world.run(*world.events[1])  # the edited job cannot name that event: no record yet
-    assert world.said() == ("pending", bc.NO_RECORD)
+    assert world.said() == ("pending", bc.unrecorded(bc.NO_RECORD, 7))
     world.unlisted, world.fail = set(), ""
     world.run(*opened)  # the job run again
     assert world.said() == ("success", write(bc.CONTAINED, Record(7, world.branches["main"])))

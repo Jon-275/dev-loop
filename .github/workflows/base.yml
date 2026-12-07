@@ -132,7 +132,8 @@ jobs:
 
       - name: Report a run that could not check
         # What devloop's fallback() says, built here because devloop may be what broke.
-        # A mark goes on the event's own head; the bare failure on the head devloop named.
+        # A mark goes on the event's own head; else the failure that names only the pull
+        # request, on the head devloop named.
         if: failure() || cancelled()
         env:
           SHA: ${{ steps.base.outputs.sha }}
@@ -158,7 +159,7 @@ jobs:
           case "$PR_NUMBER" in
             ''|*[!0-9]*) echo "::error title=Base check::PR_NUMBER must be a number"; exit 1 ;;
           esac
-          text="Base check could not check this head; see the run"
+          text="Base check could not check this head; see the run [#${PR_NUMBER} none 0000000000000000000000000000000000000000]"
           on="${SHA:-$HEAD_SHA}"
           case "$EVENT" in
             opened | synchronize | reopened | ready_for_review | labeled | unlabeled)

@@ -16,6 +16,7 @@ from budgets import quiet
 
 from devloop.base_record import (
     CONTEXT,
+    NONE,
     Api,
     Compared,
     Posted,
@@ -100,10 +101,14 @@ OURS = write("fine", Record(7, TIP))
 
 
 def test_the_record_is_found_under_statuses_posted_on_top_of_it() -> None:
-    """Another pull request on the commit, another account or a bare failure erase nothing."""
+    """Nothing posted on top erases the record; a ``none`` status is neither record nor mark.
+
+    Not another pull request on the commit, another account, or a failure with no record.
+    """
     listed = [
         _status("lgtm", name="Other check"),
         _status("Base check could not check this head; see the run", state="failure"),
+        _status(write("could not check", Record(7, NONE, "none")), state="failure"),
         _status(write("fine", Record(8, "e" * 40))),
         _status(write("fine", Record(7, "e" * 40)), login="someone"),
         _status(OURS),

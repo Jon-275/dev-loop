@@ -2,9 +2,10 @@
 
 Invariants (devloop.gate.rules.base_signal, devloop.config gate.base_check). Of the
 ``Base check`` statuses on the head, the newest the workflow account posted that is this
-pull request's or carries no record decides; another pull request's is left aside. Only
+pull request's decides; another pull request's, or one that names none, is left aside. Only
 a success whose record names the base tip the gate read passes, and only with fewer than
-1,000 of them on the head. A bare status or a mark follows its state and never passes.
+1,000 of them on the head. An unrecorded status (``none``) or a mark follows its state
+and never passes.
 The setting is off by default, and on it needs the base job among the checks.
 """
 
@@ -17,13 +18,15 @@ from typing import Any
 import pytest
 
 from devloop.base_marks import CONTEXT, Record, ours
-from devloop.base_record import write
+from devloop.base_record import NONE, write
 from devloop.config import ConfigError, GateCheck, parse_config
 from devloop.gate import rules
 from devloop.gate.rules import Signal, WorkflowRun
 
 PASSED, FAILED, WAITING = Signal.PASSED, Signal.FAILED, Signal.WAITING
 TIP, OLD = "c" * 40, "d" * 40
+#: What base_check posts when it has no record to name: this pull request's, still.
+UNRECORDED = Record(7, NONE, "none")
 BOT = "github-actions[bot]"
 
 
@@ -67,13 +70,23 @@ def test_no_status_for_this_pull_request_is_waited_for() -> None:
 
 
 @pytest.mark.parametrize(("state", "signal"), [("pending", WAITING), ("failure", FAILED)])
-def test_a_bare_status_follows_its_state(state: str, signal: Signal) -> None:
-    """A bare pending is "no record yet"; a bare failure is a run that could not check."""
-    assert _signal(_status("success", Record(7, TIP)), _status(state, None, n=2)) is signal
+def test_an_unrecorded_status_follows_its_state(state: str, signal: Signal) -> None:
+    """Pending is "no record yet"; a failure is a run that could not check."""
+    assert _signal(_status("success", Record(7, TIP)), _status(state, UNRECORDED, n=2)) is signal
+
+
+@pytest.mark.parametrize("state", ["pending", "failure"])
+def test_another_pull_request_s_unrecorded_status_neither_passes_nor_fails_this_one(
+    state: str,
+) -> None:
+    """Decision 0032: #8 on the same head, or a status naming no pull request, is left aside."""
+    mine = _status("success", Record(7, TIP))
+    assert _signal(mine, _status(state, Record(8, NONE, "none"), n=2)) is PASSED
+    assert _signal(mine, _status(state, None, n=2)) is PASSED
 
 
 def test_a_bare_success_or_a_mark_posted_as_success_never_passes() -> None:
-    assert _signal(_status("success", None)) is FAILED
+    assert _signal(_status("success", UNRECORDED)) is FAILED
     assert _signal(_status("success", Record(7, TIP, "ran"))) is FAILED
     assert _signal(_status("failure", Record(7, TIP, "at"))) is FAILED
     assert _signal(_status("pending", Record(7, TIP, "ran"))) is WAITING
@@ -107,7 +120,8 @@ def test_at_github_s_cap_of_statuses_no_success_stands() -> None:
 def test_end_state_a_pass_only_for_this_pull_request_s_newest_success_at_the_tip() -> None:
     """Over generated lists of statuses: PASSED exactly when the rule says, never otherwise."""
     rng = random.Random(33)
-    kinds = [None, Record(7, TIP), Record(7, OLD), Record(8, TIP), Record(7, TIP, "ran")]
+    kinds = [None, UNRECORDED, Record(8, NONE, "none"), Record(7, TIP), Record(7, OLD)]
+    kinds += [Record(8, TIP), Record(7, TIP, "ran")]
     shapes = list(itertools.product(["success", "failure", "pending"], kinds, [BOT, "someone"]))
     for _ in range(3000):
         listed = [
@@ -115,12 +129,7 @@ def test_end_state_a_pass_only_for_this_pull_request_s_newest_success_at_the_tip
             for n, (state, record, who) in enumerate(rng.choices(shapes, k=rng.randint(0, 6)), 1)
         ]
         rng.shuffle(listed)
-        deciding = [
-            s
-            for s in listed
-            if s["creator"]["login"] == BOT
-            and (ours(s, 7) is not None or "[#" not in s["description"])
-        ]
+        deciding = [s for s in listed if s["creator"]["login"] == BOT and ours(s, 7) is not None]
         newest = max(deciding, key=lambda s: s["id"]) if deciding else None
         expected = (
             newest is not None

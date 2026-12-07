@@ -28,7 +28,7 @@ cover it. A push, or "Update branch", makes a new head, and every check runs aga
 | failure | `Base check could not check this head; see the run` | re-run the job ([could not check](status-checks.md#3-could-not-check-is-a-failure)) |
 | pending | `no record of the base this head's checks ran against: push to it` | push; expected on a pull request opened before the workflow existed, or after a push whose run failed or was cancelled (re-running that run also clears it) |
 
-Most texts end with a record or a mark in brackets:
+Every text ends with a record or a mark in brackets:
 
 - `[#<number> tip <commit>]` is the record: the newest base every check on this head ran
   against. Forty zeros means no base can stand for all of them.
@@ -37,6 +37,10 @@ Most texts end with a record or a mark in brackets:
 - `[#<number> at <digest>]` is a mark for an event whose run could not say which tip its
   tests merged into. A later run that knows that event's base commit and branch reads the
   tip and takes it in.
+- `[#<number> none <forty zeros>]` names only the pull request, on the two texts that
+  have no base to give (could not check, no record). The merge gate reads a status for
+  its own pull request only, so another pull request's on the same head neither passes
+  nor fails this one.
 
 "Could not settle" clears by itself on the next event when the failed event was not a
 push and, for an `at` mark, the pull request still has the same base commit and branch.
@@ -45,7 +49,7 @@ After a later event that runs a check, the status links to that event's run inst
 `devloop base` exits 0 when it posted or kept a status, or none was due, and 2 when it
 cannot start or could not check. On any exit but 0 the workflow posts the failure itself:
 the event's mark when a check ran on that event, so a later run can still settle it, and
-otherwise `Base check could not check this head; see the run`.
+otherwise `Base check could not check this head; see the run`, with its `none` mark.
 
 ## The rule
 

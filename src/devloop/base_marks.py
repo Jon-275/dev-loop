@@ -18,7 +18,7 @@ CONTEXT = "Base check"
 #: A commit as a record names it. GitHub's commit ids are 40 hex characters.
 COMMIT = re.compile(r"[0-9a-f]{40}")
 _TAIL = re.compile(
-    r"(?P<text>.+) \[#(?P<pr>[1-9][0-9]*) (?P<kind>tip|ran|at) (?P<tip>[0-9a-f]{40})\]"
+    r"(?P<text>.+) \[#(?P<pr>[1-9][0-9]*) (?P<kind>tip|ran|at|none) (?P<tip>[0-9a-f]{40})\]"
 )
 
 
@@ -28,7 +28,8 @@ class Record:
 
     ``kind`` is ``tip`` for the record itself and ``ran`` for a mark of a base commit.
     For an ``at`` mark, ``tip`` is not a commit but a digest
-    (:func:`devloop.base_record.digest`).
+    (:func:`devloop.base_record.digest`). ``none`` names no base, only the pull request:
+    a status with no record to give (:func:`devloop.base_check.unrecorded`).
     """
 
     pr: int

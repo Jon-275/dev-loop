@@ -39,11 +39,14 @@ council, which can change without a new decision:
     is `Base status #<number>` and whose last job wakes the gate. A skipped run never
     passes;
   - the newest `Base check` status the workflow account posted that is this pull
-    request's (by the number in its record), or that carries no record, to be a success
-    whose record names the default branch's tip, read last in each pass;
+    request's (by the number in its record or mark) to be a success whose record names
+    the default branch's tip, read last in each pass. A status with no base to give
+    carries a `none` mark with the number, so another pull request's on the same head
+    neither passes nor fails this one (decision 0032). One with no number at all, as an
+    older devloop posted, is left aside: the base job's binding still fails its run;
   - fewer than 1,000 `Base check` statuses on the head, from any account.
-- Missing, pending, another pull request's, recorded at another base, a bare failure,
-  a mark, or a tip that cannot be read: never a pass ([decision 0003](0003-fail-closed.md)).
+- Missing, pending, another pull request's, recorded at another base, a failure with
+  no record, a mark, or a tip that cannot be read: never a pass ([decision 0003](0003-fail-closed.md)).
 - On, `Base check` may not also be in `gate.statuses` or `gate.light_blocks`, where it
   would be read as a bare status.
 - Requiring `Base check` on `main` is a later change to branch protection, made by hand

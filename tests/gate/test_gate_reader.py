@@ -1952,11 +1952,12 @@ def test_the_run_whose_last_job_is_this_gate_does_not_keep_it_waiting() -> None:
 def test_an_unbound_base_job_passes_only_on_success_even_for_a_trusted_author(
     conclusion: str, state: str
 ) -> None:
-    """A skipped base job measured nothing, whoever wrote the pull request."""
-    hub = BaseHub([CORE])
-    hub.job_checks = [{**_bound_check(conclusion=conclusion), "name": BASE_JOB_NAME}]
-    assert hub.run(UNBOUND_GATE) == 0
-    assert hub.last[0] == state
+    """A skipped base job measured nothing, whoever wrote the pull request: in either lane."""
+    for files in ([CORE], [_file()]):
+        hub = BaseHub(files)
+        hub.job_checks = [{**_bound_check(conclusion=conclusion), "name": BASE_JOB_NAME}]
+        assert hub.run(UNBOUND_GATE) == 0
+        assert hub.last[0] == state, files
     hub.job_checks = [{**_bound_check(), "name": BASE_JOB_NAME}]
     hub.posted.clear()
     assert hub.run(UNBOUND_GATE) == 0 and hub.last[0] == "success"
