@@ -45,7 +45,10 @@ Known false positives: "missing retry" where the queue already retries.
   branch cannot change the rules it is judged by. A `Rules:` line names the base. The base
   is your local copy: fetch first.
 - `--rules worktree` previews the working tree's rules instead. Its verdict says
-  `Council review (a preview, not the verdict)`, and it cannot be posted.
+  `Council review (a preview, not the verdict)`, and it cannot be posted. For a project
+  kept in a folder of its repository it matches the project's globs against git's paths
+  from the top of the repository, so it can summon too few reviewers: give `--paths`
+  relative to the project there.
 
 If the rules cannot be read at the base, the command exits 2 and says why. A base with no
 `devloop.toml`, an invalid card, or a rules file or roles folder that is a link is fixed
@@ -143,8 +146,8 @@ shows the finding. Without `--require-proof` the body is not read, and a line
 `gh auth token`. Without `--report` it posts what CI knows: pending while the head's tier
 needs a council, success where none is required.
 
-Every status devloop posts here ends with what was judged:
-`[#<number> base <merge base> tier <n>]`. The text before it is cut to GitHub's 140
+Every pending, pass and verdict devloop posts here ends with what was judged:
+`[#<number> base <merge base> tier <n>]`; the two "could not" failures below do not. The text before it is cut to GitHub's 140
 characters; the binding never is. Where a council is needed, CI keeps only a council's
 verdict for exactly this change: a success that starts `safe:` or a failure that starts
 `not safe:`, bound to this pull request, its merge base and its tier as they are now. CI
