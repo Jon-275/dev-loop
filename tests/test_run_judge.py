@@ -168,6 +168,7 @@ def test_a_checkout_that_git_refuses_says_why_without_the_command_line(
     assert str(repo.root) not in said and str(place) not in said and "Command '[" not in said
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write any folder")
 def test_a_checkout_git_cannot_write_says_git_s_fatal_line_not_a_hint(
     repo: Repo, tmp_path: Path
 ) -> None:
