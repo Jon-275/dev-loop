@@ -10,12 +10,13 @@
 #
 # Security: this job holds the reviewer's API key and a token that can write review
 # comments and commit statuses, so it never runs code the pull request controls.
-# pull_request_target runs the base branch's copy of the calling workflow. devloop is
-# installed from the given requirement (or, with ".", from the base branch's checkout).
+# pull_request_target runs the default branch's copy of the calling workflow, whatever
+# the pull request's base. devloop is installed from the given requirement (or, with ".",
+# from the default branch's checkout).
 # With a release pin, `devloop: "dev-loop==X.Y.Z --hash=sha256:<64 hex digits>"`, it is
 # that release's wheel, and only the file with that SHA-256: nothing is built and no
 # package index is asked. A requirement an index would answer is refused. Then
-# devloop.toml, the lenses and the review feedback are read from the base branch's
+# devloop.toml, the lenses and the review feedback are read from the default branch's
 # checkout ("trusted"), and the pull request's commit is checked out apart ("pr") only
 # as Git objects to read. Nothing in "pr" is executed, installed or imported, and no
 # cache is shared with the pull request.
@@ -347,7 +348,7 @@ jobs:
             -f state=pending -f "context=${PROVIDER^} review" \
             -f "description=Reviewing this commit" -f "target_url=${RUN_URL}"
 
-      - name: Check out the base commit (the code and settings that run)
+      - name: Check out the default branch's commit (the code and settings that run)
         if: steps.due.outputs.due == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

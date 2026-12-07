@@ -1,7 +1,7 @@
 """``devloop review``: review a pull request in CI, or the current branch locally.
 
 In CI the working directory is the pull request's checkout, read only through Git, and
-``--trusted`` is the base branch's checkout: ``devloop.toml``, the lenses and the review
+``--trusted`` is the default branch's checkout: ``devloop.toml``, the lenses and the review
 feedback come from there, never from the pull request. A local review prints the summary
 and each finding instead of posting, and needs only the reviewer's API key. When it ran to
 a result and a model was asked, it records that in the clone's git folder

@@ -246,7 +246,7 @@ def test_the_status_always_reports_and_fails_closed() -> None:
     )
 
 
-def test_dev_loop_reviews_itself_on_pull_request_target_from_the_base_branch() -> None:
+def test_dev_loop_reviews_itself_on_pull_request_target_from_the_default_branch() -> None:
     caller = _load("review-trusted.yml")
     assert list(_on(caller)) == ["pull_request_target"]
     job = caller["jobs"]["gemini"]

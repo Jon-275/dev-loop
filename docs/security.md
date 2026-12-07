@@ -19,15 +19,15 @@ relies on are in [GitHub settings](github-settings.md).
 ## Trusted reviews on `pull_request_target`
 
 A review needs an API key and a token that can post. A fork's `pull_request` run gets
-neither, so the review runs on `pull_request_target`, which runs the **base branch's**
-workflow with secrets.
+neither, so the review runs on `pull_request_target`, which runs the **default
+branch's** workflow with secrets, whatever the pull request's base.
 
 **Covers.** Nothing the pull request controls runs:
 
 - devloop is installed from the source the caller names, never from the pull request,
   under pinned [build tools](#build-tools) or as the [release's wheel](#the-releases-wheel);
-- `devloop.toml`, lenses, the feedback store and reviewer endpoints come from the base
-  checkout, so a pull request cannot send a key to another host;
+- `devloop.toml`, lenses, the feedback store and reviewer endpoints come from the
+  default branch's checkout, so a pull request cannot send a key to another host;
 - the pull request's commit is only read through git, with `.gitattributes`, diff
   drivers and text conversion off, and no cache is shared with it.
 
