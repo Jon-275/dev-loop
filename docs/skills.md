@@ -1,9 +1,11 @@
 # Skills
 
-devloop ships these skills, and `devloop sync` renders every one named in
-`skills.include` (all of them by default) for every tool. Each uses only portable
-frontmatter, names no agent-specific tool, runs its commands through `devloop`, git and
-`gh`, and says when not to use it; tests enforce all of that.
+A skill is a short procedure an agent loads when a task needs it. devloop ships the
+skills below; `devloop sync` renders each one named in `skills.include` (all of them by
+default) into every folder in `agents.skills_targets`, so each [supported
+tool](tool-matrix.md) finds them. Each skill uses only portable frontmatter, names no
+agent-specific tool, runs its commands through `devloop`, git and `gh`, and says when not
+to use it. Tests enforce all of that.
 
 | Skill | Use it to |
 |---|---|
@@ -24,6 +26,7 @@ frontmatter, names no agent-specific tool, runs its commands through `devloop`, 
 | `council-build` | design a tier-1 or tier-2 change with the council's roles before writing it |
 | `council-review` | review a change as the council, every serious finding proven |
 
-A project's own skills go in `devloop/skills/<name>/SKILL.md` and are rendered the same
-way. Never install a community skill unreviewed: malicious skills have been found in
-public registries.
+A project's own skills go in `<skills.project>/<name>/SKILL.md` (`devloop/skills` by
+default) and are rendered the same way. A project skill may not share a name with a
+shipped one. Never install a community skill unreviewed: malicious skills have been found
+in public registries.

@@ -1,9 +1,10 @@
 # Per-tool setup matrix
 
-Where each supported coding agent reads its instructions and its skills, and what
-`devloop sync` writes for it. Checked against each tool's own documentation on
-2026-11-22; the same sources are recorded in `src/devloop/tools.py`. Support changes
-fast: re-check on every release.
+Where each supported coding agent reads its instructions and its [skills](skills.md),
+and what `devloop sync` writes for it. Read it when you choose `agents.skills_targets`
+or add a tool. Checked against each tool's own documentation on 2026-11-22; the same
+sources are recorded in `src/devloop/tools.py`. Support changes fast: re-check on every
+release.
 
 | Tool | Reads `AGENTS.md` | Adapter written | Skills folder devloop relies on |
 |---|---|---|---|
@@ -14,14 +15,14 @@ fast: re-check on every release.
 | Cursor | Yes | none | `.agents/skills` (also reads `.cursor/skills`, `.claude/skills`) |
 | GitHub Copilot | Yes (cloud agent, CLI, code review) | none | `.github/skills` |
 
-So the default `skills_targets` are `.claude/skills`, `.agents/skills` and
+The default `agents.skills_targets` are `.claude/skills`, `.agents/skills` and
 `.github/skills`: the fewest folders that serve every supported tool.
 
 ## Notes
 
 - **Claude Code.** A `CLAUDE.md` that imports `@AGENTS.md` loads it in every case, and
   the docs say it is never read twice. `.agents/skills` is not a Claude Code skills folder.
-- **Gemini CLI.** The settings key is nested, `context.fileName`, not the older top-level
+- **Gemini CLI.** The settings key is nested, `context.fileName`, not a top-level
   `contextFileName`; it may be a list. devloop adds `AGENTS.md` and keeps the other names
   (default `GEMINI.md`) and every other setting. Gemini CLI was replaced by Antigravity
   CLI on 2026-06-18. The conformance benchmark's `--tool gemini` renders
@@ -57,8 +58,8 @@ exists only in a per-user file or a command-line flag, which devloop does not wr
 | Cursor | Not verified: its documentation site redirected elsewhere when checked | Not verified | Not verified | Not verified | No |
 | GitHub Copilot | User level only: `--allow-tool`/`--deny-tool` flags | Yes: `preToolUse` in `.github/hooks/*.json`, fails closed on a non-zero exit | User level only (the cloud agent's firewall is an organisation setting) | User level only | No |
 
-Only Claude Code is enforced today. For every other tool, `[agents.permissions]` is
-instruction only: the agent is not stopped. The hooks marked "Yes" are where devloop
+devloop enforces permissions for Claude Code only. For every other tool,
+`[agents.permissions]` is instruction only: the agent is not stopped. The hooks marked "Yes" are where devloop
 could add enforcement next; each needs its own adapter, checked against its docs.
 
 Claude Code details: a `PreToolUse` command hook that exits 2 blocks the call even when
