@@ -72,7 +72,7 @@ that ended `skipped` or `neutral` passes; for anyone else the gate waits for `su
 | pending | `Strict lane (<why>): waiting for <names>` | wait for the named reviews; a missing one is never a pass |
 | pending | `Light lane: waiting for <names>` | wait for the named check bound to its workflow (below) |
 | failure | `Strict lane (<why>): failed: <names>` | fix what the named reviews found, then push |
-| failure | `Light lane: failed: <names>` | a `gate.light_blocks` status failed (`Review labels` by default): label the finding threads |
+| failure | `Light lane: failed: <names>` | a `gate.light_blocks` status (`Review labels` by default: label the finding threads) or a check bound to its workflow failed: read the named one |
 | failure | `Not judged (<why>): a maintainer re-opens it from a branch here` | the author is not trusted, and control files change or the changed files could not be read whole: a maintainer opens the change again from a branch of the repository |
 | failure | `The merge gate could not check this head; re-run it` | re-run the job ([could not check](status-checks.md#3-could-not-check-is-a-failure)) |
 | failure | `The merge gate could not run; re-run it` | posted by the workflow when the run broke before devloop answered: re-run the job |
@@ -82,8 +82,9 @@ change` or `the list of changed files is not complete`. When the names do not fi
 status, the text gives their number and the run's log names each one.
 
 `devloop gate` exits 0 when it posted a verdict or no status was due, 1 when it could not
-check, and 2 when it cannot start: `devloop.toml` cannot be read, or its `gate.context`
-differs from the workflow's `context` input.
+check, and 2 when it cannot start: for example `GITHUB_TOKEN`, `--repo` or `--pr` is
+missing or wrong, `devloop.toml` cannot be read, its `gate.context` differs from the
+workflow's `context` input, or `GITHUB_OUTPUT` cannot be written.
 
 The gate posts nothing for a closed pull request, one into a branch other than the
 default one, or a fork's pull request whose head commit also heads a branch here

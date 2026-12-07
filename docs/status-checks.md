@@ -15,7 +15,7 @@ they do. Each rule names the failure it prevents.
 | `Base check` | `base.yml`, `devloop base` | [Base check](base-check.md) |
 | `Full checks` | `full-checks.yml` | [Quick and full checks](checks.md#the-full-run) |
 
-Each page lists its status's texts and exit codes. The rules below hold for all of them.
+The rules below hold for all six statuses.
 
 ## 1. A status belongs to a commit, so guard before any write
 
@@ -43,8 +43,9 @@ One piece of code posts `pending`, and only after the guards of rule 1 pass.
 commit before anything checked that a status is due. Two writers also race: a late
 `pending` can land after the verdict and leave a finished check looking unfinished.
 
-In devloop's workflows only devloop writes `pending` or a verdict. The shell posts only a
-`failure` for a run that broke, which can never let a pull request pass.
+In `gate.yml` and `labels.yml` only devloop writes `pending` or a verdict. The shell posts
+only a `failure` for a run that broke, which can never let a pull request pass.
+`review.yml` chooses its shell as the one writer of its status, after the same guards.
 
 ## 3. "Could not check" is a failure
 
@@ -72,12 +73,13 @@ When a devloop status says it could not check or could not run:
 2. Fix the cause if it is yours (a missing secret or permission, a broken setting).
 3. Re-run the job. A passing fault on GitHub's side clears on a re-run.
 
-A red job with no status at all means the run could not even read the head commit: re-run
-it.
+A red job with no status means the run could not read the head commit or could not write
+the status. Read the failed step, fix the cause if needed (such as a missing
+`statuses: write`), then re-run it.
 
-devloop's own GitHub calls retry a passing fault (HTTP 429, a 5xx, a lost connection) a
-few times, within a budget per run ([decision 0012](decisions/0012-github-budget.md)). Any
-other answer is final at once. A read that still fails is never taken for an empty
+devloop's Python calls retry HTTP 429, 500, 502, 503 and 504, or a lost connection, within
+a budget per run ([decision 0012](decisions/0012-github-budget.md)); the workflows' shell
+calls retry every 5xx. Any other answer is final at once. A read that still fails is never taken for an empty
 answer.
 
 ## 4. One run at a time for each pull request, and never cancel one
