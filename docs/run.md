@@ -9,7 +9,8 @@ list of tasks and are at the terminal to approve each merge. The decisions behin
 
 It never runs in GitHub Actions ([0006](decisions/0006-local-benchmark.md),
 [0015](decisions/0015-acceptance-commands-local-and-fail-closed.md)). Sessions are not
-isolated from you (see [Limits](#limits)), so stay at the terminal while it runs.
+isolated from you (see [Limits](#limits)), so stay at the terminal while it runs. With
+the default `run.confirm_tiers`, nothing merges until you type `yes`.
 
 ## What you need
 
@@ -41,8 +42,9 @@ devloop run --accept-unknown-tokens <task>   # accept sessions whose tokens are 
 - **Watch.** Warnings go to standard error. Session logs are under [Files](#files);
   [`devloop status`](status.md) and the [hand-off notes](notes.md) show where a task
   stands.
-- **Answer.** When a pull request is ready, the loop asks on the terminal. Only `yes`,
-  typed after the question, merges. Anything typed earlier is thrown away.
+- **Answer.** When a pull request is ready, the loop asks on the terminal and lists the
+  first 20 paths the change touches. Only `yes`, typed after the question, merges.
+  Anything typed earlier is thrown away.
 - **Stop.** Ctrl-C, SIGTERM or a hangup during a session or while the loop judges kills
   the running process group and stops the run *not judged*. At any other moment the
   process ends at once. Either way, the next run carries on from the ledger, the task
@@ -59,7 +61,8 @@ devloop run --accept-unknown-tokens <task>   # accept sessions whose tokens are 
 2. **Checks merged work.** It runs each merged task's acceptance command in a fresh
    checkout of the trusted commit, so a regression shows before anything new starts.
 3. **Picks a task.** A task with an open pull request goes first, to its review. Else it
-   picks the next task whose dependencies are merged (as `devloop tasks` shows). It
+   picks the next task whose dependencies are merged
+   ([which task is next](tasks.md#which-task-is-next)). It
    passes over tasks that wait for you or are `blocked`, and those that depend on them.
 4. **Runs a session.** It starts one agent session in the task's worktree, on the branch
    `run/<id>`. The prompt names the task, its files and its acceptance command, and asks
@@ -79,8 +82,8 @@ devloop run --accept-unknown-tokens <task>   # accept sessions whose tokens are 
    - `Council review` passed, where `council.require_status` names the tier;
    - you typed `yes`, where `run.confirm_tiers` names the tier.
 
-   The question gives the change's path count and lists its first 20 paths. Read the
-   full diff before you answer. If the base moved meanwhile, the loop merges the base
+   The question gives the change's path count and lists its first 20 paths, so read the
+   full diff before you type `yes`. If the base moved meanwhile, the loop merges the base
    into the branch and judges again first. It merges with a merge commit, at the judged
    head only.
 
@@ -118,8 +121,8 @@ Three `[run]` keys set what the loop may do with a judged head
 | `merge_tiers` | `[2, 3]` | The tiers the loop may merge. It names tier 1 only with `tier1 = "merge"`. |
 | `confirm_tiers` | `[1, 2, 3]` | The tiers whose merge needs your typed `yes`. |
 
-With the defaults, tiers 2 and 3 merge on your `yes`, and you merge a tier-1 change
-yourself. A tier left out of `confirm_tiers` merges with no human reading it.
+With the default `confirm_tiers`, a tier-2 or tier-3 change merges only with your typed
+`yes`, and you merge a tier-1 change yourself. A tier left out of `confirm_tiers` merges with no human reading it.
 
 Whatever these keys say, the loop never pushes a head that changes a protected path (the
 first two bullets below). The task waits with "<head> changes a protected path; the loop
@@ -153,8 +156,8 @@ A change is tier 1 when it:
 These rules close known ways for a change to edit what judges it, not all of them. At
 tier 2 a change can still edit a module a test imports, a fixture, an unlisted tool
 setting (`ruff.toml`, `.env`) or a symbolic link's target, or set its own exit status
-(an `atexit` hook calling `os._exit(0)`). Your `yes`, after reading the full diff, is
-the check.
+(an `atexit` hook calling `os._exit(0)`). For a tier in `run.confirm_tiers`, your
+`yes`, after reading the full diff, is the check for each of these.
 
 ## Waits
 

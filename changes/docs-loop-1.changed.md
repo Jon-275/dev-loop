@@ -1,1 +1,1 @@
-- **Loop docs rewritten (part 1).** The pages on `devloop run`, skills and the tool matrix say what 0.15.0 does, in plain words and about half the length.
+- **Loop docs rewritten (part 1).** The pages on `devloop run`, session isolation, skills and the tool matrix say what 0.15.0 does, in plain words and shorter.
